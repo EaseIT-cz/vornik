@@ -113,6 +113,37 @@ installers_stamped_for() {
 	return "$bad"
 }
 
+# benchmarks_say TAG: 0 when the benchmark history has TAG in the table
+# "Releases with no row, and why" (RELEASE.md, benchmark track record). Five
+# releases shipped without a measurement and without a word (GitHub #1589).
+benchmarks_say() {
+	local h="$INSTALLERS_ROOT/docs/public/benchmarks/results-history.md"
+	[ -n "$INSTALLERS_ROOT" ] && [ -f "$h" ] || return 0
+	grep -qF "| \`$1\` |" "$h" && return 0
+	echo "::error::$1 is not named in $h under 'Releases with no row, and why': add its line, with the measured row or the reason why there is none"
+	return 1
+}
+
+# GitHub refuses a release body over 125,000 characters. Both release workflows
+# publish these texts whole, and the refusal would come after the draft is built
+# and signed. Found in the 2027.1.0 rehearsal (2026-12-27: 116,496 characters).
+BODY_MAX="${RELEASE_BODY_MAX:-122000}"
+body_fits() { # NAME, text on stdin
+	local n
+	n="$(LC_ALL=C.UTF-8 wc -m)"
+	[ "$n" -le "$BODY_MAX" ] && return 0
+	echo "::error::$1 has $n characters; a GitHub release takes 125000 and this check allows $BODY_MAX. Shorten it, or it cannot be published"
+	return 1
+}
+long=0
+for f in "$NOTES_DIR"/*.md; do
+	[ -f "$f" ] || continue
+	cat -- "$f" | body_fits "the file $f" || long=1
+	t="$(basename "$f" .md)"
+	section_text "$t" | body_fits "the '## $t' section in $INDEX" || long=1
+done
+[ "$long" -eq 0 ] || exit 1
+
 if [ -n "$RELEASE_TAG" ]; then
 	if [ "$(section_lines "$RELEASE_TAG")" -eq 0 ]; then
 		echo "::error::no '## $RELEASE_TAG' section in $INDEX — the CE release would refuse to publish"
@@ -167,6 +198,7 @@ if [ -n "$RELEASE_TAG" ]; then
 			echo "check-release-notes-sections: installer check skipped: '$RELEASE_TAG' is not a release version"
 		fi
 	fi
+	benchmarks_say "$RELEASE_TAG" || bad=1
 	# Every configuration key has a decision before a release ships (#1118;
 	# docs-publishing-design.md, Amendment 2026-12-14): `docs-gen coverage
 	# --release` refuses while any baseline under scripts/config-doc-baseline
@@ -227,6 +259,7 @@ for f in "$NOTES_DIR"/*.md; do
 			printf '%s\n' "$hits" | sed 's/^/    /'
 			missing=$((missing + 1))
 		fi
+		benchmarks_say "$tag" || missing=$((missing + 1))
 	fi
 done
 

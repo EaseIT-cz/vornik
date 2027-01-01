@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/conversation"
-	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/reminders"
 	"vornik.io/vornik/internal/slack"
 	"vornik.io/vornik/internal/taskcreate"
@@ -46,7 +46,7 @@ func (s reminderTelegramFileSender) SendArtifactFile(ctx context.Context, fileNa
 // first unrelated bot token.
 type containerReminderFileSenderResolver struct{ c *Container }
 
-func (r *containerReminderFileSenderResolver) ResolveReminderFileSender(channel, channelRef string) reminders.ReminderFileSender {
+func (r *containerReminderFileSenderResolver) ResolveReminderFileSender(channel, channelRef, person string) reminders.ReminderFileSender {
 	if r == nil || r.c == nil {
 		return nil
 	}
@@ -56,10 +56,8 @@ func (r *containerReminderFileSenderResolver) ResolveReminderFileSender(channel,
 			return slackFileSender{channel: ch, sessionID: channelRef, disclosure: r.c.AIDisclosure}
 		}
 	case "email":
-		for _, ch := range r.c.EmailChannels {
-			if ch != nil {
-				return emailFileSender{ch: ch, sessionID: channelRef, disclosure: r.c.AIDisclosure}
-			}
+		if ch := r.c.emailChannelForSession(channelRef); ch != nil {
+			return emailFileSender{ch: ch, sessionID: channelRef, to: reminders.EmailOf(channel, person), disclosure: r.c.AIDisclosure}
 		}
 	case "telegram":
 		if r.c.TelegramBot == nil {
@@ -116,7 +114,8 @@ func (cr *containerChannelResolver) ResolveChannel(name string) conversation.Cha
 
 // ResolveChannelForSession implements conversation.SessionChannelResolver: for
 // Slack it returns the app that owns the session (GitHub #1119), and nil when
-// none does; every other channel resolves by name.
+// none does; for e-mail the mailbox of the project the thread belongs to
+// (GitHub #1354); every other channel resolves by name.
 // The daemon's one resolver picks the channel owning a session (GitHub
 // #1119). conversation.ResolveForSession falls back to the by-name lookup
 // for a resolver without this method; this assertion keeps the daemon's own
@@ -126,6 +125,12 @@ var _ conversation.SessionChannelResolver = (*containerChannelResolver)(nil)
 func (cr *containerChannelResolver) ResolveChannelForSession(name, sessionID string) conversation.Channel {
 	if cr == nil || cr.c == nil {
 		return nil
+	}
+	if name == "email" {
+		if ch := cr.c.emailChannelForSession(sessionID); ch != nil {
+			return ch
+		}
+		return nil // not a typed nil: callers compare the interface with nil
 	}
 	if name != "slack" {
 		return cr.ResolveChannel(name)
@@ -153,11 +158,12 @@ func (c *Container) slackChannelForSession(sessionID string) *slack.Channel {
 			candidates = append(candidates, ch)
 		}
 	}
-	if len(candidates) <= 1 {
-		if len(candidates) == 1 {
-			return candidates[0]
-		}
+	if len(candidates) == 0 {
 		return nil
+	}
+	// An app that is off still counts: the session may be its (GitHub #1605).
+	if len(candidates) == 1 && !c.channelIsOff("slack", func(p *registry.Project) bool { return strings.TrimSpace(p.Slack.TeamID) == teamID }) {
+		return candidates[0]
 	}
 	var owners []*slack.Channel
 	for _, ch := range candidates {
@@ -182,6 +188,16 @@ func (c *Container) slackChannelForSession(sessionID string) *slack.Channel {
 			Msg("slack: more than one app owns the session; push not sent")
 	}
 	return nil
+}
+
+// reminderLister reads the reminders for the doctor. Nil when there are none to
+// read: SQLite's repository only refuses (GitHub #1497).
+func (c *Container) reminderLister() func(context.Context, persistence.ReminderListFilter) ([]*persistence.Reminder, error) {
+	repo := c.reminderRepo()
+	if repo == nil {
+		return nil
+	}
+	return repo.List
 }
 
 // initReminders constructs the Runner, or returns nil to disable the
@@ -259,7 +275,7 @@ func (a *containerTaskCreator) CreateScheduledTask(ctx context.Context, p remind
 // EmailChannelsSubsystem.Start) — see subsystem_email_channels.go for
 // why both exist. Returns nil (not registered) when reminders aren't
 // available on this deployment.
-func (c *Container) reminderCompletionNotifier() executor.CompletionNotifier {
+func (c *Container) reminderCompletionNotifier() *reminders.CompletionNotifier {
 	if c == nil || c.repos == nil || c.repos.Reminders == nil {
 		return nil
 	}
@@ -275,8 +291,9 @@ func (c *Container) reminderCompletionNotifier() executor.CompletionNotifier {
 			c.repos.Tasks,
 		))
 	}
-	opts = append(opts, reminders.WithDisclosure(c.AIDisclosure))             // Art 50, GitHub #342
-	opts = append(opts, reminders.WithTaskTextScrubber(c.taskTextScrubber())) // #497
+	opts = append(opts, reminders.WithDisclosure(c.AIDisclosure))                    // Art 50, GitHub #342
+	opts = append(opts, reminders.WithTaskTextScrubber(c.taskTextScrubber()))        // #497
+	opts = append(opts, reminders.WithRunReaders(c.repos.Tasks, c.repos.Executions)) // GitHub #1258
 	return reminders.NewCompletionNotifier(
 		c.repos.Reminders,
 		&containerChannelResolver{c: c},
@@ -285,4 +302,20 @@ func (c *Container) reminderCompletionNotifier() executor.CompletionNotifier {
 		nil,
 		opts...,
 	)
+}
+
+// reminderRepo is the reminder store, or nil where there is none: SQLite has a
+// stand-in that fails every call, and the page said "no reminders" and the API
+// 500 for it (GitHub #1541).
+func (c *Container) reminderRepo() persistence.ReminderRepository {
+	if c.repos == nil || c.repos.Reminders == nil || c.onSQLite() {
+		return nil
+	}
+	return c.repos.Reminders
+}
+
+// onSQLite reports whether the stores that exist on PostgreSQL only are
+// stand-ins that fail every call. The handlers say so when they get nil.
+func (c *Container) onSQLite() bool {
+	return c.Config != nil && c.Config.Database.Driver == "sqlite"
 }

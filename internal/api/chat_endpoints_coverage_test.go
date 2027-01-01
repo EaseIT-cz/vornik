@@ -41,7 +41,7 @@ func TestChatCompletions_ReadFailedReturns400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", errReader{})
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -63,7 +63,7 @@ func TestChatCompletions_ResponseFormatPropagates(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
@@ -84,7 +84,7 @@ func TestChatCompletions_MaxTokensPropagates(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":256}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -244,7 +244,7 @@ func TestOllamaChat_NoChatProvider503(t *testing.T) {
 	s := NewServer()
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{}`))
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", rr.Code)
 	}
@@ -255,7 +255,7 @@ func TestOllamaChat_InvalidJSON400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{not json`))
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -270,7 +270,7 @@ func TestOllamaChat_ReadFailedReturns400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", errReader{})
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -290,7 +290,7 @@ func TestOllamaChat_BodyTooLarge413(t *testing.T) {
 	)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("status = %d, want 413", rr.Code)
 	}
@@ -309,7 +309,7 @@ func TestOllamaChat_NonStreamingProviderError502(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rr.Code)
 	}
@@ -329,7 +329,7 @@ func TestOllamaChat_NonStreamingNilResponse502(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rr.Code)
 	}
@@ -351,7 +351,7 @@ func TestOllamaChat_StreamingDeltaShrinkEndsTheStream(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -368,7 +368,7 @@ func TestOllamaGenerate_NoChatProvider503(t *testing.T) {
 	s := NewServer()
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", bytes.NewBufferString(`{}`))
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", rr.Code)
 	}
@@ -379,7 +379,7 @@ func TestOllamaGenerate_InvalidJSON400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", bytes.NewBufferString(`{not`))
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -396,7 +396,7 @@ func TestOllamaGenerate_BodyTooLarge413(t *testing.T) {
 	)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("status = %d, want 413", rr.Code)
 	}
@@ -407,7 +407,7 @@ func TestOllamaGenerate_RejectsNonPost(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodGet, "/api/generate", nil)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rr.Code)
 	}
@@ -420,7 +420,7 @@ func TestOllamaGenerate_NonStreamingProviderError502(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rr.Code)
 	}
@@ -439,7 +439,7 @@ func TestOllamaGenerate_StreamingHappyPath(t *testing.T) {
 	body := bytes.NewBufferString(`{"system":"be brief","prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -468,7 +468,7 @@ func TestOllamaGenerate_StreamingProviderError(t *testing.T) {
 	body := bytes.NewBufferString(`{"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 
 	msg, done := ollamaErrorLineOf(t, rr.Body.String())
 	if done {
@@ -632,7 +632,7 @@ func TestChatCompletions_ProjectIDHeader_WithRegistry(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("X-Vornik-Project-ID", "p1")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -652,7 +652,7 @@ func TestChatCompletions_ProjectIDHeader_NoRegistry(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("X-Vornik-Project-ID", "p1")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -674,7 +674,7 @@ func TestChatCompletions_TaskIDNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("X-Vornik-Task-ID", "task_missing")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", rr.Code)
 	}
@@ -694,7 +694,7 @@ func TestChatCompletions_ExecutionIDNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("X-Vornik-Execution-ID", "exec_missing")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", rr.Code)
 	}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/persistence"
@@ -107,6 +108,9 @@ type daemonInflightResponse struct {
 	ChatProxy int64 `json:"chat_proxy"`
 	Total     int64 `json:"total"`
 	Draining  bool  `json:"draining"`
+	// TasksHeldUntil is when the task drain (GitHub #1340) runs out; absent
+	// when queued tasks start as usual.
+	TasksHeldUntil string `json:"tasks_held_until,omitempty"`
 }
 
 // DaemonInflight serves GET /api/v1/daemon/inflight for the deploy idle gate
@@ -121,7 +125,11 @@ func (s *Server) DaemonInflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := s.InflightChatProxy()
-	respondJSON(w, http.StatusOK, daemonInflightResponse{ChatProxy: n, Total: n, Draining: s.draining.Load()})
+	out := daemonInflightResponse{ChatProxy: n, Total: n, Draining: s.draining.Load()}
+	if st := s.taskDrain.leaseSnapshot(); st.Draining {
+		out.TasksHeldUntil = st.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	respondJSON(w, http.StatusOK, out)
 }
 
 // TrackLongWork counts work that outlives its HTTP request, today a web chat

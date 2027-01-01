@@ -59,7 +59,7 @@ func TestPublishGate_RejectsDeclaredFailure_T1089(t *testing.T) {
 // A genuine success must still complete — the gate must not be a blanket block.
 func TestPublishGate_AllowsGenuineSuccess(t *testing.T) {
 	payload := json.RawMessage(`{
-	  "published": {"ok": true, "url": "https://pagedrop.example/abc", "title": "Pricing Research"},
+	  "published": {"ok": true, "url": "https://pages.example/abc", "title": "Pricing Research"},
 	  "message": "Published."
 	}`)
 
@@ -93,7 +93,7 @@ func TestPublishGate_MissingOkKeyDoesNotReachDone(t *testing.T) {
 // The inline fixture above is the engine's own contract for a publish gate
 // (T-1089). Until 2026-11-28 it was also checked against the shipped
 // deep-research; that workflow no longer publishes (its service was
-// host-local; https://docs.vornik.io, Amendment 2026-11-28), so the
+// host-local; the publishing design, Amendment 2026-11-28), so the
 // fixture stands alone, and deep-research must not carry the gate it no
 // longer needs.
 func TestConfirmPublishedGate_ShippedDeepResearchNoLongerPublishes(t *testing.T) {

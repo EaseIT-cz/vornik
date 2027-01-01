@@ -284,7 +284,7 @@ func (a *Actionizer) RenderStepTimeout(workflowID, stepID string, suggested time
 			"kind": "workflow_step_timeout", "workflow": workflowID, "step": stepID, "timeout": newVal,
 		},
 	}
-	return a.finishRender(rc, raw, edited)
+	return finishRender(rc, raw, edited)
 }
 
 // RenderStepTimeoutReduction renders a workflow_step_timeout change that
@@ -351,7 +351,7 @@ func (a *Actionizer) RenderStepTimeoutReduction(workflowID, stepID string, sugge
 			"kind": "workflow_step_timeout", "workflow": workflowID, "step": stepID, "timeout": newVal,
 		},
 	}
-	return a.finishRender(rc, raw, edited)
+	return finishRender(rc, raw, edited)
 }
 
 // boundStepTimeout clamps suggested to [30s, max(5m, 2×current)] then to the
@@ -443,7 +443,74 @@ func (a *Actionizer) RenderRoleModel(swarmID, role, model string) (*RenderedChan
 			"kind": "swarm_role_model", "swarm": swarmID, "role": role, "model": model,
 		},
 	}
-	return a.finishRender(rc, raw, edited)
+	return finishRender(rc, raw, edited)
+}
+
+// MaxRoleMaxTokens bounds a proposed maxTokens. It catches a slip; the model's
+// own output limit may be lower.
+const MaxRoleMaxTokens = 1 << 20
+
+// RenderRoleMaxTokens renders a role's maxTokens, raising or lowering it
+// (GitHub #1632: the repair chat proposed one that nothing could write).
+func (a *Actionizer) RenderRoleMaxTokens(swarmID, role string, maxTokens int) (*RenderedChange, error) {
+	if maxTokens < 1 || maxTokens > MaxRoleMaxTokens {
+		return nil, fmt.Errorf("control-plane: maxTokens %d is not between 1 and %d", maxTokens, MaxRoleMaxTokens)
+	}
+	rel, raw, err := a.readSwarmWithRole(swarmID, role)
+	if err != nil {
+		return nil, err
+	}
+	was := "not set"
+	edited, err := config.EditFrontmatter(raw, func(fm []byte) ([]byte, error) {
+		if cur, ok := config.GetYAMLListItemField(fm, "roles", "name", role, "maxTokens"); ok {
+			was = cur
+		}
+		return config.SetYAMLListItemField(fm, "roles", "name", role, "maxTokens", maxTokens)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if was == strconv.Itoa(maxTokens) {
+		return nil, ErrChangeNotUseful
+	}
+	if a.ValidateSwarm != nil {
+		if verr := a.ValidateSwarm(rel, edited); verr != nil {
+			return nil, fmt.Errorf("control-plane: rendered swarm failed to parse: %w", verr)
+		}
+	}
+	rc := &RenderedChange{
+		ApplyTarget:  rel,
+		ApplyContent: string(edited),
+		BlastRadius:  persistence.ProposalScopeSwarm,
+		Summary:      fmt.Sprintf("roles[%s].maxTokens: %s → %d", role, was, maxTokens),
+		Change: map[string]any{
+			"kind": "swarm_role_max_tokens", "swarm": swarmID, "role": role, "max_tokens": maxTokens,
+		},
+	}
+	return finishRender(rc, raw, edited)
+}
+
+// readSwarmWithRole reads a swarm's file and refuses one without the role.
+func (a *Actionizer) readSwarmWithRole(swarmID, role string) (rel string, raw []byte, err error) {
+	rel, err = swarmRel(swarmID)
+	if err != nil {
+		return "", nil, err
+	}
+	raw, err = a.ReadFile(rel)
+	if err != nil {
+		return "", nil, err
+	}
+	found := false
+	if _, err = config.EditFrontmatter(raw, func(fm []byte) ([]byte, error) {
+		_, found = config.GetYAMLListItemField(fm, "roles", "name", role, "name")
+		return fm, nil
+	}); err != nil {
+		return "", nil, err
+	}
+	if !found {
+		return "", nil, fmt.Errorf("control-plane: swarm %s has no role %q", swarmID, role)
+	}
+	return rel, raw, nil
 }
 
 // RenderRoleEnv renders a runtime.envVars key change on a swarm role (Phase-2
@@ -495,7 +562,7 @@ func (a *Actionizer) RenderRoleEnv(swarmID, role, key, value string) (*RenderedC
 			"kind": "swarm_role_env", "swarm": swarmID, "role": role, "key": key, "value": value,
 		},
 	}
-	return a.finishRender(rc, raw, edited)
+	return finishRender(rc, raw, edited)
 }
 
 // FindMCPServerScope resolves which config tree owns an MCP server entry.
@@ -567,13 +634,25 @@ func (a *Actionizer) RenderMCPServerTimeout(projectID, server string, suggestedS
 			"kind": "mcp_server_timeout", "project": projectID, "server": server, "timeout_seconds": suggestedSeconds,
 		},
 	}
-	return a.finishRender(rc, raw, edited)
+	return finishRender(rc, raw, edited)
+}
+
+// RenderConfigFile is the reviewable change that replaces the daemon's config
+// file name, bound to the content it was made from.
+func RenderConfigFile(name string, current, patched []byte, summary string) (*RenderedChange, error) {
+	if string(current) == string(patched) {
+		return nil, ErrChangeNotUseful
+	}
+	rc := &RenderedChange{ApplyTarget: name, ApplyContent: string(patched), BlastRadius: persistence.ProposalScopeDaemon, Summary: summary}
+	return finishRender(rc, current, patched)
 }
 
 // finishRender fills the shared review metadata (size cap, base hash, diff).
-func (a *Actionizer) finishRender(rc *RenderedChange, oldRaw, newRaw []byte) (*RenderedChange, error) {
-	if len(newRaw) > persistence.ProposalMaxFieldBytes {
-		return nil, fmt.Errorf("control-plane: rendered content %d bytes exceeds the %d cap", len(newRaw), persistence.ProposalMaxFieldBytes)
+func finishRender(rc *RenderedChange, oldRaw, newRaw []byte) (*RenderedChange, error) {
+	// The bound of a whole file, not of review prose: a swarm file of 101 KB
+	// could not be changed (GitHub #1632).
+	if len(newRaw) > persistence.ProposalMaxContentBytes {
+		return nil, fmt.Errorf("control-plane: rendered content %d bytes exceeds the %d cap", len(newRaw), persistence.ProposalMaxContentBytes)
 	}
 	sum := sha256.Sum256(oldRaw)
 	rc.BaseHash = hex.EncodeToString(sum[:])
@@ -654,6 +733,8 @@ func (a *Actionizer) RevalidateChange(projectID, evidence string) error {
 		return a.revalidateRoleModel(cc)
 	case "swarm_role_env":
 		return a.revalidateRoleEnv(cc)
+	case "swarm_role_max_tokens":
+		return a.revalidateRoleExists(cc)
 	case "mcp_server_timeout":
 		return a.revalidateMCPServerTimeout(projectID, cc)
 	default:
@@ -668,23 +749,12 @@ func (a *Actionizer) revalidateRoleEnv(cc *DiagnoseConfigChange) error {
 	if strings.TrimSpace(cc.Key) == "" {
 		return fmt.Errorf("revalidate: swarm_role_env change has no key")
 	}
-	srel, err := swarmRel(cc.Swarm)
-	if err != nil {
+	return a.revalidateRoleExists(cc)
+}
+
+func (a *Actionizer) revalidateRoleExists(cc *DiagnoseConfigChange) error {
+	if _, _, err := a.readSwarmWithRole(cc.Swarm, cc.Role); err != nil {
 		return fmt.Errorf("revalidate: %w", err)
-	}
-	raw, err := a.ReadFile(srel)
-	if err != nil {
-		return fmt.Errorf("revalidate: %w", err)
-	}
-	var roleExists bool
-	if _, ferr := config.EditFrontmatter(raw, func(fm []byte) ([]byte, error) {
-		_, roleExists = config.GetYAMLListItemField(fm, "roles", "name", cc.Role, "name")
-		return fm, nil
-	}); ferr != nil {
-		return fmt.Errorf("revalidate: %w", ferr)
-	}
-	if !roleExists {
-		return fmt.Errorf("revalidate: swarm %s no longer has role %q", cc.Swarm, cc.Role)
 	}
 	return nil
 }
@@ -718,25 +788,7 @@ func (a *Actionizer) revalidateRoleModel(cc *DiagnoseConfigChange) error {
 	if a.KnownModel == nil || !a.KnownModel(cc.Model) {
 		return fmt.Errorf("revalidate: model %q is no longer in the configured model universe", cc.Model)
 	}
-	srel, err := swarmRel(cc.Swarm)
-	if err != nil {
-		return fmt.Errorf("revalidate: %w", err)
-	}
-	raw, err := a.ReadFile(srel)
-	if err != nil {
-		return fmt.Errorf("revalidate: %w", err)
-	}
-	var roleExists bool
-	if _, ferr := config.EditFrontmatter(raw, func(fm []byte) ([]byte, error) {
-		_, roleExists = config.GetYAMLListItemField(fm, "roles", "name", cc.Role, "name")
-		return fm, nil
-	}); ferr != nil {
-		return fmt.Errorf("revalidate: %w", ferr)
-	}
-	if !roleExists {
-		return fmt.Errorf("revalidate: swarm %s no longer has role %q", cc.Swarm, cc.Role)
-	}
-	return nil
+	return a.revalidateRoleExists(cc)
 }
 
 func (a *Actionizer) revalidateMCPServerTimeout(projectID string, cc *DiagnoseConfigChange) error {

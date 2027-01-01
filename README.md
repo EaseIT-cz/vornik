@@ -27,7 +27,7 @@ Claude Code, Codex, or any coding agent with shell access:
 
 > **Set up Vornik for me. Follow the runbook at https://agents.vornik.io**
 
-[AGENTS.md](AGENTS.md) is an agent-executable runbook — every step is a command plus a
+[AGENTS-SETUP.md](AGENTS-SETUP.md) is an agent-executable runbook — every step is a command plus a
 verifiable check. Your agent installs the stack, connects your LLM key through the
 setup API, runs a hello-world task, and then **wires itself in**: its own companion
 project and persistent RAG memory on your Vornik instance, asking you before anything
@@ -187,6 +187,7 @@ judge-free figures did not move at all, so the judge-free tier is the headline n
 | **Memory that compounds** | pgvector RAG with a gate stack, scoped per project and per repo. |
 | **Open-weight friendly** | Point it at your own endpoint — Ollama, vLLM, or a cloud API. |
 | **Reviews on GitHub and GitLab** | Vornik reviews pull and merge requests on the changed lines, turns labelled issues into changes, and reads CI and pipeline outcomes, on GitHub or GitLab (gitlab.com or self-managed). |
+| **Missions for long goals** | A mission works for days or weeks: it starts tasks, waits for results, decides what comes next and asks you when it cannot go on. It can open draft pull requests, never merge them. Off by default ([guide](docs/public/guides/missions.md)). |
 | **Workflows, not prompts** | Multi-step graphs with typed steps, budgets, and approval gates. |
 | **Assistants without your keys** | Hermes, Claude Code, Codex, Cursor, opencode or any MCP agent ask Vornik for work over your private systems; Vornik holds the credentials and returns a checked result, never raw data. |
 | **Sign in from your AI apps** | Claude, ChatGPT, Codex and Cursor connect to Vornik's MCP endpoint with OAuth, so nobody pastes a key; Claude Code signs in with `vornikctl companion login` ([connector guide](https://docs.vornik.io/guides/connectors/)). |
@@ -247,4 +248,4 @@ Contributions welcome under a [CLA](docs/public/contributing.md)
 
 </div>
 
-<!-- summary-reviewed-through: 2026.12.7 -->
+<!-- summary-reviewed-through: 2027.1.0 -->

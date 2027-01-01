@@ -14,7 +14,7 @@ You will supply synthetic notes, delegate a summarization workflow, do another s
 
 Ask the operator for the service URL, training project ID, your individual companion credential through a secure channel, and confirmation that `companion-report-summarize` is available. The operator must provision a functioning deployment and summarizer role first.
 
-For an operator on the Vornik host, Runbook B in the repository's [`AGENTS.md`](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS.md) uses the same steps. Replace the config path if the daemon reads another tree:
+For an operator on the Vornik host, Runbook B in the repository's [`AGENTS-SETUP.md`](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS-SETUP.md) uses the same steps. Replace the config path if the daemon reads another tree:
 
 ```bash
 vornikctl init project --template companion vornik-101 \

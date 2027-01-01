@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/ratings"
 )
 
@@ -51,6 +54,20 @@ type SkillRatingRollupResponse struct {
 	Contexts    []RatingRollupContextResponse `json:"contexts"`
 }
 
+// callerArms leaves out the projects the caller may not see, before the verdict
+// is taken: neither a context nor the summary tells of them (GitHub #1542).
+type callerArms struct {
+	ratings.ArmReader
+	r *http.Request
+}
+
+func (c callerArms) SkillRatingArms(ctx context.Context, skillID string, since time.Time) ([]persistence.SkillRatingArms, error) {
+	arms, err := c.ArmReader.SkillRatingArms(ctx, skillID, since)
+	return slices.DeleteFunc(arms, func(a persistence.SkillRatingArms) bool {
+		return !requestAllowsProject(c.r, a.ProjectID)
+	}), err
+}
+
 // SkillRatingRollup serves the rollup for one skill.
 func (s *Server) SkillRatingRollup(w http.ResponseWriter, r *http.Request, skillID string) {
 	if r.Method != http.MethodGet {
@@ -81,7 +98,7 @@ func (s *Server) SkillRatingRollup(w http.ResponseWriter, r *http.Request, skill
 		hours = n
 	}
 
-	res, err := ratings.SkillRollup(r.Context(), s.ratingRollupRepo, skillID,
+	res, err := ratings.SkillRollup(r.Context(), callerArms{s.ratingRollupRepo, r}, skillID,
 		time.Duration(hours)*time.Hour, ratings.DefaultConfig())
 	if err != nil {
 		s.logger.Error().Err(err).Str("skillId", skillID).Msg("rating rollup failed")

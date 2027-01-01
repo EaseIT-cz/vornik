@@ -44,8 +44,13 @@ type streamChunk struct {
 		// (`prompt_tokens_details.cached_tokens`). Empty / nil for
 		// providers that don't emit it.
 		PromptTokensDetails *struct {
-			CachedTokens int `json:"cached_tokens,omitempty"`
+			CachedTokens     int `json:"cached_tokens,omitempty"`
+			CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 		} `json:"prompt_tokens_details,omitempty"`
+		// FreshPromptTokens: see ChatResponse.Usage.
+		FreshPromptTokens *int `json:"fresh_prompt_tokens,omitempty"`
+		CacheReadTokens   int  `json:"cache_read_tokens,omitempty"`
+		CacheCreation     int  `json:"cache_creation_tokens,omitempty"`
 		// CacheCreationInputTokens / CacheReadInputTokens — the
 		// Anthropic-style fields. Bedrock-access-gateway can also
 		// emit these on /v1 routes.
@@ -115,15 +120,17 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 			Options:        c.contextOptions(),
 			ResponseFormat: ResponseFormatStructFromContext(ctx),
 			PromptCacheKey: PromptCacheKeyFromContext(ctx),
-			// GitHub #869: the stream path builds its own request, so it
-			// carries the level here too, or streaming would drop it.
-			ReasoningEffort:    c.streamReasoningEffort(ctx),
+			// The level and the cap are applied below (applyReasoning).
 			ChatTemplateKwargs: c.reasoningTemplateKwargs(ctx),
 		},
 		Stream:        true,
 		StreamOptions: streamOptions{IncludeUsage: true},
 	}
-	c.prepareRequestForProvider(&req.ChatRequest)
+	// GitHub #869: the stream path builds its own request, so it carries the
+	// level (and the cap, #1259) here too, or streaming would drop them.
+	c.applyReasoning(&req.ChatRequest, ReasoningEffortFromContext(ctx), ReasoningBudgetFromContext(ctx))
+	c.applyOpenRouterCaching(ctx, &req.ChatRequest)
+	c.prepareRequestForProvider(ctx, &req.ChatRequest)
 
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -136,6 +143,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	c.setExtraHeaders(httpReq)
 	c.setAuthHeader(httpReq)
 
 	// Streaming responses are long-lived. When configured, enforce the same
@@ -177,12 +185,12 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 
 	if resp.StatusCode >= 400 {
 		// Non-streaming error — read the body as JSON
-		respBody, _ := readLimited(resp.Body, 4096)
+		respBody, _ := readAllCapped(resp.Body, maxErrorBody)
 		c.logger.Warn().
 			Int("status_code", resp.StatusCode).
 			Int("resp_bytes", len(respBody)).
 			Dur("duration", time.Since(start)).
-			Str("body", string(respBody)).
+			Str("body", truncateLogString(string(respBody), 4096)).
 			Msg("streaming request error")
 		c.recordMetrics(start, fmt.Sprintf("http_%d", resp.StatusCode), nil)
 		var apiErr struct {
@@ -196,10 +204,14 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 			Status:  resp.StatusCode,
 			Message: msg,
 			Body:    truncateLogString(string(respBody), 512),
+			refusal: readRefusal(string(respBody)),
 		}
-		// A model that refuses the reasoning field (GitHub #869): remember
-		// it and stream once more, which then sends no field, so this
-		// cannot loop. The 400 arrives before any text reaches onText.
+		if resp.StatusCode == http.StatusTooManyRequests {
+			gerr.RetryAfter = parseRetryAfterHeader(resp.Header.Get("Retry-After"), time.Now())
+		}
+		// A model that refuses the level, the field or the cap (GitHub #869,
+		// #1259): remember it and stream again, which then sends less, so
+		// this ends. The 400 arrives before any text reaches onText.
 		// A template that refuses the level without its variable (#1015):
 		// learn it and stream once more, which then sends the variable, so
 		// this cannot loop either. Checked before the field refusal.
@@ -207,8 +219,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 			c.metrics.RecordReasoning(c.model, ReasoningEffortFromContext(ctx), ReasoningLearned)
 			return c.CompleteWithToolsStream(ctx, messages, tools, onText)
 		}
-		if req.ReasoningEffort != "" && isReasoningRefusal(gerr) {
-			rememberReasoningRefusal(c.endpoint, c.model)
+		if c.learnReasoning(req.ChatRequest, gerr) {
 			return c.CompleteWithToolsStream(ctx, messages, tools, onText)
 		}
 		return nil, gerr
@@ -227,12 +238,13 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 		if err := json.Unmarshal(body, &chatResp); err != nil {
 			return nil, fmt.Errorf("failed to parse non-SSE response: %w", err)
 		}
+		normalizeCachedTokens(&chatResp)
 		// Fire callback with the final content so the placeholder gets updated.
 		if onText != nil && len(chatResp.Choices) > 0 && chatResp.Choices[0].Message.Content != "" {
 			onText(chatResp.Choices[0].Message.Content)
 		}
 		c.recordMetrics(start, "success", &chatResp)
-		return &chatResp, nil
+		return c.sent(&chatResp, nil)
 	}
 
 	// Parse SSE stream
@@ -246,6 +258,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 		TotalTokens         int
 		CacheCreationTokens int
 		CacheReadTokens     int
+		ProviderCostUSD     *float64
 	}
 
 	lastFlush := time.Now()
@@ -285,6 +298,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 			usage.PromptTokens = chunk.Usage.PromptTokens
 			usage.CompletionTokens = chunk.Usage.CompletionTokens
 			usage.TotalTokens = chunk.Usage.TotalTokens
+			usage.ProviderCostUSD = c.providerCost([]byte(data))
 			// LLM-caching phase A: capture provider-native cache
 			// tokens. Two encodings in the wild:
 			//   - OpenAI: prompt_tokens_details.cached_tokens
@@ -292,8 +306,14 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 			//     cache_creation_input_tokens + cache_read_input_tokens
 			// We surface whichever the upstream emits; both being
 			// zero is the normal case (sub-provider has no cache).
-			if chunk.Usage.PromptTokensDetails != nil {
-				usage.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			// The first is inside prompt_tokens and is taken out of it, as
+			// normalizeCachedTokens does; a vornik upstream says both parts.
+			switch d := chunk.Usage.PromptTokensDetails; {
+			case chunk.Usage.FreshPromptTokens != nil:
+				usage.PromptTokens = max(*chunk.Usage.FreshPromptTokens, 0)
+				usage.CacheReadTokens, usage.CacheCreationTokens = chunk.Usage.CacheReadTokens, chunk.Usage.CacheCreation
+			case d != nil && (d.CachedTokens > 0 || d.CacheWriteTokens > 0):
+				usage.PromptTokens, usage.CacheReadTokens, usage.CacheCreationTokens = splitCachedPrompt(usage.PromptTokens, d.CachedTokens, d.CacheWriteTokens)
 			}
 			if chunk.Usage.CacheReadInputTokens > 0 {
 				usage.CacheReadTokens = chunk.Usage.CacheReadInputTokens
@@ -350,11 +370,16 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 	// partial text (or half-built tool-call arguments) came back as a
 	// success — the KG-extractor laundering shape on the chat path
 	// (outcome-quality LLD §S1 D3, GitHub #142). The caller's context is
-	// checked too: a cancel can surface as a clean EOF from the transport.
-	if serr := scanner.Err(); serr != nil || (!sawDone && ctx.Err() != nil) {
-		if serr == nil {
-			serr = ctx.Err()
+	// checked too: a cancel can surface as a clean EOF from the transport. So
+	// can a server or a proxy that stops in good order: with neither [DONE] nor
+	// a finish_reason nothing says that the reply is complete (GitHub #1381).
+	serr := scanner.Err()
+	if serr == nil && !sawDone {
+		if serr = ctx.Err(); serr == nil && finishReason == "" {
+			serr = io.ErrUnexpectedEOF
 		}
+	}
+	if serr != nil {
 		cause := ctxerr.Classify(ctx, serr)
 		c.logger.Warn().
 			Err(serr).
@@ -426,24 +451,8 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 	chatResp.Usage.TotalTokens = usage.TotalTokens
 	chatResp.Usage.CacheCreationTokens = usage.CacheCreationTokens
 	chatResp.Usage.CacheReadTokens = usage.CacheReadTokens
+	chatResp.Usage.ProviderCostUSD = usage.ProviderCostUSD
 
 	c.recordMetrics(start, "success", chatResp)
-	return chatResp, nil
-}
-
-func readLimited(r interface{ Read([]byte) (int, error) }, limit int) ([]byte, error) {
-	buf := make([]byte, limit)
-	n, err := r.Read(buf)
-	return buf[:n], err
-}
-
-// streamReasoningEffort is the stream request's reasoning field: the level,
-// unless this model has refused it. A refusal on this path is remembered and
-// the stream retried once, as completeWithReasoning does for the non-stream
-// path.
-func (c *Client) streamReasoningEffort(ctx context.Context) string {
-	if reasoningRefused(c.endpoint, c.model) {
-		return ""
-	}
-	return openAIReasoningEffort(ctx)
+	return c.sent(chatResp, nil)
 }

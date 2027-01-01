@@ -23,9 +23,9 @@ func TestSubjectTextTables_PostgresContract(t *testing.T) {
 
 type pgTextTables struct{ db *DB }
 
-func (s pgTextTables) SeedChatTurn(ctx context.Context, id, projectID, userMessage, response string, at time.Time) error {
-	_, err := s.db.DB.ExecContext(ctx, `INSERT INTO chat_audit_log (id, ts, project_id, user_message, response)
-		VALUES ($1, $2, $3, $4, $5)`, id, at, projectID, userMessage, response)
+func (s pgTextTables) SeedChatTurn(ctx context.Context, id, projectID, userMessage, response, toolCalls string, at time.Time) error {
+	_, err := s.db.DB.ExecContext(ctx, `INSERT INTO chat_audit_log (id, ts, project_id, user_message, response, tool_calls_json)
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, at, projectID, userMessage, response, toolCalls)
 	return err
 }
 

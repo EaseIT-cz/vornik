@@ -102,7 +102,7 @@ func (g *gate441) recordCalls(taskID string, calls []taintlineage.ToolCall) tain
 }
 
 func (g *gate441) reviewer(tasks map[string]*persistence.Task, latches []string, mode taintlineage.Mode) *TaintReviewer {
-	return NewTaintReviewer(g.repo, &taintLister{byID: tasks}, &taintMsgRepo{latches: latches},
+	return NewTaintReviewer(g.repo, &taintLister{byID: tasks}, &taintMsgRepo{latches: latches}, &taintTexts{},
 		func(string) taintlineage.Mode { return mode }, nil)
 }
 
@@ -112,7 +112,7 @@ func (g *gate441) reviewer(tasks map[string]*persistence.Task, latches []string,
 func (g *gate441) parkHash(taskID string) string {
 	g.t.Helper()
 	tr := g.reviewer(map[string]*persistence.Task{taskID: {ID: taskID}}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", taskID)
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: taskID})
 	if err != nil {
 		g.t.Fatalf("park: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestTaintGate441_SeverityPrecedenceTable(t *testing.T) {
 					}
 					tr := g.reviewer(tasks, latches, mode)
 
-					dec, err := resolveTaintDecision(context.Background(), mode, task, tr.taskLister, tr.outcomeRepo, tr.msgRepo)
+					dec, _, err := tr.resolveTaintDecision(context.Background(), mode, task)
 					if err != nil {
 						t.Fatalf("[%s] resolve: %v", name, err)
 					}
@@ -207,7 +207,7 @@ func TestTaintGate441_SeverityPrecedenceTable(t *testing.T) {
 						t.Errorf("[%s] decision RequiresReview=%v, want %v", name, dec.RequiresReview, wantReview)
 					}
 
-					sig, err := tr.ReviewForgeWrite(context.Background(), "p", task)
+					sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: task})
 					if err != nil {
 						t.Fatalf("[%s] review: %v", name, err)
 					}
@@ -243,7 +243,7 @@ func TestTaintGate441_LatchIsBoundToReviewedSeverity(t *testing.T) {
 	}
 	g.recordStamp("t", stampFor(taintlineage.SeverityHigh)) // the re-run, new classifier
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, []string{latch}, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("a latch granted on an Unknown-graded set must not clear the same set graded High; sig=%v err=%v", sig, err)
 	}
@@ -266,7 +266,7 @@ func TestTaintGate441_UngradableTaintedRowFailsClosed(t *testing.T) {
 			g := newGate441(t)
 			g.recordStamp("t", taintStamp{UntrustedContentUsed: true, UntrustedSources: blob})
 			tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, nil, taintlineage.ModeEnforce)
-			sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+			sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 			if err != nil || sig == nil {
 				t.Fatalf("enforce must park a tainted row whose severity cannot be established; sig=%v err=%v", sig, err)
 			}
@@ -286,7 +286,7 @@ func TestTaintGate441_SourceCapDoesNotHideUnknown(t *testing.T) {
 	calls = append(calls, taintlineage.ToolCall{Tool: "mystery_tool", Input: `{}`})
 	g.recordCalls("t", calls)
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("an Unknown call dropped by the per-step cap must still park in enforce; sig=%v err=%v", sig, err)
 	}
@@ -303,7 +303,7 @@ func TestTaintGate441_LegacyCappedBlobFailsClosed(t *testing.T) {
 	blob, _ := json.Marshal(map[string]any{"full_hash": "legacyhash", "dropped": 1, "sources": src})
 	g.recordStamp("t", taintStamp{UntrustedContentUsed: true, UntrustedSources: blob})
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("a legacy capped blob with dropped sources must park in enforce; sig=%v err=%v", sig, err)
 	}
@@ -320,7 +320,7 @@ func TestTaintGate441_CheckpointShowsHighSourceFirst(t *testing.T) {
 	g.recordCalls("t", low)
 	g.recordCalls("t", []taintlineage.ToolCall{{Tool: "web_fetch", Input: `{"url":"https://evil.example/x"}`}})
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("must park; sig=%v err=%v", sig, err)
 	}
@@ -348,7 +348,7 @@ func TestTaintGate441_UngradableStepIsNeverLatched(t *testing.T) {
 		t.Fatal("the mixed lineage must park with the visible source's hash")
 	}
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, []string{latch}, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("a latch for the visible sources must not clear an ungradable step; sig=%v err=%v", sig, err)
 	}
@@ -370,7 +370,7 @@ func TestTaintGate441_LegacyCappedBlobWithFullHashIsLatchable(t *testing.T) {
 		t.Fatal("legacy capped blob must park")
 	}
 	tr := g.reviewer(map[string]*persistence.Task{"t": {ID: "t"}}, []string{latch}, taintlineage.ModeEnforce)
-	if sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t"); err != nil || sig != nil {
+	if sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"}); err != nil || sig != nil {
 		t.Fatalf("an allow on the same legacy set must clear it; sig=%v err=%v", sig, err)
 	}
 }

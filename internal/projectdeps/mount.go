@@ -16,11 +16,14 @@ const (
 	ContainerDepsRoot = "/app/deps"
 	// SiteDir holds the installed packages (pip --target).
 	SiteDir = "lib"
-	// ScriptDir holds console scripts.
-	ScriptDir = "bin"
+	// ScriptDir holds console scripts: pip --target writes them inside its
+	// target, not beside it (GitHub #1265).
+	ScriptDir = SiteDir + "/bin"
 	// SiteCustomiseFile is imported by `site` at interpreter start, for
 	// every interpreter, without the project cooperating.
 	SiteCustomiseFile = "sitecustomize.py"
+	// GoModCacheDir is GOMODCACHE inside a Go tree.
+	GoModCacheDir = "mod"
 )
 
 // Mount is one materialised ecosystem, ready to bind-mount read-only.
@@ -32,6 +35,10 @@ type Mount struct {
 	Ecosystem Ecosystem
 	// HostPath is the materialised directory under the deps root.
 	HostPath string
+	// ImageID is the local id that the step's image had when the tree was
+	// installed. Set for pip only: a Go module cache is source and fits any
+	// build of the image (design §8.13).
+	ImageID string
 }
 
 // ContainerPath is where this ecosystem appears inside the container.
@@ -50,20 +57,25 @@ func (m Mount) VolumeSpec() string {
 }
 
 // InjectEnv returns the environment additions for a set of mounts, given the
-// container's existing PATH.
+// container's existing environment. existing must carry the PATH the container
+// would have had: podman's --env PATH replaces the image's. Without one, no
+// PATH is returned, so the container keeps its image's (GitHub #1265).
 //
 // A project with NO manifest produces NO mounts and therefore NO injection —
 // not an empty variable, not a path that does not exist (design §5.4). An env
 // var pointing at a missing directory is the kind of thing that works until an
 // ecosystem decides it is an error.
-func InjectEnv(mounts []Mount, existingPath string) map[string]string {
+func InjectEnv(mounts []Mount, existing map[string]string) map[string]string {
 	if len(mounts) == 0 {
 		return nil
 	}
-	env := make(map[string]string, 2)
+	env := make(map[string]string, 4)
 	var pyPaths, binPaths []string
 
 	for _, m := range mounts {
+		if m.Ecosystem == EcosystemGo {
+			injectGoEnv(env, m, existing)
+		}
 		if m.Ecosystem != EcosystemPip {
 			continue
 		}
@@ -78,18 +90,26 @@ func InjectEnv(mounts []Mount, existingPath string) map[string]string {
 	if len(pyPaths) > 0 {
 		env["PYTHONPATH"] = strings.Join(pyPaths, string(os.PathListSeparator))
 	}
-	if len(binPaths) > 0 {
+	if len(binPaths) > 0 && existing["PATH"] != "" {
 		// PREPENDED, because a project's own pinned tool must win over a
 		// same-named one baked into the image. Console scripts not being
 		// on PATH is precisely the "the tests did not run" outcome this
 		// design exists to remove (design §5.3).
-		joined := strings.Join(binPaths, string(os.PathListSeparator))
-		if existingPath != "" {
-			joined += string(os.PathListSeparator) + existingPath
-		}
-		env["PATH"] = joined
+		env["PATH"] = strings.Join(append(binPaths, existing["PATH"]), string(os.PathListSeparator))
 	}
 	return env
+}
+
+// injectGoEnv points go at the mounted module cache and keeps it off the
+// network (design §8.7). GOMODCACHE is always the mount's; a role's own value
+// for the others wins. GOCACHE is left alone: it must stay writable.
+func injectGoEnv(env map[string]string, m Mount, existing map[string]string) {
+	env["GOMODCACHE"] = filepath.Join(m.ContainerPath(), GoModCacheDir)
+	for k, v := range map[string]string{"GOPROXY": "off", "GOFLAGS": "-mod=readonly -buildvcs=false", "GOTOOLCHAIN": "local"} {
+		if _, set := existing[k]; !set {
+			env[k] = v
+		}
+	}
 }
 
 // siteCustomiseSource is written into the materialised tree so that `.pth`

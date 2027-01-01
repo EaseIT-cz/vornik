@@ -87,7 +87,7 @@ func TestUIRequireProjectScope(t *testing.T) {
 // The projectRouter carries the project id in the URL, so the scope gate can
 // run centrally before dispatch. Verify a cross-project request is blocked at
 // the router (404) while an own-project request passes the gate and reaches
-// the handler (which 503s here only because the registry is not wired).
+// the handler (which answers a project's key 403 since GitHub #1437).
 func TestProjectRouter_CrossProjectScopeGate(t *testing.T) {
 	// Cross-project: blocked at the gate.
 	s := &Server{}
@@ -97,11 +97,11 @@ func TestProjectRouter_CrossProjectScopeGate(t *testing.T) {
 		t.Fatalf("cross-project delete-now: want 404 (gate), got %d", rec.Code)
 	}
 
-	// Own project: gate passes, handler runs and hits the nil registry (503).
+	// Own project: the scope gate passes and the handler refuses by role.
 	rec = httptest.NewRecorder()
 	s.projectRouter(rec, scopedReq(http.MethodPost, "/projects/p2/delete-now", "p2", ""))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("own-project delete-now: want 503 (gate passed, reached handler), got %d", rec.Code)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("own-project delete-now: want 403 (gate passed, reached handler), got %d", rec.Code)
 	}
 }
 

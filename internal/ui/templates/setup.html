@@ -19,8 +19,8 @@
                 <section id="model-step" class="v-card">
                     <div class="flex items-center justify-between gap-3">
                         <h2 class="v-card__title">1. Connect a model</h2>
-                        <span class="text-xs px-2 py-1 rounded-full {{if .ChatConfigured}}bg-emerald-500/15 text-emerald-200{{else}}bg-amber-500/15 text-amber-200{{end}}">
-                            {{if .ChatConfigured}}Completed{{else}}Required{{end}}
+                        <span class="text-xs px-2 py-1 rounded-full {{if .ChatConfigured}}bg-emerald-500/15 text-emerald-800 dark:text-emerald-200{{else}}bg-amber-500/15 text-amber-800 dark:text-amber-200{{end}}">
+                            {{if .ChatConfigured}}Completed{{else if .ChatSaved}}Saved{{else}}Required{{end}}
                         </span>
                     </div>
                     <div class="space-y-4 text-gray-300">
@@ -29,6 +29,8 @@
                             Vornik checks it with one live call before saving. A key already set on this machine is filled in.
                         </p>
                         <p class="text-sm text-gray-500">Several providers behind one router is an advanced setup: <a href="https://docs.vornik.io/reference/configuration/" class="text-brand-400 hover:underline">the configuration reference</a> describes it.</p>
+                        {{if .ChatSaved}}<p id="setup-resumed" class="text-sm text-gray-400">The model is saved. Go on with step 2: Vornik starts using the model when it restarts there.</p>
+                        {{else if .Resumed}}<p id="setup-resumed" class="text-sm text-gray-400">These are the entries you tested last. If the service needs a key, enter it again: a key is not kept.</p>{{end}}
                         <form id="chat-config-form" class="space-y-3" autocomplete="off">
                             <label class="block">
                                 <span class="text-sm font-medium text-gray-300">Address of the model service</span>
@@ -41,6 +43,7 @@
                                 <input type="password" id="chat-api-key" name="api_key" value="{{.Prefill.APIKey}}"
                                        placeholder="sk-..."
                                        class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
+                                <span class="mt-1 block text-xs text-gray-400">A local model that needs no key: leave this blank.</span>
                             </label>
                             <div class="block">
                                 <div class="flex items-center justify-between gap-2">
@@ -102,10 +105,10 @@
 
                           function pill(kind, title, lines) {
                             var cls = kind === 'ok'
-                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-200'
+                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200'
                               : (kind === 'warn'
-                                ? 'border-amber-500/30 bg-amber-500/5 text-amber-200'
-                                : 'border-rose-500/30 bg-rose-500/5 text-rose-200');
+                                ? 'border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-200'
+                                : 'border-rose-500/30 bg-rose-500/5 text-rose-800 dark:text-rose-200');
                             var html = '<div class="mt-3 rounded-lg border px-4 py-3 text-xs ' + cls + '"><div class="font-semibold"></div></div>';
                             els.result.innerHTML = html;
                             var box = els.result.firstChild;
@@ -135,7 +138,7 @@
 
                           els.fetchModels.addEventListener('click', async function () {
                             var p = proposal();
-                            if (!p.endpoint || !p.api_key) { pill('warn', 'Enter the endpoint and API key first'); return; }
+                            if (!p.endpoint) { pill('warn', 'Enter the address of the model service first'); return; }
                             els.fetchModels.disabled = true;
                             els.fetchModels.textContent = 'Fetching…';
                             try {
@@ -250,7 +253,10 @@
                 </section>
             </div>
 
-            <section id="purpose-step" class="v-card {{if not .ChatConfigured}}opacity-60{{end}}" data-block="purpose">
+            <span id="restart-commands" hidden data-restart="{{.RestartCommand}}" data-logs="{{.LogsCommand}}"></span>
+            <script src="{{staticHref "setup.js"}}"></script>
+
+            <section id="purpose-step" class="v-card {{if not (or .ChatConfigured .ChatSaved)}}opacity-60{{end}}" data-block="purpose">
                 <h2 class="v-card__title">2. Choose what it is for</h2>
                 <p class="text-gray-400 mb-4">Pick one; you can add more later under Manage. Vornik then restarts itself once, about 30 seconds, and comes back ready.</p>
                 <div class="grid gap-3 sm:grid-cols-2">
@@ -259,7 +265,7 @@
                         <h3 class="font-semibold text-gray-100">{{.Title}}</h3>
                         <p class="text-sm text-gray-400">{{.Body}}</p>
                         {{if .Loaded}}<p class="text-sm text-gray-500">Already set up on this install.</p>{{end}}
-                        <button type="button" class="v-btn v-btn--primary" data-use-case="{{.Key}}" data-slug="{{.Slug}}" data-project="{{.ProjectID}}" data-display="{{.DisplayName}}" data-loaded="{{if .Loaded}}1{{else}}0{{end}}" {{if not $.ChatConfigured}}disabled{{end}}>{{.ButtonLabel}}</button>
+                        <button type="button" class="v-btn v-btn--primary" data-use-case="{{.Key}}" data-slug="{{.Slug}}" data-project="{{.ProjectID}}" data-display="{{.DisplayName}}" data-loaded="{{if .Loaded}}1{{else}}0{{end}}" {{if not (or $.ChatConfigured $.ChatSaved)}}disabled{{end}}>{{.ButtonLabel}}</button>
                     </div>
                     {{end}}
                 </div>
@@ -273,12 +279,11 @@
                                 {{range .ProjectOptions}}<option value="{{.ID}}">{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}</option>{{end}}
                             </select>
                         </label>
-                        <button type="button" class="v-btn v-btn--secondary" data-use-case="existing" data-loaded="1" {{if not .ChatConfigured}}disabled{{end}}>Use this one</button>
+                        <button type="button" class="v-btn v-btn--secondary" data-use-case="existing" data-loaded="1" {{if not (or .ChatConfigured .ChatSaved)}}disabled{{end}}>Use this one</button>
                     </div>
                 </details>
                 {{end}}
                 <div id="purpose-result" class="mt-3" aria-live="polite"></div>
-                <span id="restart-commands" hidden data-restart="{{.RestartCommand}}" data-logs="{{.LogsCommand}}"></span>
                 <script>
                 // Use case, then one restart (design W1, W2): create the
                 // template's project when it is not loaded, make it the
@@ -296,40 +301,7 @@
                     (lines || []).forEach(function (ln) { var d = document.createElement('div'); d.className = 'mt-1'; d.textContent = ln; box.appendChild(d); });
                     out.replaceChildren(box);
                   }
-                  function errDetail(body, status) {
-                    return (body && body.error && body.error.message) || (body && body.message)
-                      || (body && typeof body.error === 'string' ? body.error : '') || ('HTTP ' + status);
-                  }
-                  function errCode(body) { return (body && body.error && body.error.code) || ''; }
-                  async function post(url, payload) {
-                    // A hung request must not leave the buttons disabled forever.
-                    var r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}), signal: AbortSignal.timeout(60000) });
-                    var body = await r.json().catch(function () { return {}; });
-                    return { status: r.status, ok: r.ok, body: body };
-                  }
-                  function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
-                  async function ready() {
-                    try { var r = await fetch('/readyz', { cache: 'no-store' }); return r.ok; } catch (e) { return false; }
-                  }
-                  function shellFallback(title) {
-                    // The unit this daemon runs under (GitHub #1162), from the page.
-                    var cmds = document.getElementById('restart-commands') || { dataset: {} };
-                    say('warn', title, ['Restart Vornik from a terminal on this machine: ' + (cmds.dataset.restart || ''), 'Then reload this page.', 'If it does not come back: ' + (cmds.dataset.logs || '')]);
-                  }
-                  // Wait for the daemon to go down (within 120 s; the graceful
-                  // stop measured 25 s, and a background tab throttles timers)
-                  // and come back (within 300 s, the unit's start timeout).
-                  async function waitForRestart() {
-                    var start = Date.now(), wentDown = false;
-                    while (Date.now() - start < 300000) {
-                      var up = await ready();
-                      if (!up) wentDown = true;
-                      if (up && wentDown) return 'back';
-                      if (!wentDown && Date.now() - start > 120000) return 'never-left';
-                      await sleep(2000);
-                    }
-                    return 'timeout';
-                  }
+                  var post = window.vornikSetup.post, errDetail = window.vornikSetup.errDetail, errCode = window.vornikSetup.errCode;
                   document.querySelectorAll('[data-use-case]').forEach(function (btn) {
                     btn.addEventListener('click', async function () {
                       document.querySelectorAll('[data-use-case]').forEach(function (b) { b.disabled = true; });
@@ -344,19 +316,11 @@
                         }
                         var d = await post('/api/v1/setup/dispatcher', { project_id: pid });
                         if (!d.ok) { say('err', 'Could not choose it', [errDetail(d.body, d.status)]); return; }
-                        var a = await post('/api/v1/setup/apply', {});
-                        if (a.status === 409 && errCode(a.body) === 'NO_SUPERVISOR') { shellFallback('Saved. One step needs a terminal on this install'); return; }
-                        if (a.status === 409 && errCode(a.body) === 'ALREADY_APPLYING') { say('warn', 'Already applying', ['Vornik is restarting from another tab or click; wait for it, then reload this page.']); return; }
-                        if (a.status === 409 && errCode(a.body) === 'JOB_RUNNING') { say('warn', 'Saved. A job is running', ['Vornik restarts once nothing is running: choose again when the job finishes.']); return; }
-                        if (!a.ok) { say('err', 'Saved, but Vornik could not restart itself', [errDetail(a.body, a.status)]); return; }
-                        say('ok', 'Applying your settings, about 30 seconds…', ['Keep this page open.']);
-                        var how = await waitForRestart();
-                        if (how !== 'back') { shellFallback(how === 'never-left' ? 'Vornik did not restart' : 'Vornik is taking longer than expected'); return; }
-                        say('ok', 'Ready.', ['Say hello below.']);
+                        if (!(await window.vornikSetup.applyAndWait(say))) return;
                         done = true;
                         btn.textContent = 'Chosen';
-                        var hello = document.getElementById('hello-step');
-                        if (hello) { hello.classList.remove('opacity-60'); hello.querySelectorAll('[data-hello]').forEach(function (l) { l.classList.remove('hidden'); }); hello.scrollIntoView({ behavior: 'smooth' }); }
+                        if (await window.vornikSetup.checkHealth()) { say('ok', 'Ready.', ['Say hello below, or turn on long-term memory first.']); }
+                        else { say('warn', 'Applied, but something does not work yet', ['The last step says what.']); }
                       } catch (e) {
                         say('err', 'Network error', [e.message]);
                       } finally {
@@ -369,25 +333,13 @@
                 </script>
             </section>
 
-            <section id="hello-step" class="v-card {{if not .DispatcherConfigured}}opacity-60{{end}}" data-block="hello">
-                <h2 class="v-card__title">3. Say hello</h2>
-                {{if and .DispatcherConfigured .DispatcherProjectID}}
-                <p class="text-gray-400 mb-3">Everything is ready. Ask your first question.</p>
-                <a href="/ui/ask?q=Hello%21%20What%20can%20you%20help%20me%20with%3F" class="v-btn v-btn--primary">Say hello</a>
-                <p class="text-sm text-gray-400 mt-3">Next, if you like: <a href="/ui/integrations" class="text-brand-400 hover:underline">connect a channel</a> such as Telegram or email, so you can ask from your phone.</p>
-                {{else}}
-                <p class="text-gray-400 mb-3">Finish the steps above, then ask your first question here.</p>
-                <a href="/ui/ask?q=Hello%21%20What%20can%20you%20help%20me%20with%3F" class="v-btn v-btn--primary hidden" data-hello>Say hello</a>
-                {{end}}
-            </section>
-
             <details id="memory" class="v-card">
-                <summary class="cursor-pointer font-semibold text-gray-200">Long-term memory: optional, set up later</summary>
-                <p class="text-gray-400 mt-2">Memory lets assistants remember across conversations. Set it up after your first answer; it applies the next time Vornik restarts.</p>
+                <summary class="cursor-pointer font-semibold text-gray-200">Long-term memory: optional</summary>
+                <p class="text-gray-400 mt-2">Memory lets assistants remember across conversations. Set it up now or later; Vornik restarts itself once to apply it, about 30 seconds.</p>
             <section id="memory-step" class="glass rounded-xl border {{if .MemoryConfigured}}border-dark-700 opacity-80{{else if .ChatConfigured}}border-brand-500/40{{else}}border-dark-700 opacity-70{{end}} overflow-hidden">
                 <div class="px-5 py-3.5 border-b border-dark-700/60 flex items-center justify-between gap-3">
                     <h2 class="text-sm font-semibold text-gray-200">Long-term memory</h2>
-                    <span class="text-xs px-2 py-1 rounded-full {{if .MemoryConfigured}}bg-emerald-500/15 text-emerald-200{{else if .ChatConfigured}}bg-amber-500/15 text-amber-200{{else}}bg-dark-700 text-gray-400{{end}}">
+                    <span class="text-xs px-2 py-1 rounded-full {{if .MemoryConfigured}}bg-emerald-500/15 text-emerald-800 dark:text-emerald-200{{else if .ChatConfigured}}bg-amber-500/15 text-amber-800 dark:text-amber-200{{else}}bg-dark-700 text-gray-400{{end}}">
                         {{if .MemoryConfigured}}Completed{{else if .ChatConfigured}}Optional{{else}}Waiting{{end}}
                     </span>
                 </div>
@@ -415,40 +367,38 @@
                         </label>
                         <label class="block">
                             <span class="text-xs uppercase tracking-wide text-gray-500">Embedding API key</span>
-                            <input type="password" id="mem-api-key" value="{{.MemoryPrefill.EmbeddingAPIKey}}" placeholder="sk-… (leave blank to reuse none)"
+                            <input type="password" id="mem-api-key" value="{{.MemoryPrefill.EmbeddingAPIKey}}" placeholder="Leave blank to use the model's key"
                                    class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
                         </label>
+                        <p class="text-xs text-gray-500">Blank uses the key you gave for the model, when both are at the same address. Another service needs its own key.</p>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <label class="block">
                                 <span class="text-xs uppercase tracking-wide text-gray-500">Embedding model</span>
-                                <input type="text" id="mem-model" value="{{.MemoryPrefill.EmbeddingModel}}" placeholder="text-embedding-3-small"
+                                <input type="text" id="mem-model" value="{{.MemoryPrefill.EmbeddingModel}}" placeholder="bge-m3"
                                        class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
                             </label>
                             <label class="block">
                                 <span class="text-xs uppercase tracking-wide text-gray-500">Dimension (blank = auto-detect)</span>
-                                <input type="number" id="mem-dimension" value="{{if .MemoryPrefill.EmbeddingDimension}}{{.MemoryPrefill.EmbeddingDimension}}{{end}}" placeholder="1536" min="1"
+                                <input type="number" id="mem-dimension" value="{{if .MemoryPrefill.EmbeddingDimension}}{{.MemoryPrefill.EmbeddingDimension}}{{end}}" placeholder="1024" min="1"
                                        class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
                             </label>
                         </div>
                         </div>
                     </div>
-                    {{if not .ChatConfigured}}
+                    {{if not (or .ChatConfigured .ChatSaved)}}
                     <p id="mem-chat-first" class="text-xs text-gray-500">Complete chat first so memory validation can use the same onboarding session.</p>
                     {{end}}
                     <div class="flex items-center gap-3 pt-1">
-                        <button type="button" id="mem-test-btn" {{if not .ChatConfigured}}disabled{{end}}
+                        <button type="button" id="mem-test-btn" {{if not (or .ChatConfigured .ChatSaved)}}disabled{{end}}
                                 class="px-3 py-2 rounded-lg bg-dark-700 hover:bg-dark-600 text-gray-200 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">
                             Test embedding
                         </button>
-                        <button type="button" id="mem-save-btn" {{if not .ChatConfigured}}disabled{{end}}
+                        <button type="button" id="mem-save-btn" {{if not (or .ChatConfigured .ChatSaved)}}disabled{{end}}
                                 class="px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">
                             Save &amp; continue
                         </button>
                     </div>
                     <div id="mem-result"></div>
-                    <div id="mem-done" class="hidden rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">
-                        Memory saved. It applies the next time Vornik restarts (choosing a use case above restarts it; or <code>{{.RestartCommand}}</code>).
-                    </div>
                     <script>
                     (function () {
                       var els = {
@@ -463,7 +413,6 @@
                         test: document.getElementById('mem-test-btn'),
                         save: document.getElementById('mem-save-btn'),
                         result: document.getElementById('mem-result'),
-                        done: document.getElementById('mem-done'),
                       };
 
                       els.enabled.addEventListener('change', function () {
@@ -493,10 +442,10 @@
 
                       function pill(kind, title, lines) {
                         var cls = kind === 'ok'
-                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-200'
+                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200'
                           : (kind === 'warn'
-                            ? 'border-amber-500/30 bg-amber-500/5 text-amber-200'
-                            : 'border-rose-500/30 bg-rose-500/5 text-rose-200');
+                            ? 'border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-200'
+                            : 'border-rose-500/30 bg-rose-500/5 text-rose-800 dark:text-rose-200');
                         els.result.innerHTML = '<div class="mt-3 rounded-lg border px-4 py-3 text-xs ' + cls + '"><div class="font-semibold"></div></div>';
                         var box = els.result.firstChild;
                         box.firstChild.textContent = title;
@@ -508,10 +457,8 @@
                         });
                       }
 
-                      function errDetail(body, status) {
-                        return (body && body.error && body.error.message) || (body && body.message)
-                          || (body && typeof body.error === 'string' ? body.error : '') || ('HTTP ' + status);
-                      }
+                      var errDetail = window.vornikSetup.errDetail;
+                      var keyNotes = { chat: 'Using the key you gave for the model.', memory: 'Using the embedding key saved earlier.' };
 
                       async function ensureSession() {
                         var id = window.__onbSession;
@@ -537,6 +484,7 @@
                         }
                         if (res.embedding_ok) {
                           var lines = ['Embedding endpoint reachable (dimension ' + res.returned_dimension + ').'];
+                          if (keyNotes[res.embedding_key_source]) { lines.push(keyNotes[res.embedding_key_source]); }
                           (res.failures || []).forEach(function (f) { lines.push(f.message + (f.remediation ? ' — ' + f.remediation : '')); });
                           pill('ok', 'Embedding validated', lines);
                           return;
@@ -565,8 +513,13 @@
                           var body = await r.json().catch(function () { return {}; });
                           if (r.status === 400 && body && body.failures) { renderResult(body); return; }
                           if (!r.ok) { pill('err', 'Save failed', [errDetail(body, r.status)]); return; }
-                          pill('ok', body.memory_enabled ? 'Memory config saved' : 'Memory left disabled');
-                          els.done.classList.remove('hidden');
+                          if (!body.restart_required) { pill('ok', 'Memory left off'); return; }
+                          // Kept on every outcome: a restart by hand needs it too.
+                          var notes = body.reembed_notice ? [body.reembed_notice] : [];
+                          var say = function (kind, title, lines) { pill(kind, title, (lines || []).concat(notes)); };
+                          if (!(await window.vornikSetup.applyAndWait(say))) return;
+                          say('ok', body.memory_enabled ? 'Memory is on.' : 'Memory is off.');
+                          window.vornikSetup.checkHealth();
                         } catch (e) { pill('err', 'Network error', [e.message]); }
                         finally { els.save.disabled = false; }
                       });
@@ -577,12 +530,72 @@
 
             </details>
 
+            <details id="apps" class="v-card">
+                <summary class="cursor-pointer font-semibold text-gray-200">Connect AI apps: optional</summary>
+                {{if .AppsConnectorURL}}
+                <p class="text-gray-400 mt-2">App sign-in is on. In Claude or ChatGPT, add a custom connector with this address, then sign in when asked:</p>
+                <p class="mt-2"><code id="apps-connector">{{.AppsConnectorURL}}</code></p>
+                {{else}}
+                <p class="text-gray-400 mt-2">Claude, ChatGPT and other apps can use this Vornik after a person signs in. Apps reach it over the internet, so it needs a public https address.</p>
+                <form id="apps-form" class="space-y-3 mt-3" autocomplete="off" data-choices="{{if and .AppsAccounts (not .AppsEntrySet)}}1{{else}}0{{end}}">
+                    <label class="block">
+                        <span class="text-sm font-medium text-gray-300">Public address of this Vornik</span>
+                        <input type="text" id="apps-url" value="{{.AppsPublicURL}}" placeholder="https://vornik.example.com"
+                               class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
+                    </label>
+                    {{if and .AppsAccounts .AppsEntrySet}}
+                    <p class="text-sm text-gray-400">People sign in with the account they use for this console. What an app may do is already set in the configuration file and stays as it is.</p>
+                    {{else if .AppsAccounts}}
+                    <p class="text-sm text-gray-400">People sign in with the account they use for this console. Everyone who may use the project you choose can connect an app to it, with these rights:</p>
+                    <label class="block">
+                        <span class="text-sm font-medium text-gray-300">Project</span>
+                        <select id="apps-project" class="mt-1 rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
+                            {{range .ProjectOptions}}<option value="{{.ID}}" {{if eq .ID $.DispatcherProjectID}}selected{{end}}>{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}</option>{{end}}
+                        </select>
+                    </label>
+                    <p class="text-sm text-gray-400">Apps can always search the project's memory.</p>
+                    <label class="flex items-center gap-2">
+                        <input type="checkbox" id="apps-remember" checked class="rounded border-control bg-dark-900/50">
+                        <span class="text-gray-200">Apps may also save notes to it</span>
+                    </label>
+                    <label class="flex items-center gap-2">
+                        <input type="checkbox" id="apps-start-work" class="rounded border-control bg-dark-900/50">
+                        <span class="text-gray-200">Apps may start every workflow this project uses today</span>
+                    </label>
+                    <label id="apps-budget-row" class="block hidden">
+                        <span class="text-sm font-medium text-gray-300">Spending limit for each person's apps, in USD</span>
+                        <input type="number" id="apps-budget" value="10" min="1" max="10000" step="1"
+                               class="mt-1 rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
+                    </label>
+                    {{else}}
+                    <p class="text-sm text-gray-400">A person approves each app with a companion key. The app can then do everything that key can, including starting work and spending its budget, until the key is revoked. Anyone who holds a companion key of this Vornik can connect an app.</p>
+                    {{end}}
+                    <button type="submit" id="apps-save" class="v-btn v-btn--primary">Turn on app sign-in</button>
+                </form>
+                <div id="apps-result" class="mt-3" aria-live="polite"></div>
+                {{end}}
+                <p class="text-sm text-gray-500 mt-3">More choices, such as several projects or other apps: <a href="https://docs.vornik.io/guides/connectors/" class="text-brand-400 hover:underline">the connectors guide</a>.</p>
+            </details>
+
+            {{$done := and .ChatConfigured .DispatcherConfigured .DispatcherProjectID}}
+            <section id="hello-step" class="v-card opacity-60" data-block="hello" data-done="{{if $done}}1{{else}}0{{end}}">
+                <h2 class="v-card__title">3. Say hello</h2>
+                <p id="hello-note" class="text-gray-400 mb-3" aria-live="polite">{{if $done}}Checking that everything works…{{else}}Opens when the steps above are done and working.{{end}}</p>
+                <ul id="hello-checks" class="list-disc pl-4 text-sm text-gray-300 space-y-1"></ul>
+                <button type="button" id="hello-again" class="v-btn v-btn--secondary hidden mt-3">Check again</button>
+                <div id="hello-open" class="hidden">
+                    <p class="text-gray-400 mb-3">Everything is ready. Ask your first question.</p>
+                    <a href="/ui/ask?q=Hello%21%20What%20can%20you%20help%20me%20with%3F" class="v-btn v-btn--primary">Say hello</a>
+                    <p class="text-sm text-gray-400 mt-3">Next, if you like: <a href="/ui/integrations" class="text-brand-400 hover:underline">connect a channel</a> such as Telegram or email, so you can ask from your phone.</p>
+                </div>
+            </section>
+
             <details class="v-card">
                 <summary class="cursor-pointer font-semibold text-gray-200">Setup details</summary>
             <section class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-5 py-3.5 border-b border-dark-700/60 flex items-center justify-between gap-3">
                     <h2 class="text-sm font-semibold text-gray-200">Setup state</h2>
-                    <span class="text-xs px-2 py-1 rounded-full {{if .Status.FreshInstall}}bg-amber-500/15 text-amber-200{{else}}bg-emerald-500/15 text-emerald-200{{end}}">
+                    <span class="text-xs px-2 py-1 rounded-full {{if .Status.FreshInstall}}bg-amber-500/15 text-amber-800 dark:text-amber-200{{else}}bg-emerald-500/15 text-emerald-800 dark:text-emerald-200{{end}}">
                         {{if .Status.FreshInstall}}Needs setup{{else}}Already onboarded{{end}}
                     </span>
                 </div>
@@ -590,15 +603,15 @@
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div class="rounded-lg border {{if .ChatConfigured}}border-emerald-500/30 bg-emerald-500/5{{else}}border-dark-700 bg-dark-900/50{{end}} p-3">
                         <div class="text-xs uppercase tracking-wide text-gray-500">Chat backend</div>
-                        <div class="mt-1 {{if .ChatConfigured}}text-emerald-200{{else}}text-gray-400{{end}}">{{if .ChatConfigured}}Configured{{else}}Not configured{{end}}</div>
+                        <div class="mt-1 {{if .ChatConfigured}}text-emerald-800 dark:text-emerald-200{{else}}text-gray-400{{end}}">{{if .ChatConfigured}}Configured{{else}}Not configured{{end}}</div>
                     </div>
                     <div class="rounded-lg border {{if .MemoryConfigured}}border-emerald-500/30 bg-emerald-500/5{{else}}border-dark-700 bg-dark-900/50{{end}} p-3">
                         <div class="text-xs uppercase tracking-wide text-gray-500">Memory / RAG</div>
-                        <div class="mt-1 {{if .MemoryConfigured}}text-emerald-200{{else}}text-gray-400{{end}}">{{if .MemoryConfigured}}Configured{{else}}Not configured{{end}}</div>
+                        <div class="mt-1 {{if .MemoryConfigured}}text-emerald-800 dark:text-emerald-200{{else}}text-gray-400{{end}}">{{if .MemoryConfigured}}Configured{{else}}Not configured{{end}}</div>
                     </div>
                     <div class="rounded-lg border {{if .DispatcherConfigured}}border-emerald-500/30 bg-emerald-500/5{{else if .ChatConfigured}}border-amber-500/30 bg-amber-500/5{{else}}border-dark-700 bg-dark-900/50{{end}} p-3">
                         <div class="text-xs uppercase tracking-wide text-gray-500">Dispatcher project</div>
-                        <div class="mt-1 {{if .DispatcherConfigured}}text-emerald-200{{else if .ChatConfigured}}text-amber-200{{else}}text-gray-400{{end}}">{{if .DispatcherConfigured}}Configured{{else if .ChatConfigured}}Next step{{else}}Not configured{{end}}</div>
+                        <div class="mt-1 {{if .DispatcherConfigured}}text-emerald-800 dark:text-emerald-200{{else if .ChatConfigured}}text-amber-800 dark:text-amber-200{{else}}text-gray-400{{end}}">{{if .DispatcherConfigured}}Configured{{else if .ChatConfigured}}Next step{{else}}Not configured{{end}}</div>
                     </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -617,7 +630,7 @@
                 </div>
                 {{if .Status.Reasons}}
                 <div>
-                    <div class="text-xs uppercase tracking-wide text-gray-500 mb-2">Signals</div>
+                    <h3 class="text-xs font-semibold text-gray-500 mb-2">Signals</h3>
                     <ul class="space-y-2 text-sm text-gray-300">
                         {{range .Status.Reasons}}
                         <li class="rounded-md border border-dark-700 bg-dark-900/40 px-3 py-2">{{.}}</li>

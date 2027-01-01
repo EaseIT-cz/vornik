@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/reminders"
 )
 
 // stubReminderRepo captures Insert calls for set_reminder tests.
@@ -72,7 +73,7 @@ func (s *stubReminderRepo) MarkTaskSpawned(_ context.Context, _, _ string, _ *ti
 func (s *stubReminderRepo) ClaimDelivery(_ context.Context, _ string) (*persistence.Reminder, bool, error) {
 	panic("not used")
 }
-func (s *stubReminderRepo) FinalizeDelivery(_ context.Context, _, _ string, _ bool) error {
+func (s *stubReminderRepo) FinalizeDelivery(_ context.Context, _, _ string, _ bool, _ *time.Time) error {
 	panic("not used")
 }
 func (s *stubReminderRepo) CountTaskByOperator(_ context.Context, _ string) (int, error) {
@@ -81,6 +82,14 @@ func (s *stubReminderRepo) CountTaskByOperator(_ context.Context, _ string) (int
 func (s *stubReminderRepo) Pause(_ context.Context, _ string) error { panic("not used") }
 func (s *stubReminderRepo) Resume(_ context.Context, _ string, _ time.Time) error {
 	panic("not used")
+}
+
+// ListAwaitingEnded is not used here (GitHub #1258).
+func (s *stubReminderRepo) ClaimEnded(context.Context, string, persistence.TaskStatus, time.Time) (*persistence.Reminder, bool, error) {
+	return nil, false, nil
+}
+func (s *stubReminderRepo) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return nil, nil
 }
 
 // ReclaimStuckFiring is Task 14's crash-recovery sweep addition. Not
@@ -248,7 +257,7 @@ func TestSetReminder_RefusesMissingDestination(t *testing.T) {
 // TestSetReminder_EnforcesPendingCap covers the per-operator
 // concurrent-pending cap.
 func TestSetReminder_EnforcesPendingCap(t *testing.T) {
-	repo := &stubReminderRepo{pending: reminderMaxPendingPerOperator}
+	repo := &stubReminderRepo{pending: reminders.MaxPendingPerOperator}
 	te := newSetReminderExecutor(repo, nil)
 	res := te.setReminder(
 		context.Background(),
@@ -363,3 +372,5 @@ func TestResolveReminderFireAt_BothMissing(t *testing.T) {
 func (s *stubReminderRepo) MarkAttemptFailed(context.Context, string, string, persistence.ReminderAttemptOutcome) error {
 	return nil
 }
+
+func (s *stubReminderRepo) MarkSendStarted(context.Context, string) error { return nil }

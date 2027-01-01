@@ -15,6 +15,9 @@
 // WORKLIST: a metric and a deduped WARN naming exactly the identities that
 // would lose access when the legacy config keys are removed, and nothing
 // else.
+//
+// The window ends when the operator says so: with identity.channel_compat:
+// strict only the identity side grants (GitHub #1472).
 package chatauth
 
 import (
@@ -51,7 +54,7 @@ type Legacy struct {
 type Decision struct {
 	Allowed bool
 	// Projects is the effective project scope: the principal's when the
-	// resolver granted, the legacy list's otherwise. Nil means unrestricted.
+	// resolver granted, the legacy list's otherwise. Empty opens none.
 	Projects []string
 	// Principal is non-nil only when the resolver granted. Callers that need
 	// a real identity — attribution, admin-only commands — must require this
@@ -74,10 +77,23 @@ type Decision struct {
 	// is unavailable AND say so (config-assistant §6.3.3, test 23).
 	//
 	// It can be true on an ALLOWED decision: during an outage the shim still
-	// grants ordinary chat from the legacy list, which is its whole purpose.
+	// grants ordinary chat from the legacy list, unless compat is strict.
 	// A caller requiring a real identity refuses that grant anyway, on
 	// Principal == nil, and uses this to explain why.
 	ResolverUnavailable bool
+	// NoAccess is true when the person's account is known and was no grant: it
+	// has no project, or not the one that was asked for. The remedy is access,
+	// not a link. Unless compat is strict, the legacy list may still have
+	// allowed the person.
+	NoAccess bool
+	// Disabled is true when the person's account is known and switched off. As
+	// with NoAccess, the legacy list may still have allowed the person.
+	Disabled bool
+}
+
+// Reaches reports whether the person is admitted and may use the project.
+func (d Decision) Reaches(projectID string) bool {
+	return d.Allowed && authz.ScopeAllows(d.Projects, projectID)
 }
 
 // AdminLinked reports whether the speaker resolved to an admin-class
@@ -185,6 +201,8 @@ type Shim struct {
 	resolver Resolver
 	metrics  *Metrics
 	logger   zerolog.Logger
+	// strict reports identity.channel_compat: strict; nil is legacy.
+	strict func() bool
 
 	mu sync.Mutex
 	// warned dedupes the WARN per (channel, external_id) for the process
@@ -199,6 +217,13 @@ type Shim struct {
 func New(r Resolver, m *Metrics, logger zerolog.Logger) *Shim {
 	return &Shim{resolver: r, metrics: m, logger: logger, warned: map[string]bool{}}
 }
+
+// SetStrict gives the shim the operator's identity.channel_compat. It is asked
+// for each message, so a reload applies. Call it before the shim is used.
+func (s *Shim) SetStrict(strict func() bool) { s.strict = strict }
+
+// Strict reports whether a legacy list admits nobody.
+func (s *Shim) Strict() bool { return s != nil && s.strict != nil && s.strict() }
 
 // NO Sever() METHOD, deliberately — and this comment is the record of why,
 // because the design asked for one.
@@ -221,19 +246,36 @@ func New(r Resolver, m *Metrics, logger zerolog.Logger) *Shim {
 // job the config already does properly, and shipping a security control that
 // quietly forgets itself on restart is worse than not shipping one.
 
-// Authorize applies the OR-matrix for one inbound message.
+// Authorize applies the OR-matrix for one inbound message. An account without a
+// project is no grant: awaiting access, it sees nothing (GitHub #1406).
 func (s *Shim) Authorize(ctx context.Context, channel, externalID string, legacy Legacy) Decision {
+	return s.authorize(ctx, channel, externalID, legacy, func(p *authz.Principal) bool { return len(p.Projects) > 0 })
+}
+
+// AuthorizeFor is Authorize for a door that opens one project, such as a Slack
+// app: an account that does not reach the project is no grant (GitHub #1414).
+func (s *Shim) AuthorizeFor(ctx context.Context, channel, externalID, projectID string, legacy Legacy) Decision {
+	return s.authorize(ctx, channel, externalID, legacy, func(p *authz.Principal) bool { return authz.ScopeAllows(p.Projects, projectID) })
+}
+
+func (s *Shim) authorize(ctx context.Context, channel, externalID string, legacy Legacy, grants func(*authz.Principal) bool) Decision {
 	principal, resolveErr := s.resolve(ctx, channel, externalID)
+	disabled := errors.Is(resolveErr, authz.ErrUserDisabled)
+	if disabled {
+		resolveErr = nil // an answer, not an outage
+	}
 	unavailable := resolveErr != nil
-	if principal != nil {
+	if principal != nil && grants(principal) {
 		// The resolver granted. Whether the legacy list would also have
 		// granted is irrelevant and deliberately NOT counted: the metric
 		// measures what would break on removal, and this identity would not.
 		return Decision{Allowed: true, Projects: principal.Projects, Principal: principal}
 	}
 
-	if !legacy.Allowed {
-		return Decision{ResolverUnavailable: unavailable}
+	// Strict refuses also while the resolver is unavailable: an outage must
+	// not open the door that the operator closed.
+	if !legacy.Allowed || s.Strict() {
+		return Decision{ResolverUnavailable: unavailable, NoAccess: principal != nil, Disabled: disabled}
 	}
 
 	// Legacy-only grant: the migration worklist.
@@ -241,12 +283,12 @@ func (s *Shim) Authorize(ctx context.Context, channel, externalID string, legacy
 		s.metrics.recordLegacyGrant(channel, legacy.ConfigKey)
 		s.warnOnce(channel, externalID, legacy.ConfigKey, resolveErr)
 	}
-	return Decision{Allowed: true, Projects: legacy.Projects, ViaLegacyOnly: true, ResolverUnavailable: unavailable}
+	return Decision{Allowed: true, Projects: legacy.Projects, ViaLegacyOnly: true, ResolverUnavailable: unavailable, NoAccess: principal != nil, Disabled: disabled}
 }
 
-// resolve returns the principal when the resolver granted, plus any error
-// worth reporting. An unknown identity and a disabled user are ordinary "no"
-// answers; anything else is an outage.
+// resolve returns the principal of a known account. An unknown identity is an
+// ordinary "no" (nil, nil) and a disabled user is authz.ErrUserDisabled; any
+// other error is an outage.
 func (s *Shim) resolve(ctx context.Context, channel, externalID string) (*authz.Principal, error) {
 	if s.resolver == nil {
 		return nil, nil
@@ -255,7 +297,7 @@ func (s *Shim) resolve(ctx context.Context, channel, externalID string) (*authz.
 	switch {
 	case err == nil:
 		return p, nil
-	case errors.Is(err, authz.ErrUnknownIdentity), errors.Is(err, authz.ErrUserDisabled):
+	case errors.Is(err, authz.ErrUnknownIdentity):
 		return nil, nil
 	default:
 		return nil, err
@@ -299,5 +341,5 @@ func (s *Shim) warnOnce(channel, externalID, configKey string, resolveErr error)
 		ev.Err(resolveErr).Msg("chat auth: resolver unavailable; granted via legacy allowlist — this is an outage, not a migration gap")
 		return
 	}
-	ev.Msg("chat auth: granted via legacy allowlist only; link this identity (/link) and assign a group, then remove the named config key")
+	ev.Msg("chat auth: granted via legacy allowlist only; link this identity (/link) and assign a group with the project, then remove the named config key")
 }

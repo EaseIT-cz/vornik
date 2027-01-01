@@ -42,7 +42,7 @@ func BindForm(s AssetSchema, get func(name string) string) (values []FieldValue,
 		// recurring config-drift-via-CRLF incident. Collapsing CRLF (and bare
 		// CR) to LF here — the one seam every schema save routes through —
 		// guarantees LF-only content on disk for all asset types and fields.
-		raw := strings.TrimSpace(normalizeLineEndings(get(f.Path)))
+		raw := strings.TrimSpace(NormalizeLineEndings(get(f.Path)))
 		if err := f.ValidateValue(raw); err != nil {
 			errs = append(errs, FieldError{Path: f.Path, Label: f.label(), Message: err.Error()})
 			continue
@@ -57,11 +57,11 @@ func BindForm(s AssetSchema, get func(name string) string) (values []FieldValue,
 	return values, errs
 }
 
-// normalizeLineEndings collapses Windows (CRLF) and bare Mac (CR) line
+// NormalizeLineEndings collapses Windows (CRLF) and bare Mac (CR) line
 // endings to Unix LF. Applied to every inbound form value so UI-edited
 // schema assets persist with LF-only line endings (config-drift-via-CRLF
 // regression — see TestBindForm_NormalizesLineEndings).
-func normalizeLineEndings(s string) string {
+func NormalizeLineEndings(s string) string {
 	if !strings.ContainsRune(s, '\r') {
 		return s
 	}

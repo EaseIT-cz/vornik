@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/atomicfile"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/featuredoctor"
 	"vornik.io/vornik/internal/onboarding"
@@ -104,6 +106,9 @@ type SaveDeps struct {
 	// daemon's credential writer. Nil refuses a project-scope secret; there
 	// is no plaintext fallback.
 	ProjectSecrets projectdoctor.SecretWriter
+	// ProjectIDs are the configured projects. A project-scope save is refused
+	// when another of them has the same stored name (GitHub #1444).
+	ProjectIDs []string
 }
 
 // newWriter resolves the ConfigWriter for path. scope picks the DEFAULT
@@ -205,6 +210,10 @@ func Save(ctx context.Context, kind IntegrationKind, target SaveTarget, cand Can
 		}
 	}
 
+	if sharesStoredName(kind, cand.ProjectID, deps.ProjectIDs) {
+		return SaveResult{}, ErrSharedStoredName
+	}
+
 	// Step 1: re-probe. A failing probe is a hard stop, not an error —
 	// the caller gets the failing ProbeResult back to render (§5.4 step 1).
 	if kind.Prober == nil {
@@ -235,7 +244,7 @@ func Save(ctx context.Context, kind IntegrationKind, target SaveTarget, cand Can
 	// Step 2 (field-split) + Step 3 (place secrets first).
 	patches, placedSecretFiles, err := splitAndPlaceFields(kind, target, cand, deps)
 	if err != nil {
-		removeSecretFiles(placedSecretFiles)
+		undoSecretFiles(placedSecretFiles)
 		return SaveResult{Probe: probe}, err
 	}
 
@@ -244,17 +253,15 @@ func Save(ctx context.Context, kind IntegrationKind, target SaveTarget, cand Can
 
 	backup, err := writer.Backup()
 	if err != nil {
-		removeSecretFiles(placedSecretFiles)
+		undoSecretFiles(placedSecretFiles)
 		return SaveResult{Probe: probe}, &SaveError{Step: "backup", Cause: err}
 	}
 	restore := func(step string, cause error) (SaveResult, error) {
 		restored := writer.Restore(backup) == nil
-		// review-20260709-9160 finding 2: a file-secret (e.g. the github_app
-		// PEM) placed by splitAndPlaceFields above must not survive a later
-		// config-write failure as an orphan — unlike an env-line secret
-		// (left in place; see SaveError's doc), a dedicated per-save file is
-		// cleanly removable, so it gets an actual rollback here.
-		removeSecretFiles(placedSecretFiles)
+		// A file secret (the github_app PEM) goes back to what it was: the
+		// restored config still names the same path (GitHub #1542). An
+		// env-line secret is left in place; see SaveError's doc.
+		undoSecretFiles(placedSecretFiles)
 		return SaveResult{Probe: probe}, &SaveError{Step: step, Cause: cause, Restored: restored}
 	}
 
@@ -310,7 +317,7 @@ func Save(ctx context.Context, kind IntegrationKind, target SaveTarget, cand Can
 // later failure (review-20260709-9160 finding 2) — an env-line write and a
 // dedicated secret file have different rollback stories, so only the
 // latter is tracked here.
-func splitAndPlaceFields(kind IntegrationKind, target SaveTarget, cand CandidateConfig, deps SaveDeps) ([]fieldPatch, []string, error) {
+func splitAndPlaceFields(kind IntegrationKind, target SaveTarget, cand CandidateConfig, deps SaveDeps) ([]fieldPatch, []placedSecretFile, error) {
 	// declaredEnvNames whitelists hasSecretLiteral's non-pattern exemption
 	// (review-20260709-cc3e finding 2): only a value that exactly equals
 	// one of THIS kind's own declared Secret-field EnvNames is a
@@ -334,7 +341,7 @@ func splitAndPlaceFields(kind IntegrationKind, target SaveTarget, cand Candidate
 	}
 
 	patches := make([]fieldPatch, 0, len(kind.Fields))
-	var placedSecretFiles []string
+	var placedSecretFiles []placedSecretFile
 	for _, f := range kind.Fields {
 		raw := cand.Values[f.Key]
 		var (
@@ -345,9 +352,11 @@ func splitAndPlaceFields(kind IntegrationKind, target SaveTarget, cand Candidate
 		case !f.Secret:
 			val, err = resolveNonSecretField(kind, f, raw, declaredEnvNames)
 		case f.SecretFile:
-			val, err = resolveSecretFileField(kind, target, deps, cand, f, raw, declaredEnvNames)
+			var placed placedSecretFile
+			placed, err = resolveSecretFileField(kind, target, deps, cand, f, raw, declaredEnvNames)
 			if err == nil {
-				placedSecretFiles = append(placedSecretFiles, val.(string))
+				placedSecretFiles = append(placedSecretFiles, placed)
+				val = placed.path
 			}
 		default:
 			val, err = resolveEnvSecretField(kind, target, deps, cand, f, raw, declaredEnvNames)
@@ -382,25 +391,30 @@ func resolveNonSecretField(kind IntegrationKind, f CredentialField, raw string, 
 // (task 5.2b's file-secret placement mode, e.g. github_app's private key):
 // resolve the target path, write the literal there, and return the path as
 // the field's on-disk config value.
-func resolveSecretFileField(kind IntegrationKind, target SaveTarget, deps SaveDeps, cand CandidateConfig, f CredentialField, raw string, declaredEnvNames []string) (any, error) {
+func resolveSecretFileField(kind IntegrationKind, target SaveTarget, deps SaveDeps, cand CandidateConfig, f CredentialField, raw string, declaredEnvNames []string) (placedSecretFile, error) {
 	pathFn, ok := target.SecretFilePaths[f.Key]
 	if !ok {
-		return nil, fmt.Errorf("integrations: field %q of kind %q is SecretFile but its SaveTarget has no SecretFilePaths entry", f.Key, kind.ID)
+		return placedSecretFile{}, fmt.Errorf("integrations: field %q of kind %q is SecretFile but its SaveTarget has no SecretFilePaths entry", f.Key, kind.ID)
 	}
 	path, err := pathFn(deps.secretsDir(), cand.ProjectID)
 	if err != nil {
-		return nil, fmt.Errorf("integrations: resolve secret file path for %q: %w", f.Key, err)
-	}
-	if err := placeSecretFile(path, raw); err != nil {
-		return nil, fmt.Errorf("integrations: place secret file for %q: %w", f.Key, err)
+		return placedSecretFile{}, fmt.Errorf("integrations: resolve secret file path for %q: %w", f.Key, err)
 	}
 	if hasSecretLiteral(path, declaredEnvNames) {
 		// Defense in depth, mirroring resolveEnvSecretField's check: a
 		// broken SecretFilePaths implementation must never silently write
 		// the raw secret into the config as a "path" either.
-		return nil, fmt.Errorf("integrations: field %q of kind %q: computed secret file path still looks like a secret literal (bug in SecretFilePaths)", f.Key, kind.ID)
+		return placedSecretFile{}, fmt.Errorf("integrations: field %q of kind %q: computed secret file path still looks like a secret literal (bug in SecretFilePaths)", f.Key, kind.ID)
 	}
-	return path, nil
+	placed := placedSecretFile{path: path}
+	if placed.before, err = os.ReadFile(path); err != nil && !os.IsNotExist(err) {
+		return placedSecretFile{}, fmt.Errorf("integrations: place secret file for %q: read the stored one: %w", f.Key, err)
+	}
+	placed.existed = err == nil
+	if err := placeSecretFile(path, raw); err != nil {
+		return placedSecretFile{}, fmt.Errorf("integrations: place secret file for %q: %w", f.Key, err)
+	}
+	return placed, nil
 }
 
 // resolveEnvSecretField handles one Secret (non-SecretFile) CredentialField
@@ -455,6 +469,22 @@ func resolveEnvSecretField(kind IntegrationKind, target SaveTarget, deps SaveDep
 // remove real duplication.
 func projectScopedEnvName(base, projectID string) string {
 	return base + "_" + sanitizeEnvSuffix(projectID)
+}
+
+// ErrSharedStoredName refuses a save that would replace another project's
+// credential. It does not name that project: the reader may not know it.
+var ErrSharedStoredName = errors.New("nothing was saved, because another project stores its credentials under the same name: rename this project, or ask an administrator to enter the value on the Credentials page under a name of its own")
+
+// sharesStoredName says whether kind stores a secret of projectID under a name
+// that another configured project has too, as a-b and a_b do (GitHub #1444).
+func sharesStoredName(kind IntegrationKind, projectID string, configured []string) bool {
+	if kind.Scope != ScopeProject || !slices.ContainsFunc(kind.Fields, func(f CredentialField) bool { return f.Secret && !f.SecretFile }) {
+		return false
+	}
+	name := sanitizeEnvSuffix(projectID)
+	return slices.ContainsFunc(configured, func(other string) bool {
+		return other != projectID && sanitizeEnvSuffix(other) == name
+	})
 }
 
 // sanitizeEnvSuffix upper-cases s and replaces every character outside
@@ -539,26 +569,33 @@ func placeSecret(scope Scope, projectID, envName, value, kindID string, deps Sav
 // distinct from placeSecret's "secret-as-env" mode — for config fields
 // that are themselves a filesystem path (e.g. github_app.private_key_path)
 // rather than an env-var-name/${ENV}-expandable string. Like placeSecret, a
-// re-save overwrites the file in place (idempotent).
+// re-save replaces the file; a full disk leaves the old one whole.
 func placeSecretFile(path, value string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create secret file directory: %w", err)
 	}
-	return os.WriteFile(path, []byte(value), 0o600)
+	return atomicfile.Write(path, []byte(value))
 }
 
-// removeSecretFiles best-effort deletes every path in paths — Save's
-// rollback for file-secret placements (review-20260709-9160 finding 2) when
-// a step after splitAndPlaceFields fails. Removal errors are swallowed on
-// purpose: a cleanup failure must never shadow the real save error the
-// caller is about to see, and a leftover file here is still inert (nothing
-// in the just-failed/just-restored config references it) — the next
-// successful save for this project's file-secret field overwrites it at the
-// same deterministic path anyway (see placeSecretFile's doc), same as an
-// orphaned env-line secret today.
-func removeSecretFiles(paths []string) {
-	for _, p := range paths {
-		_ = os.Remove(p)
+// placedSecretFile is a secret file this save wrote, with what it replaced.
+type placedSecretFile struct {
+	path    string
+	before  []byte
+	existed bool
+}
+
+// undoSecretFiles puts each placed file back as it was: the earlier content,
+// or no file when there was none. The path is the same for every save of a
+// project, so the restored config still names it, and deleting it would take
+// away the key that worked (GitHub #1542). Errors are swallowed on purpose: a
+// cleanup failure must not hide the save error the caller is about to see.
+func undoSecretFiles(files []placedSecretFile) {
+	for _, f := range files {
+		if f.existed {
+			_ = atomicfile.Write(f.path, f.before)
+			continue
+		}
+		_ = os.Remove(f.path)
 	}
 }
 

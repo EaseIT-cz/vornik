@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/dispatcher"
 	"vornik.io/vornik/internal/persistence"
@@ -254,8 +257,10 @@ func TestInboxWebWriteApprove_POSTWithCSRFMintsAndDelivers(t *testing.T) {
 func TestInboxWebWriteApprove_NoDeliverHookStillPersists(t *testing.T) {
 	repo := newUIFakeWebWriteRepo()
 	repo.put(pendingWebWriteFixture())
-	// No WithWebWriteApprovalDeliver — the Task-10 seam is unwired.
-	srv := NewServer(WithWebWriteRepo(repo))
+	// No WithWebWriteApprovalDeliver in this test — the web-write components
+	// were not built, so the hook is nil.
+	var logs bytes.Buffer
+	srv := NewServer(WithWebWriteRepo(repo), WithLogger(zerolog.New(&logs)))
 
 	rec := httptest.NewRecorder()
 	srv.WebWriteApprove(rec, sameOriginPost("/ui/inbox/web-write/ww_test_1/approve"), "ww_test_1")
@@ -265,6 +270,13 @@ func TestInboxWebWriteApprove_NoDeliverHookStillPersists(t *testing.T) {
 	}
 	if repo.approveCalls != 1 {
 		t.Errorf("Approve called %d times, want 1 (approval must persist even without a deliver hook)", repo.approveCalls)
+	}
+	out := logs.String()
+	if strings.Contains(out, "TODO(web-write Task 10)") {
+		t.Errorf("log still claims the delivery hook is a TODO; want the store-based delivery described: %s", out)
+	}
+	if !strings.Contains(out, "no approval-delivery hook wired") || !strings.Contains(out, "web-write components were not built") || !strings.Contains(out, "will not be available to the next web_submit") {
+		t.Errorf("log does not state that no hook was wired because the web-write components were not built, so the token will not reach the next web_submit: %s", out)
 	}
 }
 

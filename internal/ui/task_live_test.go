@@ -294,39 +294,6 @@ func TestLiveTask_ExecutionRendersForRunningExecution(t *testing.T) {
 	}
 }
 
-// TestLiveTask_IsTerminalTaskStatus — pure helper for the
-// terminal-status classification. Cheap to assert exhaustively so
-// regressions on the AWAITING_* / PAUSED side (non-terminal) are
-// caught in CI.
-func TestLiveTask_IsTerminalTaskStatus(t *testing.T) {
-	terminal := []persistence.TaskStatus{
-		persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled,
-		persistence.TaskStatusClosed,
-	}
-	for _, s := range terminal {
-		if !isTerminalTaskStatus(s) {
-			t.Errorf("expected %q to be terminal", s)
-		}
-	}
-	nonTerminal := []persistence.TaskStatus{
-		persistence.TaskStatusPending,
-		persistence.TaskStatusQueued,
-		persistence.TaskStatusLeased,
-		persistence.TaskStatusRunning,
-		persistence.TaskStatusPaused,
-		persistence.TaskStatusAwaitingInput,
-		persistence.TaskStatusAwaitingExternal,
-		persistence.TaskStatusWaitingForChildren,
-	}
-	for _, s := range nonTerminal {
-		if isTerminalTaskStatus(s) {
-			t.Errorf("expected %q to be non-terminal", s)
-		}
-	}
-}
-
 // TestLiveTask_NoEmbeddedQuotesInJSStrings — regression sentinel for
 // the 2026-05-26 bug where the template used `{{.X | printf "%q"}}`
 // inside a <script> block. Go's printf %q wraps a string in literal
@@ -683,32 +650,6 @@ func TestLiveTask_InlineSteeringComposeWireup(t *testing.T) {
 	}
 	if !strings.Contains(body, "updateSteerScopeExplain") {
 		t.Error("updateSteerScopeExplain JS missing — explainer line won't react to chip selection")
-	}
-}
-
-// TestLiveTask_IsTerminalExecutionStatus — companion check for the
-// execution side; PAUSED is non-terminal here even though the task
-// may be considered paused-but-not-terminated by the operator.
-func TestLiveTask_IsTerminalExecutionStatus(t *testing.T) {
-	terminal := []persistence.ExecutionStatus{
-		persistence.ExecutionStatusCompleted,
-		persistence.ExecutionStatusFailed,
-		persistence.ExecutionStatusCancelled,
-	}
-	for _, s := range terminal {
-		if !isTerminalExecutionStatus(s) {
-			t.Errorf("expected %q to be terminal", s)
-		}
-	}
-	nonTerminal := []persistence.ExecutionStatus{
-		persistence.ExecutionStatusPending,
-		persistence.ExecutionStatusRunning,
-		persistence.ExecutionStatusPaused,
-	}
-	for _, s := range nonTerminal {
-		if isTerminalExecutionStatus(s) {
-			t.Errorf("expected %q to be non-terminal", s)
-		}
 	}
 }
 

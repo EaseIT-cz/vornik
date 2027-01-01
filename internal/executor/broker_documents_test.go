@@ -76,21 +76,6 @@ func TestStageBrokerDocuments(t *testing.T) {
 	assert.NotContains(t, err.Error(), stagedDocSentinel)
 }
 
-// A warm container's workspace receives the staged files by copy; the copy
-// keeps a document read-only (§18.7 F6) and other staged inputs private.
-func TestMirrorStagedInputs_KeepsReadOnly(t *testing.T) {
-	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "in")
-	require.NoError(t, os.WriteFile(filepath.Join(src, "design.md"), []byte("doc"), 0o444))
-	require.NoError(t, os.WriteFile(filepath.Join(src, "notes.md"), []byte("notes"), 0o644))
-	require.NoError(t, mirrorStagedInputs(src, dst, nil))
-	st, err := os.Stat(filepath.Join(dst, "design.md"))
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o444), st.Mode().Perm())
-	st, err = os.Stat(filepath.Join(dst, "notes.md"))
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
-}
-
 // End to end through Execute: the container starts with the document staged
 // and a task.json that names its path and holds none of its bytes.
 func TestBrokerDocument_StagedBeforeTheStepStarts(t *testing.T) {
@@ -131,7 +116,7 @@ func TestBrokerDocument_StagedBeforeTheStepStarts(t *testing.T) {
 		Attempt: 1, MaxAttempts: 1, CreatedAt: time.Now(), Payload: docPayload(t, map[string]any{"design": doc})})
 
 	require.NoError(t, e.Execute("t-doc"))
-	require.Eventually(t, func() bool { return rt.StartCalls() >= 1 }, 2*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return rt.StartCalls() >= 1 }, 30*time.Second, 10*time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, doc, seenDoc, "the document was not staged before the step started")

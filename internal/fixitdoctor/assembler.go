@@ -209,12 +209,12 @@ func (a *Assembler) assembleFailedTask(ctx context.Context, ref FailureRef) (Gro
 	// project. task IDs are global, so without this a caller could pair a
 	// project it can access (ref.ProjectID, scope-checked upstream) with a task
 	// ID in a DIFFERENT project and read that task's failure grounding (IDOR).
-	// The "not found" wording preserves the no-existence-leak convention (maps
-	// to 404 in the converse handler). When ref.ProjectID is empty the scope
+	// The error is the one a missing task gives, so the answer does not tell
+	// that the id exists (GitHub #1400). When ref.ProjectID is empty the scope
 	// check is the caller-gate's job — the UI fetches the opening summary in
 	// that case only for admin-class (unscoped) callers.
 	if ref.ProjectID != "" && task.ProjectID != ref.ProjectID {
-		return GroundingBundle{}, fmt.Errorf("fixitdoctor: task %s not found in project %s", ref.ID, ref.ProjectID)
+		return GroundingBundle{}, fmt.Errorf("fixitdoctor: load task %s: %w", ref.ID, persistence.ErrNotFound)
 	}
 
 	class := ""
@@ -269,7 +269,10 @@ func (a *Assembler) assembleFailedTask(ctx context.Context, ref FailureRef) (Gro
 		if serr != nil {
 			return GroundingBundle{}, fmt.Errorf("fixitdoctor: step outcomes for execution %s: %w", executionID, serr)
 		}
-		for _, r := range rows {
+		// The store lists the newest first; the bundle tells what happened in
+		// the order in which it happened (GitHub #1630).
+		for i := len(rows) - 1; i >= 0; i-- {
+			r := rows[i]
 			if r == nil {
 				continue
 			}

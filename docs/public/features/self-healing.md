@@ -3,7 +3,7 @@ sources:
     - path: internal/enterprise/blackbox/engine/detector.go
       sha256: a65792f13b84009129edc55b64cfeb13a868149eeefbbc7be3562fc4a237ab4e
     - path: internal/workflowhealing/promoter.go
-      sha256: 25cf72653b1716aadac734df013ff504b4efb8c1ce3939de11c41f58201d49ce
+      sha256: b0f105a3dc5fcda6b497edf3a395d6eecbd6ec65145ff58665758395dba5f712
 ---
 # Self-healing workflow genome
 
@@ -111,8 +111,9 @@ config_assistant:
   judge_model: "<a model of a different family from your chat model>"
 ```
 
-`vornikctl doctor` checks this pair in the `healing_judge_family` row, and the
-daemon logs a warning at start when it is refused. The
+`vornikctl doctor` names this pair in the `healing_judge_family` row. The row
+warns only while a healing trigger is open; before that nothing waits for a
+judge. The daemon logs a warning at start when the pair is refused. The
 [configuration assistant](config-assistant.md) page describes the judge.
 
 ## Proving a repair: trials and the scorecard

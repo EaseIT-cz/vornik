@@ -77,7 +77,30 @@ var tradingAccountCmd = &cobra.Command{
 	RunE: runTradingAccount,
 }
 
+// GitHub #1694 (design, Amendment 2026-12-30).
+var tradingLoosenCmd = &cobra.Command{
+	Use:   "loosen-test",
+	Short: "Judge more bullish trader settings against the live rule",
+	Long: "Replay the live trader rule, read from the project file, and a fixed list of\n" +
+		"looser settings on a short window, a recent and an early history, and judge each\n" +
+		"by the pass rule in the backtest design. Offline: no daemon, database or broker\n" +
+		"is contacted, and no live setting changes.",
+	Args: cobra.NoArgs,
+	RunE: runTradingLoosen,
+}
+
 func init() {
+	l := tradingLoosenCmd.Flags()
+	l.String("configs", "", "configs directory holding projects/ (the daemon's live tree) (required)")
+	l.String("trader", "ibkr-trader", "the swing trader's project id")
+	l.String("recent", "", "recent history JSONL from python -m vornik_broker_ta.history (required)")
+	l.String("early", "", "early history JSONL (required)")
+	l.String("window-from", "", "first day of the short window, YYYY-MM-DD (required)")
+	l.String("out", "", "Markdown report to write (required)")
+	for _, name := range []string{"configs", "recent", "early", "window-from", "out"} {
+		_ = tradingLoosenCmd.MarkFlagRequired(name)
+	}
+	tradingCmd.AddCommand(tradingLoosenCmd)
 	tradingCmd.AddCommand(tradingStrategiesCmd)
 	a := tradingAccountCmd.Flags()
 	a.String("configs", "", "configs directory holding projects/ (the daemon's live tree, e.g. ~/.config/vornik/configs) (required)")
@@ -178,6 +201,44 @@ func runTradingRecovery(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if err := os.WriteFile(outPath, b.Bytes(), 0o600); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", outPath)
+	return nil
+}
+
+func runTradingLoosen(cmd *cobra.Command, _ []string) error {
+	f := cmd.Flags()
+	configs, _ := f.GetString("configs")
+	id, _ := f.GetString("trader")
+	recentPath, _ := f.GetString("recent")
+	earlyPath, _ := f.GetString("early")
+	from, _ := f.GetString("window-from")
+	outPath, _ := f.GetString("out")
+	projects, err := registry.LoadProjects(configs)
+	if err != nil {
+		return err
+	}
+	p := projects[id]
+	if p == nil {
+		return fmt.Errorf("project %q is not in %s/projects, or the loader rejected its file", id, configs)
+	}
+	recent, recentSHA, err := loadHistory(recentPath)
+	if err != nil {
+		return err
+	}
+	early, earlySHA, err := loadHistory(earlyPath)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := backtest.LoosenReport(&buf, backtest.LoosenInput{
+		Policy: p.Trading.EnginePolicy(), Caps: p.Trading.EngineCaps(), Sleeve: p.Trading.EntryPolicy.AllowedSymbols,
+		Recent: recent, Early: early, RecentSHA: recentSHA, EarlySHA: earlySHA, WindowFrom: from,
+	}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(outPath, buf.Bytes(), 0o600); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", outPath)

@@ -22,7 +22,7 @@ On your workstation:
 On the cluster:
 - A reachable container registry (Harbor, ghcr.io, self-hosted, …)
 - A default `StorageClass` (RKE2 ships with `local-path`; fine for a single-node test, not for production — use Longhorn or a cloud CSI for real workloads)
-- A namespace that permits privileged pods for the vornik StatefulSet, OR a plan to run `runtimeMode: host-socket` (see below)
+- A namespace that permits privileged pods for the vornik StatefulSet
 
 ## 2 — Build and push images
 
@@ -43,7 +43,7 @@ podman push ${REGISTRY}/vornik:${VERSION}
 
 # Agent image (used by vornik to run tasks)
 make build-agent VORNIK_UID=1000 VORNIK_GID=1000
-podman tag vornik-agent:latest ${REGISTRY}/vornik-agent:${VERSION}
+podman tag ghcr.io/easeit-cz/vornik-agent:latest ${REGISTRY}/vornik-agent:${VERSION}
 podman push ${REGISTRY}/vornik-agent:${VERSION}
 ```
 
@@ -58,19 +58,22 @@ export DB_PASSWORD=$(openssl rand -base64 24)
 export CHAT_API_KEY=sk-ant-...   # or your provider's key
 ```
 
-If `api.authEnabled: true` (default), also generate one or more API keys. The `secrets.apiKeys` value is a JSON array string:
+With the login on (`api.authEnabled: true`, the default) the chart needs at least one API key and does not render without it. These keys are administrator keys. `secrets.apiKeys` is a JSON list:
 
 ```bash
 export API_KEYS='["'"$(openssl rand -hex 32)"'"]'
 ```
 
+The Enterprise daemon, which the build argument `EDITION` selects and a cluster needs, starts only when you accept its licence. Read `vornik --show-eula`, then pass the hash that `vornik --version` prints:
+
+```bash
+podman run --rm --entrypoint vornik ${REGISTRY}/vornik:${VERSION} --version
+# then add to every helm command below:  --set eula.acceptedHash=<hash>
+```
+
 ## 4 — Handle the privileged-pod question
 
-vornik spawns LLM agent containers by shelling out to `podman` — it has no Kubernetes-native runtime backend. The pod therefore has to contain or reach a usable podman. Choose one:
-
-### Option A — privileged (default)
-
-The simplest path. Label the namespace to permit it:
+vornik spawns LLM agent containers by shelling out to `podman` — it has no Kubernetes-native runtime backend. The pod uses the podman in its own image and must be privileged. Label the namespace to permit it:
 
 ```bash
 kubectl create namespace vornik
@@ -81,18 +84,7 @@ kubectl label namespace vornik \
 
 If your cluster uses a different admission controller (Kyverno, Gatekeeper), create the equivalent exception scoped to the `vornik` ServiceAccount.
 
-### Option B — host-socket
-
-Run podman.service on each node that should schedule vornik, then set:
-
-```yaml
-runtimeMode: host-socket
-podmanHostSocket: /run/podman/podman.sock
-nodeSelector:
-  vornik.host/podman: "true"   # label your podman-capable nodes
-```
-
-You lose cluster-wide portability but gain a non-privileged pod. Recommended if you have a compliance requirement against privileged workloads.
+There is no non-privileged mode. `runtimeMode: host-socket` was removed in 2027.1.0: the node's Podman does not see the pod's files, so no agent could start.
 
 ## 5 — Install the chart
 
@@ -108,9 +100,15 @@ helm install vornik deployments/helm/vornik \
   --set secrets.apiKeys="${API_KEYS}" \
   --set chat.endpoint=https://api.anthropic.com \
   --set chat.model=claude-opus-4-7 \
-  --set agentLLM.endpoint=https://api.anthropic.com \
-  --set agentLLM.model=claude-sonnet-4-6
+  --set agentLLM.model=claude-sonnet-4-6 \
+  --set-file registry.projects.dev-project=configs/projects/dev-project.yaml \
+  --set-file registry.swarms.dev-swarm=configs/swarms/dev-swarm.md \
+  --set-file registry.workflows.adaptive=configs/workflows/adaptive.md \
+  --set-file registry.workflows.dev-pipeline=configs/workflows/dev-pipeline.md \
+  --set-file registry.workflows.simple-workflow=configs/workflows/simple-workflow.md
 ```
+
+The last five lines give it a project. The daemon does not start without at least one project, its swarm and its workflows, so the chart refuses to install without them. Use your own files in the same way. On Kubernetes they are read-only for Vornik: change a project with `helm upgrade`, not in the console. Running pods take the change over within about a minute.
 
 For anything beyond a smoke test, write a `values.yaml` instead of `--set`:
 
@@ -228,13 +226,17 @@ Switch to `cluster.enabled: true` when you need:
 - **Workload separation** — UI/webhook nodes carry no container runtime and need no privileged mode; only the job (worker) tier needs Podman.
 - **Independent scaling** — scale webhook replicas for webhook burst without replicating the executor tier.
 
-The reference topology is six nodes in three tiers:
+The reference topology is five daemon nodes in three tiers:
 
 | Tier | Count | Subnet | Profile | Image | Podman? | DB access |
 |------|-------|--------|---------|-------|---------|-----------|
 | UI | 2 | trusted | `ui` | thin | no | R/W (primary) |
-| Worker | 2 | trusted | `worker` | full | yes | R/W (primary) |
+| Worker | 1 | trusted | `worker` | full | yes | R/W (primary) |
 | Webhook | 2 | DMZ VLAN | `webhook` | thin | no | none |
+
+One worker, because each worker pod has a disk of its own: with two, a project's files split, and a task
+does not see what a task on the other worker wrote. `vornikctl doctor` warns about it
+(`project_folders_shared`). See [what the nodes must share](../docs/public/guides/clustering.md#what-the-nodes-must-share).
 
 The two webhook nodes receive HTTPS webhook callbacks, verify provider HMAC signatures, and forward verified events over mTLS to the worker tier at `:8443` (the relay-ingress endpoint). That is the **only** firewall hole across the VLAN boundary. The DMZ nodes hold no database credentials, no LLM keys, and no broker keys — only webhook signing secrets and their mTLS client cert.
 
@@ -279,12 +281,8 @@ Label each RKE2 node so the chart's `nodeSelector` values can target the right s
 kubectl label node ui-node-1     vornik.io/tier=trusted
 kubectl label node ui-node-2     vornik.io/tier=trusted
 kubectl label node worker-node-1 vornik.io/tier=trusted
-kubectl label node worker-node-2 vornik.io/tier=trusted
 
-# Worker nodes also need the podman-capable label from § 4 (host-socket
-# mode) or a privileged-pod admission exception — see § 4 above.
-kubectl label node worker-node-1 vornik.host/podman=true
-kubectl label node worker-node-2 vornik.host/podman=true
+# Worker pods are privileged: see § 4 above.
 
 # DMZ VLAN nodes (Webhook)
 kubectl label node webhook-node-1 vornik.io/tier=dmz
@@ -322,22 +320,15 @@ The chart does not generate certificates. Generate the internal CA, worker serve
 
 **Step 1 — generate the cert files.**
 
-Pass the Kubernetes Service DNS name for your release via `VORNIK_WORKER_DNS`. The chart derives the worker Service name as `<release>-vornik-worker`; if your Helm release is named `vornik` the Service is `vornik-vornik-worker`.
+Pass the name of the worker Service via `VORNIK_WORKER_DNS`. The webhook nodes refuse a certificate without it. The name is `<release>-worker` when the release name contains `vornik`, as in this guide, and `<release>-vornik-worker` otherwise.
 
 ```bash
-# Replace "vornik" with your actual Helm release name.
-VORNIK_WORKER_DNS="vornik-vornik-worker" \
+# For the release name "vornik".
+VORNIK_WORKER_DNS="vornik-worker" \
   bash deployments/podman/gen-cluster-certs.sh
 ```
 
-The script accepts multiple comma-separated names if you need the same cert to cover both the compose service name and the Kubernetes Service name:
-
-```bash
-VORNIK_WORKER_DNS="vornik-worker,vornik-vornik-worker" \
-  bash deployments/podman/gen-cluster-certs.sh
-```
-
-The default (no `VORNIK_WORKER_DNS`) produces a cert for `vornik-worker` — correct for podman compose, wrong for Helm. Always set the env var for Helm installs.
+Give several names separated by commas when one certificate has to cover more than one.
 
 The script produces (in `deployments/podman/certs/`):
 
@@ -482,7 +473,7 @@ cluster:
       vornik.io/tier: trusted
 
   worker:
-    replicas: 2
+    replicas: 1          # each worker pod has its own disk; see the table above
     nodeSelector:
       vornik.io/tier: trusted
 
@@ -492,7 +483,7 @@ cluster:
       vornik.io/tier: dmz
     # relayUpstream: auto-derived from the release name. Set explicitly
     # only if your worker Service has a non-standard name:
-    # relayUpstream: "https://vornik-vornik-worker.vornik.svc.cluster.local:8443"
+    # relayUpstream: "https://vornik-worker.vornik.svc.cluster.local:8443"
 ```
 
 Install (assumes the `vornik-relay-mtls` Secret already exists from §11.4):
@@ -510,7 +501,12 @@ helm install vornik deployments/helm/vornik \
   --set secrets.chatApiKey="${CHAT_API_KEY}" \
   --set secrets.apiKeys="${API_KEYS}" \
   --set cluster.enabled=true \
-  --set cluster.mtls.secretName=vornik-relay-mtls
+  --set cluster.mtls.secretName=vornik-relay-mtls \
+  --set-file registry.projects.dev-project=configs/projects/dev-project.yaml \
+  --set-file registry.swarms.dev-swarm=configs/swarms/dev-swarm.md \
+  --set-file registry.workflows.adaptive=configs/workflows/adaptive.md \
+  --set-file registry.workflows.dev-pipeline=configs/workflows/dev-pipeline.md \
+  --set-file registry.workflows.simple-workflow=configs/workflows/simple-workflow.md
 ```
 
 > The privileged namespace label is needed for the worker tier only (Podman). The UI and webhook tiers use the thin image which requires no privileged context. If your cluster uses Kyverno or OPA/Gatekeeper, scope the exception to the worker ServiceAccount rather than the whole namespace.
@@ -519,16 +515,16 @@ helm install vornik deployments/helm/vornik \
 
 ### 11.7 — Load balancer and ingress per tier
 
-Each tier exposes `/livez` (liveness) and `/readyz` (readiness) on its HTTP port `:8080`. The daemon makes `/readyz` role-aware: a webhook pod reports not-ready when its mTLS upstream (the worker relay-ingress) is unreachable; a worker pod requires the DB to be reachable; a UI pod requires the DB to be reachable for reads. Point your health targets accordingly.
+Each tier exposes `/livez` (liveness) and `/readyz` (readiness) on its HTTP port `:8080`. The daemon makes `/readyz` role-aware: a webhook pod reports not-ready when its mTLS upstream (the worker relay-ingress) is unreachable; a worker pod requires the DB to be reachable; a UI pod requires the DB to be reachable for reads. Ask `/readyz?for=traffic`: it leaves out the check of the model provider, so an outage there does not close the console and the API. Plain `/readyz` includes it and is meant for monitoring.
 
 Recommended ingress layout:
 
 | Traffic | Target Service | Health target | Notes |
 |---------|---------------|---------------|-------|
-| End-user UI (`/ui`, `/`) | `<release>-vornik-ui:8080` | `/readyz` | Sticky sessions recommended for SSE / HTMX live updates |
-| Public webhook HTTPS proxy | `<release>-vornik-webhook:8080` | `/readyz` | The proxy forwards provider callbacks; the webhook pod verifies HMAC then relays |
-| Job / data-plane API (`/api/v1/…`) | `<release>-vornik-worker:8080` | `/readyz` | No sticky sessions needed |
-| Internal relay-ingress (mTLS) | `<release>-vornik-worker:8443` | not exposed externally | mTLS only; not behind the public ingress |
+| Console (`/ui`, `/`), without the paths of the API row | `vornik-ui:8080` | `/readyz?for=traffic` | Sticky sessions recommended for SSE / HTMX live updates |
+| Public webhook HTTPS proxy | `vornik-webhook:8080` | `/readyz?for=traffic` | The proxy forwards provider callbacks; the webhook pod verifies HMAC then relays |
+| API, task, project and admin pages (the paths below), same host as the console | `vornik-worker:8080` | `/readyz?for=traffic` | No sticky sessions needed |
+| Internal relay-ingress (mTLS) | `vornik-worker:8443` | not exposed externally | mTLS only; not behind the public ingress |
 
 Example Ingress snippet for the UI tier (mirror for webhook, substituting the Service name):
 
@@ -548,7 +544,7 @@ ingress:
       secretName: vornik-tls
 ```
 
-The chart's top-level `ingress` block targets the UI service when `cluster.enabled: true`. To expose the webhook and worker tiers you will need to create additional Ingress objects out-of-band (values gap — the chart currently exposes only one `ingress` block; per-tier ingress is not yet first-class in `values.yaml`).
+The chart's top-level `ingress` block covers the console and the API under one host: `/api`, `/v1`, `/a2a`, `/.well-known/agent.json`, `/ui/tasks`, `/ui/executions`, `/ui/artifacts`, `/ui/projects`, `/ui/mcp` and `/ui/admin` go to the workers, your paths to the UI service. A `ui` node serves no API, cannot pause or resume a task and does not have its files, so with an ingress of your own keep these routes. The webhook tier needs an additional Ingress object out-of-band (values gap).
 
 ### 11.8 — Verify the cluster
 
@@ -560,39 +556,32 @@ kubectl -n vornik get pods -l app.kubernetes.io/name=vornik
 
 # Fleet view: all nodes, their profile, version, last-seen, lease-ownership map
 # Worker is a StatefulSet — exec into pod -0 (or use the pod name directly).
-kubectl -n vornik exec -it statefulset/<release>-vornik-worker -- vornikctl cluster status
+# The pods hold no operator key of their own: run it from your machine with
+# VORNIK_API_KEY set to one of secrets.apiKeys.
+kubectl -n vornik port-forward svc/vornik-worker 8080:8080 &
+VORNIK_API_URL=http://localhost:8080 vornikctl cluster status
 
 # Per-node self-check: run `vornikctl doctor feature cluster` from an
 # operator host configured with an admin-class API key.
 ```
 
-**Webhook → worker relay path:**
+**Webhook → worker relay path**, checked with the node's own certificate:
 
 ```bash
-# From a webhook pod: relay endpoint should be reachable
-# Webhook is a Deployment — exec via deploy/<release>-vornik-webhook (no pod index suffix).
-kubectl -n vornik exec -it deploy/<release>-vornik-webhook -- \
-  wget -qO- --no-check-certificate \
-  https://<release>-vornik-worker:8443/internal/v1/relay-health \
-  && echo "relay reachable"
+kubectl -n vornik exec deploy/vornik-webhook -- \
+  wget -qO- 'http://localhost:8080/readyz?for=traffic'
+# {"checks":[…,{"name":"relay_upstream","status":"ok"}],"status":"ready"}
 ```
 
 **NetworkPolicy enforcement (the DMZ invariants):**
 
 ```bash
-# From a webhook pod: Postgres must be UNREACHABLE (connection refused / timeout)
-kubectl -n vornik exec -it deploy/<release>-vornik-webhook -- \
-  wget -qO- --timeout=5 \
-  http://<release>-vornik-postgres:5432 \
-  && echo "FAIL: webhook can reach postgres" \
-  || echo "PASS: postgres unreachable from webhook pod"
-
-# From a webhook pod: worker relay port must be REACHABLE
-kubectl -n vornik exec -it deploy/<release>-vornik-webhook -- \
-  wget -qO- --no-check-certificate --timeout=5 \
-  https://<release>-vornik-worker:8443 \
-  && echo "relay port open" \
-  || echo "FAIL: cannot reach worker:8443"
+for target in vornik-postgres/5432 vornik-worker/8443; do
+  kubectl -n vornik exec deploy/vornik-webhook -- timeout 5 bash -c "</dev/tcp/$target" 2>/dev/null \
+    && echo "$target open" || echo "$target closed"
+done
+# vornik-postgres/5432 closed   <- "open" means that the policy is not enforced
+# vornik-worker/8443 open       <- must be open, or the first line proves nothing
 ```
 
 `vornikctl cluster status` shows the full fleet with each node's profile, build version, and last-seen age. Version skew is expected-transient during a rolling upgrade and should resolve once all pods have rolled. The lease-ownership map shows which worker pod currently holds each singleton (autonomy, consolidation, retention, …).
@@ -606,5 +595,5 @@ kubectl -n vornik exec -it deploy/<release>-vornik-webhook -- \
 | Pod stuck in `Init`, `0/1 Ready` | First-boot migrations running | Give it 2–5 minutes; watch `kubectl logs` |
 | `startupProbe` fails after 5 min | Postgres unreachable or extension creation failed | `kubectl logs` for the DB error; check Postgres pod separately |
 | `failed to start container` on every task | Agent image unreachable | In-pod podman can't pull; verify the image tag is pushed and the registry is reachable from the vornik pod |
-| `privileged: forbidden` | Namespace enforces restricted PSA | Label the namespace permissive or switch to `runtimeMode: host-socket` |
+| `privileged: forbidden` | Namespace enforces restricted PSA | Label the namespace permissive |
 | OOMKilled under load | Default 2Gi limit too low for concurrent warm pools | Bump `resources.limits.memory` and/or reduce `scheduler.maxConcurrentTasks` |

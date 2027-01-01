@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,10 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/version"
 )
+
+// admin1440 may use every action: these tests are about the pipelines. Who may
+// use which is authority_test.go's.
+var admin1440 = Authority{Configuration: true, Credentials: true}
 
 // --- pipeline fakes ------------------------------------------------------
 
@@ -52,18 +57,25 @@ func (f *fakeGatePipeline) Apply(_ context.Context, key string) (string, error) 
 }
 
 type fakeConfigProposalPipeline struct {
-	fileCalls     []string // "projectID|key|value"
-	applyCalls    []string // "proposalID|actor"
+	fileCalls     []string // "projectID|key or role.setting|value"
+	checkErr      error
 	rollbackCalls []string
 	proposalID    string
 	diff          string
 	fileErr       error
-	applyErr      error
 	rollbackErr   error
 }
 
-func (f *fakeConfigProposalPipeline) File(_ context.Context, projectID, key, value string) (string, string, error) {
-	f.fileCalls = append(f.fileCalls, projectID+"|"+key+"|"+value)
+func (f *fakeConfigProposalPipeline) Check(context.Context, string, ProposedAction) error {
+	return f.checkErr
+}
+
+func (f *fakeConfigProposalPipeline) File(_ context.Context, projectID string, a ProposedAction) (string, string, error) {
+	what := a.Params["key"]
+	if a.Kind == ActionKindRoleSetting {
+		what = a.Params["role"] + "." + a.Params["setting"]
+	}
+	f.fileCalls = append(f.fileCalls, projectID+"|"+what+"|"+a.Params["value"])
 	if f.fileErr != nil {
 		return "", "", f.fileErr
 	}
@@ -72,11 +84,6 @@ func (f *fakeConfigProposalPipeline) File(_ context.Context, projectID, key, val
 		id = "prop_test1"
 	}
 	return id, f.diff, nil
-}
-
-func (f *fakeConfigProposalPipeline) Apply(_ context.Context, proposalID, actor string) error {
-	f.applyCalls = append(f.applyCalls, proposalID+"|"+actor)
-	return f.applyErr
 }
 
 func (f *fakeConfigProposalPipeline) Rollback(_ context.Context, proposalID string) error {
@@ -185,7 +192,7 @@ func TestDispatch_UnknownActionKind_Refused(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKind("shell_exec"), Label: "run a shell command", Params: map[string]string{"cmd": "rm -rf /"}}}
 	svc, store, sid := newDispatchTestService(t, testRef, actions)
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -213,7 +220,7 @@ func TestDispatch_ParamInvalid_Refused(t *testing.T) {
 	gate := &fakeGatePipeline{}
 	svc.GatePipeline = gate
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -240,7 +247,7 @@ func TestDispatch_InjectionShapedKey_GateRejectsNonRegisteredGate(t *testing.T) 
 	gate := &fakeGatePipeline{applyErr: ErrActionConflict}
 	svc.GatePipeline = gate
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -263,7 +270,7 @@ func TestDispatch_ConfigApplyGate_Applied(t *testing.T) {
 	audit := &fakeAuditRecorder{}
 	svc.Audit = audit
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -313,7 +320,7 @@ func TestDispatch_ConfigApplyGate_FailureNotAudited(t *testing.T) {
 	audit := &fakeAuditRecorder{}
 	svc.Audit = audit
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -329,7 +336,7 @@ func TestDispatch_ConfigApplyGate_NotConfigured(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindConfigApplyGate, Label: "x", Params: map[string]string{"key": "instinct.enabled"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 	// svc.GatePipeline left nil.
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -348,48 +355,56 @@ func TestDispatch_ConfigApply_CommunityEdition_RejectedWithoutFilingProposal(t *
 	proposals := &fakeConfigProposalPipeline{}
 	svc.ConfigProposals = proposals // wired but must never be reached in CE
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	if res.Result != ActionResultRejected {
 		t.Fatalf("Result = %q, want rejected on a Community build", res.Result)
 	}
-	if len(proposals.fileCalls) != 0 || len(proposals.applyCalls) != 0 {
-		t.Fatalf("proposal pipeline reached on CE build: file=%v apply=%v", proposals.fileCalls, proposals.applyCalls)
+	if len(proposals.fileCalls) != 0 {
+		t.Fatalf("proposal pipeline reached on CE build: file=%v", proposals.fileCalls)
 	}
 }
 
-func TestDispatch_ConfigApply_Enterprise_FilesAsFixItDoctor_AppliesAsHumanUser(t *testing.T) {
-	actions := []ProposedAction{{Kind: ActionKindConfigApply, Label: "x",
-		Params: map[string]string{"key": "chat.timeout", "value": "30s"}}}
-	svc, _, sid := newDispatchTestService(t, testRef, actions) // Edition already Enterprise
-	proposals := &fakeConfigProposalPipeline{proposalID: "prop_77", diff: "- 10s\n+ 30s"}
-	svc.ConfigProposals = proposals
-	audit := &fakeAuditRecorder{}
-	svc.Audit = audit
-
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
-	if err != nil {
-		t.Fatalf("Dispatch: %v", err)
-	}
-	if res.Result != ActionResultApplied {
-		t.Fatalf("Result = %q, want applied; detail=%q", res.Result, res.Detail)
-	}
-	if res.RollbackID != "prop_77" {
-		t.Errorf("RollbackID = %q, want prop_77", res.RollbackID)
-	}
-	if len(proposals.fileCalls) != 1 || proposals.fileCalls[0] != "proj-1|chat.timeout|30s" {
-		t.Fatalf("File calls = %v", proposals.fileCalls)
-	}
-	// The dispatcher must apply with the HUMAN operator as actor — never
-	// "fix_it_doctor" — so proposer (baked into File by the real adapter)
-	// and approver (this Apply call) are provably different identities.
-	if len(proposals.applyCalls) != 1 || proposals.applyCalls[0] != "prop_77|op-1" {
-		t.Fatalf("Apply calls = %v, want actor=op-1 (the human), never fix_it_doctor", proposals.applyCalls)
-	}
-	if len(audit.entries) != 1 || audit.entries[0].Action != "fixit.action.config_apply" {
-		t.Fatalf("audit entries = %+v", audit.entries)
+// GitHub #1632: the click files a draft. Nothing is applied, so there is
+// nothing to roll back and no "applied" row in the audit trail.
+func TestDispatch_SettingChanges_FileADraft(t *testing.T) {
+	for _, tc := range []struct {
+		action ProposedAction
+		filed  string
+	}{
+		{ProposedAction{Kind: ActionKindConfigApply, Label: "x", Params: map[string]string{"key": "chat.timeout", "value": "30s"}}, "proj-1|chat.timeout|30s"},
+		{ProposedAction{Kind: ActionKindRoleSetting, Label: "x", Params: map[string]string{"role": "reviewer", "setting": "maxTokens", "value": "65536"}}, "proj-1|reviewer.maxTokens|65536"},
+	} {
+		t.Run(string(tc.action.Kind), func(t *testing.T) {
+			svc, store, sid := newDispatchTestService(t, testRef, []ProposedAction{tc.action})
+			proposals := &fakeConfigProposalPipeline{proposalID: "prop_77", diff: "- 10s\n+ 30s"}
+			svc.ConfigProposals = proposals
+			audit := &fakeAuditRecorder{}
+			svc.Audit = audit
+			res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
+			if err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			if res.Result != ActionResultFiled || res.ProposalID != "prop_77" || res.RollbackID != "" {
+				t.Fatalf("result = %+v, want the filed draft prop_77 without a rollback", res)
+			}
+			if len(proposals.fileCalls) != 1 || proposals.fileCalls[0] != tc.filed {
+				t.Fatalf("File calls = %v, want %s", proposals.fileCalls, tc.filed)
+			}
+			if len(audit.entries) != 0 {
+				t.Fatalf("audit entries = %+v", audit.entries)
+			}
+			row, err := store.Get(context.Background(), sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			turns, err := decodeTranscript(row.Transcript)
+			if err != nil || len(turns) == 0 || turns[len(turns)-1].ProposalID != "prop_77" {
+				t.Fatalf("the chat does not keep the draft's id: %+v, %v", turns, err)
+			}
+		})
 	}
 }
 
@@ -399,27 +414,27 @@ func TestDispatch_ConfigApply_FileError_Failed(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 	svc.ConfigProposals = &fakeConfigProposalPipeline{fileErr: errors.New("field too large")}
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	if res.Result != ActionResultFailed {
-		t.Fatalf("Result = %q, want failed", res.Result)
+	if res.Result != ActionResultFailed || strings.Contains(res.Detail, "field too large") {
+		t.Fatalf("result = %+v, want failed, with the cause in the log only", res)
 	}
 }
 
-func TestDispatch_ConfigApply_ApplyConflict_Rejected(t *testing.T) {
+func TestDispatch_ConfigApply_ImpossibleChange_Rejected(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindConfigApply, Label: "x",
 		Params: map[string]string{"key": "chat.timeout", "value": "30s"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
-	svc.ConfigProposals = &fakeConfigProposalPipeline{applyErr: ErrActionConflict}
+	svc.ConfigProposals = &fakeConfigProposalPipeline{fileErr: fmt.Errorf("%w: %s", ErrActionConflict, "No such setting.")}
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	if res.Result != ActionResultRejected {
-		t.Fatalf("Result = %q, want rejected (drifted base hash)", res.Result)
+	if res.Result != ActionResultRejected || res.Detail != "No such setting." {
+		t.Fatalf("result = %+v, want rejected with the reason alone", res)
 	}
 }
 
@@ -454,7 +469,7 @@ func TestRollbackConfigApply_Applied(t *testing.T) {
 	svc.Audit = audit
 	seedAppliedConfigApply(t, store, sid, "prop_1") // this session applied prop_1
 
-	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1")
+	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1", admin1440)
 	if err != nil {
 		t.Fatalf("RollbackConfigApply: %v", err)
 	}
@@ -488,7 +503,7 @@ func TestRollbackConfigApply_RejectsUnownedProposal(t *testing.T) {
 	svc.ConfigProposals = proposals
 	svc.Audit = &fakeAuditRecorder{}
 
-	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_stranger")
+	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_stranger", admin1440)
 	if err != nil {
 		t.Fatalf("RollbackConfigApply: %v", err)
 	}
@@ -502,7 +517,7 @@ func TestRollbackConfigApply_RejectsUnownedProposal(t *testing.T) {
 
 func TestRollbackConfigApply_NotConfigured(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, testRef, nil)
-	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1")
+	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1", admin1440)
 	if err != nil {
 		t.Fatalf("RollbackConfigApply: %v", err)
 	}
@@ -524,7 +539,7 @@ func TestRollbackConfigApply_PipelineError_Failed(t *testing.T) {
 	svc.Audit = audit
 	seedAppliedConfigApply(t, store, sid, "prop_1") // owned, so we reach the pipeline
 
-	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1")
+	res, err := svc.RollbackConfigApply(context.Background(), sid, "op-1", "prop_1", admin1440)
 	if err != nil {
 		t.Fatalf("RollbackConfigApply: %v", err)
 	}
@@ -551,7 +566,7 @@ func TestRollbackConfigApply_PipelineError_Failed(t *testing.T) {
 
 func TestRollbackConfigApply_ForeignSession_NotFound(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, testRef, nil)
-	_, err := svc.RollbackConfigApply(context.Background(), sid, "someone-else", "prop_1")
+	_, err := svc.RollbackConfigApply(context.Background(), sid, "someone-else", "prop_1", admin1440)
 	if !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound (IDOR)", err)
 	}
@@ -566,7 +581,7 @@ func TestDispatch_RetryTask_Applied(t *testing.T) {
 	retrier := &fakeTaskRetrier{detail: "task re-queued"}
 	svc.ActionTaskRetrier = retrier
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -584,7 +599,7 @@ func TestDispatch_RetryTask_Conflict_Rejected(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, ref, actions)
 	svc.ActionTaskRetrier = &fakeTaskRetrier{err: ErrActionConflict}
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -603,7 +618,7 @@ func TestDispatch_ReprobeIntegration_Applied(t *testing.T) {
 	prober := &fakeIntegrationReprober{summary: "telegram: OK", healthy: true}
 	svc.IntegrationReprober = prober
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -628,7 +643,7 @@ func TestDispatch_SetSecret_ValueNeverFromModel(t *testing.T) {
 	setter := &fakeSecretSetter{}
 	svc.SecretSetter = setter
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "user-typed-secret")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "user-typed-secret", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -650,7 +665,7 @@ func TestDispatch_SetSecret_NonDeclaredField_Rejected(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 	svc.SecretSetter = &fakeSecretSetter{err: ErrActionConflict}
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -679,7 +694,7 @@ func TestDispatch_SetSecret_UndeclaredField_RejectedByDeclaredNamesGate(t *testi
 	setter := &fakeSecretSetter{declared: map[string]bool{"TELEGRAM_BOT_TOKEN": true}}
 	svc.SecretSetter = setter
 
-	rejected, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value")
+	rejected, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch (undeclared field): %v", err)
 	}
@@ -690,7 +705,7 @@ func TestDispatch_SetSecret_UndeclaredField_RejectedByDeclaredNamesGate(t *testi
 		t.Fatalf("undeclared field: Set should not have recorded a call, got %v", setter.calls)
 	}
 
-	applied, err := svc.Dispatch(context.Background(), sid, "op-1", 1, "user-typed-secret")
+	applied, err := svc.Dispatch(context.Background(), sid, "op-1", 1, "user-typed-secret", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch (declared field): %v", err)
 	}
@@ -708,7 +723,7 @@ func TestDispatch_SetSecret_EmptyValue_RejectedWithoutCallingPipeline(t *testing
 	setter := &fakeSecretSetter{}
 	svc.SecretSetter = setter
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -726,7 +741,7 @@ func TestDispatch_LinkOut_NeverMutates(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindLinkOut, Label: "open docs", Params: map[string]string{"url": "/ui/integrations/telegram"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -741,7 +756,7 @@ func TestDispatch_ForeignSession_NotFound(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindRetryTask, Label: "x", Params: map[string]string{"task_id": "t1"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 
-	_, err := svc.Dispatch(context.Background(), sid, "someone-else", 0, "")
+	_, err := svc.Dispatch(context.Background(), sid, "someone-else", 0, "", admin1440)
 	if !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound (IDOR)", err)
 	}
@@ -754,7 +769,7 @@ func TestDispatch_ClosedSession_Refused(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	_, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	_, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("err = %v, want ErrSessionClosed", err)
 	}
@@ -764,7 +779,7 @@ func TestDispatch_ActionIndexOutOfRange(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindRetryTask, Label: "x", Params: map[string]string{"task_id": "t1"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 
-	_, err := svc.Dispatch(context.Background(), sid, "op-1", 5, "")
+	_, err := svc.Dispatch(context.Background(), sid, "op-1", 5, "", admin1440)
 	if !errors.Is(err, ErrNoSuchAction) {
 		t.Fatalf("err = %v, want ErrNoSuchAction", err)
 	}
@@ -772,7 +787,7 @@ func TestDispatch_ActionIndexOutOfRange(t *testing.T) {
 
 func TestDispatch_NoEnvelopeYet(t *testing.T) {
 	svc, _, sid := newDispatchTestService(t, testRef, nil)
-	_, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	_, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if !errors.Is(err, ErrNoSuchAction) {
 		t.Fatalf("err = %v, want ErrNoSuchAction", err)
 	}
@@ -783,7 +798,7 @@ func TestDispatch_NoEnvelopeYet(t *testing.T) {
 func TestDispatch_RetryTask_NotConfigured(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindRetryTask, Label: "x", Params: map[string]string{"task_id": "t1"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -795,7 +810,7 @@ func TestDispatch_RetryTask_NotConfigured(t *testing.T) {
 func TestDispatch_ReprobeIntegration_NotConfigured(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindReprobeIntegration, Label: "x", Params: map[string]string{"integration_id": "telegram"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -808,7 +823,7 @@ func TestDispatch_ReprobeIntegration_PipelineError(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindReprobeIntegration, Label: "x", Params: map[string]string{"integration_id": "telegram"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
 	svc.IntegrationReprober = &fakeIntegrationReprober{err: errors.New("dial timeout")}
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -820,7 +835,7 @@ func TestDispatch_ReprobeIntegration_PipelineError(t *testing.T) {
 func TestDispatch_SetSecret_NotConfigured(t *testing.T) {
 	actions := []ProposedAction{{Kind: ActionKindSetSecret, Label: "x", Params: map[string]string{"key": "X"}}}
 	svc, _, sid := newDispatchTestService(t, testRef, actions)
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "some-value", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -834,10 +849,10 @@ func TestDispatch_SecondApply_AppendsToExistingAppliedActions(t *testing.T) {
 	svc, store, sid := newDispatchTestService(t, testRef, actions)
 	svc.ActionTaskRetrier = &fakeTaskRetrier{detail: "requeued"}
 
-	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, ""); err != nil {
+	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440); err != nil {
 		t.Fatalf("first Dispatch: %v", err)
 	}
-	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, ""); err != nil {
+	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440); err != nil {
 		t.Fatalf("second Dispatch: %v", err)
 	}
 	row, _ := store.Get(context.Background(), sid)
@@ -875,7 +890,7 @@ func TestDispatch_AuditOnlyOnApplied(t *testing.T) {
 	audit := &fakeAuditRecorder{}
 	svc.Audit = audit
 
-	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, ""); err != nil {
+	if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	if len(audit.entries) != 0 {

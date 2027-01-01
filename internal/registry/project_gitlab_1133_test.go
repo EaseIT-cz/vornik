@@ -14,12 +14,12 @@ func TestResolveForge_GitLab_1133(t *testing.T) {
 	if !ok || cfg.Provider != forge.ProviderGitLab {
 		t.Fatalf("ResolveForge = %+v, %v", cfg, ok)
 	}
-	if cfg.GitLab.BaseURL != "https://gitlab.com" || cfg.GitLab.TokenEnv != "GITLAB_TOKEN" {
+	if cfg.GitLab.BaseURL != "https://gitlab.com" || cfg.GitLab.TokenEnv != "GITLAB_TOKEN" || cfg.GitLab.LabelsOnOpen {
 		t.Errorf("defaults: base %q token_env %q", cfg.GitLab.BaseURL, cfg.GitLab.TokenEnv)
 	}
-	p.Forge.GitLab = ProjectGitLab{BaseURL: "https://git.example.org/", TokenEnv: "GL_VORNIK", AllowedCIDRs: []string{"10.0.0.0/8"}}
+	p.Forge.GitLab = ProjectGitLab{BaseURL: "https://git.example.org/", TokenEnv: "GL_VORNIK", AllowedCIDRs: []string{"10.0.0.0/8"}, LabelsOnOpen: true}
 	cfg, _ = p.ResolveForge()
-	if cfg.GitLab.BaseURL != "https://git.example.org" || cfg.GitLab.TokenEnv != "GL_VORNIK" || len(cfg.GitLab.AllowedCIDRs) != 1 {
+	if cfg.GitLab.BaseURL != "https://git.example.org" || cfg.GitLab.TokenEnv != "GL_VORNIK" || len(cfg.GitLab.AllowedCIDRs) != 1 || !cfg.GitLab.LabelsOnOpen {
 		t.Errorf("configured block not carried: %+v", cfg.GitLab)
 	}
 }

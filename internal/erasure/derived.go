@@ -50,8 +50,7 @@ func (d Derivation) Empty() bool { return len(d.EntityIDs) == 0 && len(d.ChunkID
 // knowledge_edges have no FK to chunks at all, and project_memory_quarantine's
 // is ON DELETE SET NULL — so it keeps the chunk's full CONTENT with the pointer
 // nulled. All of it survived an erasure reported as complete, and the graph rows
-// are on the retrieval path: internal/memory/query_expander.go seeds expansion
-// from knowledge_entities, and internal/memory/graph/searcher.go searches
+// are on the retrieval path: internal/memory/graph/searcher.go searches
 // entities, edges and mentions.
 //
 // Every method takes the erasure request id. Nothing else in this system deletes

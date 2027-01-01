@@ -64,7 +64,7 @@ func (s *Server) noteUnknownIngestFields(endpoint string, body []byte, req any) 
 			continue
 		}
 		if s.tradingMetrics != nil && s.tradingMetrics.IngestUnknownFieldsTotal != nil {
-			s.tradingMetrics.IngestUnknownFieldsTotal.WithLabelValues(endpoint, key).Inc()
+			s.tradingMetrics.IngestUnknownFieldsTotal.WithLabelValues(endpoint, s.tradingMetrics.unknownFields.Value(key)).Inc()
 		}
 		if _, seen := s.ingestUnknownSeen.LoadOrStore(endpoint+"\x00"+key, true); !seen {
 			s.logger.Warn().Str("endpoint", endpoint).Str("field", key).

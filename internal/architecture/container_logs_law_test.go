@@ -16,7 +16,7 @@ import (
 
 // GitHub #294 (2026-10-08), process-spawn-law design "Change 2026-10-08 — no
 // request reads container logs": `podman logs` runs in exactly one place, the
-// executor's step-failure capture inside executeAgentStep, which runs in an
+// executor's step-failure capture inside failAgentStep, which runs in an
 // execution the scheduler leased, never on a request. Before #294 a second
 // site, Executor.TaskLogs, served GET .../logs, .../explain, the support
 // report, the UI log panel and the UI post-mortem.
@@ -24,7 +24,7 @@ import (
 // The law: every non-test Go file in the module is parsed, and every call of
 // a method named Logs on a receiver whose last selector is `runtime` (the
 // executor's runtime manager, `e.runtime.Logs`) is listed with its enclosing
-// function. Exactly one is allowed, in internal/executor's executeAgentStep. A
+// function. Exactly one is allowed, in internal/executor's failAgentStep. A
 // new accessor that reads container logs adds a site and fails here, so it
 // has to come through design review.
 //
@@ -39,7 +39,7 @@ type containerLogSite struct {
 }
 
 var allowedContainerLogSites = map[string]bool{
-	"internal/executor executeAgentStep": true,
+	"internal/executor failAgentStep": true,
 }
 
 func TestSpawnLaw_ContainerLogsReadOnlyOnStepFailure(t *testing.T) {

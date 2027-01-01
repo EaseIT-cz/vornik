@@ -50,6 +50,7 @@ import (
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/chatauth"
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/secrets"
 
 	"github.com/rs/zerolog"
 )
@@ -397,6 +398,11 @@ type Channel struct {
 	// "unknown" rather than panicking.
 	engagementMu     sync.RWMutex
 	threadEngagement ThreadEngagementChecker
+
+	// sent is told each text message Slack took (replies.go); nil for nobody.
+	sent func(ctx context.Context, msg conversation.ChannelMessage, ts string)
+	// secretsDetector redacts what a thread hangs on (replies.go).
+	secretsDetector secrets.Detector
 
 	// progress tracks the per-session "working on it…" placeholder that
 	// stands in for the typing indicator Slack does not give bots. See

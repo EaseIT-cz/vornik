@@ -15,12 +15,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"vornik.io/vornik/internal/atomicfile"
 	"vornik.io/vornik/internal/configlock"
+	"vornik.io/vornik/internal/persistence"
 
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
 )
 
@@ -92,6 +94,10 @@ type LifecycleService struct {
 	// Nil-safe — when not wired the project is wiped on the
 	// next scheduled sweep (default 1h).
 	Sweeper interface{ SweepNow(ctx context.Context) }
+	// RestrictedRecords counts the project's records under a restriction, so that
+	// delete-now can refuse before it changes the schedule. The sweeper asks
+	// again; without this function its refusal is the answer.
+	RestrictedRecords func(ctx context.Context, projectID string, since time.Time) (persistence.RestrictedRecords, error)
 }
 
 // ArchiveInput carries the operator-supplied params for an
@@ -144,6 +150,7 @@ func (s *LifecycleService) Archive(ctx context.Context, projectID string, in Arc
 		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: deleteAt.Format(time.RFC3339)},
 		{Path: []string{"lifecycle", "reason"}, Value: reason, RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "archivedBy"}, Value: principal, RemoveIfEmpty: true},
+		{Path: []string{"lifecycle", "restrictedDeletionConfirmedBy"}, Value: "", RemoveIfEmpty: true},
 	}); err != nil {
 		return LifecycleSnapshot{}, fmt.Errorf("archive: %w", err)
 	}
@@ -171,6 +178,7 @@ func (s *LifecycleService) Unarchive(ctx context.Context, projectID string) erro
 		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: "", RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "reason"}, Value: "", RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "archivedBy"}, Value: "", RemoveIfEmpty: true},
+		{Path: []string{"lifecycle", "restrictedDeletionConfirmedBy"}, Value: "", RemoveIfEmpty: true},
 	}
 	if err := s.applyPatches(ctx, projectID, patches); err != nil {
 		return fmt.Errorf("unarchive: %w", err)
@@ -186,15 +194,34 @@ func (s *LifecycleService) Unarchive(ctx context.Context, projectID string) erro
 // Refuses when the project isn't already archived — operators
 // must go through the archive flow first.
 func (s *LifecycleService) ScheduleDeleteNow(ctx context.Context, projectID string, isArchived bool) error {
+	return s.scheduleDeleteNow(ctx, projectID, isArchived, "")
+}
+
+// scheduleDeleteNow is ScheduleDeleteNow with who confirmed that records under a
+// restriction go too. Empty: not confirmed, and a project with such records
+// is refused with a RestrictedError (GitHub #1474).
+func (s *LifecycleService) scheduleDeleteNow(ctx context.Context, projectID string, isArchived bool, confirmedBy string) error {
 	if err := s.checkPrereqs(projectID); err != nil {
 		return err
 	}
 	if !isArchived {
 		return fmt.Errorf("delete-now requires project to be archived first")
 	}
+	if confirmedBy == "" && s.RestrictedRecords != nil {
+		held, err := s.RestrictedRecords(ctx, projectID, time.Time{})
+		if err != nil {
+			return fmt.Errorf("delete-now: %w", err)
+		}
+		if held.Records > 0 {
+			return &RestrictedError{RestrictedRecords: held}
+		}
+	}
+	// With fractions of a second: the confirmation covers the restrictions in
+	// force at this moment and none that is set later in the same second.
 	now := time.Now().UTC()
 	if err := s.applyPatches(ctx, projectID, []PatchOp{
-		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: now.Format(time.RFC3339)},
+		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: now.Format(time.RFC3339Nano)},
+		{Path: []string{"lifecycle", "restrictedDeletionConfirmedBy"}, Value: confirmedBy, RemoveIfEmpty: true},
 	}); err != nil {
 		return fmt.Errorf("delete-now: %w", err)
 	}
@@ -236,6 +263,8 @@ const (
 type DeleteNowResult struct {
 	State DeleteNowState
 	Err   error
+	// Unused is DeleteOutcome.Unused.
+	Unused []string
 }
 
 // DefaultDeleteNowWait bounds how long a delete-now request waits for the
@@ -258,7 +287,10 @@ type outcomeWaiter interface {
 // fast enough to finish before this function reads it again is then still an
 // outcome "after" the captured point. Reading it after the kick would miss
 // that outcome and answer pending for a finished wipe (review F3).
-func (s *LifecycleService) DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration) (DeleteNowResult, error) {
+//
+// confirmedBy names the person who confirmed that records under a restriction
+// go too; empty is no confirmation (GitHub #1474).
+func (s *LifecycleService) DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration, confirmedBy string) (DeleteNowResult, error) {
 	var w outcomeWaiter
 	var after uint64
 	if s != nil {
@@ -267,7 +299,7 @@ func (s *LifecycleService) DeleteNowAndWait(ctx context.Context, projectID strin
 			after = w.OutcomeSeq()
 		}
 	}
-	if err := s.ScheduleDeleteNow(ctx, projectID, isArchived); err != nil {
+	if err := s.scheduleDeleteNow(ctx, projectID, isArchived, confirmedBy); err != nil {
 		return DeleteNowResult{}, err
 	}
 	if w == nil || wait <= 0 {
@@ -282,9 +314,9 @@ func (s *LifecycleService) DeleteNowAndWait(ctx context.Context, projectID strin
 	case o.Err != nil:
 		return DeleteNowResult{State: DeleteNowFailed, Err: o.Err}, nil
 	case o.Residue != nil:
-		return DeleteNowResult{State: DeleteNowDeletedWithErrors, Err: o.Residue}, nil
+		return DeleteNowResult{State: DeleteNowDeletedWithErrors, Err: o.Residue, Unused: o.Unused}, nil
 	}
-	return DeleteNowResult{State: DeleteNowDeleted}, nil
+	return DeleteNowResult{State: DeleteNowDeleted, Unused: o.Unused}, nil
 }
 
 // ParseGraceDuration accepts "<N>d" (days), any
@@ -359,6 +391,9 @@ func (s *LifecycleService) applyPatches(ctx context.Context, projectID string, p
 	if err != nil {
 		return err
 	}
+	if err := registry.CheckProjectFile(s.ConfigDir, projectID); err != nil {
+		return err
+	}
 	existing, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read project yaml: %w", err)
@@ -367,7 +402,7 @@ func (s *LifecycleService) applyPatches(ctx context.Context, projectID string, p
 	if err != nil {
 		return fmt.Errorf("apply patches: %w", err)
 	}
-	return atomicWrite(path, patched)
+	return atomicfile.Write(path, patched)
 }
 
 // reloadIfWired calls the configured reloader; nil is a no-op.
@@ -376,46 +411,4 @@ func (s *LifecycleService) reloadIfWired(ctx context.Context) error {
 		return nil
 	}
 	return s.Reload(ctx)
-}
-
-// atomicWrite writes content via a temp file in the same
-// directory + os.Rename for an atomic swap. Falls back to the
-// existing file's mode (or 0o600 if it didn't exist) so the
-// daemon doesn't widen permissions on a previously-restricted
-// file.
-func atomicWrite(path string, content []byte) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	mode := os.FileMode(0o600)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-
-	tmp, err := os.CreateTemp(dir, "."+base+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp: %w", err)
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename: %w", err)
-	}
-	cleanup = false
-	return nil
 }

@@ -31,6 +31,7 @@ import (
 
 // WorkflowEditData backs the workflow editor template.
 type WorkflowEditData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	// ReadOnly renders the page for managed hosting's instance owner, who
 	// may read the definition and change nothing (GitHub #764).
 	ReadOnly bool
@@ -152,9 +153,15 @@ func (s *Server) WorkflowSave(w http.ResponseWriter, r *http.Request, workflowID
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "workflow_edit.html", data)
+		return
+	}
+	if staleForm(r, data.WorkflowPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "workflow_edit.html", data)
 		return
 	}
@@ -295,6 +302,7 @@ func (s *Server) WorkflowSave(w http.ResponseWriter, r *http.Request, workflowID
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.WorkflowPath)
 
 	res := s.applyConfigEdit("workflow config")
 	if res.Level == "error" {
@@ -313,7 +321,7 @@ func (s *Server) WorkflowSave(w http.ResponseWriter, r *http.Request, workflowID
 	}
 	if s.projectReg != nil {
 		if wf := s.projectReg.GetWorkflow(workflowID); wf != nil {
-			populateWorkflowEditData(&data, wf)
+			populateWorkflowEditData(&data, workflowOnDisk(data.WorkflowPath, wf))
 		}
 	}
 	s.render(w, "workflow_edit.html", data)
@@ -354,11 +362,12 @@ func (s *Server) workflowEditData(workflowID string) WorkflowEditData {
 		return data
 	}
 	data.WorkflowPath = workflowPath
+	data.BaseVersion = fileVersion(workflowPath)
 	if _, err := os.Stat(data.WorkflowPath); err != nil {
 		data.Error = "Workflow file not found: " + err.Error()
 		return data
 	}
-	populateWorkflowEditData(&data, wf)
+	populateWorkflowEditData(&data, workflowOnDisk(data.WorkflowPath, wf))
 	return data
 }
 

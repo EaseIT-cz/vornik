@@ -13,6 +13,9 @@ import (
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/memoryscope"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/safepath"
+
+	"github.com/rs/zerolog"
 )
 
 // repoScopeFromPayload (B-18) MOVED to internal/memoryscope, which this package
@@ -156,6 +159,15 @@ func (h *IndexHandler) Execute(ctx context.Context, in executor.SystemStepInput)
 		if doc.StoragePath == "" {
 			return executor.SystemStepResult{}, fmt.Errorf("rag.index: extracted doc %s has empty storage_path", doc.ID)
 		}
+		// GitHub #1643 (#351 rule, as rag.extract and text.readability):
+		// the previous step's result can be agent-written, so refuse a
+		// document that belongs to another project before parsing its
+		// outline, reading any section, or indexing anything. The row's
+		// ProjectID is stamped by the trusted extractor runner.
+		if doc.ProjectID != in.Task.ProjectID {
+			return executor.SystemStepResult{}, fmt.Errorf(
+				"rag.index: extracted document %s is missing or belongs to another project; refused", doc.ID)
+		}
 
 		var outline []extractor.OutlineEntry
 		if len(doc.OutlineBlob) > 0 {
@@ -173,8 +185,13 @@ func (h *IndexHandler) Execute(ctx context.Context, in executor.SystemStepInput)
 
 		sections := make([]memory.ExtractedSection, 0, len(outline))
 		for _, oe := range outline {
-			path := filepath.Join(doc.StoragePath, "sections", oe.SectionID+".md")
-			content, err := os.ReadFile(path) // #nosec G304 — path composed from extractor-controlled IDs
+			// safepath.JoinUnder, as the writer (extractor.writeSections):
+			// a SectionID with ../ must not escape the sections dir.
+			path, err := safepath.JoinUnder(filepath.Join(doc.StoragePath, "sections"), oe.SectionID+".md")
+			if err != nil {
+				return executor.SystemStepResult{}, fmt.Errorf("rag.index: read section %s/%s: %w", doc.ID, oe.SectionID, err)
+			}
+			content, err := os.ReadFile(path)
 			if err != nil {
 				return executor.SystemStepResult{}, fmt.Errorf("rag.index: read section %s/%s: %w", doc.ID, oe.SectionID, err)
 			}
@@ -218,6 +235,12 @@ func (h *IndexHandler) Execute(ctx context.Context, in executor.SystemStepInput)
 				// failure here is best-effort — we've already
 				// landed the chunks, the scope tag is the only
 				// thing missing and a retry-from-step covers it.
+				// Logged (GitHub #1643): a silent skip left chunks
+				// unscoped with no trace.
+				zerolog.Ctx(ctx).Warn().Err(err).
+					Str("task_id", in.Task.ID).
+					Str("extracted_document_id", entry.ExtractedDocumentID).
+					Msg("rag.index: scope stamp skipped, extracted document could not be reloaded")
 				continue
 			}
 			if _, dup := seen[doc.SourceArtifactID]; dup {

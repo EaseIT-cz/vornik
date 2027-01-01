@@ -28,6 +28,7 @@ var timestampExtraColumns = map[string]bool{
 	"companion_subscriptions.failing_since":     true,
 	"cost_tuning_canaries.window_until":         true,
 	"data_subject_escalations.deadline":         true,
+	"missions.not_before":                       true,
 	"project_memory_chunks.event_time":          true,
 }
 

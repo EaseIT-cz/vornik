@@ -151,7 +151,7 @@ func TestDrain_NewRequestRefusedInflightCompletesGateSeesZero(t *testing.T) {
 	done := make(chan int)
 	go func() {
 		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody()))
+		h(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody())))
 		done <- w.Code
 	}()
 	<-prov.entered
@@ -166,7 +166,7 @@ func TestDrain_NewRequestRefusedInflightCompletesGateSeesZero(t *testing.T) {
 
 	// A request after the bit is refused and never counted.
 	nw := httptest.NewRecorder()
-	h(nw, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody()))
+	h(nw, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody())))
 	if nw.Code != http.StatusServiceUnavailable || !strings.Contains(nw.Body.String(), "DRAINING") {
 		t.Fatalf("new request under drain = %d %s, want 503 DRAINING", nw.Code, nw.Body.String())
 	}
@@ -203,7 +203,7 @@ func TestDrain_UndrainClearsTheBit(t *testing.T) {
 		t.Fatal("DELETE did not clear the bit")
 	}
 	cw := httptest.NewRecorder()
-	s.trackLongRequest(s.ChatCompletions)(cw, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody()))
+	s.trackLongRequest(s.ChatCompletions)(cw, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody())))
 	if cw.Code != http.StatusOK {
 		t.Fatalf("a request after undrain = %d, want 200", cw.Code)
 	}
@@ -478,8 +478,8 @@ func TestDrain_AuditAttributesSessionAdmin(t *testing.T) {
 	}
 	audit.mu.Lock()
 	defer audit.mu.Unlock()
-	if len(audit.rows) != 1 || audit.rows[0].Principal != "session:user_42" {
-		t.Fatalf("audit rows = %+v, want one with principal session:user_42", audit.rows)
+	if len(audit.rows) != 1 || audit.rows[0].Principal != "console:user_42" {
+		t.Fatalf("audit rows = %+v, want one with principal console:user_42", audit.rows)
 	}
 }
 
@@ -531,5 +531,117 @@ func TestDrain_DrainedForTracksSince(t *testing.T) {
 	s.drainNow = func() time.Time { return base.Add(7 * time.Second) }
 	if got := s.DrainedFor(); got != 7*time.Second {
 		t.Fatalf("DrainedFor = %v, want 7s", got)
+	}
+}
+
+// GitHub #1340 (2026-12-25): a deploy waited more than 60 rounds because the
+// drain refused chat only and the scheduler kept starting queued tasks. The
+// task drain is a second lease of the same type. Design: deploy idle gate §15.
+
+const taskDrainPath1340 = "/api/v1/daemon/drain/tasks"
+
+func taskDrainServer(t *testing.T, opts ...ServerOption) (*Server, *fakeTimers, func(method, key, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	s, _ := drainServer(t, opts...)
+	ft := &fakeTimers{}
+	s.taskDrain.drainAfterFunc = ft.afterFunc
+	h := SetupRoutes(s, &config.Config{API: config.APIConfig{AuthEnabled: true, APIKeys: []string{drainAdminKey, "sk-tenant"}}})
+	return s, ft, func(method, key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, taskDrainPath1340, strings.NewReader(body))
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+}
+
+func TestTaskDrain_SetsAndClearsOnlyItself(t *testing.T) {
+	audit := &drainAuditRepo{}
+	s, _, call := taskDrainServer(t, WithAdminAuditRepository(audit))
+	w := call(http.MethodPost, drainAdminKey, `{"ttl_seconds":90}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"tasks_held":true`) || !strings.Contains(w.Body.String(), "expires_at") {
+		t.Fatalf("POST = %d %s, want 200, held with a deadline", w.Code, w.Body.String())
+	}
+	if !s.TaskStartsHeld() || s.IsDraining() {
+		t.Fatalf("held=%t draining=%t, want the tasks held and chat served", s.TaskStartsHeld(), s.IsDraining())
+	}
+	if iw := inflightRequest(t, s, drainAdminKey); !strings.Contains(iw.Body.String(), "tasks_held_until") {
+		t.Fatalf("the in-flight read does not say that tasks are held: %s", iw.Body.String())
+	}
+	if c := (&DoctorHandlers{server: s}).checkStartHeld(); c.Status != "WARNING" || !strings.Contains(c.Message, "undrain --tasks") {
+		t.Fatalf("doctor start_held = %+v, want WARNING naming the way out", c)
+	}
+	rw := httptest.NewRecorder()
+	s.Readyz(rw, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if strings.Contains(rw.Body.String(), "draining") {
+		t.Fatalf("/readyz = %s; the task drain must not take the daemon out of service", rw.Body.String())
+	}
+	// Clearing the chat drain leaves the tasks held.
+	if err := s.EndOperatorDrain(); err != nil || !s.TaskStartsHeld() {
+		t.Fatalf("undrain: err %v, held %t", err, s.TaskStartsHeld())
+	}
+	if w := call(http.MethodDelete, drainAdminKey, ""); w.Code != http.StatusOK || s.TaskStartsHeld() {
+		t.Fatalf("DELETE = %d %s held=%t, want 200 and cleared", w.Code, w.Body.String(), s.TaskStartsHeld())
+	}
+	if iw := inflightRequest(t, s, drainAdminKey); strings.Contains(iw.Body.String(), "tasks_held_until") {
+		t.Fatalf("the in-flight read still says tasks are held: %s", iw.Body.String())
+	}
+	if got := strings.Join(audit.actions(), " "); got != "daemon.task_drain daemon.task_undrain" {
+		t.Fatalf("audit actions = %q", got)
+	}
+}
+
+func TestTaskDrain_ExpiresUnlessRenewed(t *testing.T) {
+	audit := &drainAuditRepo{}
+	s, ft, call := taskDrainServer(t, WithAdminAuditRepository(audit))
+	call(http.MethodPost, drainAdminKey, `{"ttl_seconds":60}`)
+	call(http.MethodPost, drainAdminKey, `{"ttl_seconds":120}`)
+	if ft.count() != 2 || ft.ds[1] != 120*time.Second {
+		t.Fatalf("armed timers = %v, want the renewal's 120s", ft.ds)
+	}
+	ft.fire(0)
+	if !s.TaskStartsHeld() {
+		t.Fatal("the expiry from before the renewal released the tasks")
+	}
+	ft.fire(1)
+	if s.TaskStartsHeld() {
+		t.Fatal("the current expiry did not release the tasks")
+	}
+	if got := audit.actions(); got[len(got)-1] != "daemon.task_drain.expired" {
+		t.Fatalf("audit actions = %v, want the last to be daemon.task_drain.expired", got)
+	}
+}
+
+// Security: a tenant could otherwise stop all work on the instance.
+func TestTaskDrain_RefusesNonAdminAndBadTTL(t *testing.T) {
+	audit := &drainAuditRepo{}
+	s, _, call := taskDrainServer(t, WithAdminAuditRepository(audit))
+	for _, tc := range []struct {
+		method, key, body string
+		want              int
+	}{
+		{http.MethodPost, "sk-tenant", "", http.StatusForbidden},
+		{http.MethodPost, "", "", http.StatusUnauthorized},
+		{http.MethodPost, drainAdminKey, `{"ttl_seconds":0}`, http.StatusBadRequest},
+		{http.MethodPost, drainAdminKey, `{"ttl_seconds":3601}`, http.StatusBadRequest},
+		{http.MethodGet, drainAdminKey, "", http.StatusMethodNotAllowed},
+	} {
+		if w := call(tc.method, tc.key, tc.body); w.Code != tc.want {
+			t.Fatalf("%s key %q body %q = %d %s, want %d", tc.method, tc.key, tc.body, w.Code, w.Body.String(), tc.want)
+		}
+		if s.TaskStartsHeld() {
+			t.Fatalf("%s key %q body %q held the tasks", tc.method, tc.key, tc.body)
+		}
+	}
+	if _, err := s.BeginTaskDrain(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(http.MethodDelete, "sk-tenant", ""); w.Code != http.StatusForbidden || !s.TaskStartsHeld() {
+		t.Fatalf("tenant DELETE = %d held=%t, want 403 and still held", w.Code, s.TaskStartsHeld())
+	}
+	if n := len(audit.actions()); n != 0 {
+		t.Fatalf("a refused call wrote %d audit row(s)", n)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/pricing"
 	"vornik.io/vornik/internal/report"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/untrusted"
 )
 
@@ -182,7 +183,7 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 	}
 	cost := 0.0
 	if e.Pricing != nil && (resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0) {
-		cost = e.Pricing.CostUSD(model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+		cost = e.Pricing.CostUSDWithCache(model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens)
 	}
 
 	pm := &persistence.TaskPostMortem{
@@ -192,7 +193,7 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		Model:            model,
 		PromptTokens:     resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
-		CostUSD:          cost,
+		CostUSD:          llmspend.EffectiveCost(cost, resp.Usage.ProviderCostUSD),
 		RecordedAt:       time.Now().UTC(),
 	}
 	if err := e.PostMortems.Record(ctx, pm); err != nil {
@@ -208,15 +209,19 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		// CostUSD is passed because it was already computed above and also stored
 		// on the post-mortem row itself; the two must agree.
 		e.Spend.Record(ctx, llmspend.Input{
-			ProjectID:        task.ProjectID,
-			Model:            model,
-			PromptTokens:     resp.Usage.PromptTokens,
-			CompletionTokens: resp.Usage.CompletionTokens,
-			TaskID:           &taskID,
-			ExecutionID:      execID,
-			StepID:           "post_mortem",
-			CostUSD:          &cost,
-			APIKeyID:         task.CreatedByAPIKeyID,
+			ProjectID:           task.ProjectID,
+			Model:               model,
+			PromptTokens:        resp.Usage.PromptTokens,
+			CompletionTokens:    resp.Usage.CompletionTokens,
+			TaskID:              &taskID,
+			ExecutionID:         execID,
+			StepID:              "post_mortem",
+			CacheCreationTokens: resp.Usage.CacheCreationTokens,
+			CacheReadTokens:     resp.Usage.CacheReadTokens,
+			ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+			Recipient:           resp.Recipient,
+			CostUSD:             &cost,
+			APIKeyID:            task.CreatedByAPIKeyID,
 		})
 	}
 
@@ -225,7 +230,7 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		Str("model", model).
 		Int("prompt_tokens", resp.Usage.PromptTokens).
 		Int("completion_tokens", resp.Usage.CompletionTokens).
-		Float64("cost_usd", cost).
+		Float64("cost_usd", pm.CostUSD).
 		Msg("postmortem: explainer recorded")
 	return &Result{Cached: false, PostMortem: pm}, nil
 }
@@ -451,7 +456,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }
 
 // collectVerifierViolations scans step outcomes for entries whose

@@ -88,7 +88,6 @@ scheduler:
 # ---------------------------------------------------------------------------
 logging:
   level: info    # debug | info | warn | error
-  format: json   # json | text
   # forward: centralised log shipping to remote sinks (HTTP webhook and/or
   # syslog), filtered by scope. DISABLED by default — to enable: set
   # enabled: true, turn on the sink(s) you want, point them at your
@@ -138,8 +137,8 @@ api:
   # (an empty list refuses to start). The Enterprise package auto-generates
   # a fresh admin key on FIRST install by running, in its postinstall:
   #     vornik-enterprise gen-config --out /etc/vornik/vornik.yaml
-  # which mints an `sk-vornik-…` key and injects it here — you do NOT edit
-  # this example for the packaged path. For a MANUAL copy of this file,
+  # which mints an `sk-vornik-…` key and injects it here and in
+  # admin.allowed_keys — you do NOT edit this example for the packaged path. For a MANUAL copy of this file,
   # replace the placeholder below with at least one real key, OR set
   # auth_dry_run: true above (and auth_enabled: false) to evaluate first.
   api_keys:
@@ -229,10 +228,13 @@ runtime:
   # internet egress: the container runs --network=none and reaches the
   # daemon (MCP tools + LLM, both daemon-proxied) over the daemon's unix
   # socket — so it REQUIRES server.unix_socket to be set. Roles that need
-  # real egress (e.g. build/coder roles that fetch dependencies) opt out
-  # per-role with `network: host`. Empty preserves the legacy permissive
-  # default (rootless slirp4netns egress). New installs default to
-  # daemon-only. Values: "" | host | none | daemon-only.
+  # the internet (e.g. build/coder roles that fetch dependencies) opt out
+  # per-role with `network: egress`: internet access from the container's
+  # own network. Empty or absent means the same as egress, and the daemon and the
+  # doctor warn. This example sets daemon-only. Values: "" | daemon-only | egress | none | host. Avoid
+  # host: it shares this host's network with the agents, and a role that
+  # sets it is refused unless VORNIK_ALLOW_NETWORK_HOST=1 is set. Here it is
+  # not refused: the daemon warns at its start, and so does the doctor.
   default_network: "daemon-only"
 
   # project_workspace_path: base directory for per-project persistent workspaces.
@@ -295,19 +297,14 @@ runtime:
     #   "qwen3.5:9b":                           # planner/research/writer/editor
     #     max_tokens: 6144
     #     context_size: 24576
+    #     reasoning: xhigh                    # off|low|medium|high|xhigh|max
+    #     reasoning_budget_tokens: 2048       # cap on thinking; below max_tokens
     #   "devstral-small-2:24b":                 # coder
     #     max_tokens: 8192
     #     context_size: 24576
     #   "glm-4.7-flash:latest":                 # reviewer
     #     max_tokens: 4096
     #     context_size: 16384
-
-  # warm_pool: reuse idle agent containers across tasks for roles with runtimePolicy=warm.
-  # Reduces cold-start latency at the cost of keeping containers alive between tasks.
-  warm_pool:
-    enabled: false
-    idle_timeout: "10m"   # evict containers idle longer than this
-    max_per_role: 2        # maximum warm containers kept per project+role combination
 
 # ---------------------------------------------------------------------------
 # Chat (LLM client)
@@ -339,6 +336,8 @@ chat:
   #                             (Gemini) via API key against Vertex's
   #                             OpenAI-compat endpoint. Requires GCP
   #                             project_id + location + api_key.
+  #   "anthropic"             → router sub-provider only; Claude with an
+  #                             Anthropic API key, on its native API.
   #   "router"                → multi-provider mode: dispatch each request
   #                             to one of the above by matching the model
   #                             prefix. See the chat.router block below.
@@ -368,14 +367,25 @@ chat:
   # "gpt-6-luna", or "google/gemini-2.5-pro" route to the right
   # backend automatically.
   # router:
-  #   default: claude-subscription   # fallback kind: claude-cli | claude-subscription | codex-cli | codex-subscription | http | vertex
+  #   default: claude-subscription   # fallback kind: claude-cli | claude-subscription | codex-cli | codex-subscription | http | vertex | anthropic
   #
   #   claude_subscription:
   #     enabled: true
   #     auth_path: ""                 # empty = ~/.claude/.credentials.json
   #     model: "claude-sonnet-4-6"
   #     max_tokens: 8192              # 0 = package default (8192)
-  #     thinking_budget: 0            # 0 = disabled; Opus 4.7 always thinks
+  #     thinking_budget: 0            # 0 = none sent; for models up to Claude 4.6 (later ones take a reasoning level)
+  #
+  #   # Claude with an Anthropic API key, on Anthropic's native API. Use
+  #   # this, not `http`, for such a key: prompt caching (prompt_cache_mode)
+  #   # works on the native API only.
+  #   anthropic:
+  #     enabled: false
+  #     api_key: "${ANTHROPIC_API_KEY}"
+  #     model: "claude-opus-5-6"
+  #     max_tokens: 0                 # 0 = chat.max_tokens; if both 0, 16000.
+  #                                   # The model's thinking counts toward it.
+  #     # endpoint: ""                # a proxy; default https://api.anthropic.com
   #
   #   # claude_cli is deprecated — claude_subscription is ~200ms faster
   #   # per call, uses native tool_use blocks, and streams per-delta.
@@ -471,9 +481,28 @@ chat:
   #     max_tokens: 8192              # 0 = chat.max_tokens; if both unset, the
   #                                   # model's hard max applies (often 128k+)
   #
+  #   # More OpenAI-compatible servers beside `http`, by name. A listed one is
+  #   # on. Point a route, or router.default, at kind "http:<name>". Each uses
+  #   # its own api_key; without one no key is sent, never another provider's.
+  #   # Calls never move from it to another provider unless model_fallbacks
+  #   # says so. Needs a restart.
+  #   endpoints:
+  #     gpu-box:
+  #       endpoint: "http://gpu-box:8080/v1"   # llama.cpp, vLLM, ...
+  #       # api_key: "${GPU_BOX_KEY}"
+  #       # model: ""                 # for calls that name no model
+  #       max_tokens: 0               # 0 = inherit chat.max_tokens
+  #       queue_depth: 2              # calls at once, over all its routes
+  #       queue_timeout_ms: 0         # 0 = wait as long as the caller does
+  #   # and under routes:
+  #   #  - { prefix: "gpu-box/", kind: "http:gpu-box", strip_prefix: true }
+  #   #    a role's model "gpu-box/qwen" is sent to that server as "qwen"
+  #   # The first matching prefix wins, not the longest. A suffix wins over any
+  #   # prefix: with openrouter enabled, "gpu-box/qwen:free" goes to OpenRouter.
+  #
   #   # When routes is empty or absent, vornik installs a sensible
   #   # default table that picks the first enabled provider per prefix:
-  #   # claude-* prefers claude_subscription, falls back to claude_cli;
+  #   # claude-* prefers claude_subscription, then claude_cli, then anthropic;
   #   # gpt-* / o3- / o4- / codex prefer codex_subscription, fall back
   #   # to codex_cli; gemini- and google/ route to vertex when enabled;
   #   # ":free" (suffix) and openrouter/ route to openrouter when enabled.
@@ -544,8 +573,12 @@ chat:
 
   # max_tokens: max output tokens per chat response.
   # Also used as the fallback for agent containers when runtime.agent_llm.max_tokens is 0.
+  # It is also the ceiling of every router provider without its own max_tokens:
+  # a role's larger maxTokens is lowered to it. The shipped swarms ask for up to
+  # 16384. Cost: one reply may be twice as long (and cost twice as much output) as
+  # at 8192, and a provider that reserves it leaves less of context_size for input.
   # 0 = use provider default.
-  max_tokens: 8192
+  max_tokens: 16384
 
   # max_history: maximum number of messages kept per Telegram conversation session.
   # Older messages are dropped once this limit is reached. Blunt count-based guard;
@@ -573,7 +606,10 @@ chat:
   # ~16KB each).
   # 0 or unset → derived automatically as 70% of context_size at startup.
   # -1 → disable token-aware trimming (message count only).
-  max_history_tokens: 20000
+  # A server that reserves the reply leaves context_size - max_tokens for the
+  # input (here 32768 - 16384 = 16384): history, system prompt and tools must fit
+  # in it. With a larger context_size, raise this or leave it unset.
+  max_history_tokens: 11000
 
   # max_tool_iterations: cap on the dispatcher's internal tool-call loop per user message.
   # The dispatcher may call tools (e.g. list_tasks, create_task) multiple times before
@@ -587,8 +623,10 @@ chat:
 
   # Reasoning (thinking) is not set here. chat.thinking_enabled and
   # chat.thinking_budget were removed on 2026-06-23 and did nothing since
-  # (GitHub #869). An agent role sets `reasoning: off|low|medium|high` in its
-  # swarm, a model sets a default under runtime.agent_llm.model_limits, and
+  # (GitHub #869). An agent role sets `reasoning: off|low|medium|high|xhigh|max`
+  # and `reasoningBudgetTokens` in its swarm, a model sets defaults
+  # (`reasoning`, `reasoning_budget_tokens`) under
+  # runtime.agent_llm.model_limits, and
   # each provider maps the level to its own field; a sub-provider's own
   # router.<sub>.thinking_budget / effort_level applies when no level is set.
 
@@ -610,15 +648,14 @@ telegram:
   bot_token: "${TELEGRAM_BOT_TOKEN}"
 
   # allowed_users: map of Telegram numeric user IDs to their project scope.
-  # Leave empty to allow all authenticated users (not recommended for production).
+  # Leave empty to admit only people who linked their Vornik account.
   #
   # Value shapes (polymorphic for YAML ergonomics):
   #
   #   "<id>": true                  legacy shape; wildcard over every project
   #   "<id>": false                 explicit deny (same as not listed)
-  #   "<id>": []                    may chat with the dispatcher but cannot
-  #                                 /project into any project (no project-
-  #                                 scoped tools available)
+  #   "<id>": []                    may chat, but reaches no project, neither
+  #                                 with a command nor through the assistant
   #   "<id>": ["*"]                 wildcard over every project
   #   "<id>": ["snake", "family"]    scoped — user may only /project into
   #                                 the listed projects, and project-scoped
@@ -671,6 +708,9 @@ memory:
   # embedding_endpoint: "http://127.0.0.1:11434/v1"
   # embedding_model: "bge-m3:latest"
   # embedding_dimension: 1024
+  # For a qwen3-embedding or text-embedding-3 model, whose own vectors may be
+  # wider: ask for embedding_dimension numbers. Search can be less exact.
+  # embedding_shorten: true
   # embedding_api_key: "${VORNIK_EMBEDDING_API_KEY}"
 
   # Native AWS Bedrock embeddings. Titan Text Embeddings V2 returns 1024-dim
@@ -778,9 +818,8 @@ memory:
 # ---------------------------------------------------------------------------
 # Mines confidence-scored learned patterns ("instincts") from the audit
 # spine (execution_step_outcomes ⋈ tool_audit_log ⋈ memory_retrieval_audit)
-# via a leader-elected background worker, and feeds three advisory,
-# operator-gated consumers (failure-class playbooks, architect priors,
-# memory hygiene). enabled:true with all consumers false is PURE
+# via a leader-elected background worker, and feeds advisory,
+# operator-gated consumers (failure-class playbooks, memory hygiene). enabled:true with all consumers false is PURE
 # OBSERVATION — deterministic extraction (recovery / contradiction /
 # tool-swap / retrieval) plus the optional cheap-model distillation pass
 # populate the instincts table read-only; nothing changes daemon behaviour.
@@ -824,7 +863,6 @@ instinct:
   # prompt/model/workflow mutation).
   consumers:
     failure_playbooks: false
-    architect_priors: false
     memory_hygiene: false
 
 # ---------------------------------------------------------------------------
@@ -834,8 +872,7 @@ instinct:
 # tier and the daemon scales each role's static VORNIK_MAX_TOOL_ITERATIONS by a
 # capped factor — higher ceilings for deep work, tighter for quick edits.
 # Off by default: disabled, every role runs on its configured static budget
-# exactly as before. Applies to ephemeral roles only (warm-pool roles run on
-# their static budget). See https://docs.vornik.io
+# exactly as before. See https://docs.vornik.io
 tool_budget:
   enabled: false
   # Multiplier per complexity tier (omitted tiers keep these defaults).
@@ -891,6 +928,12 @@ tool_budget:
 #       # e.g. web_fetch against slow / anti-bot target sites, which
 #       # otherwise fails at 30s with "sse ... context deadline exceeded".
 #       timeout_seconds: 90
+#       # The token the scraper asks for (SCRAPER_AUTH_TOKEN in
+#       # secrets/scraper.env and in the scraper's own environment).
+#       auth:
+#         mode: static
+#         value_from: secret://SCRAPER_AUTH_TOKEN
+#         value_prefix: "Bearer "
 #       allowed_tools:
 #         - web_fetch
 #         - ical_events

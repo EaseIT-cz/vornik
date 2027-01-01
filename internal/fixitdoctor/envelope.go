@@ -45,8 +45,12 @@ const (
 	ActionKindConfigApplyGate ActionKind = "config_apply_gate"
 	// ActionKindConfigApply proposes writing an arbitrary config value.
 	// Enterprise-only — see AllowedActionKinds. Requires params "key"
-	// and "value".
+	// and "value". The click files a draft, it applies nothing (#1632).
 	ActionKindConfigApply ActionKind = "config_apply"
+	// ActionKindRoleSetting proposes a role's maxTokens or model in the swarm
+	// the chat's project uses (GitHub #1632). Enterprise-only, filed as a
+	// draft like config_apply. Requires params "role", "setting" and "value".
+	ActionKindRoleSetting ActionKind = "role_setting"
 	// ActionKindRetryTask proposes re-queueing a failed task. Requires
 	// param "task_id".
 	ActionKindRetryTask ActionKind = "retry_task"
@@ -68,11 +72,31 @@ const (
 	ActionKindLinkOut ActionKind = "link_out"
 )
 
+// actionHelp says to the model what each kind does and which parameters it
+// needs. Without it the model described changes in words and attached no
+// action (GitHub #1632).
+var actionHelp = map[ActionKind]string{
+	ActionKindConfigApplyGate:    "turn a feature on. params: key (the feature's switch, such as memory.enabled)",
+	ActionKindConfigApply:        "propose one setting of Vornik's own configuration file. params: key (dotted path), value (the new value). Not for a role's model or limits",
+	ActionKindRoleSetting:        "propose one setting of a role in this project's swarm. params: role (the role's name), setting (maxTokens or model), value (the new value)",
+	ActionKindRetryTask:          "run the failed task again. params: task_id",
+	ActionKindReprobeIntegration: "check an integration again. params: integration_id",
+	ActionKindSetSecret:          "ask the person to enter a secret; never carry its value. params: key (the secret's name)",
+	ActionKindLinkOut:            "a link to a page of this console. params: url (a path that starts with /ui/)",
+}
+
+// filesDraft reports whether kind's button files a draft proposal in Control
+// plane instead of doing something at once (#1632).
+func filesDraft(kind ActionKind) bool {
+	return kind == ActionKindConfigApply || kind == ActionKindRoleSetting
+}
+
 // allActionKinds is the complete declared enum, in schema order.
 // AllowedActionKinds filters this down per edition.
 var allActionKinds = []ActionKind{
 	ActionKindConfigApplyGate,
 	ActionKindConfigApply,
+	ActionKindRoleSetting,
 	ActionKindRetryTask,
 	ActionKindReprobeIntegration,
 	ActionKindSetSecret,
@@ -83,6 +107,7 @@ var allActionKinds = []ActionKind{
 // Community-Edition builds (fix-it-doctor-design.md §5.3).
 var enterpriseOnlyActionKinds = map[ActionKind]bool{
 	ActionKindConfigApply: true,
+	ActionKindRoleSetting: true,
 }
 
 // AllowedActionKinds returns the ActionKind vocabulary this edition

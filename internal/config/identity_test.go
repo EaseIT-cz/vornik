@@ -11,10 +11,10 @@ import (
 func TestIdentityConfig_DefaultsAndValidate(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Identity.Enabled {
-		t.Fatal("identity must default OFF (byte-identical to the pre-2026-09-13 daemon)")
+		t.Fatal("identity.enabled has no effect and stays unset")
 	}
-	if cfg.Identity.EffectiveChannelCompat() != IdentityCompatStrict {
-		t.Fatalf("new installs default strict, got %q", cfg.Identity.EffectiveChannelCompat())
+	if cfg.Identity.EffectiveChannelCompat() != IdentityCompatLegacy || cfg.Identity.ChannelCompat != "" {
+		t.Fatalf("unset must stay unset and mean legacy (#1472), got %q", cfg.Identity.ChannelCompat)
 	}
 	if cfg.Identity.EffectiveLinkCodeTTL() != 10*time.Minute {
 		t.Fatalf("link code ttl default 10m, got %s", cfg.Identity.EffectiveLinkCodeTTL())
@@ -33,6 +33,20 @@ func TestIdentityConfig_DefaultsAndValidate(t *testing.T) {
 	bad = IdentityConfig{LinkCodeTTL: "soon"}
 	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "link_code_ttl") {
 		t.Fatalf("bad ttl must be refused, got %v", err)
+	}
+	// Outside the bounds: accepted until 2027.1.0, so not refused (#1472).
+	for ttl, want := range map[string]time.Duration{"1m": time.Minute, "1h": time.Hour, "59s": time.Minute,
+		"24h": time.Hour, "0": time.Minute, "-5m": time.Minute} {
+		c := IdentityConfig{LinkCodeTTL: ttl}
+		if err := c.Validate(); err != nil || c.EffectiveLinkCodeTTL() != want {
+			t.Errorf("link_code_ttl %q: %s, want %s; %v", ttl, c.EffectiveLinkCodeTTL(), want, err)
+		}
+		if warned := len(c.Warnings()) == 1; warned != (ttl != "1m" && ttl != "1h") {
+			t.Errorf("link_code_ttl %q: warnings %q", ttl, c.Warnings())
+		}
+	}
+	if got := (IdentityConfig{LinkCodeTTL: " 5m "}).EffectiveLinkCodeTTL(); got != 5*time.Minute {
+		t.Errorf("a value that Validate accepts must be applied, got %s", got)
 	}
 	legacy := IdentityConfig{ChannelCompat: " Legacy "}
 	if !legacy.LegacyCompat() {

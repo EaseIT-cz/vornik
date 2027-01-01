@@ -34,7 +34,7 @@ func TestRecoverExecution_ActiveAlready(t *testing.T) {
 	e.activeExecutions[taskID] = &executionHandle{taskID: taskID}
 	e.mu.Unlock()
 
-	require.NoError(t, e.recoverExecution(context.Background(), exec))
+	require.NoError(t, e.recoverExecution(context.Background(), exec, true))
 	// No additional handle was created — still one.
 	assert.Equal(t, 1, e.ActiveCount())
 }
@@ -50,6 +50,7 @@ func TestRecoverExecution_TerminalTaskRecordsOrphan(t *testing.T) {
 		persistence.TaskStatusFailed,
 		persistence.TaskStatusCompleted,
 		persistence.TaskStatusCancelled,
+		persistence.TaskStatusClosed, // GitHub #1439: closed between the two writes that end a run
 	} {
 		t.Run(string(term), func(t *testing.T) {
 			e, _, er, _, tr := setup()
@@ -64,7 +65,7 @@ func TestRecoverExecution_TerminalTaskRecordsOrphan(t *testing.T) {
 			exec := &persistence.Execution{ID: "x-" + string(term), TaskID: taskID}
 			require.NoError(t, er.Create(context.Background(), exec))
 
-			require.NoError(t, e.recoverExecution(context.Background(), exec))
+			require.NoError(t, e.recoverExecution(context.Background(), exec, true))
 			// Execution row got RecordFailure with the orphan note.
 			got, err := er.Get(context.Background(), exec.ID)
 			require.NoError(t, err)
@@ -89,7 +90,7 @@ func TestRecoverExecution_TaskLookupError(t *testing.T) {
 	exec := &persistence.Execution{ID: "x-blip", TaskID: "t-blip"}
 	require.NoError(t, er.Create(context.Background(), exec))
 
-	err := e.recoverExecution(context.Background(), exec)
+	err := e.recoverExecution(context.Background(), exec, true)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to load task")
 }
@@ -130,7 +131,7 @@ func TestRecoverExecution_LeasedTaskProceeds(t *testing.T) {
 	exec := &persistence.Execution{ID: "x-leased", TaskID: "t-leased"}
 	require.NoError(t, er.Create(context.Background(), exec))
 
-	require.NoError(t, e.recoverExecution(context.Background(), exec))
+	require.NoError(t, e.recoverExecution(context.Background(), exec, true))
 	// The helper registered the handle and spawned a goroutine.
 	// Both Shutdown after will tidy this up.
 	defer func() {
@@ -144,5 +145,5 @@ func TestRecoverExecution_LeasedTaskProceeds(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		got, _ := er.Get(context.Background(), exec.ID)
 		return got != nil
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 }

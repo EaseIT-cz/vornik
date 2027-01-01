@@ -1,18 +1,26 @@
 # Control plane
 
-!!! note "Community Edition · Phase 1 (early)"
+!!! note "Community Edition"
 
     The control-plane **proposal ledger**, the `vornikctl control-plane`
     surface, and `vornikctl doctor --offline` are in the free Community
-    Edition. This is an early slice — it proposes changes for you to review;
-    it never applies them itself.
+    Edition. The control plane proposes changes for you to review, and applies
+    one only after you approved it, unless you switch on automatic apply.
 
 The control plane helps you **operate** vornik — troubleshoot, tune, and
 change configuration — instead of hand-editing YAML and reading raw logs. Its
-Phase-1 core is a **human-gated proposal ledger**: a suggested change (a config
+core is a **human-gated proposal ledger**: a suggested change (a config
 diff, a model swap) is recorded as a **proposal** that you review and approve
-or reject. Nothing is ever applied automatically — proposing is the only action
-the control plane takes, so it is safe by construction.
+or reject.
+
+By default nothing is applied without you. Two settings change that, and both
+are off until you switch them on:
+
+- `control_plane.cost_tuning_auto_apply` applies a token-budget change for the
+  swarms you list, once enough earlier changes of the same setting held up;
+- `config_assistant.auto_apply` applies the safest classes of the
+  [configuration assistant](config-assistant.md)'s changes, per project, after
+  its judge passed them.
 
 ## The proposal ledger
 
@@ -20,7 +28,7 @@ A proposal has a **kind** (`config` / `model` / `scaffold`), a **blast radius**
 (`model` ⊂ `project` ⊂ `swarm` ⊂ `daemon`), a diff, a rationale, and a status:
 
 ```
-DRAFT ──approve──▶ APPROVED        (you then action it by hand — Phase 1)
+DRAFT ──approve──▶ APPROVED ──apply──▶ APPLIED ──rollback──▶ ROLLED_BACK
       └─reject───▶ REJECTED        (kept for audit; supersede with a new one)
 ```
 
@@ -61,6 +69,11 @@ vornikctl cp apply <proposal-id>          # --ack-daemon for daemon-scope
 vornikctl cp rollback <proposal-id>
 ```
 
+The ledger records who signed in or which key was used, as the proposer and as
+the approver; a name you pass is not recorded as either. So one key cannot both
+propose and approve: approve in the console, or with another key. On an
+installation without sign-in the proposer is the name the caller gives.
+
 ## Applying a change (gated, reversible)
 
 An APPROVED proposal that carries a concrete file rewrite can be **applied by
@@ -84,8 +97,7 @@ the daemon** via config hot-reload — no restart:
 
 Proposals from the Tune detector are **review-only** (they describe a problem,
 not a specific rewrite) — you approve them and make the change yourself, or
-attach a concrete rewrite. Auto-apply does not exist: a human always runs
-`cp apply`.
+attach a concrete rewrite.
 
 The surface is **operator-scoped** (it works in Community and is never behind
 the Enterprise admin gate). Two safety rules are enforced daemon-side: a
@@ -98,8 +110,11 @@ clears the gate.
 ## Web console (Enterprise)
 
 The **Operator console → Control plane** page (`/ui/admin/control-plane`) is a browser
-surface over the same ledger: browse proposals by status, read a proposal's
-rationale + diff, and **approve / reject / apply / rollback** with a click. It
+surface over the same ledger: find any proposal under its status, 50 to a page, read a proposal's
+rationale + diff, and **approve / reject / apply / rollback** with a click. A
+change marked **Regressed** was rolled back while Vornik watched its effect,
+normally because results got worse: the row says when and, where recorded, why,
+and **Dismiss** moves it to Rolled back. The console
 delegates to the same engine as the CLI, so every gate holds — a daemon-scope
 apply needs the "affects all projects" checkbox, and the proposer can't approve
 their own proposal. (The CLI above is the Community path; the console is an
@@ -122,11 +137,3 @@ vornikctl doctor --offline
   own log, so "why won't it boot" is answered in one command.
 
 It never changes anything and exits non-zero if any check fails.
-
-## What's not here yet
-
-Config + model applies land now (Phase 2). Still ahead: scaffold-apply for new
-projects/workflows, the richer diagnostic assembler over logs/metrics/traces,
-config-as-conversation scaffolding, self-healing incident detection, and an
-operator agent you can just talk to. See the design notes in the repo for the
-full arc.

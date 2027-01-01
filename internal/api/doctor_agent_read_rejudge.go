@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/mcp"
 )
 
@@ -90,8 +91,10 @@ func (h *DoctorHandlers) checkAgentReadRejudge() DoctorCheck {
 	}
 	if len(items) > 0 {
 		msg += ". " + strings.Join(items, "; ") +
-			". The server now says these change things, so no role can call them as reads; the agent can add the server again naming them in write_tools, " +
-			"or the server can declare readOnlyHint: true for a tool that only reads"
+			". Vornik judges that a suspended tool changes things, by what the server says of it or, when it says nothing, by its name, so no role can call them as reads. " +
+			agentns.ReadHint + " The agent then removes the server and adds it again, and the person approves it. " +
+			"For a tool that changes things, the agent adds the server again naming it in write_tools. " +
+			strings.TrimSuffix(agentns.RemovalCost, ".")
 	}
 	if len(holdItems) > 0 {
 		msg += ". " + strings.Join(holdItems, "; ")

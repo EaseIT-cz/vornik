@@ -89,8 +89,8 @@ func scheduleSignature(s *registry.BrokerSchedule) (string, error) {
 }
 
 // scheduleSentence is what the approval says about running unattended: the
-// schedule in words, its zone and its inputs; or, when an approved schedule
-// is dropped, that it stops.
+// schedule in words and its zone; or, when an approved schedule is dropped,
+// that it stops. The inputs are the requester's text: scheduleInputs.
 func scheduleSentence(id string, s *registry.BrokerSchedule, prev *WorkflowState) string {
 	if s == nil {
 		if prev != nil && prev.Loaded != nil && prev.Loaded.Broker != nil && prev.Loaded.Broker.Schedule != nil {
@@ -102,8 +102,24 @@ func scheduleSentence(id string, s *registry.BrokerSchedule, prev *WorkflowState
 	if tz == "" {
 		tz = "UTC"
 	}
-	inputs, _ := canonicalOf(s.Inputs)
-	return fmt.Sprintf(" It will also run %q automatically, %s (%s), with %s%s.", id, describeCron(s.Cron), tz, inputs, notifyClause(s.Notify))
+	with := ""
+	if len(s.Inputs) > 0 {
+		with = ", with the inputs shown on the approval page"
+	}
+	return fmt.Sprintf(" It will also run %q automatically, %s (%s)%s%s.", id, describeCron(s.Cron), tz, with, notifyClause(s.Notify))
+}
+
+// scheduleInputs is what every scheduled run starts with, for the approval
+// page; nil without a schedule or inputs.
+func scheduleInputs(s *registry.BrokerSchedule) []CallerText {
+	if s == nil || len(s.Inputs) == 0 {
+		return nil
+	}
+	inputs, err := canonicalOf(s.Inputs)
+	if err != nil {
+		return nil
+	}
+	return []CallerText{{Label: "The inputs of each automatic run", Text: string(inputs)}}
 }
 
 var monthNames = []string{"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
@@ -210,26 +226,31 @@ func DescribeSchedule(s *registry.BrokerSchedule) string {
 }
 
 // notifyClause is what the approval says about a schedule's push target
-// (#1114 part 3). The clause is always present when a target is named:
-// the renderer has no secret source, so it cannot tell whether the
-// credential is set.
+// (#1114 part 3), and about the credential sent there (GitHub #1705: it only
+// said when none is sent). The renderer has no secret source, so it cannot
+// tell whether the credential is set, and says both cases.
 func notifyClause(n *registry.ScheduleNotify) string {
 	if n == nil {
 		return ""
 	}
 	out := fmt.Sprintf(", and tell %s when each run ends or needs you (the run's id, state and workflow, and its write actions' states", strings.TrimSpace(n.URL))
-	if ref := strings.TrimSpace(n.TokenFrom); ref != "" {
-		name := ref[strings.LastIndex(ref, "/")+1:]
-		out += fmt.Sprintf("; with no bearer while %s is unset", name)
-	} else {
-		out += "; with no bearer"
+	name := refName(n.TokenFrom)
+	if name == "" {
+		return out + "; with no bearer)"
 	}
-	return out + ")"
+	return out + fmt.Sprintf("), with your stored credential %s as the bearer: its value is sent to %s each time (with no bearer while %s is unset)", name, hostOf(n.URL), name)
+}
+
+// refName is the credential name of a secret:// reference, "" for none.
+func refName(ref string) string {
+	ref = strings.TrimSpace(ref)
+	return ref[strings.LastIndex(ref, "/")+1:]
 }
 
 // checkScheduleNotify refuses a push target the daemon could never use for
 // this project: no push at all, a URL outside the project's reach, a bad
-// credential name (#1114 part 3, change 2).
+// credential name (#1114 part 3, change 2); and a credential that is not the
+// push's own, or would cross the network unencrypted (GitHub #1705).
 func checkScheduleNotify(st *State, p *ProjectState, n *ScheduleNotifyInput) string {
 	if n == nil {
 		return ""
@@ -242,6 +263,12 @@ func checkScheduleNotify(st *State, p *ProjectState, n *ScheduleNotifyInput) str
 	}
 	if c := strings.TrimSpace(n.Credential); c != "" && (!credentialRe.MatchString(c) || !agentns.ValidSecretName(c)) {
 		return fmt.Sprintf("the schedule's push credential %q must be A-Z, 0-9 or _ and start with a letter", c)
+	}
+	if c := strings.TrimSpace(n.Credential); c != "" {
+		if err := companionpush.ValidateBearerURL(n.URL); err != nil {
+			return "schedule." + err.Error()
+		}
+		return PushCredentialRefusal(st, c)
 	}
 	return ""
 }

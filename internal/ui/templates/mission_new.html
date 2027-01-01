@@ -1,0 +1,126 @@
+{{define "mission_new.html"}}
+<!DOCTYPE html>
+<html lang="en">
+{{template "pageHead" .}}
+<body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
+    {{template "nav" .}}
+    <main id="main" tabindex="-1" class="flex-1 max-w-3xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
+        <div class="space-y-5">
+            <div class="space-y-1">
+                <p class="text-sm"><a class="inline-block py-2 underline text-ink-300" href="/ui/missions">All missions</a></p>
+                <h1 class="text-xl font-semibold text-ink-100">{{if .Offer}}{{.Offer.Name}}{{else if eq .Step "charter"}}Write your own mission{{else}}Start a mission{{end}}</h1>
+                <p class="text-sm text-ink-300">{{if .Offer}}{{.Offer.Purpose}}{{else if eq .Step "choose"}}Pick one and answer two or three questions. You read and can change its instructions before it starts.{{end}}</p>
+            </div>
+            {{if .Error}}<p class="v-card text-sm text-ink-100 whitespace-pre-line break-words" role="alert">{{.Error}}</p>{{end}}
+
+            {{if not .Project}}{{template "missionNoProject"}}{{end}}
+
+            {{if and .Project (eq .Step "choose")}}
+            {{if gt (len .Projects) 1}}
+            <form method="GET" action="/ui/missions/new" class="flex items-end gap-3 flex-wrap">
+                <div class="v-field flex-1">
+                    <label class="v-field__label" for="project">In which project does it work?</label>
+                    {{template "missionProjects" .}}
+                </div>
+                <button type="submit" class="v-btn">Use this project</button>
+            </form>
+            {{else}}<p class="text-sm text-ink-300">It works in the project {{.Project}}.</p>{{end}}
+            {{template "missionNoProject"}}
+            {{template "missionNeeds" .List.Needs}}
+            <ul class="v-list">
+                {{range .List.Starters}}
+                <li class="v-inbox-row"><div class="v-inbox-row__body space-y-2">
+                    <a href="{{$.Href .ID}}" class="block py-2 font-semibold text-ink-100 hover:underline">{{.Name}}</a>
+                    <p class="text-sm text-ink-200">{{.Purpose}}</p>
+                    <p class="text-sm text-ink-400"><span class="font-semibold">Asks you:</span> {{.Asks}}</p>
+                    {{range .Needs}}<p class="text-sm text-ink-200"><span class="pill pill-warn">{{if .Blocks}}Cannot start{{else}}Know first{{end}}</span> {{.Text}}</p>{{end}}
+                </div></li>
+                {{end}}
+                <li class="v-inbox-row"><div class="v-inbox-row__body space-y-2">
+                    <a href="{{.Href "own"}}" class="block py-2 font-semibold text-ink-100 hover:underline">Write your own</a>
+                    <p class="text-sm text-ink-200">Any other goal, in your own words.</p>
+                </div></li>
+            </ul>
+            {{end}}
+
+            {{if eq .Step "answer"}}
+            {{template "missionNewFacts" .}}
+            <form method="POST" action="/ui/missions/new" class="space-y-5">
+                <input type="hidden" name="project" value="{{.Project}}">
+                <input type="hidden" name="from" value="{{.From}}">
+                {{range .Offer.Questions}}
+                <div class="v-field">
+                    <label class="v-field__label" for="answer_{{.ID}}">{{.Ask}}</label>
+                    <textarea id="answer_{{.ID}}" name="answer_{{.ID}}" rows="{{if .Lines}}4{{else}}2{{end}}" required{{if .Example}} aria-describedby="eg_{{.ID}}"{{end}} class="v-field__control border border-control">{{$.Answer .ID}}</textarea>
+                    {{if .Example}}<p id="eg_{{.ID}}" class="text-sm text-ink-400 break-words">For example: {{.Example}}</p>{{end}}
+                </div>
+                {{end}}
+                {{if .Offer.Workflows}}
+                <div class="v-field">
+                    <label class="v-field__label" for="workflow">Workflow for its jobs</label>
+                    <select id="workflow" name="workflow" class="v-field__control border border-control">{{$w := .Workflow}}{{range .Offer.Workflows}}<option value="{{.}}"{{if eq . $w}} selected{{end}}>{{.}}</option>{{end}}</select>
+                    <p class="text-sm text-ink-400">The first one is the suggestion.</p>
+                </div>
+                {{end}}
+                <div class="flex items-center gap-3 flex-wrap">
+                    <button type="submit" name="do" value="fill" class="v-btn v-btn--primary">Show me the instructions</button>
+                    <a class="v-btn" href="/ui/missions/new?project={{.Project}}">Choose another</a>
+                </div>
+            </form>
+            {{end}}
+
+            {{if eq .Step "charter"}}
+            {{if .Offer}}{{template "missionNewFacts" .}}{{end}}
+            <form method="POST" action="/ui/missions/new" class="space-y-5">
+                {{if .Offer}}<input type="hidden" name="project" value="{{.Project}}">{{else}}
+                <div class="v-field">
+                    <label class="v-field__label" for="project">In which project does it work?</label>
+                    {{template "missionProjects" .}}
+                    {{template "missionNoProject"}}
+                </div>{{end}}
+                <input type="hidden" name="from" value="{{.From}}">
+                {{if .Offer}}<input type="hidden" name="workflow" value="{{.Workflow}}">
+                {{range .Offer.Questions}}<input type="hidden" name="answer_{{.ID}}" value="{{$.Answer .ID}}">{{end}}{{end}}
+                <div class="v-field">
+                    <label class="v-field__label" for="charter">Its instructions</label>
+                    <textarea id="charter" name="charter" rows="{{if .Offer}}22{{else}}12{{end}}" required aria-describedby="charter-note" class="v-field__control border border-control">{{.Charter}}</textarea>
+                    <p id="charter-note" class="text-sm text-ink-400">{{if .Offer}}Read them and change what does not fit.{{else}}Say what it is for and how you know that it is met, what it must not do, when it has to ask you, and how often there is something to look at.{{end}} You can change them later too. At most 8,000 characters.</p>
+                </div>
+                <div class="v-field">
+                    <label class="v-field__label" for="tokens">Tokens a day, millions</label>
+                    <input id="tokens" name="daily_tokens_m" type="number" min="0.001" step="any" required value="{{.TokensM}}" class="v-field__control border border-control">
+                    <p class="text-sm text-ink-400">The mission and all its jobs together. When they are used up, it sleeps until the next day.</p>
+                </div>
+                <div class="v-field">
+                    {{template "missionModel" .PickModel}}
+                </div>
+                {{template "missionNewSwitches" .}}
+                <div class="flex items-center gap-3 flex-wrap">
+                    <button type="submit" name="do" value="start" class="v-btn v-btn--primary">Start the mission</button>
+                    {{if .Offer}}<button type="submit" name="do" value="back" formnovalidate class="v-btn">Back to the questions</button>
+                    {{else}}<a class="v-btn" href="/ui/missions/new?project={{.Project}}">Back</a>{{end}}
+                </div>
+            </form>
+            {{end}}
+        </div>
+    </main>
+</body>
+</html>
+{{end}}
+
+{{define "missionProjects"}}<select id="project" name="project" class="v-field__control border border-control">{{$p := .Project}}{{range .Projects}}<option value="{{.}}"{{if eq . $p}} selected{{end}}>{{.}}</option>{{else}}<option value="{{$p}}" selected>{{$p}}</option>{{end}}</select>{{end}}
+
+{{define "missionNoProject"}}<p class="text-sm text-ink-400">Is the project not there? <a class="underline text-ink-200" href="/ui/projects/new">Make a new project</a>; its page then leads back here.</p>{{end}}
+
+{{define "missionNewFacts"}}
+<div class="v-card space-y-2 text-sm text-ink-200">
+    <p><span class="font-semibold">Project:</span> {{.Project}}</p>
+    <p><span class="font-semibold">On its own:</span> {{.Offer.Does}}</p>
+    <p><span class="font-semibold">Asks you:</span> {{.Offer.Asks}}</p>
+    <p><span class="font-semibold">Costs at most:</span> {{fmtTokens .Offer.DailyTokens}} tokens a day. You can change that before it starts.</p>
+    {{if .Offer.Reports}}<p><span class="pill pill-warn">Know first</span> What it finds is not sent to you, because reports start switched off. You can switch them on before you start it, or later under Settings on its page.</p>{{end}}
+    {{template "missionNeeds" .Offer.Needs}}{{template "missionNeeds" .List.Needs}}
+</div>
+{{end}}
+
+{{define "missionNeeds"}}{{range .}}<p class="text-sm text-ink-200"><span class="pill pill-warn">{{if .Blocks}}Cannot start{{else}}Know first{{end}}</span> {{.Text}} {{.Fix}}</p>{{end}}{{end}}

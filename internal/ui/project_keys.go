@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -191,7 +190,7 @@ func (s *Server) ProjectKeys(w http.ResponseWriter, r *http.Request, projectID s
 			defaultPerPage, r.URL.Path, r.URL.Query())
 		rows = pageWindow(rows, data.Paginator.Page, defaultPerPage)
 		data.Keys = s.renderKeyRowsWithLimiter(rows)
-		s.addKeyBudgets(r.Context(), data.Keys, rows)
+		s.addKeyBudgets(r.Context(), s.credentialUse(r), data.Keys, rows)
 	}
 
 	s.render(w, "project_keys.html", data)
@@ -204,12 +203,7 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 	switch r.FormValue("action") {
 	case "create":
 		name := strings.TrimSpace(r.FormValue("name"))
-		if name == "" {
-			data.Error = "name is required"
-			return
-		}
-		if _, reserved := persistence.TaskIDFromKeyName(name); reserved {
-			data.Error = "name must not use the reserved \"" + persistence.TaskKeyNamePrefix + "\" prefix"
+		if data.Error = api.CheckAPIKeyName(name); data.Error != "" {
 			return
 		}
 		secret, err := apikey.Generate(projectID)
@@ -224,7 +218,7 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 			KeyHash:   apikey.Hash(secret),
 			KeyPrefix: apikey.DisplayPrefix(secret),
 			CreatedAt: time.Now().UTC(),
-			CreatedBy: keysActor(r),
+			CreatedBy: adminPrincipal(r),
 		}
 		if err := s.apiKeyRepo.Create(r.Context(), row); err != nil {
 			data.Error = "failed to create key: " + err.Error()
@@ -260,8 +254,7 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 			data.Error = "key not found in this project"
 			return
 		}
-		if prior.RevokedAt != nil {
-			data.Error = "cannot rotate a revoked key"
+		if data.Error = api.KeyNotRotatable(prior, time.Now()); data.Error != "" {
 			return
 		}
 		secret, err := apikey.Generate(projectID)
@@ -276,7 +269,7 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 			persistence.GenerateID("akey"),
 			apikey.Hash(secret),
 			apikey.DisplayPrefix(secret),
-			keysActor(r),
+			adminPrincipal(r),
 			time.Now().UTC(),
 		)
 		// GitHub #1115 stage 3: the event subscription moves to fresh in
@@ -303,6 +296,9 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 			return
 		}
 		data.Success = "Rotated key " + prior.Name + "."
+		if prior.ClientKind != "" {
+			data.Success += " Its owner, budget and connected apps carry over; disconnect an app below if it should not stay connected."
+		}
 		if auditErr != nil || revokeAuditFailed {
 			data.Error = keysAuditNotRecorded
 		}
@@ -547,28 +543,40 @@ func (s *Server) revokeKeyAndSessions(r *http.Request, keyID, projectID string) 
 		}
 		return nil
 	}
-	actor := authz.Actor{Principal: keysActor(r), Source: "ui", IP: clientIP(r), UserAgent: r.UserAgent()}
+	actor := authz.Actor{Principal: adminPrincipal(r), Source: "ui", IP: clientIP(r), UserAgent: r.UserAgent()}
 	return s.accounts.RevokeCredential(r.Context(), keyID, actor)
 }
 
-// projectKeysMayMutate is the keys page's one POST gate (#754, K2): the
-// callers uiRequireAdminMutation admitted (auth off, an admin key or
-// session), plus the managed instance's owner through the project_keys
-// surface. Every other caller gets the page's 403; the gate's 404 is not
-// used, because a project member already sees the page on GET.
+// projectKeysMayMutate is the keys page's one POST gate (#754, K2). Every
+// caller it refuses gets the page's 403; the gate's 404 is not used, because a
+// project member already sees the page on GET.
 func (s *Server) projectKeysMayMutate(w http.ResponseWriter, r *http.Request) bool {
-	allowed := admin.IsAdminFromContext(r.Context()) ||
-		api.OperatorSurfaceAccessFor(r, s.isAdminKeyForSurface, api.SurfaceProjectKeys) == api.OperatorSurfaceAllowed
+	return s.requireOwnerSurface(w, r, api.SurfaceProjectKeys, "admin scope required")
+}
+
+// mayUseOwnerSurface reports whether the caller may use an operator surface
+// that a managed instance's owner has as well: the callers
+// uiRequireAdminMutation admits (auth off, an admin key or session), plus the
+// owner when the surface is granted.
+func (s *Server) mayUseOwnerSurface(r *http.Request, surface api.Surface) bool {
+	return admin.IsAdminFromContext(r.Context()) ||
+		api.OperatorSurfaceAccessFor(r, s.isAdminKeyForSurface, surface) == api.OperatorSurfaceAllowed
+}
+
+// requireOwnerSurface answers 403 with refusal unless mayUseOwnerSurface, and
+// logs what an owner was told.
+func (s *Server) requireOwnerSurface(w http.ResponseWriter, r *http.Request, surface api.Surface, refusal string) bool {
+	allowed := s.mayUseOwnerSurface(r, surface)
 	if api.SessionRoleFromContext(r.Context()) == auth.RoleTenantAdmin {
 		outcome := "refused"
 		if allowed {
 			outcome = "allowed"
 		}
-		s.logger.Info().Str("surface", string(api.SurfaceProjectKeys)).Str("outcome", outcome).Str("path", r.URL.Path).
+		s.logger.Info().Str("surface", string(surface)).Str("outcome", outcome).Str("path", r.URL.Path).
 			Msg("operator surface: tenant_admin " + outcome)
 	}
 	if !allowed {
-		http.Error(w, "admin scope required", http.StatusForbidden)
+		http.Error(w, refusal, http.StatusForbidden)
 	}
 	return allowed
 }
@@ -600,7 +608,7 @@ func (s *Server) revokeOAuthGrant(r *http.Request, data *ProjectKeysData, projec
 		data.Error = "key not found in this project"
 		return
 	}
-	revoked, err := api.RevokeCompanionOAuthGrant(r.Context(), s.companionOAuth, s.adminAuditRepo, key, clientID, keysActor(r), "ui", r, time.Now().UTC())
+	revoked, err := api.RevokeCompanionOAuthGrant(r.Context(), s.companionOAuth, s.adminAuditRepo, key, clientID, adminPrincipal(r), "ui", r, time.Now().UTC())
 	switch {
 	case err != nil:
 		s.logger.Warn().Err(err).Str("project_id", projectID).Msg("keys page: Connected apps revoke failed")
@@ -620,7 +628,7 @@ func (s *Server) setKeyRepoScope(r *http.Request, data *ProjectKeysData, project
 		data.Error = "companion key not found in this project"
 		return
 	}
-	scope, err := api.SetCompanionKeyRepoScope(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), keysActor(r), "ui", r)
+	scope, err := api.SetCompanionKeyRepoScope(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), adminPrincipal(r), "ui", r)
 	switch {
 	case err != nil:
 		data.Error = "Could not save the repo scope: " + err.Error()
@@ -631,35 +639,13 @@ func (s *Server) setKeyRepoScope(r *http.Request, data *ProjectKeysData, project
 	}
 }
 
-// keysActor names the console caller on a key row and its audit rows:
-// console:<user id> for a session, the bare admin principal otherwise.
-func keysActor(r *http.Request) string {
-	if id := api.IdentityFromContext(r.Context()); id != nil {
-		if uid, _ := id.Extra[auth.ExtraSessionUserID].(string); uid != "" {
-			return "console:" + uid
-		}
-	}
-	return adminPrincipal(r)
-}
-
 // auditKeyAction writes one admin_audit row for a keys-page mutation. The
 // detail never carries the secret, its hash or its prefix. It reports a
 // failed write so the page can say the action was not recorded (#754 code
 // review cd08 F1); with no audit repository wired there is nothing to say.
 func (s *Server) auditKeyAction(r *http.Request, action, keyID string, detail map[string]any) error {
-	if s.adminAuditRepo == nil {
-		return nil
-	}
-	entry := &persistence.AdminAuditEntry{
-		ID: persistence.GenerateID("admaud"), Principal: keysActor(r), Source: "ui",
-		Action: action, Target: keyID, IP: clientIP(r), UserAgent: r.UserAgent(),
-	}
-	if detail != nil {
-		if b, err := json.Marshal(detail); err == nil {
-			entry.After = string(b)
-		}
-	}
-	if err := s.adminAuditRepo.Insert(r.Context(), entry); err != nil {
+	actor := authz.Actor{Principal: adminPrincipal(r), Source: "ui", IP: clientIP(r), UserAgent: r.UserAgent()}
+	if err := api.AuditAPIKeyChange(r.Context(), s.adminAuditRepo, actor, action, keyID, detail); err != nil {
 		s.logger.Warn().Err(err).Str("action", action).Str("key_id", keyID).Msg("keys page: audit write failed")
 		return err
 	}
@@ -717,8 +703,9 @@ func (s *Server) removeRetiredKey(r *http.Request, data *ProjectKeysData, projec
 // addKeyBudgets fills each live companion row's cap and spending (GitHub
 // #1222). Unknown spend (no usage ledger, or a failed read) reads "spend
 // unknown", never 0. The spend is api.KeySpendUSD, the figure the delegate
-// budget check counts.
-func (s *Server) addKeyBudgets(ctx context.Context, rows []ProjectKeyRow, keys []*persistence.APIKey) {
+// budget check counts. Of a key whose use the reader may not see, the page
+// shows the cap alone (#1407).
+func (s *Server) addKeyBudgets(ctx context.Context, use api.CredentialUse, rows []ProjectKeyRow, keys []*persistence.APIKey) {
 	byID := make(map[string]*persistence.APIKey, len(keys))
 	for _, k := range keys {
 		byID[k.ID] = k
@@ -728,6 +715,16 @@ func (s *Server) addKeyBudgets(ctx context.Context, rows []ProjectKeyRow, keys [
 		if k == nil || !rows[i].Companion || rows[i].Status != "active" {
 			continue
 		}
+		if k.BudgetCapUSD != nil {
+			rows[i].BudgetCap = strconv.FormatFloat(*k.BudgetCapUSD, 'f', -1, 64)
+		}
+		if !use.Sees(k.ID) {
+			rows[i].Spending = "no cap"
+			if k.BudgetCapUSD != nil {
+				rows[i].Spending = fmt.Sprintf("cap %.2f USD", *k.BudgetCapUSD)
+			}
+			continue
+		}
 		var spent *float64
 		if s.llmUsageRepo != nil {
 			if v, err := api.KeySpendUSD(ctx, s.llmUsageRepo, k); err == nil {
@@ -735,9 +732,6 @@ func (s *Server) addKeyBudgets(ctx context.Context, rows []ProjectKeyRow, keys [
 			} else {
 				s.logger.Warn().Err(err).Str("api_key_id", k.ID).Msg("keys page: key spend read failed")
 			}
-		}
-		if k.BudgetCapUSD != nil {
-			rows[i].BudgetCap = strconv.FormatFloat(*k.BudgetCapUSD, 'f', -1, 64)
 		}
 		rows[i].Spending = keySpendingText(k.BudgetCapUSD, spent)
 	}
@@ -779,7 +773,7 @@ func (s *Server) setKeyBudgetCap(r *http.Request, data *ProjectKeysData, project
 		}
 		capUSD = &v
 	}
-	if err := api.SetCompanionKeyBudgetCap(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, capUSD, keysActor(r), "ui", r); err != nil {
+	if err := api.SetCompanionKeyBudgetCap(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, capUSD, adminPrincipal(r), "ui", r); err != nil {
 		// Only the setter's own refusals are shown; a storage error is
 		// logged, never put on the page (code review 15ff F1).
 		switch {

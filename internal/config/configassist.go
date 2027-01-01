@@ -20,7 +20,7 @@ import (
 type AssistantConfig struct {
 	// Enabled opens the operator doors (REST, vornikctl, console). The chat
 	// and agent doors have their own gates below and their own
-	// prerequisites (identity.enabled; the selfops decision).
+	// prerequisites (accounts; the selfops decision).
 	Enabled bool `yaml:"enabled" doc:"Turn the configuration assistant on (operator doors). Off by default."`
 
 	// Model is the assistant's model id — the most capable open-weight
@@ -54,11 +54,11 @@ type AssistantConfig struct {
 	// sizes a healing candidate generation: HealingGenerateBudget is this
 	// plus HealingGenerateMargin (GitHub #908).
 	// Reasoning is the reasoning level asked of the assistant model on every
-	// call: off, low, medium or high; empty leaves the model's default. A
+	// call, one of ReasoningLevels; empty leaves the model's default. A
 	// reasoning model can spend its whole output budget thinking and answer
 	// nothing (GitHub #911; the graph extractor's measured precedent,
 	// MemoryGraphConfig).
-	Reasoning string `yaml:"reasoning" doc:"Reasoning level asked of the assistant model on every call: off, low, medium or high (empty = the model's default). Lower it when assistant replies are cut off at the output-token limit."`
+	Reasoning string `yaml:"reasoning" doc:"Reasoning level asked of the assistant model on every call: off, low, medium, high, xhigh or max (empty = the model's default). Lower it when assistant replies are cut off at the output-token limit."`
 
 	RequestTimeout string `yaml:"request_timeout" doc:"Per-request deadline as a duration string (default 5m). A healing candidate generation may take this plus 2m."`
 
@@ -79,10 +79,10 @@ type AssistantConfig struct {
 	// Consult is the opt-in architect consultation over A2A (plan §8).
 	Consult AssistantConsult `yaml:"consult" doc:"Opt-in architect consultation over A2A. Use requires a subscription; enabling creates an auditable record."`
 
-	// ChatEntrypoint opens the chat-channel entrypoint (classes A and B2 only). Requires
-	// identity.enabled — the door refuses to serve while account
+	// ChatEntrypoint opens the chat-channel entrypoint (classes A and B2 only). The
+	// door refuses to serve while account
 	// resolution is unavailable (test 23).
-	ChatEntrypoint bool `yaml:"chat_entrypoint" doc:"Open the chat-channel entrypoint (classes A and B2 only). Requires identity.enabled."`
+	ChatEntrypoint bool `yaml:"chat_entrypoint" doc:"Open the chat-channel entrypoint (classes A and B2 only). The sender needs a linked account."`
 	// AgentEntrypoint opens the agent entrypoint: an agent may PROPOSE a
 	// configuration change through mcp__vornik__propose_config (classes A and
 	// B2 only, never auto-applied, always human-reviewed).
@@ -258,12 +258,8 @@ func (c AssistantConfig) Validate() error {
 			}
 		}
 	}
-	// The same levels as registry.ValidReasoningLevel (registry imports this
-	// package, so it cannot be called here; a registry test pins the two).
-	switch c.Reasoning {
-	case "", "off", "low", "medium", "high":
-	default:
-		return fmt.Errorf("config_assistant.reasoning: %q is not one of off|low|medium|high", c.Reasoning)
+	if !ValidReasoningLevel(c.Reasoning) {
+		return fmt.Errorf("config_assistant.reasoning: %q is not one of %s", c.Reasoning, ReasoningLevelList())
 	}
 	if v := strings.TrimSpace(c.RequestTimeout); v != "" {
 		if _, err := time.ParseDuration(v); err != nil {

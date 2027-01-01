@@ -7,12 +7,11 @@ package service
 //   - config_apply_gate -> featuredoctor.PlanEnable/ApplyEnable, the
 //     SAME pipeline the admin-only /api/v1/doctor/features/{id}/enable
 //     endpoint drives (internal/api/featuredoctor_enable_handler.go).
-//   - config_apply (EE) -> the ControlPlaneProposal ledger +
-//     controlplane.ApplyEngine, the SAME pipeline the operator console
-//     drives (internal/ui/admin_control_plane*.go).
-//   - retry_task -> persistence.TaskRepository.RequeueTerminalTask, the
-//     SAME first-wins/409 primitive internal/api/handlers.go's RetryTask
-//     handler uses.
+//   - config_apply, role_setting (EE) -> a DRAFT in the ControlPlaneProposal
+//     ledger, which the operator console approves and applies
+//     (internal/ui/admin_control_plane*.go).
+//   - retry_task -> taskcancel.Retry, the SAME first-wins primitive every
+//     other retry uses.
 //   - set_secret -> projectdoctor.Doctor.SetSecret's own declared-names
 //     gate (internal/projectdoctor/doctor.go) — this adapter does not
 //     re-implement the gate, only maps its "not declared" refusal onto
@@ -34,7 +33,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/controlplane"
@@ -42,6 +45,8 @@ import (
 	"vornik.io/vornik/internal/fixitdoctor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/projectdoctor"
+	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/taskcancel"
 )
 
 // --- config_apply_gate (CE) ------------------------------------------------
@@ -61,23 +66,7 @@ func (r fixitConfigReader) GateValue(key string) (any, bool) {
 type fixitTaskLister struct{ repo persistence.TaskRepository }
 
 func (t fixitTaskLister) HasActiveTasks(ctx context.Context) (bool, error) {
-	if t.repo == nil {
-		return false, nil
-	}
-	sRunning := persistence.TaskStatusRunning
-	nRunning, err := t.repo.Count(ctx, persistence.TaskFilter{Status: &sRunning})
-	if err != nil {
-		return false, err
-	}
-	if nRunning > 0 {
-		return true, nil
-	}
-	sLeased := persistence.TaskStatusLeased
-	nLeased, err := t.repo.Count(ctx, persistence.TaskFilter{Status: &sLeased})
-	if err != nil {
-		return false, err
-	}
-	return nLeased > 0, nil
+	return persistence.HasActiveTasks(ctx, t.repo)
 }
 
 // fixitConfigReloaderAdapter adapts *config.ConfigReloader to
@@ -168,81 +157,183 @@ func renderGateDiff(changes []featuredoctor.GateChange) string {
 // --- config_apply (EE) ------------------------------------------------
 
 // fixitConfigProposalPipeline implements fixitdoctor.ConfigProposalPipeline
-// over the SAME ControlPlaneProposal ledger + ApplyEngine the operator
-// console drives. File patches ONE key into the live config.yaml
-// (config.SetYAMLKey, comment-preserving) and records the resulting
-// whole-file replace as a DRAFT proposal with ProposedBy="fix_it_doctor".
-// Apply then transitions DRAFT->APPROVED with actor=the human operator
-// (never "fix_it_doctor") BEFORE driving ApplyEngine.Apply — the
-// SetStatus call is what actually enforces proposer != approver
-// (persistence.ErrProposalSelfApprove), not a check duplicated here.
+// over the ledger and the renderer that Control plane uses. File records a
+// DRAFT by fix_it_doctor; approving and applying it are Control plane's
+// (GitHub #1632). applier is there for Rollback only.
 type fixitConfigProposalPipeline struct {
 	proposals  persistence.ProposalRepository
 	applier    *controlplane.ApplyEngine
 	configPath string
+	actionizer *controlplane.Actionizer
+	registry   *registry.Registry
 }
 
-func blastRadiusForProject(projectID string) string {
-	if projectID == "" {
-		return persistence.ProposalScopeDaemon
+// refuse is a reason the person may read (see ConfigProposalPipeline).
+func refuse(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", fixitdoctor.ErrActionConflict, fmt.Sprintf(format, args...))
+}
+
+func (p *fixitConfigProposalPipeline) Check(_ context.Context, projectID string, action fixitdoctor.ProposedAction) error {
+	_, err := p.render(projectID, action, false)
+	if errors.Is(err, controlplane.ErrChangeNotUseful) {
+		return nil // only an administrator's click says what is set now
 	}
-	return persistence.ProposalScopeProject
+	return err
 }
 
-func (p *fixitConfigProposalPipeline) File(ctx context.Context, projectID, key, value string) (string, string, error) {
-	if p.proposals == nil || p.configPath == "" {
+func (p *fixitConfigProposalPipeline) File(ctx context.Context, projectID string, action fixitdoctor.ProposedAction) (string, string, error) {
+	if p.proposals == nil {
 		return "", "", errors.New("control-plane proposal pipeline not wired")
 	}
-	current, err := os.ReadFile(p.configPath) //nolint:gosec // operator-configured daemon config path, not user input
-	if err != nil {
-		return "", "", fmt.Errorf("read config: %w", err)
+	rc, err := p.render(projectID, action, true)
+	if errors.Is(err, controlplane.ErrChangeNotUseful) {
+		return "", "", refuse("This is the current value already.")
 	}
-	patched, _, err := config.SetYAMLKey(current, key, value)
 	if err != nil {
-		return "", "", fmt.Errorf("patch %q: %w", key, err)
+		return "", "", err
 	}
-	diff := fmt.Sprintf("%s -> %s", key, value)
+	waiting, err := p.proposals.List(ctx, persistence.ProposalListFilter{
+		ProjectID: projectID, ProposedBy: fixitdoctor.RoleFixItDoctor, Statuses: []string{persistence.ProposalStatusDraft}})
+	if err != nil {
+		return "", "", err
+	}
+	for _, w := range waiting {
+		if w.ApplyTarget == rc.ApplyTarget && w.ApplyContent == rc.ApplyContent {
+			return w.ID, w.Diff, nil
+		}
+	}
+	evidence, err := controlplane.MergeChangeEvidence("", rc)
+	if err != nil {
+		return "", "", err
+	}
 	proposal := &persistence.ControlPlaneProposal{
 		ID:           persistence.GenerateID("cpp"),
 		ProjectID:    projectID,
 		Kind:         persistence.ProposalKindConfig,
-		BlastRadius:  blastRadiusForProject(projectID),
-		Title:        "Fix-It Doctor: " + key,
-		Diff:         diff,
-		Rationale:    "proposed by the Fix-It Doctor repair chat",
-		ProposedBy:   "fix_it_doctor",
-		ApplyTarget:  filepath.Base(p.configPath),
-		ApplyContent: string(patched),
+		BlastRadius:  rc.BlastRadius,
+		Title:        "Fix-It Doctor: " + rc.Summary,
+		Diff:         rc.Diff,
+		Rationale:    "Proposed in the Fix-It Doctor repair chat.",
+		Evidence:     evidence,
+		ProposedBy:   fixitdoctor.RoleFixItDoctor,
+		ApplyTarget:  rc.ApplyTarget,
+		ApplyContent: rc.ApplyContent,
 	}
 	if err := p.proposals.Create(ctx, proposal); err != nil {
 		return "", "", err
 	}
-	return proposal.ID, diff, nil
+	return proposal.ID, rc.Diff, nil
 }
 
-func (p *fixitConfigProposalPipeline) Apply(ctx context.Context, proposalID, actor string) error {
-	if p.proposals == nil || p.applier == nil {
-		return errors.New("control-plane apply engine not wired")
+// render builds the change and reads files only, except that askModel sends a
+// proposed model one request.
+func (p *fixitConfigProposalPipeline) render(projectID string, action fixitdoctor.ProposedAction, askModel bool) (*controlplane.RenderedChange, error) {
+	if action.Kind == fixitdoctor.ActionKindRoleSetting {
+		return p.renderRole(projectID, action.Params, askModel)
 	}
-	// The human operator approves what fix_it_doctor proposed — proposer
-	// != approver is enforced HERE, by the repository's own guard, not
-	// re-implemented by this adapter.
-	if err := p.proposals.SetStatus(ctx, proposalID, persistence.ProposalStatusApproved, actor); err != nil {
-		if errors.Is(err, persistence.ErrProposalSelfApprove) {
-			return fmt.Errorf("%w: %v", fixitdoctor.ErrActionConflict, err)
+	return p.renderConfigKey(strings.TrimSpace(action.Params["key"]), strings.TrimSpace(action.Params["value"]))
+}
+
+// renderRole changes a role of the swarm that the chat's project uses. The
+// model names the role only: another project's swarm is out of its reach.
+func (p *fixitConfigProposalPipeline) renderRole(projectID string, params map[string]string, askModel bool) (*controlplane.RenderedChange, error) {
+	if p.registry == nil || p.actionizer == nil {
+		return nil, errors.New("role changes are not wired")
+	}
+	project := p.registry.GetProject(projectID)
+	if project == nil {
+		return nil, refuse("This chat is not about a project, so there is no role to change.")
+	}
+	swarm := p.registry.GetSwarm(project.SwarmID)
+	if swarm == nil {
+		return nil, refuse("The project's swarm %s is not loaded.", project.SwarmID)
+	}
+	role, value := strings.TrimSpace(params["role"]), strings.TrimSpace(params["value"])
+	names := make([]string, 0, len(swarm.Roles))
+	for _, r := range swarm.Roles {
+		names = append(names, r.Name)
+	}
+	if !slices.Contains(names, role) {
+		return nil, refuse("The swarm %s has no role %q. Its roles: %s.", project.SwarmID, role, strings.Join(names, ", "))
+	}
+	if params["setting"] == fixitdoctor.RoleSettingMaxTokens {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > controlplane.MaxRoleMaxTokens {
+			return nil, refuse("maxTokens must be a whole number from 1 to %d, not %q.", controlplane.MaxRoleMaxTokens, value)
 		}
-		return err
+		return p.actionizer.RenderRoleMaxTokens(project.SwarmID, role, n)
 	}
-	if err := p.applier.Apply(ctx, proposalID, actor, false); err != nil {
-		if errors.Is(err, controlplane.ErrStaleBase) ||
-			errors.Is(err, controlplane.ErrScaffoldConflict) ||
-			errors.Is(err, controlplane.ErrBusy) ||
-			errors.Is(err, controlplane.ErrReviewOnly) {
-			return fmt.Errorf("%w: %v", fixitdoctor.ErrActionConflict, err)
+	if p.actionizer.KnownModel == nil || !p.actionizer.KnownModel(value) {
+		return nil, refuse("Vornik has no price for a model %q, so it cannot be used here.", value)
+	}
+	if askModel && p.actionizer.ReachableModel != nil {
+		if err := p.actionizer.ReachableModel(value); err != nil {
+			return nil, refuse("Vornik checked the model %s and it did not answer.", value)
 		}
-		return err
 	}
-	return nil
+	asked := *p.actionizer
+	asked.ReachableModel = nil // asked above, or left to the click
+	return asked.RenderRoleModel(project.SwarmID, role, value)
+}
+
+// renderConfigKey sets one key of config.yaml.
+func (p *fixitConfigProposalPipeline) renderConfigKey(key, value string) (*controlplane.RenderedChange, error) {
+	if p.configPath == "" {
+		return nil, errors.New("control-plane proposal pipeline not wired")
+	}
+	current, err := os.ReadFile(p.configPath) //nolint:gosec // operator-configured daemon config path, not user input
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	typed, ok := scalarValue(value)
+	if !ok {
+		return nil, refuse("%s takes a list or a group of settings. This chat can propose a single value only.", key)
+	}
+	patched, _, err := config.SetYAMLKey(current, key, typed)
+	if err != nil {
+		return nil, refuse("The setting %s cannot be written.", key)
+	}
+	before, err := config.UnknownKeys(current)
+	if err != nil {
+		return nil, fmt.Errorf("check config keys: %w", err)
+	}
+	after, err := config.UnknownKeys(patched)
+	if err != nil {
+		return nil, fmt.Errorf("check config keys: %w", err)
+	}
+	if len(after) > len(before) {
+		return nil, refuse("Vornik's configuration has no setting %q.", key)
+	}
+	// A file that needs its environment to be valid does not pass this check
+	// before the change either; then the apply's reload is the check.
+	if config.ValidateBytes(current) == nil && config.ValidateBytes(patched) != nil {
+		return nil, refuse("Vornik's configuration check refuses %q for %s.", value, key)
+	}
+	rc, err := controlplane.RenderConfigFile(filepath.Base(p.configPath), current, patched, fmt.Sprintf("%s = %s", key, value))
+	if err != nil {
+		return nil, err
+	}
+	// Not the changed lines: writing the file can reformat other lines, and one
+	// of those may hold a secret.
+	rc.Diff = fmt.Sprintf("%s -> %s", key, value)
+	return rc, nil
+}
+
+// scalarValue gives a value the type YAML reads in it, so that a number or a
+// switch is not written as text (GitHub #1632). ok is false for a list or map.
+func scalarValue(value string) (typed any, ok bool) {
+	var v any
+	if err := yaml.Unmarshal([]byte(value), &v); err != nil {
+		return value, true
+	}
+	switch v.(type) {
+	case bool, int, float64:
+		return v, true
+	case []any, map[string]any:
+		return nil, false
+	default:
+		return value, true
+	}
 }
 
 func (p *fixitConfigProposalPipeline) Rollback(ctx context.Context, proposalID string) error {
@@ -255,11 +346,10 @@ func (p *fixitConfigProposalPipeline) Rollback(ctx context.Context, proposalID s
 // --- retry_task ------------------------------------------------
 
 // fixitTaskRetrier implements fixitdoctor.TaskRetrier over
-// persistence.TaskRepository.RequeueTerminalTask — the same first-wins/
-// 409 primitive internal/api/handlers.go's RetryTask handler uses
-// (attempt bump + atomic terminal->QUEUED transition).
+// taskcancel.Retry, the same first-wins primitive every other retry uses.
 type fixitTaskRetrier struct {
-	tasks persistence.TaskRepository
+	tasks    persistence.TaskRepository
+	teardown taskcancel.Teardown // nil when no executor runs here
 }
 
 func (t fixitTaskRetrier) Retry(ctx context.Context, projectID, taskID string) (string, error) {
@@ -289,14 +379,18 @@ func (t fixitTaskRetrier) Retry(ctx context.Context, projectID, taskID string) (
 	if attempt > maxAttempts {
 		maxAttempts = attempt
 	}
-	transitioned, err := t.tasks.RequeueTerminalTask(ctx, taskID, attempt, maxAttempts)
+	transitioned, detachErr, err := taskcancel.Retry(ctx, t.tasks, t.teardown, taskID, attempt, maxAttempts)
 	if err != nil {
 		return "", err
 	}
 	if !transitioned {
 		return "", fmt.Errorf("%w: task is no longer in a retryable terminal state (already retried)", fixitdoctor.ErrActionConflict)
 	}
-	return fmt.Sprintf("task requeued (attempt %d)", attempt), nil
+	done := fmt.Sprintf("task requeued (attempt %d)", attempt)
+	if detachErr != nil {
+		done += "; the subtasks of its last attempt could not be detached, so it may fail again at once"
+	}
+	return done, nil
 }
 
 // --- set_secret ------------------------------------------------
@@ -347,10 +441,16 @@ func wireFixItDispatcher(svc *fixitdoctor.Service, c *Container, projectDoctor *
 			proposals:  c.repos.Proposals,
 			applier:    c.newProposalApplier(),
 			configPath: c.ConfigPath,
+			actionizer: c.newActionizer(),
+			registry:   c.Registry,
 		}
 	}
 	if c.repos != nil && c.repos.Tasks != nil {
-		svc.ActionTaskRetrier = fixitTaskRetrier{tasks: c.repos.Tasks}
+		retrier := fixitTaskRetrier{tasks: c.repos.Tasks}
+		if c.Executor != nil {
+			retrier.teardown = c.Executor
+		}
+		svc.ActionTaskRetrier = retrier
 	}
 	if projectDoctor != nil {
 		svc.SecretSetter = fixitSecretSetter{doctor: projectDoctor}

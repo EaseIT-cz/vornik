@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Phase 2/3 of memory hardening: HTTP surface for epochs, rollback,
@@ -72,16 +73,18 @@ func (s *Server) MemoryRollback(w http.ResponseWriter, r *http.Request, projectI
 	if req.TriggeredBy == "" {
 		req.TriggeredBy = "system"
 	}
+	if who := RequestPrincipal(r.Context()); who != "" { // the body alone let a caller sign as anybody (GitHub #1542)
+		req.TriggeredBy = who + " as " + req.TriggeredBy
+	}
 
 	target, err := s.corpusEpochs.GetEpoch(r.Context(), req.TargetEpochID)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "EPOCH_NOT_FOUND",
-			"target epoch lookup failed: "+err.Error())
+	if err != nil && !isNotFound(err) {
+		s.logger.Error().Err(err).Str("project_id", projectID).Msg("api: rollback target lookup failed")
+		respondError(w, http.StatusInternalServerError, "EPOCHS_ERROR", "failed to load the target epoch")
 		return
 	}
-	if target.ProjectID != projectID {
-		respondError(w, http.StatusBadRequest, "EPOCH_PROJECT_MISMATCH",
-			"target epoch belongs to project "+target.ProjectID)
+	if err != nil || target.ProjectID != projectID { // one answer: a refusal does not tell that the id exists (#1400)
+		respondError(w, http.StatusNotFound, "EPOCH_NOT_FOUND", "no such epoch in this project")
 		return
 	}
 
@@ -196,7 +199,7 @@ func (s *Server) MemoryQuarantineList(w http.ResponseWriter, r *http.Request, pr
 	for _, it := range items {
 		preview := it.Content
 		if len(preview) > 240 {
-			preview = preview[:237] + "..."
+			preview = textutil.TruncateBytes(preview, 237) + "..."
 		}
 		out = append(out, map[string]any{
 			"id":               it.ID,
@@ -241,17 +244,12 @@ func (s *Server) MemoryQuarantineAction(w http.ResponseWriter, r *http.Request, 
 	// project the URL claims. Cheaper than carrying a project filter
 	// through every repo call.
 	item, err := s.memoryQuarantine.Get(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "QUARANTINE_NOT_FOUND", "no such quarantine row")
-			return
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusInternalServerError, "QUARANTINE_ERROR", err.Error())
 		return
 	}
-	if item.ProjectID != projectID {
-		respondError(w, http.StatusForbidden, "QUARANTINE_PROJECT_MISMATCH",
-			"quarantine row belongs to a different project")
+	if err != nil || item.ProjectID != projectID { // one answer (#1400)
+		respondError(w, http.StatusNotFound, "QUARANTINE_NOT_FOUND", "no such quarantine row")
 		return
 	}
 	switch action {

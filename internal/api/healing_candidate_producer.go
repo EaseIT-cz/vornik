@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -82,6 +83,13 @@ func (s *Server) GenerateHealingCandidateForTrigger(ctx context.Context, trigger
 	if s.healingTriggerRepo == nil {
 		return nil, ErrHealingTriggerRepoUnavailable
 	}
+	// One caller at a time for each trigger, from the open check to the stamp:
+	// the second one then finds it closed and files no second proposal (GitHub
+	// #1654). A lock stays in the map; there is one for each trigger tried.
+	lock, _ := s.healingTriggerLocks.LoadOrStore(triggerID, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	t, err := s.healingTriggerRepo.Get(ctx, triggerID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {

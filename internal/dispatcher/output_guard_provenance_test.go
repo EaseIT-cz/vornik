@@ -58,7 +58,7 @@ func TestToolResultProvenance_ListProjects_FirstParty(t *testing.T) {
 		oneSwarm("s"), oneWorkflow("w"),
 	)
 	te := newExecutor(withRegistry(reg))
-	res := te.listProjects(nil)
+	res := te.listProjects([]string{"*"})
 	if res.Provenance != outputguard.ProvenanceFirstParty {
 		t.Errorf("listProjects provenance = %v, want ProvenanceFirstParty", res.Provenance)
 	}
@@ -70,7 +70,7 @@ func TestToolResultProvenance_SwitchProject_FirstParty(t *testing.T) {
 		oneSwarm("s"), oneWorkflow("w"),
 	)
 	te := newExecutor(withRegistry(reg))
-	res := te.switchProject(`{"project_id":"snake"}`, nil)
+	res := te.switchProject(`{"project_id":"snake"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceFirstParty {
 		t.Errorf("switchProject provenance = %v, want ProvenanceFirstParty", res.Provenance)
 	}
@@ -86,7 +86,7 @@ func TestToolResultProvenance_GetTaskStatus_ThirdParty(t *testing.T) {
 	}
 	execRepo := &mocks.MockExecutionRepository{}
 	te := newExecutor(withTaskRepo(taskRepo), withExecRepo(execRepo))
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil) // nil = no scope limit
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("getTaskStatus provenance = %v, want ProvenanceThirdParty (task-status handlers must be ThirdParty)", res.Provenance)
 	}
@@ -97,7 +97,7 @@ func TestToolResultProvenance_MemorySearch_ThirdParty(t *testing.T) {
 	te := newExecutor(withMemory(mem))
 	// No results → still a dispatcher-composed "no hits" message — but
 	// provenance is ThirdParty because future hits are memory (external).
-	res := te.memorySearch(context.Background(), `{"query":"anything"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"anything"}`, "snake", []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("memorySearch provenance = %v, want ProvenanceThirdParty", res.Provenance)
 	}
@@ -121,7 +121,7 @@ func TestToolResultProvenance_ReadArtifact_TaskOutput_FirstParty(t *testing.T) {
 		return &persistence.Task{ID: id, ProjectID: "snake"}, nil
 	}
 	te := newExecutor(withArtifactRepo(artifactRepo), withTaskRepo(taskRepo))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"cv.md"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"cv.md"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceFirstParty {
 		t.Errorf("readArtifact(task_output) provenance = %v, want ProvenanceFirstParty", res.Provenance)
 	}
@@ -134,7 +134,7 @@ func TestToolResultProvenance_ReadArtifact_WebScrape_ThirdParty(t *testing.T) {
 		return &persistence.Task{ID: id, ProjectID: "snake"}, nil
 	}
 	te := newExecutor(withArtifactRepo(artifactRepo), withTaskRepo(taskRepo))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"page.html"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"page.html"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("readArtifact(web_scrape) provenance = %v, want ProvenanceThirdParty", res.Provenance)
 	}
@@ -147,7 +147,7 @@ func TestToolResultProvenance_ReadArtifact_Upload_ThirdParty(t *testing.T) {
 		return &persistence.Task{ID: id, ProjectID: "snake"}, nil
 	}
 	te := newExecutor(withArtifactRepo(artifactRepo), withTaskRepo(taskRepo))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"doc.pdf"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"doc.pdf"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("readArtifact(upload) provenance = %v, want ProvenanceThirdParty", res.Provenance)
 	}
@@ -160,7 +160,7 @@ func TestToolResultProvenance_ReadArtifact_Unknown_ThirdParty(t *testing.T) {
 		return &persistence.Task{ID: id, ProjectID: "snake"}, nil
 	}
 	te := newExecutor(withArtifactRepo(artifactRepo), withTaskRepo(taskRepo))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"data.json"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"data.json"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("readArtifact(unknown) provenance = %v, want ProvenanceThirdParty", res.Provenance)
 	}
@@ -278,7 +278,7 @@ func TestGetTaskStatus_InjectionInStatusMessage_IsRedacted(t *testing.T) {
 	te.errorScrub = testLineScrubber480(t)
 
 	// 1. Verify the handler tags the result as ThirdParty.
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if res.Provenance != outputguard.ProvenanceThirdParty {
 		t.Errorf("getTaskStatus provenance = %v, want ProvenanceThirdParty (companion review blocker)", res.Provenance)
 	}

@@ -40,6 +40,9 @@ type ProjectDependencyStatus struct {
 	// tree was NOT installed for (design §8.2): the daemon refuses to mount it
 	// for those roles.
 	StaleImages map[string][]string
+	// Upstream: tasks of this project may start from origin's branch, whose
+	// lock files the inventory did not read (GitHub #1324).
+	Upstream bool
 }
 
 // DependencyInventory supplies the resolved manifest of every project that
@@ -77,10 +80,13 @@ func (h *DoctorHandlers) checkProjectDependencies() DoctorCheck {
 		}
 	}
 
-	var broken, pending, stale []string
+	var broken, pending, stale, upstream []string
 	declared := 0
 
 	for _, proj := range inventory {
+		if proj.Upstream {
+			upstream = append(upstream, proj.ProjectID)
+		}
 		for _, p := range proj.Plans {
 			declared++
 			switch {
@@ -98,6 +104,14 @@ func (h *DoctorHandlers) checkProjectDependencies() DoctorCheck {
 	sort.Strings(pending)
 	sort.Strings(stale)
 
+	// Said with every verdict: an OK here stood beside a project whose every
+	// task failed (GitHub #1324). A doctor run may not start git.
+	unread := ""
+	if len(upstream) > 0 {
+		sort.Strings(upstream)
+		unread = fmt.Sprintf(". NOT read: the lock files of origin's branch, which tasks of %s may start from; `vornikctl deps status <project>` reads them", strings.Join(upstream, ", "))
+	}
+
 	switch {
 	case len(broken) > 0:
 		msg := fmt.Sprintf("%d of %d declared dependency sets cannot be materialised: %s",
@@ -105,7 +119,7 @@ func (h *DoctorHandlers) checkProjectDependencies() DoctorCheck {
 		if len(pending) > 0 {
 			msg += fmt.Sprintf(" (a further %d are sound but not yet materialised)", len(pending))
 		}
-		return DoctorCheck{Name: name, Status: "ERROR", Message: msg}
+		return DoctorCheck{Name: name, Status: "ERROR", Message: msg + unread}
 	case len(pending) > 0 || len(stale) > 0:
 		// The daemon never installs (design §8): the remedy is the operator's
 		// `vornikctl deps install`, run on the agent host (with --from
@@ -117,13 +131,13 @@ func (h *DoctorHandlers) checkProjectDependencies() DoctorCheck {
 			Status: "WARNING",
 			Message: fmt.Sprintf("%d of %d declared dependency sets are not installed for the images their roles run, so those agents refuse to start: %s. "+
 				"Install on the agent host (add --from <wheelhouse> when air-gapped). This check compares image NAMES; after an agent-image rebuild under the same tag, `vornikctl deps status` compares image IDs",
-				len(pending)+len(stale), declared, strings.Join(parts, "; ")),
+				len(pending)+len(stale), declared, strings.Join(parts, "; ")) + unread,
 		}
 	default:
 		return DoctorCheck{
 			Name:    name,
 			Status:  "OK",
-			Message: fmt.Sprintf("all %d declared dependency sets across %d projects are installed for their roles' images", declared, len(inventory)),
+			Message: fmt.Sprintf("all %d declared dependency sets across %d projects are installed for their roles' images", declared, len(inventory)) + unread,
 		}
 	}
 }

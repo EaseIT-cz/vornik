@@ -92,6 +92,27 @@ func TestCompanionConnectOpenCode_841_InstallsTheBundle(t *testing.T) {
 		t.Fatalf("doctor after connect: %d failure(s)\n%s", failed, doc.String())
 	}
 
+	// GitHub #1532: a file of the user's in one of the companion's skill folders
+	// survives a second connect and the disconnect, which says so.
+	mine := filepath.Join(dir, "skills", "vornik-docs", "my-notes.md")
+	if err := os.WriteFile(mine, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCompanionConnect(context.Background(), "opencode", nil, &out); err != nil {
+		t.Fatalf("second connect: %v", err)
+	}
+	defer func() {
+		if text, err := os.ReadFile(mine); err != nil || string(text) != "mine" {
+			t.Errorf("the user's own file in a companion skill folder: %q, %v", text, err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(mine), "SKILL.md")); !os.IsNotExist(err) {
+			t.Errorf("the companion's own file is still there: %v", err)
+		}
+		if !strings.Contains(out.String(), "they were left alone") {
+			t.Errorf("disconnect does not say what it left:\n%s", out.String())
+		}
+	}()
+
 	out.Reset()
 	if err := runCompanionDisconnect("opencode", &out); err != nil {
 		t.Fatalf("disconnect: %v", err)

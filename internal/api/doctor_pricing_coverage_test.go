@@ -100,13 +100,14 @@ func TestPricingCoverage_ChecksDaemonScopeSurfaces(t *testing.T) {
 func TestPricingCoverage_ChecksProjectJudgeModel(t *testing.T) {
 	files := swarmWith("primary-model", "")
 	files["projects/p.yaml"] = "projectId: \"p\"\nswarmId: \"s\"\ndefaultWorkflowId: \"w\"\n" +
-		"hallucinationJudge:\n  model: \"unpriced-judge\"\n"
+		"hallucinationJudge:\n  model: \"unpriced-judge\"\ntaint_lineage:\n  mode: judge\n  judge_model: \"unpriced-write-judge\"\n"
 
 	h := pricingFixture(t, []string{"primary-model"}, files, nil)
 	got := h.checkPricingCoverage()
 
 	assert.Equal(t, "WARNING", got.Status)
 	assert.Contains(t, strings.Join(got.Items, " "), "unpriced-judge")
+	assert.Contains(t, strings.Join(got.Items, " "), "unpriced-write-judge") // GitHub #1288
 }
 
 // TestPricingCoverage_MessageStatesItsScope — design test 3, and THE test that

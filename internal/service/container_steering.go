@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strconv"
 	"vornik.io/vornik/internal/persistence"
 
@@ -41,7 +42,7 @@ func (c *Container) operatorAlertNotifier() *steering.OperatorAlertNotifier {
 	if src.Channel == "" {
 		return nil
 	}
-	return steering.NewOperatorAlert(
+	alert := steering.NewOperatorAlert(
 		&containerChannelResolver{c: c},
 		telegramProjectRecipients{c: c},
 		c.steeringTaskGetter(),
@@ -50,6 +51,35 @@ func (c *Container) operatorAlertNotifier() *steering.OperatorAlertNotifier {
 		c.Config.SteeringNotificationsEnabled,
 		c.Logger.With().Str("component", "operator-alert").Logger(),
 	)
+	alert.SetCheckpoints(c.steeringCheckpoints())
+	if c.TelegramBot != nil {
+		alert.SetAdministrators(func(ctx context.Context, channel string, sessions []string) ([]string, error) {
+			if channel != "telegram" {
+				return nil, nil
+			}
+			return c.TelegramBot.AdministratorsAmong(ctx, sessions)
+		})
+	}
+	if c.repos != nil && c.repos.Missions != nil {
+		alert.SetNeedsYou(func(ctx context.Context, missionID string) (bool, error) {
+			m, err := c.repos.Missions.Get(ctx, missionID)
+			if err != nil {
+				return false, err
+			}
+			return m.NotifyNeeds, nil
+		})
+	}
+	return alert
+}
+
+// steeringCheckpoints reads the open question of a task; nil without the
+// message repo. Wrapped so a checkpoint under an Art 18 restriction reaches no
+// channel (GitHub #994).
+func (c *Container) steeringCheckpoints() steering.CheckpointReader {
+	if c.repos == nil || c.repos.Messages == nil {
+		return nil
+	}
+	return persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)
 }
 
 // steeringNotifier builds the steering-notification sink (AWAITING_INPUT /
@@ -71,23 +101,22 @@ func (c *Container) steeringNotifier() *steering.Notifier {
 		baseURL = c.Config.PublicOrigin()
 	}
 	enabled := c.Config != nil && c.Config.SteeringNotificationsEnabled
-	var checkpoints steering.CheckpointReader
-	if c.repos.Messages != nil {
-		// Enables decision-option buttons on steering prompts. Wrapped so a
-		// checkpoint under an Art 18 restriction reaches no channel
-		// (GitHub #994).
-		checkpoints = persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)
-	}
 	n := steering.New(
 		c.repos.ChatAudit,
 		&containerChannelResolver{c: c},
 		c.steeringTaskGetter(),
-		checkpoints,
+		c.steeringCheckpoints(), // the option buttons need it
 		baseURL,
 		enabled,
 		c.Logger.With().Str("component", "steering").Logger(),
 	)
 	n.SetAIDisclosure(c.AIDisclosure) // Art 50, GitHub #342
+	n.SetWebChat(func() steering.WebChatSink {
+		if s := c.uiServer.Load(); s != nil {
+			return s
+		}
+		return nil
+	}, c.taskTextScrubber())
 	return n
 }
 

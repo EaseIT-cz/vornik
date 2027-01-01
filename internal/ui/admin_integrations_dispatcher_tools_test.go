@@ -97,7 +97,7 @@ func TestAdminIntegrationsDispatcherTools_DescriptionCollapsed(t *testing.T) {
 	long := "PUBLISHING — choose the tool by content format. Markdown → publish_doc; HTML → publish_page. " +
 		"This is a deliberately long MCP tool description that would otherwise blow up the table row height."
 	rows := []AdminDispatcherToolRow{
-		{Name: "pagedrop_publish_doc", Description: long, BackingService: "pagedrop", Available: true},
+		{Name: "pages_publish_doc", Description: long, BackingService: "pages", Available: true},
 	}
 	srv := NewServer(WithDispatcherToolInventory(&stubDispatcherToolInventory{rows: rows}))
 	req := httptest.NewRequest(http.MethodGet, "/ui/admin/integrations/dispatcher-tools", nil)

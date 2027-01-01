@@ -16,9 +16,8 @@
 // server 401s OAuth tokens — the API-key surface is the only one
 // reachable without it.
 //
-// For API-key deployments prefer the HTTP provider (internal/chat/
-// client.go) against either api.anthropic.com directly or the Bedrock
-// access gateway — both use x-api-key and don't touch OAuth at all.
+// An Anthropic API key uses AnthropicClient (anthropic.go), which shares the
+// request builder and the stream parser and sends none of the above.
 
 package chat
 
@@ -166,7 +165,8 @@ func WithClaudeSubscriptionMaxTokens(n int) ClaudeSubscriptionOption {
 }
 
 // WithClaudeSubscriptionThinkingBudget enables Anthropic extended
-// thinking with the given budget_tokens. 0 disables thinking.
+// thinking with the given budget_tokens, on the models that take a budget.
+// 0 sends none.
 func WithClaudeSubscriptionThinkingBudget(n int) ClaudeSubscriptionOption {
 	return func(c *ClaudeSubscriptionClient) { c.thinkingBudget = n }
 }
@@ -298,15 +298,15 @@ func (c *ClaudeSubscriptionClient) Ping(ctx context.Context) error {
 }
 
 func (c *ClaudeSubscriptionClient) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return c.call(ctx, messages, nil, nil)
+	return c.sent(c.call(ctx, messages, nil, nil))
 }
 
 func (c *ClaudeSubscriptionClient) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return c.call(ctx, messages, tools, nil)
+	return c.sent(c.call(ctx, messages, tools, nil))
 }
 
 func (c *ClaudeSubscriptionClient) CompleteWithToolsStream(ctx context.Context, messages []Message, tools []Tool, onText StreamCallback) (*ChatResponse, error) {
-	return c.call(ctx, messages, tools, onText)
+	return c.sent(c.call(ctx, messages, tools, onText))
 }
 
 // call is the single round-trip: auth → build body → POST → parse SSE.
@@ -428,26 +428,16 @@ func (c *ClaudeSubscriptionClient) call(ctx context.Context, messages []Message,
 			resp.StatusCode, extra, string(errBody))
 	}
 
-	out, err := parseClaudeMessagesSSE(resp.Body, onText)
+	out, err := parseClaudeMessagesSSE(resp.Body, claudeStreamText(ctx, onText))
 	if err != nil {
 		return nil, fmt.Errorf("claude subscription: parse SSE: %w", err)
 	}
 	if out.Model == "" {
 		out.Model = c.model
 	}
-	// Item 7 (Anthropic path) — when buildRequestBodyCtx registered
-	// a synthetic emit_result tool and forced tool_choice to it,
-	// the model emits its final answer as the tool's arguments.
-	// Unwrap that single tool_call back into Message.Content so the
-	// agent harness sees a regular assistant reply and doesn't try
-	// to execute a tool named emit_result (which it doesn't have
-	// in its dispatch table — schema enforcement would otherwise
-	// surface as a "unknown tool" loop). The schema name is
-	// surfaced via the same ctx the request builder consulted, so
-	// the unwrap key matches whatever the executor configured.
-	if name := syntheticEmitResultName(ctx); name != "" {
-		unwrapEmitResultToolCall(out, name)
-	}
+	// The answer tool's call becomes the reply's text: the agent harness has
+	// no such tool and would answer "unknown tool" in a loop.
+	unwrapAnswerCall(out, syntheticEmitResultName(ctx))
 	// Token usage attribution. Pre-fix recordMetrics tracked
 	// latency + status only — every Claude-subscription call was
 	// invisible to the vornik_chat_tokens_used_total counter,
@@ -459,14 +449,18 @@ func (c *ClaudeSubscriptionClient) call(ctx context.Context, messages []Message,
 }
 
 func (c *ClaudeSubscriptionClient) recordMetrics(start time.Time, status string) {
-	if c.metrics == nil {
+	recordClaudeCall(c.metrics, c.model, start, status)
+}
+
+// recordClaudeCall counts one call of either native Claude client.
+func recordClaudeCall(m *Metrics, model string, start time.Time, status string) {
+	if m == nil {
 		return
 	}
-	dur := time.Since(start).Seconds()
-	c.metrics.RequestsTotal.WithLabelValues(c.model, status).Inc()
-	c.metrics.RequestDuration.WithLabelValues(c.model).Observe(dur)
+	m.RequestsTotal.WithLabelValues(model, status).Inc()
+	m.RequestDuration.WithLabelValues(model).Observe(time.Since(start).Seconds())
 	if status != "ok" {
-		c.metrics.ErrorsTotal.WithLabelValues(c.model, status).Inc()
+		m.ErrorsTotal.WithLabelValues(model, status).Inc()
 	}
 }
 
@@ -521,14 +515,19 @@ func parseClaudeRetryAfterBody(body []byte) (time.Duration, bool) {
 // consistent attribution regardless of which sub-provider served
 // the request.
 func (c *ClaudeSubscriptionClient) recordTokens(resp *ChatResponse) {
-	if c.metrics == nil || resp == nil {
+	recordClaudeTokens(c.metrics, c.model, resp)
+}
+
+// recordClaudeTokens is recordTokens for either native Claude client.
+func recordClaudeTokens(m *Metrics, model string, resp *ChatResponse) {
+	if m == nil || resp == nil {
 		return
 	}
 	if resp.Usage.PromptTokens > 0 {
-		c.metrics.TokensUsed.WithLabelValues(c.model, "prompt").Add(float64(resp.Usage.PromptTokens))
+		m.TokensUsed.WithLabelValues(model, "prompt").Add(float64(resp.Usage.PromptTokens))
 	}
 	if resp.Usage.CompletionTokens > 0 {
-		c.metrics.TokensUsed.WithLabelValues(c.model, "completion").Add(float64(resp.Usage.CompletionTokens))
+		m.TokensUsed.WithLabelValues(model, "completion").Add(float64(resp.Usage.CompletionTokens))
 	}
 }
 

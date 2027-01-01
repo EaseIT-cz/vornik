@@ -16,9 +16,8 @@ import (
 // Design: https://docs.vornik.io §3.
 const toolRegistryFile = "images/vornik-agent/tool_registry.generated.sh"
 
-// renderToolRegistry emits the shell file. Deterministic: Tools is sorted,
-// every JSON value is re-marshalled through Go's encoder (sorted keys), and
-// the three name arrays are single-quoted JSON so contractreg's existing
+// renderToolRegistry emits the shell file. Deterministic: Tools is a fixed
+// list, every schema keeps its source file's key order, and the three name arrays are single-quoted JSON so contractreg's existing
 // parsers read them unchanged. The definitions carry apostrophes, so the
 // registry array goes through a quoted heredoc rather than a single-quoted
 // string — `read -r -d ”` rather than `$(cat <<EOF)`, because a heredoc inside
@@ -78,15 +77,12 @@ func renderToolRegistry() ([]byte, error) {
 	}
 	entries := make([]entry, 0, len(agenttools.Tools))
 	for _, t := range agenttools.Tools {
-		var def any
-		if err := json.Unmarshal(t.Schema, &def); err != nil {
-			return nil, fmt.Errorf("%s: schema: %w", t.Name, err)
+		if !json.Valid(t.Schema) {
+			return nil, fmt.Errorf("%s: schema is not valid JSON", t.Name)
 		}
-		canon, err := json.Marshal(def)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry{Name: t.Name, Advertise: t.Advertise.Token(), Definition: canon})
+		// The schema goes through as written: json.Marshal compacts a RawMessage
+		// but keeps its key order, which llama.cpp enforces (GitHub #1233).
+		entries = append(entries, entry{Name: t.Name, Advertise: t.Advertise.Token(), Definition: t.Schema})
 	}
 	registry, err := json.Marshal(entries)
 	if err != nil {

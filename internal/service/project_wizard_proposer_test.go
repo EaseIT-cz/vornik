@@ -40,6 +40,10 @@ func (f *fakeProposalRepo) MarkApplied(context.Context, string, string, string) 
 func (f *fakeProposalRepo) StagePreApplySnapshot(context.Context, string, string) error { return nil }
 func (f *fakeProposalRepo) MarkRolledBack(context.Context, string) error                { return nil }
 func (f *fakeProposalRepo) MarkRegressed(context.Context, string, string) error         { return nil }
+func (f *fakeProposalRepo) CountByStatus(context.Context) ([]persistence.ProposalCount, error) {
+	return nil, nil
+}
+func (f *fakeProposalRepo) DismissRegressed(context.Context, string) error { return nil }
 func (f *fakeProposalRepo) RefreshObservation(context.Context, string, string, string) error {
 	return nil
 }

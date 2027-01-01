@@ -49,14 +49,18 @@ packaging is different.
 - The same companion bearer-key model as Claude Code, but minted with
   `--client=codex`.
 
-This adapter does not ship Claude slash commands (`commands/`) or a
-SessionStart hook. Codex should call MCP tools directly and, when file bytes
+This adapter does not ship Claude slash commands (`commands/`), and its
+SessionStart hook prints nothing: no digest, no repo scope. Codex should call
+MCP tools directly and, when file bytes
 are needed, stage them as `inputArtifacts` in the `delegate` tool call.
 
 ### The recall nudge (hooks/hooks.json)
 
-The bundle ships one hook: an offline, just-in-time nudge to recall a
-subsystem's design before reading its code. Codex has no file-read tool, so
+The bundle ships two hook scripts. `hints.sh` shows short hints, for example
+after a commit or a failed test run; its SessionStart part fetches the hint list
+in the background, and `VORNIK_HINTS=off` silences it. `recall-nudge.sh` is
+described here: an offline, just-in-time nudge to recall a subsystem's design
+before reading its code. Codex has no file-read tool, so
 the hook reads the text of each shell command Codex runs and looks for paths
 given to a read program (`cat`, `head`, `tail`, `sed`, `rg`, `grep`, `find`,
 `ls` and a few others). It **parses** the text and never runs it. A command
@@ -146,10 +150,10 @@ Codex starts from, since Codex replays that environment into its hooks.
        --repo-scope=github.com/EaseIT-cz/vornik
    ```
 
-   Copy the printed `sk-vornik-companion-...` secret. It is shown once.
+   Copy the printed `sk-vornik-…` secret. It is shown once.
 
-   `--repo-scope` is strongly recommended for Codex. Codex ships no SessionStart
-   scope injector (see below), so a model that forgets to pass `repo_scope`
+   `--repo-scope` is strongly recommended for Codex. The bundle's SessionStart
+   hook prints no scope, so a model that forgets to pass `repo_scope`
    would otherwise deposit NULL-scoped chunks. With a default scope on the key,
    the daemon stamps it on any memory call that omits `repo_scope`; an explicit
    per-call scope still overrides it. Set it to the canonical git-remote token
@@ -162,7 +166,7 @@ Codex starts from, since Codex replays that environment into its hooks.
 Set the companion bearer token before starting Codex:
 
 ```bash
-export VORNIK_COMPANION_TOKEN="sk-vornik-companion-...."
+export VORNIK_COMPANION_TOKEN="sk-vornik-…"
 ```
 
 The bundled Codex plugin points at

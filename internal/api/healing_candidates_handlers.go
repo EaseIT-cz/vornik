@@ -384,10 +384,7 @@ func (s *Server) AdminHealingCandidatePromote(w http.ResponseWriter, r *http.Req
 	// give it room.
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	promotedBy := apiKeyPrincipalFromContext(r.Context())
-	if promotedBy == "" {
-		promotedBy = "anonymous-admin"
-	}
+	promotedBy := adminRecordName(r.Context())
 	cand, err := s.healingPromoter.Promote(ctx, id, promotedBy)
 	if err != nil {
 		switch {
@@ -464,10 +461,7 @@ func (s *Server) auditHealingCandidate(ctx context.Context, r *http.Request, act
 	if s.adminAuditRepo == nil {
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	if after == nil {
 		after = map[string]any{}
 	}

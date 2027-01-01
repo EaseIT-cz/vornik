@@ -64,7 +64,7 @@ func TestBuildExport_Art154WithholdsSharedContent(t *testing.T) {
 	if byRow["ours"].Content != "" {
 		t.Error("a shared row's content must be withheld")
 	}
-	if !strings.Contains(byRow["ours"].Withheld, "Art 15(4)") {
+	if !strings.Contains(byRow["ours"].Withheld, "The operator decides") {
 		t.Errorf("the withholding must cite its ground: %q", byRow["ours"].Withheld)
 	}
 	// Unknown must be treated as shared — guessing the other way discloses.
@@ -143,6 +143,17 @@ func TestBuildExport_StatesItsLimitations(t *testing.T) {
 	// Retained categories must name their ground, not just the table.
 	if !strings.Contains(exp.RetainedCategories["channel_disclosure_log"], "Art 50") {
 		t.Errorf("retained category should cite its ground: %q", exp.RetainedCategories["channel_disclosure_log"])
+	}
+
+	// GitHub #1343: the report named 3 of the kept tables, and the memory policy
+	// log, which holds the key or device that asked, was recorded nowhere.
+	for table, ground := range UncoveredTable {
+		if exp.RetainedCategories[table] != ground {
+			t.Errorf("the access report does not name %s and its ground", table)
+		}
+	}
+	if !strings.Contains(exp.RetainedCategories["memory_policy_evaluations"], "Art 17(3)(b)") {
+		t.Error("the memory policy log is not named with its ground")
 	}
 
 	// With the free-text binder, that particular caveat drops.
@@ -286,5 +297,48 @@ func TestRequest_DeadlineWarningArrivesEarly(t *testing.T) {
 	_ = refused.Refuse("no such subject")
 	if refused.Overdue(time.Now()) {
 		t.Error("a refused request is answered, not overdue")
+	}
+}
+
+// GitHub #1407: the report told the person that content was withheld "under Art
+// 15(4)" because disclosing it "would adversely affect their rights". Nobody
+// had assessed that: the software only saw that the record names other people.
+// Found by a review; the person reads it in the exported file, whose text this
+// is. It must state the fact and who decides, not a legal determination.
+func TestBuildExport_1407_StatesNoLegalDetermination(t *testing.T) {
+	req := openRequest(RequestAccess, time.Now())
+	_ = req.Verify("op", "session", time.Now())
+	exp, err := BuildExport(req, []Item{{Table: TableProjectMemoryChunks, RowID: "c", Exclusivity: SharedRow, Content: "Ada and Ben"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := append([]string{exp.Items[0].Withheld}, exp.Limitations...)
+	for _, text := range texts {
+		for _, claim := range []string{"15(4)", "adversely affect"} {
+			if strings.Contains(text, claim) {
+				t.Errorf("the report claims an assessment nobody made (%q): %q", claim, text)
+			}
+		}
+	}
+	if w := exp.Items[0].Withheld; !strings.Contains(w, "leaves its content out") || !strings.Contains(w, "The operator decides") {
+		t.Errorf("the item does not say what happened and who decides: %q", w)
+	}
+}
+
+// GitHub #1407: the reasons in the report were engineers' notes: Go names,
+// schema clauses, slice numbers, and an embedding-cache gap that had been
+// closed. Art 12(1) asks for clear and plain language.
+func TestRetainedCategories_1407_PlainWords(t *testing.T) {
+	jargon := []string{"ON DELETE", "CASCADE", "RESTRICT", "slice", "internal/", "Repository", "NOT AN EXEMPTION", "denylist",
+		"DeleteBy", "HardEvict", "ProjectDataTables", "content_hash", "GitHub #", "Same reasoning as", "same ground as", "_id "}
+	for table, reason := range retainedCategories() {
+		for _, word := range jargon {
+			if strings.Contains(reason, word) {
+				t.Errorf("%s: %q is not a word for the person who asked: %q", table, word, reason)
+			}
+		}
+	}
+	if got := retainedCategories()["embedding_cache"]; !strings.Contains(got, "deletion of a project remove") || !strings.Contains(got, "Cached search queries stay") {
+		t.Errorf("the cached vectors entry does not say what the software does: %q", got)
 	}
 }

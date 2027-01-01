@@ -13,8 +13,10 @@ package hostdoctor
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"vornik.io/vornik/internal/agentimage"
 	"vornik.io/vornik/internal/imagemanifest"
 	"vornik.io/vornik/internal/retention"
 )
@@ -96,12 +98,19 @@ type Checker struct {
 	imageDigestFunc func(ctx context.Context, image string) (string, error)
 	// publishedDigestsFunc reads the per-architecture manifest digests a
 	// registry currently serves for a tag, WITHOUT pulling. Nil ⇒ the
-	// imagemanifest SkopeoIndexReader the release recorder already uses.
+	// imagemanifest SkopeoIndexReader.
 	publishedDigestsFunc func(ctx context.Context, tag string) (map[string]string, error)
 	// daemonRevisionFunc reports the commit the DAEMON was built from. The
 	// checks run in vornikctl, whose own build may differ, so the revision
 	// comes from the daemon's doctor report (New). Nil ⇒ unknown.
 	daemonRevisionFunc func() (string, bool)
+
+	// imageFix makes checkImageFreshness repair the agent image first
+	// (WithImageFix). imageStore and signedDigests are its seams: nil uses
+	// podman and the published release.
+	imageFix      *ImageFix
+	imageStore    agentimage.Store
+	signedDigests agentimage.Digests
 
 	// sandboxEnv enables checkSandboxTools (WithSandbox); sandboxProbeFunc
 	// is its seam. Nil ⇒ realSandboxProbe, which runs the tools in the
@@ -114,6 +123,10 @@ type Checker struct {
 	// clock seam; nil ⇒ time.Now.
 	upgradeDumps *retention.UpgradeDumpPolicy
 	nowFunc      func() time.Time
+
+	// daemonUID is the daemon's user (WithDaemonUser); nil when the daemon did
+	// not say.
+	daemonUID *int
 
 	// scheduledBackups is the policy checkBackups reports against
 	// (WithScheduledBackups); nil means the defaults. backupUnitDir is the
@@ -137,15 +150,49 @@ func New(configDir, usernsMode, daemonRevision string) *Checker {
 	}
 }
 
+// WithDaemonUser names the user the daemon runs as; nil means unknown.
+func (h *Checker) WithDaemonUser(uid *int) *Checker {
+	h.daemonUID = uid
+	return h
+}
+
 // Run executes every host check, in the order the daemon's doctor used to.
 func (h *Checker) Run(ctx context.Context) []Check {
-	return []Check{
-		h.checkPodmanConfig(ctx),
-		h.checkAgentImages(ctx),
-		h.checkAgentImageUID(ctx),
-		h.checkImageFreshness(ctx),
-		h.checkSandboxTools(ctx),
-		h.checkUpgradeDumps(ctx),
-		h.checkBackups(ctx),
+	var checks []Check
+	if h.anotherUsersPodman() {
+		checks = h.podmanNotExamined(ctx)
+	} else {
+		checks = []Check{
+			h.checkPodmanConfig(ctx),
+			h.checkAgentImages(ctx),
+			h.checkAgentImageUID(ctx),
+			h.freshImages(ctx),
+			h.checkSandboxTools(ctx),
+		}
 	}
+	return append(checks, h.checkUpgradeDumps(ctx), h.checkBackups(ctx))
+}
+
+// anotherUsersPodman: each user has their own images and podman settings. On a
+// package install the daemon runs as the user vornik and the administrator as
+// root, so the checks described root's podman and advised changes the daemon
+// does not need (found on a package install, 2026-12-26).
+func (h *Checker) anotherUsersPodman() bool {
+	uid, _, _ := h.identity()
+	return h.daemonUID != nil && *h.daemonUID != uid
+}
+
+func (h *Checker) podmanNotExamined(ctx context.Context) []Check {
+	msg := fmt.Sprintf("not examined: the daemon runs as %s, and only that user sees the podman it uses. Run `%s`",
+		userName(*h.daemonUID), doctorAs(*h.daemonUID, "vornikctl doctor"))
+	var checks []Check
+	for _, name := range []string{"podman_config", "agent_images", "agent_image_uid", "image_freshness", "sandbox_tools"} {
+		c := Check{Name: name, Status: "SKIPPED", Message: msg}
+		if name == "image_freshness" && h.imageFix != nil {
+			_, note := h.fixAgentImage(ctx) // for another user it only says who can
+			c.Items = []string{"--fix: " + note}
+		}
+		checks = append(checks, c)
+	}
+	return checks
 }

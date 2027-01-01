@@ -25,6 +25,8 @@ import (
 // AccountLinker is: neither channel should depend on how the assistant is
 // built.
 type ConfigAssistant interface {
+	// Open reports whether the chat entrypoint is open now.
+	Open() bool
 	ProposeFromChat(ctx context.Context, projectID, intent, accountID string) string
 }
 
@@ -52,7 +54,7 @@ func isConfigCommand(word string) bool { return isSlashCommand(word, "/config") 
 // context into the detached run would cancel the assistant the moment the
 // dispatch loop moved on, which is the bug this shape exists to avoid.
 func (b *Bot) handleConfigCommand(_ context.Context, chatID, userID int64, parts []string) string {
-	if b.configAssistant == nil {
+	if b.configAssistant == nil || !b.configAssistant.Open() {
 		return "The configuration assistant isn't enabled on this deployment."
 	}
 	intent := strings.TrimSpace(strings.Join(parts[1:], " "))

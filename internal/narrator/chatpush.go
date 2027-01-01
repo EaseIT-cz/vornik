@@ -17,6 +17,7 @@ import (
 
 	"vornik.io/vornik/internal/chatorigin"
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/deliverables"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -130,6 +131,8 @@ func (n *Narrator) pushChatMilestone(ctx context.Context, kind triggerKind, st *
 		}
 	}
 
+	msg.NameTask(st.taskID)
+
 	// Art 50 (GitHub #342): narration is LLM-composed and pushed outside
 	// ChannelReceiver, so it takes the shared disclosure path.
 	if _, err := conversation.SendDisclosed(ctx, n.Disclosure, res.Channel, msg, true); err != nil {
@@ -151,9 +154,12 @@ func (n *Narrator) pushChatMilestone(ctx context.Context, kind triggerKind, st *
 // artifact store is wired or the execution produced no OUTPUT artifacts —
 // e.g. a task whose only deliverable IS the narration text.
 func (n *Narrator) completionMessage(ctx context.Context, st *executionState, row *persistence.ExecutionNarration) (string, []conversation.Attachment) {
-	outputs := n.outputArtifacts(ctx, st)
+	outputs, note := n.outputArtifacts(ctx, st)
+	if note != "" {
+		note = "\n" + note
+	}
 	if len(outputs) == 0 {
-		return row.Text, nil
+		return row.Text + note, nil
 	}
 
 	b := &strings.Builder{}
@@ -165,7 +171,7 @@ func (n *Narrator) completionMessage(ctx context.Context, st *executionState, ro
 			fmt.Fprintf(b, "\n- %s", a.Name)
 		}
 	}
-	b.WriteString("\n" + row.Text)
+	b.WriteString("\n" + row.Text + note)
 	if n.BaseURL != "" {
 		// Canonical UI task-detail route, matching steering's deep link
 		// convention (internal/steering/notifier.go composeText).
@@ -186,21 +192,23 @@ func (n *Narrator) completionMessage(ctx context.Context, st *executionState, ro
 // outputArtifacts lists st's execution's OUTPUT-class artifacts (never
 // INPUT/INTERMEDIATE/SNAPSHOT/LOG/METADATA — those aren't the deliverable).
 // Returns nil (not an error) when no artifact store is wired, the list call
-// fails, or there are simply no OUTPUT artifacts.
-func (n *Narrator) outputArtifacts(ctx context.Context, st *executionState) []*persistence.Artifact {
+// fails, or there are simply no OUTPUT artifacts. The note says what a workflow
+// that names its deliverables keeps back (GitHub #401).
+func (n *Narrator) outputArtifacts(ctx context.Context, st *executionState) ([]*persistence.Artifact, string) {
 	if n.Artifacts == nil {
-		return nil
+		return nil, ""
 	}
 	arts, err := n.Artifacts.List(ctx, st.projectID, st.executionID)
 	if err != nil {
 		n.Logger.Debug().Err(err).Str("execution_id", st.executionID).Msg("narrator: outputArtifacts list failed; completion push falls back to plain text")
-		return nil
+		return nil, ""
 	}
-	outputs := make([]*persistence.Artifact, 0, len(arts))
-	for _, a := range arts {
+	selected := deliverables.Selector{Tasks: n.Tasks, Runs: n.Runs, Logger: n.Logger}.Select(ctx, st.taskID, arts)
+	outputs := make([]*persistence.Artifact, 0, len(selected.Files))
+	for _, a := range selected.Files {
 		if a != nil && a.ArtifactClass == persistence.ArtifactClassOutput {
 			outputs = append(outputs, a)
 		}
 	}
-	return outputs
+	return outputs, selected.Note(st.taskID)
 }

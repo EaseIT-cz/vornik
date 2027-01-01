@@ -3,13 +3,16 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"vornik.io/vornik/internal/aimark"
 	"vornik.io/vornik/internal/controlplane"
@@ -54,6 +57,20 @@ type DoctorReport struct {
 	// spawn). vornikctl's host image-freshness check compares the host's
 	// images against it rather than against its own build.
 	DaemonRevision string `json:"daemon_revision,omitempty"`
+	// DaemonVersion and DaemonUID let `vornikctl doctor --fix` install the
+	// agent image of this daemon's release into the store of the user the
+	// daemon runs as (GitHub #1291).
+	DaemonVersion string `json:"daemon_version,omitempty"`
+	DaemonUID     *int   `json:"daemon_uid,omitempty"`
+}
+
+// stampDaemon fills in what identifies this daemon.
+func (h *DoctorHandlers) stampDaemon(r *DoctorReport) {
+	uid := os.Getuid()
+	r.DaemonRevision, r.DaemonUID = h.resolveDaemonRevision(), &uid
+	if h != nil && h.server != nil {
+		r.DaemonVersion = strings.TrimSpace(h.server.BuildVersion())
+	}
 }
 
 // hostChecksNotice replaces the doctor checks that must run a program on the
@@ -92,10 +109,16 @@ type DoctorHandlers struct {
 	// undeclaredConfigKeys: config.yaml keys this daemon does not read
 	// (SetUndeclaredConfigKeys, GitHub #869).
 	undeclaredConfigKeys []string
+	configWarnings       func() []string // SetConfigWarnings, GitHub #1472
 	// healingJudge reports whether the config assistant is wired as the
 	// healing producer and, if so, why its judge cannot judge it ("" when it
 	// can). SetHealingJudge, GitHub #891.
 	healingJudge              func() (wired bool, problem string)
+	healingTriggerOpen        func(context.Context) (bool, error)
+	writeJudge                func() WriteJudgeState
+	liveRegistry              *registry.Registry
+	setupModel                func() string
+	agentImageStatus          func() AgentImageStatus // #1291
 	undeclaredConfigKeysWired bool
 	// lastReport keeps the last report's error checks for the overview
 	// (GitHub #603); set by RunReportReadOnly and RunDoctor.
@@ -138,6 +161,10 @@ type DoctorHandlers struct {
 	// check reports that nothing is wired, which is a different statement from
 	// "no mismatches" and is made as one.
 	slashCommands SlashCommandReporter
+	// projectChannels: see SetProjectChannels.
+	projectChannels func() (running int, off []ChannelOff)
+	// emailStrictAuthUntrusted: see SetEmailStrictAuthUntrusted.
+	emailStrictAuthUntrusted func() []string
 
 	// depsInventory supplies each project's resolved dependency manifest
 	// for checkProjectDependencies. Optional: nil means the check reports
@@ -153,6 +180,9 @@ type DoctorHandlers struct {
 
 	db        *sql.DB
 	configDir string
+
+	textDamageOnce sync.Once
+	textDamage     *memoryTextDamageSweeps // checkMemoryTextDamage
 	// workflowProposals is the applied-proposal ledger config_template_drift
 	// consults to explain hunks an approved remove/reorder deleted (slice E).
 	workflowProposals workflowProposalLedger
@@ -172,6 +202,8 @@ type DoctorHandlers struct {
 	pricingPath        string
 	artifactsRoot      string
 	workspacesRoot     string
+	workspacesShared   bool                              // runtime.project_workspace_shared
+	clusterNodes       persistence.ClusterNodeRepository // nil: one daemon (#1543)
 	gatewayURL         string
 	// agentLLMEndpoint and unixSocketPath back checkAgentLLMTopology, the
 	// fresh-install "Invalid API key" guard (F2b): agents mint per-task keys
@@ -195,7 +227,7 @@ type DoctorHandlers struct {
 	agentTiers, agentRoles map[string]config.ModelChoice
 	// agentMaxTokens (runtime.agent_llm.max_tokens, else chat.max_tokens),
 	// agentModel, agentModelLimits and chatRouteMaxTokens feed
-	// role_output_cap (GitHub #1074).
+	// role_output_cap (GitHub #1074) and role_thinking_cap (#1259).
 	agentMaxTokens     int
 	agentModel         string
 	agentModelLimits   map[string]executor.ModelLimit
@@ -221,6 +253,8 @@ type DoctorHandlers struct {
 	// (agent-administered Vornik design §8.1).
 	agentSecrets       persistence.AgentSecretRepository
 	agentSecretKeyPath string
+	// signInsOpened counts the stored MCP sign-ins and those a key opens (#1507).
+	signInsOpened func(ctx context.Context, key []byte) (total, opened int, err error)
 	// approverDevices and approverPush back the approver_devices check
 	// (agent-administered Vornik design §9.2).
 	approverDevices persistence.ApproverDeviceRepository
@@ -252,6 +286,8 @@ type DoctorHandlers struct {
 	unconfirmedReload func() *controlplane.UnconfirmedReload
 	// reminderLister backs reminders_undelivered (GitHub #861).
 	reminderLister func(ctx context.Context, f persistence.ReminderListFilter) ([]*persistence.Reminder, error)
+	// chatAllowlistSenders backs chat_senders_without_access (GitHub #1472).
+	chatAllowlistSenders func(context.Context) (ChatAllowlistSenders, error)
 	// agentRollbackFailures backs agent_change_stays_applied
 	// (agent-administered design §23.9). Nil: SKIPPED.
 	agentRollbackFailures func(ctx context.Context) (AgentRollbackFailures, error)
@@ -352,6 +388,8 @@ type DoctorHandlers struct {
 	abandonedPushes      persistence.AbandonedPushLister
 	companionSubs        persistence.CompanionSubscriptionRepository
 	companionSubRequests persistence.ApproverDeviceRepository
+	// schedulePushes backs push_credential_not_sent (GitHub #1759).
+	schedulePushes func(context.Context) ([]SchedulePush, error)
 	// brokerTargets backs broker_audit_channel (trading-broker-design.md,
 	// amendment 2026-10-23). Nil leaves the check SKIPPED.
 	brokerTargets func() []BrokerTarget
@@ -362,6 +400,8 @@ type DoctorHandlers struct {
 	mcpPending func() (int, []mcp.PendingServer)
 	// mcpCallHealth backs mcp_call_failures (GitHub #1010).
 	mcpCallHealth func() []mcp.CallHealth
+	// toolCredentials backs tool_credential_names (GitHub #1383).
+	toolCredentials func() (mappings, offered []string)
 	// mcpWithheld lists servers withheld at config resolution.
 	mcpWithheld func() []string
 	// mcpNoGrant lists oauth servers withheld for want of a grant (auth
@@ -395,6 +435,8 @@ type DoctorHandlers struct {
 	daemonMCPServerNames func() []string
 	// scraperBaseURL overrides where scraper_registered looks (tests).
 	scraperBaseURL string
+	// scraperEntry: the live daemon-wide scraper entry (scraper_token, #1711).
+	scraperEntry func() *ScraperEntry
 
 	// chatRouteResolver is the live chat router's Resolves — the router's own
 	// routing decision, so model_route_coverage cannot disagree with dispatch.
@@ -446,6 +488,7 @@ type DoctorHandlers struct {
 	// and the driver is not SQLite: only then is embedding_cache written, so
 	// only then is an unset embedding_cache_days a finding (GDPR design §4.20).
 	embeddingCacheApplies bool
+	sqlite                bool // the configured database is SQLite
 	// toolAuditFloorDays is the resolved tool_audit_log floor
 	// (retention.ResolveToolAuditFloor); 0 → the six-month default. The
 	// orphan probe never deletes an audit row younger than it.
@@ -576,6 +619,7 @@ func (h *DoctorHandlers) SetServerConfig(cfg *config.Config) {
 	h.snapshotDBCredentials(cfg)
 	h.artifactsRoot = cfg.Storage.ArtifactsPath
 	h.workspacesRoot = cfg.Runtime.ProjectWorkspacePath
+	h.workspacesShared = cfg.Runtime.ProjectWorkspaceShared
 	h.webWritesMode, _ = cfg.Web.WritesMode()            // invalid values fail Validate() at startup
 	h.agentLLMEndpoint = cfg.AgentContainerLLMEndpoint() // what the executor injects (#786)
 	h.defaultNetwork = cfg.Runtime.DefaultNetwork
@@ -599,7 +643,8 @@ func (h *DoctorHandlers) SetServerConfig(cfg *config.Config) {
 	h.retentionEnabled = cfg.Retention.Enabled
 	// The cache is written only when it is switched on, and only off SQLite
 	// (an empty driver means postgres, the config default).
-	h.embeddingCacheApplies = cfg.Database.Driver != "sqlite" && cfg.Memory.EmbeddingCacheEnabled
+	h.sqlite = cfg.Database.Driver == "sqlite"
+	h.embeddingCacheApplies = !h.sqlite && cfg.Memory.EmbeddingCacheEnabled
 	h.toolAuditFloorDays, _ = retention.ResolveToolAuditFloor(cfg.Retention.ToolAuditFloorDays,
 		cfg.Retention.ToolAuditFloorOverride, cfg.Retention.ToolAuditFloorOverrideBasis)
 	h.retentionWindows = map[string]int{}
@@ -625,18 +670,7 @@ func (h *DoctorHandlers) SetServerConfig(cfg *config.Config) {
 	// where to go. An empty value is an unconfigured surface and is skipped at
 	// check time rather than filtered here — the distinction between "unset"
 	// and "set to something unpriced" is the check's to make.
-	h.modelRefs = map[string]string{
-		"chat.model":                     cfg.Chat.Model,
-		"chat.wizard_model":              cfg.Chat.WizardModel,
-		"chat.fixit_model":               cfg.Chat.FixItModel,
-		"chat.router.http.model":         cfg.Chat.Router.HTTP.Model,
-		"chat.router.bedrock.model":      cfg.Chat.Router.Bedrock.Model,
-		"chat.router.vertex.model":       cfg.Chat.Router.Vertex.Model,
-		"chat.router.openrouter.model":   cfg.Chat.Router.OpenRouter.Model,
-		"chat.router.ollama_cloud.model": cfg.Chat.Router.OllamaCloud.Model,
-		"memory.embedding_model":         cfg.Memory.EmbeddingModel,
-		"narrator.model":                 cfg.Narrator.Model,
-	}
+	h.modelRefs = modelSettings(cfg)
 
 	// Snapshot secret-bearing fields for checkConfigSecretHygiene.
 	// Keep the VALUES (not the whole struct) so a future hot-reload
@@ -645,10 +679,14 @@ func (h *DoctorHandlers) SetServerConfig(cfg *config.Config) {
 		"database.password":                   cfg.Database.Password,
 		"chat.api_key":                        cfg.Chat.APIKey,
 		"chat.router.http.api_key":            cfg.Chat.Router.HTTP.APIKey,
+		"chat.router.anthropic.api_key":       cfg.Chat.Router.Anthropic.APIKey,
 		"runtime.agent_llm.api_key":           cfg.Runtime.AgentLLM.APIKey,
 		"telegram.bot_token":                  cfg.Telegram.BotToken,
 		"memory.embedding_api_key":            cfg.Memory.EmbeddingAPIKey,
 		"auth.providers.github.client_secret": githubClientSecret(cfg),
+	}
+	for name, ep := range cfg.Chat.Router.Endpoints { // GitHub #819
+		h.secretFields[config.EndpointPath(name)+".api_key"] = ep.APIKey
 	}
 
 	h.dispatcherProjectID = cfg.Telegram.DispatcherProjectID
@@ -735,13 +773,13 @@ func (h *DoctorHandlers) SetPricingPath(path string) {
 // RunReportReadOnly runs the diagnostic checks in fix=false mode and
 // returns the assembled report. It is the read-only collection path the
 // support-report bundle builder embeds (support-report-design.md §4.1);
-// the HTTP RunDoctor handler keeps its own inline assembly so its
-// response stays byte-stable. Read-only by construction — fix=false
-// means no check mutates state.
+// it is shorter than fullReport because a bundle can be attached to a public
+// issue, and it names what it leaves out (supportReportOmits). Read-only by
+// construction — fix=false means no check mutates state.
 func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	const fix = false
 	report := DoctorReport{Timestamp: time.Now().UTC().Format(time.RFC3339)}
-	report.DaemonRevision = h.resolveDaemonRevision()
+	h.stampDaemon(&report)
 	report.Checks = append(report.Checks, h.checkStaleLeases(ctx, fix))
 	report.Checks = append(report.Checks, h.checkOrphanedWatchers(ctx, fix))
 	report.Checks = append(report.Checks, h.checkStuckExecutions(ctx, fix))
@@ -750,6 +788,8 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkWorkflowSwarmCompat())
 	report.Checks = append(report.Checks, h.checkConfigClassCompat())
 	report.Checks = append(report.Checks, h.checkSchemaGateDrift())
+	report.Checks = append(report.Checks, h.checkProjectToolList())
+	report.Checks = append(report.Checks, h.checkForgeFeatures())
 	report.Checks = append(report.Checks, h.checkConfigTemplateDrift())
 	report.Checks = append(report.Checks, h.checkDatabaseSchema(ctx))
 	report.Checks = append(report.Checks, h.checkPostgresCollation(ctx))
@@ -763,7 +803,9 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkVerificationSources(ctx))
 	report.Checks = append(report.Checks, h.checkModelHealth(ctx))
 	report.Checks = append(report.Checks, h.checkModelCallsLive())
-	report.Checks = append(report.Checks, h.checkHealingJudgeFamily())
+	report.Checks = append(report.Checks, h.checkHealingJudgeFamily(ctx))
+	report.Checks = append(report.Checks, h.checkWriteJudge())
+	report.Checks = append(report.Checks, h.checkIndependentCheckers())
 	report.Checks = append(report.Checks, h.checkModelCircuits())
 	report.Checks = append(report.Checks, h.checkAgentModelCircuits())
 	report.Checks = append(report.Checks, h.checkConnectorAuth(ctx))
@@ -773,6 +815,8 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkLegacyImageNames())
 	report.Checks = append(report.Checks, h.checkProjectConfigSkew(fix))
 	report.Checks = append(report.Checks, h.checkSlackSlashCommand())
+	report.Checks = append(report.Checks, h.checkProjectChannels())
+	report.Checks = append(report.Checks, h.checkEmailStrictAuth())
 	report.Checks = append(report.Checks, h.checkProjectDependencies())
 	report.Checks = append(report.Checks, h.checkRetentionEnabled())
 	report.Checks = append(report.Checks, h.checkSyntheticVoiceReplies())
@@ -791,6 +835,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkAgentRefusalBurst(ctx))
 	report.Checks = append(report.Checks, h.checkA2ACorpusWalk(ctx))
 	report.Checks = append(report.Checks, h.checkRemindersUndelivered(ctx))
+	report.Checks = append(report.Checks, h.checkChatSendersWithoutAccess(ctx))
 	report.Checks = append(report.Checks, h.checkRestoreReload(ctx))
 	report.Checks = append(report.Checks, h.checkMemorySensitivityCap(ctx))
 	report.Checks = append(report.Checks, h.checkAgentChangeStaysApplied(ctx))
@@ -804,12 +849,16 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
+	report.Checks = append(report.Checks, h.checkToolCredentialNames())
 	report.Checks = append(report.Checks, h.checkModelTemplateRefusals())
 	report.Checks = append(report.Checks, h.checkAgentReadRejudge())
 	report.Checks = append(report.Checks, h.checkUnclassifiedShare(ctx))
 	report.Checks = append(report.Checks, h.checkMemoryTextDamage(ctx))
 	report.Checks = append(report.Checks, h.checkUndeclaredConfigKeys())
 	report.Checks = append(report.Checks, h.checkStartHeld())
+	report.Checks = append(report.Checks, h.checkAgentImageRelease())
+	report.Checks = append(report.Checks, h.checkProjectFoldersShared(ctx))
+	report.Checks = append(report.Checks, supportReportScope())
 	appendTemplateDriftPointer(report.Checks)
 	issues := 0
 	for _, c := range report.Checks {
@@ -844,10 +893,18 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
+	respondJSON(w, http.StatusOK, h.fullReport(ctx, fix))
+}
+
+// fullReport runs every doctor check. The HTTP doctor and the periodic gauge
+// share it, so the gauge sees each check an operator sees (GitHub #1273).
+//
+//nolint:funlen // A flat list with one line per check; splitting it would hide what is in the report.
+func (h *DoctorHandlers) fullReport(ctx context.Context, fix bool) DoctorReport {
 	report := DoctorReport{
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}
-	report.DaemonRevision = h.resolveDaemonRevision()
+	h.stampDaemon(&report)
 
 	report.Checks = append(report.Checks, h.checkStaleLeases(ctx, fix))
 	report.Checks = append(report.Checks, h.checkOrphanedWatchers(ctx, fix))
@@ -857,6 +914,8 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkWorkflowSwarmCompat())
 	report.Checks = append(report.Checks, h.checkConfigClassCompat())
 	report.Checks = append(report.Checks, h.checkSchemaGateDrift())
+	report.Checks = append(report.Checks, h.checkProjectToolList())
+	report.Checks = append(report.Checks, h.checkForgeFeatures())
 	report.Checks = append(report.Checks, h.checkWorkflowOnFailMasking())
 	report.Checks = append(report.Checks, h.checkConfigTemplateDrift())
 	report.Checks = append(report.Checks, h.checkWorkflowMDShape())
@@ -880,12 +939,14 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkDBPoolHeadroom(ctx))
 	report.Checks = append(report.Checks, h.checkCredentialReuse())
 	report.Checks = append(report.Checks, h.checkPricingCoverage())
-	report.Checks = append(report.Checks, h.checkPricingDrift())
+	report.Checks = append(report.Checks, h.checkPricingDrift(ctx))
 	report.Checks = append(report.Checks, h.checkAutonomyBudgetGuard())
 	report.Checks = append(report.Checks, h.checkMCPRoleUnreachable(fix))
 	report.Checks = append(report.Checks, h.checkScraperUnregistered())
+	report.Checks = append(report.Checks, h.checkScraperToken())
+	report.Checks = append(report.Checks, h.checkPushCredentialNotSent(ctx))
 	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx))
-	report.Checks = append(report.Checks, h.checkOrphanWorktrees(fix))
+	report.Checks = append(report.Checks, h.checkOrphanWorktrees(ctx, fix))
 	report.Checks = append(report.Checks, h.checkPreservedWork())
 	report.Checks = append(report.Checks, h.checkSecretsPermissions(fix))
 	report.Checks = append(report.Checks, h.checkConfigSecretHygiene())
@@ -894,13 +955,16 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkDispatcherRole(fix))
 	report.Checks = append(report.Checks, h.runModelTiersCheck())
 	report.Checks = append(report.Checks, h.checkRoleOutputCap())
+	report.Checks = append(report.Checks, h.checkRoleThinkingCap())
 	report.Checks = append(report.Checks, h.checkWorkspaceCanonical())
 	report.Checks = append(report.Checks, h.checkCostAttribution())
 	report.Checks = append(report.Checks, h.checkLeaderLocksHealth())
 	report.Checks = append(report.Checks, h.checkVerificationSources(ctx))
 	report.Checks = append(report.Checks, h.checkModelHealth(ctx))
 	report.Checks = append(report.Checks, h.checkModelCallsLive())
-	report.Checks = append(report.Checks, h.checkHealingJudgeFamily())
+	report.Checks = append(report.Checks, h.checkHealingJudgeFamily(ctx))
+	report.Checks = append(report.Checks, h.checkWriteJudge())
+	report.Checks = append(report.Checks, h.checkIndependentCheckers())
 	report.Checks = append(report.Checks, h.checkModelCircuits())
 	report.Checks = append(report.Checks, h.checkAgentModelCircuits())
 	report.Checks = append(report.Checks, h.checkConnectorAuth(ctx))
@@ -910,6 +974,8 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkLegacyImageNames())
 	report.Checks = append(report.Checks, h.checkProjectConfigSkew(fix))
 	report.Checks = append(report.Checks, h.checkSlackSlashCommand())
+	report.Checks = append(report.Checks, h.checkProjectChannels())
+	report.Checks = append(report.Checks, h.checkEmailStrictAuth())
 	report.Checks = append(report.Checks, h.checkProjectDependencies())
 	report.Checks = append(report.Checks, h.checkRetentionEnabled())
 	report.Checks = append(report.Checks, h.checkSyntheticVoiceReplies())
@@ -928,6 +994,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkAgentRefusalBurst(ctx))
 	report.Checks = append(report.Checks, h.checkA2ACorpusWalk(ctx))
 	report.Checks = append(report.Checks, h.checkRemindersUndelivered(ctx))
+	report.Checks = append(report.Checks, h.checkChatSendersWithoutAccess(ctx))
 	report.Checks = append(report.Checks, h.checkRestoreReload(ctx))
 	report.Checks = append(report.Checks, h.checkMemorySensitivityCap(ctx))
 	report.Checks = append(report.Checks, h.checkAgentChangeStaysApplied(ctx))
@@ -941,12 +1008,15 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
+	report.Checks = append(report.Checks, h.checkToolCredentialNames())
 	report.Checks = append(report.Checks, h.checkModelTemplateRefusals())
 	report.Checks = append(report.Checks, h.checkAgentReadRejudge())
 	report.Checks = append(report.Checks, h.checkUnclassifiedShare(ctx))
 	report.Checks = append(report.Checks, h.checkMemoryTextDamage(ctx))
 	report.Checks = append(report.Checks, h.checkUndeclaredConfigKeys())
 	report.Checks = append(report.Checks, h.checkStartHeld())
+	report.Checks = append(report.Checks, h.checkAgentImageRelease())
+	report.Checks = append(report.Checks, h.checkProjectFoldersShared(ctx))
 	appendTemplateDriftPointer(report.Checks)
 
 	issues := 0
@@ -967,7 +1037,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.lastReport.remember(report, time.Now())
-	respondJSON(w, http.StatusOK, report)
+	return report
 }
 
 // checkStaleLeases finds tasks stuck in LEASED status with expired leases.
@@ -1097,15 +1167,21 @@ func (h *DoctorHandlers) checkOrphanedWatchers(ctx context.Context, fix bool) Do
 		for _, o := range orphans {
 			taskIDs[o.taskID] = true
 		}
+		var failed []string
 		for taskID := range taskIDs {
-			_, err := h.db.ExecContext(ctx, `DELETE FROM task_watchers WHERE task_id = $1`, taskID)
-			if err == nil {
-				check.Fixed++
+			if _, err := h.db.ExecContext(ctx, `DELETE FROM task_watchers WHERE task_id = $1`, taskID); err != nil {
+				failed = append(failed, fmt.Sprintf("task=%s not removed: %v", taskID, err))
+				continue
 			}
+			check.Fixed++
 		}
-		if check.Fixed > 0 {
+		if len(failed) == 0 {
 			check.Status = "OK"
 			check.Message = fmt.Sprintf("removed watchers for %d terminal tasks", check.Fixed)
+		} else { // GitHub #1532: this was OK as soon as one went
+			sort.Strings(failed)
+			check.Status, check.Items = "ERROR", failed
+			check.Message = fmt.Sprintf("removed watchers for %d terminal tasks, %d failed", check.Fixed, len(failed))
 		}
 	}
 
@@ -1262,6 +1338,16 @@ func (h *DoctorHandlers) checkConfigValidation() DoctorCheck {
 		}
 	}
 
+	if lines, examined := registry.MisnamedProjectFiles(reg.StagedTreeIndex()); len(lines) > 0 {
+		return DoctorCheck{Name: name, Status: "WARNING", Items: lines,
+			Message: fmt.Sprintf("all configs valid, but %d of %d projects are in a file of another name", len(lines), examined)}
+	}
+
+	if lines := reg.StagedMissingRoles(); len(lines) > 0 { // GitHub #1538
+		return DoctorCheck{Name: name, Status: "WARNING", Items: lines,
+			Message: fmt.Sprintf("all configs valid, but %d workflow(s) need a role that a project running them does not have", len(lines))}
+	}
+
 	return DoctorCheck{Name: name, Status: "OK", Message: "all configs valid"}
 }
 
@@ -1297,12 +1383,21 @@ func (h *DoctorHandlers) checkDatabaseSchema(ctx context.Context) DoctorCheck {
 	}
 
 	var missing []string
+	tableSQL := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1)`
+	indexSQL := `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`
+	if h.sqlite {
+		// Postgres' catalogs do not exist here, so every table and index was
+		// reported missing on every SQLite installation (GitHub #1381). Its
+		// schema has no migrations table and no embedding queue, and its
+		// indexes have other names.
+		tableSQL = `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $1)`
+		requiredTables = slices.DeleteFunc(requiredTables, func(t string) bool { return t == "migrations" || t == "memory_embed_queue" })
+		requiredIndexes = nil
+	}
 
 	for _, table := range requiredTables {
 		var exists bool
-		err := h.db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1)`, table,
-		).Scan(&exists)
+		err := h.db.QueryRowContext(ctx, tableSQL, table).Scan(&exists)
 		if err != nil || !exists {
 			missing = append(missing, "table: "+table)
 		}
@@ -1310,9 +1405,7 @@ func (h *DoctorHandlers) checkDatabaseSchema(ctx context.Context) DoctorCheck {
 
 	for _, idx := range requiredIndexes {
 		var exists bool
-		err := h.db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`, idx,
-		).Scan(&exists)
+		err := h.db.QueryRowContext(ctx, indexSQL, idx).Scan(&exists)
 		if err != nil || !exists {
 			missing = append(missing, "index: "+idx)
 		}
@@ -1327,6 +1420,10 @@ func (h *DoctorHandlers) checkDatabaseSchema(ctx context.Context) DoctorCheck {
 		}
 	}
 
+	if h.sqlite {
+		return DoctorCheck{Name: name, Status: "OK", Message: fmt.Sprintf("%d of %d tables present (indexes are examined on Postgres only)",
+			len(requiredTables), len(requiredTables))}
+	}
 	return DoctorCheck{Name: name, Status: "OK", Message: "all tables and indexes present"}
 }
 
@@ -1563,39 +1660,17 @@ func (h *DoctorHandlers) checkAPIKeyStrength() DoctorCheck {
 	}
 }
 
-// checkPricingCoverage verifies every model referenced in any swarm role
-// has an explicit pricing.yaml entry. Missing entries mean cost metrics
-// use the fallback `default` rate silently, which is usually conservative
-// but sometimes wildly wrong.
-func (h *DoctorHandlers) checkPricingCoverage() DoctorCheck {
-	name := "pricing_coverage"
-	if h.configDir == "" {
-		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir; skipping"}
-	}
-	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
-		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v", err)}
-	}
-
-	path := h.pricingPath
-	if path == "" {
-		return DoctorCheck{Name: name, Status: "WARNING", Message: "pricing.yaml path not configured; cost metrics use default rate"}
-	}
-	table, err := pricing.Load(path)
-	if err != nil {
-		return DoctorCheck{Name: name, Status: "ERROR", Message: fmt.Sprintf("load pricing table: %v", err)}
-	}
-
-	// Every model id the deployment references, with the SURFACE that named it
-	// so a finding says where to go. Deduped by id: a model used as both a role
-	// model and a daemon default is one gap, not two.
-	//
-	// Pre-2026-09-02 this walked role.Model alone — 11 ids of the 28 this
-	// deployment references — and then reported "all N models have pricing
-	// entries". An unpriced id does not fail; it silently inherits
-	// default{1.00, 3.00}, so the check that exists to catch a fabricated rate
-	// was reporting OK. See
-	// https://docs.vornik.io
+// referencedModels is every model id the deployment references, with the
+// SURFACE that named it so a finding says where to go. Deduped by id: a model
+// used as both a role model and a daemon default is one gap, not two.
+//
+// Pre-2026-09-02 this walked role.Model alone — 11 ids of the 28 this
+// deployment references — and then reported "all N models have pricing
+// entries". An unpriced id does not fail; it silently inherits
+// default{1.00, 3.00}, so the check that exists to catch a fabricated rate
+// was reporting OK. See
+// https://docs.vornik.io
+func (h *DoctorHandlers) referencedModels(reg *registry.Registry) map[string][]string {
 	refs := map[string][]string{} // model id → surfaces naming it
 	add := func(model, surface string) {
 		model = strings.TrimSpace(model)
@@ -1612,10 +1687,38 @@ func (h *DoctorHandlers) checkPricingCoverage() DoctorCheck {
 	}
 	for _, project := range reg.ListProjects() {
 		add(project.HallucinationJudge.Model, fmt.Sprintf("project %q hallucinationJudge.model", project.ID))
+		add(project.TaintLineage.JudgeModel, fmt.Sprintf("project %q taint_lineage.judge_model", project.ID))
 	}
 	for surface, model := range h.modelRefs {
 		add(model, surface)
 	}
+	return refs
+}
+
+// checkPricingCoverage verifies every model referenced in any swarm role
+// has an explicit pricing.yaml entry. Missing entries mean cost metrics
+// use the fallback `default` rate silently, which is usually conservative
+// but sometimes wildly wrong.
+func (h *DoctorHandlers) checkPricingCoverage() DoctorCheck {
+	name := "pricing_coverage"
+	if h.configDir == "" {
+		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir; skipping"}
+	}
+	reg := registry.New()
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v", err)}
+	}
+
+	path := h.pricingPath
+	if path == "" {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: "pricing.yaml path not configured; cost metrics use default rate"}
+	}
+	table, err := pricing.Load(path)
+	if err != nil {
+		return DoctorCheck{Name: name, Status: "ERROR", Message: fmt.Sprintf("load pricing table: %v", err)}
+	}
+
+	refs := h.referencedModels(reg)
 
 	// Priced ids indexed by their NORMALISED form, so a miss that is only a
 	// spelling difference can be named as one. Built once, not per miss.
@@ -1658,7 +1761,13 @@ func (h *DoctorHandlers) checkPricingCoverage() DoctorCheck {
 
 	// The message states WHAT WAS EXAMINED. "all N models" was the original
 	// defect: it counted role models and claimed everything.
-	scope := "swarm role models and fallbacks, project judges, and daemon chat/router/memory/narrator models (boot-time snapshot)"
+	set := 0
+	for _, model := range h.modelRefs {
+		if strings.TrimSpace(model) != "" {
+			set++
+		}
+	}
+	scope := fmt.Sprintf("swarm role models and fallbacks, project judges, and every model setting of the daemon's configuration as it was at start (%d, of which %d name a model; an empty one follows its default)", len(h.modelRefs), set)
 	if len(missing) == 0 {
 		return DoctorCheck{
 			Name:    name,
@@ -1709,7 +1818,7 @@ func (h *DoctorHandlers) checkAutonomyBudgetGuard() DoctorCheck {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir; skipping"}
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v; skipping", err)}
 	}
 	var unguarded []string
@@ -1743,7 +1852,7 @@ func (h *DoctorHandlers) checkBudgetUtilisation(ctx context.Context) DoctorCheck
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir; skipping"}
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v; skipping", err)}
 	}
 	now := time.Now().UTC()
@@ -1799,30 +1908,36 @@ type orphanWorktreeFinding struct {
 	taskID  string
 	path    string
 	reason  string
+	keep    bool // report it, never remove it: whose work it is cannot be shown
 }
 
 // checkOrphanWorktrees scans every project workspace for <project>/.worktrees/
 // subdirectories that don't correspond to an active task. Startup prune handles
 // these, but a running deployment can accumulate them when tasks fail between
 // worktree create and worktree remove. With --fix, remove only directories
-// whose task is missing or terminal; non-terminal tasks are never touched.
-func (h *DoctorHandlers) checkOrphanWorktrees(fix bool) DoctorCheck {
+// whose task this database knows to be terminal, as startup prune does. A task
+// it does not know may be the running work of another daemon on this root
+// (GitHub #357): that directory is reported and kept.
+func (h *DoctorHandlers) checkOrphanWorktrees(ctx context.Context, fix bool) DoctorCheck {
 	name := "orphan_worktrees"
 	if h.workspacesRoot == "" {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no workspaces root configured; skipping"}
 	}
-	findings, projectsChecked, err := scanOrphanWorktrees(h.workspacesRoot, func(taskID string) (string, error) {
+	findings, projectsChecked, unread, err := scanOrphanWorktrees(h.workspacesRoot, func(taskID string) (string, error) {
 		var status string
 		// No ::text cast: tasks.status is a Postgres enum, which database/sql
 		// scans into a string with or without the coercion, and the cast is a
 		// syntax error on SQLite (design E2).
-		err := h.db.QueryRowContext(context.Background(),
+		err := h.db.QueryRowContext(ctx,
 			`SELECT status FROM tasks WHERE id = $1`, taskID,
 		).Scan(&status)
 		return status, err
 	})
 	if err != nil {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: fmt.Sprintf("workspaces root not readable: %v; skipping", err)}
+	}
+	if unread > 0 && len(findings) == 0 {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("%d worktree dir(s) not examined: the task lookup failed", unread)}
 	}
 	if len(findings) == 0 {
 		return DoctorCheck{Name: name, Status: "OK", Message: fmt.Sprintf("no orphan worktree dirs across %d project(s)", projectsChecked)}
@@ -1841,9 +1956,17 @@ func (h *DoctorHandlers) checkOrphanWorktrees(fix bool) DoctorCheck {
 		}
 	}
 	check.Items = items
-	if fix && check.Fixed == len(findings) {
-		check.Status = "OK"
+	if fix {
 		check.Message = fmt.Sprintf("removed %d orphan worktree dir(s)", check.Fixed)
+		if left := len(findings) - check.Fixed; left > 0 {
+			check.Message += fmt.Sprintf(", %d not removed", left)
+		} else {
+			check.Status = "OK"
+		}
+	}
+	if unread > 0 {
+		check.Status = "WARNING"
+		check.Message += fmt.Sprintf("; %d not examined: the task lookup failed", unread)
 	}
 	return check
 }
@@ -1863,6 +1986,10 @@ func fixOrphanWorktreeFindings(findings []orphanWorktreeFinding) (int, []string,
 	fixed := 0
 	for _, finding := range findings {
 		rel := formatOrphanWorktreeFinding(finding)
+		if finding.keep {
+			items = append(items, rel+" not removed: when no other daemon uses this folder, delete it by hand")
+			continue
+		}
 		if err := os.RemoveAll(finding.path); err != nil {
 			items = append(items, fmt.Sprintf("%s; remove failed: %v", rel, err))
 			continue
@@ -1875,24 +2002,34 @@ func fixOrphanWorktreeFindings(findings []orphanWorktreeFinding) (int, []string,
 }
 
 func formatOrphanWorktreeFinding(finding orphanWorktreeFinding) string {
-	return fmt.Sprintf("%s/.worktrees/%s (%s)", finding.project, finding.taskID, finding.reason)
+	return fmt.Sprintf("%s (%s)", filepath.Join(finding.project, ".worktrees", finding.taskID), finding.reason)
 }
 
-func scanOrphanWorktrees(workspacesRoot string, taskStatus func(taskID string) (string, error)) ([]orphanWorktreeFinding, int, error) {
+// scanOrphanWorktrees returns the findings, the number of projects with a
+// worktrees folder, and the number of worktrees whose task lookup failed.
+func scanOrphanWorktrees(workspacesRoot string, taskStatus func(taskID string) (string, error)) (findings []orphanWorktreeFinding, projectsChecked, unread int, err error) {
 	entries, err := os.ReadDir(workspacesRoot)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	var findings []orphanWorktreeFinding
-	projectsChecked := 0
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		wt := filepath.Join(workspacesRoot, e.Name(), ".worktrees")
-		wtEntries, err := os.ReadDir(wt)
+		info, err := os.Lstat(wt)
 		if err != nil {
 			continue // no worktrees dir for this project — fine
+		}
+		if !info.IsDir() {
+			// An agent can write in the project folder. Behind a link lies
+			// somebody else's folder, and all in it looks like an orphan.
+			findings = append(findings, orphanWorktreeFinding{project: e.Name(), path: wt, reason: "not a folder but a link or a file", keep: true})
+			continue
+		}
+		wtEntries, err := os.ReadDir(wt)
+		if err != nil {
+			continue
 		}
 		projectsChecked++
 		for _, w := range wtEntries {
@@ -1900,29 +2037,21 @@ func scanOrphanWorktrees(workspacesRoot string, taskStatus func(taskID string) (
 				continue
 			}
 			taskID := w.Name()
+			finding := orphanWorktreeFinding{project: e.Name(), taskID: taskID, path: filepath.Join(wt, taskID)}
 			status, err := taskStatus(taskID)
-			full := filepath.Join(wt, taskID)
 			switch {
-			case err == sql.ErrNoRows:
-				findings = append(findings, orphanWorktreeFinding{
-					project: e.Name(),
-					taskID:  taskID,
-					path:    full,
-					reason:  "task does not exist",
-				})
+			case errors.Is(err, sql.ErrNoRows):
+				finding.reason, finding.keep = "task unknown to this daemon's database", true
+				findings = append(findings, finding)
 			case err != nil:
-				// Query failure — don't classify as orphan; skip silently.
-			case status == "COMPLETED" || status == "FAILED" || status == "CANCELLED":
-				findings = append(findings, orphanWorktreeFinding{
-					project: e.Name(),
-					taskID:  taskID,
-					path:    full,
-					reason:  fmt.Sprintf("task %s terminal", status),
-				})
+				unread++
+			case status == "COMPLETED" || status == "FAILED" || status == "CANCELLED" || status == "CLOSED":
+				finding.reason = fmt.Sprintf("task %s terminal", status)
+				findings = append(findings, finding)
 			}
 		}
 	}
-	return findings, projectsChecked, nil
+	return findings, projectsChecked, unread, nil
 }
 
 // checkSecretsPermissions walks common secret locations and flags files
@@ -1984,7 +2113,7 @@ func (h *DoctorHandlers) checkSecretsPermissions(fix bool) DoctorCheck {
 			}
 		}
 		// Substrings in filename. Also catches Google OAuth files like
-		// "vadim@grinco.eu.json" (workspace-mcp convention: one JSON per
+		// "user@example.com.json" (workspace-mcp convention: one JSON per
 		// authenticated user) — a .json file directly under a
 		// workspace/ subtree is treated as credential material even
 		// without a "token" substring in the name.

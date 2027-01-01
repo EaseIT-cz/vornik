@@ -42,8 +42,10 @@ var setupSurface502 = []route495{
 	{http.MethodPost, "/api/v1/setup/session/s502/commit", `{"endpoint":"http://192.0.2.1:11434","api_key":"k","model":"m"}`},
 	{http.MethodPost, "/api/v1/setup/session/s502/memory/validate", `{"enabled":true}`},
 	{http.MethodPost, "/api/v1/setup/session/s502/memory/commit", `{"enabled":true}`},
-	{http.MethodPost, "/api/v1/setup/managed", `{}`}, // GitHub #582 P2
-	{http.MethodPost, "/api/v1/setup/apply", `{}`},   // GitHub #758
+	{http.MethodPost, "/api/v1/setup/managed", `{}`},      // GitHub #582 P2
+	{http.MethodPost, "/api/v1/setup/apply", `{}`},        // GitHub #758
+	{http.MethodPost, "/api/v1/setup/connect-apps", `{}`}, // GitHub #1164
+	{http.MethodGet, "/api/v1/setup/health", ""},          // GitHub #1184
 }
 
 // wizardSurface502 is design S4: every wizard pair, not only commit.
@@ -190,8 +192,10 @@ func TestOperatorSurface502_SetupAndWizardRoutesWrapped(t *testing.T) {
 		return true
 	})
 	// 8 since GitHub #582 P2 added /api/v1/setup/managed, 9 since #758 added
-	// /api/v1/setup/apply (18-security-and-tenancy.md, U1 amendments).
-	assert.Equal(t, 9, seen, "the setup and wizard registrations moved: update design U1/U3")
+	// /api/v1/setup/apply, 10 since #1184 added /api/v1/setup/health,
+	// 11 since #1164 added /api/v1/setup/connect-apps
+	// (18-security-and-tenancy.md, U1 amendments).
+	assert.Equal(t, 11, seen, "the setup and wizard registrations moved: update design U1/U3")
 }
 
 // The eight setup handlers lost their in-handler RoleUser check (S1); a

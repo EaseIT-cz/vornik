@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/taskcred"
 )
 
 const (
@@ -33,6 +34,10 @@ func TestRenderCredentialsSection518_PrivateChatGetsTheValue(t *testing.T) {
 	s, allow := bot.renderCredentialsSection(context.Background(), &persistence.Task{ID: "t1"}, 42)
 	if !strings.Contains(s, "viewing password: `"+credValue518+"`") || !strings.Contains(s, credURL518) {
 		t.Errorf("private chat lost the credential or its URL: %q", s)
+	}
+	// A reply to the notice must not take the value to a model (#1382).
+	if q := taskcred.BeforeValues("Done." + s); q != "Done.\n\n" {
+		t.Errorf("a quotation of the notice shows %q", q)
 	}
 	if len(allow) != 1 || string(allow[0]) != credValue518 {
 		t.Errorf("allowlist = %v, want the value", allow)

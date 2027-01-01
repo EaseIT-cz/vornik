@@ -275,12 +275,8 @@ func (s *Server) loadMemoryTile(ctx context.Context, r *http.Request, data *Dash
 	if s.chunkGraph != nil && requestHasAllProjectAccess(r) {
 		if stats, err := s.chunkGraph.Stats(ctx); err == nil && stats != nil {
 			data.Memory.Enabled = true
-			data.Memory.ChunksPending = stats.ChunksPending
-			data.Memory.ChunksDone = stats.ChunksDone
-			data.Memory.ChunksTotal = stats.ChunksPending + stats.ChunksDone
-			if data.Memory.ChunksTotal > 0 {
-				data.Memory.PercentDone = 100.0 * float64(stats.ChunksDone) / float64(data.Memory.ChunksTotal)
-			}
+			data.Memory.ChunksPending, data.Memory.ChunksTotal, data.Memory.PercentDone = stats.CurrentText()
+			data.Memory.ChunksDone = data.Memory.ChunksTotal - data.Memory.ChunksPending
 			data.Memory.Entities = stats.Entities
 			data.Memory.Edges = stats.Edges
 			data.Memory.Mentions = stats.Mentions

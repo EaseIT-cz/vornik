@@ -40,19 +40,21 @@ func TestBedrockReasoningRefusal_RetriedWithoutTheField_869(t *testing.T) {
 	resetReasoningRefusals()
 	fake := &refusingBedrockClient{}
 	p := &BedrockProvider{model: "zai.glm-5.3", region: "us-east-1", client: fake}
-	in := &bedrockruntime.ConverseInput{}
-	applyReasoningEffort(WithReasoningEffort(context.Background(), ReasoningEffortOff), in)
-	_, err := p.converseWithReasoning(context.Background(), in)
+	// One context for both calls, as buildConverseInput's caller has.
+	in, off := &bedrockruntime.ConverseInput{}, WithReasoningEffort(context.Background(), ReasoningEffortOff)
+	applyReasoningEffort(off, in)
+	_, err := p.converseWithReasoning(off, in)
 	if err == nil || err.Error() != "stop here: the call without the field was made" {
 		t.Fatalf("want the retry's own error, got %v", err)
 	}
 	if fake.calls != 2 || !fake.carried[0] || fake.carried[1] {
 		t.Fatalf("calls %d carried %v, want the field then none", fake.calls, fake.carried)
 	}
-	// Remembered: the next call drops the field before sending.
+	// Remembered: the next call at off drops the field before sending. Other
+	// levels are still tried (#1452, reasoning_off_refused_1452_test.go).
 	in2 := &bedrockruntime.ConverseInput{}
-	applyReasoningEffort(WithReasoningEffort(context.Background(), ReasoningEffortLow), in2)
-	_, _ = p.converseWithReasoning(context.Background(), in2)
+	applyReasoningEffort(off, in2)
+	_, _ = p.converseWithReasoning(off, in2)
 	if fake.calls != 3 || fake.carried[2] {
 		t.Fatalf("a remembered refusal must not resend the field; carried %v", fake.carried)
 	}
@@ -61,10 +63,10 @@ func TestBedrockReasoningRefusal_RetriedWithoutTheField_869(t *testing.T) {
 func TestBedrockReasoningRefusal_OtherValidationErrorIsReturned_869(t *testing.T) {
 	resetReasoningRefusals()
 	other := &smithy.GenericAPIError{Code: "ValidationException", Message: "messages: too long"}
-	if isBedrockReasoningRefusal(other) {
+	if (refusal{text: other.Message}).names(reasoningEffortFields...) {
 		t.Fatal("a ValidationException that does not name the field is not a refusal")
 	}
-	if !isBedrockReasoningRefusal(&smithy.GenericAPIError{Code: "ValidationException", Message: "extraneous key [reasoning_effort] is not permitted"}) {
+	if !(refusal{text: "extraneous key [reasoning_effort] is not permitted"}).names(reasoningEffortFields...) {
 		t.Fatal("a ValidationException naming the field is a refusal")
 	}
 }

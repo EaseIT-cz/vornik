@@ -1,12 +1,10 @@
 // Package ui: tests for the pure helpers that don't touch I/O —
 // parseCheckpointView / parseScratchpadQuestions / buildPhaseTracker
-// (task-conversation view layer) + truncateError (post-mortem URL
-// short-circuit) + severityClass (trading panel CSS map).
+// (task-conversation view layer)
+// + severityClass (trading panel CSS map).
 package ui
 
 import (
-	"errors"
-	"strings"
 	"testing"
 
 	"vornik.io/vornik/internal/persistence"
@@ -41,9 +39,6 @@ func TestParseCheckpointView_HappyPath_FreeText(t *testing.T) {
 	}
 	if got.Kind != "free_text" || got.Question != "What email?" {
 		t.Errorf("payload: %+v", got)
-	}
-	if got.DefaultIfNoResponse != "send default" {
-		t.Errorf("default: %q", got.DefaultIfNoResponse)
 	}
 	if len(got.Options) != 0 {
 		t.Errorf("expected no options; got %v", got.Options)
@@ -138,29 +133,6 @@ func TestBuildPhaseTracker_HappyPath_WithCurrent(t *testing.T) {
 	}
 	if got[0].IsCurrent || got[2].IsCurrent {
 		t.Errorf("only phase-2 should be current; got %+v", got)
-	}
-}
-
-// --- truncateError ---------------------------------------------------
-
-func TestTruncateError(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"nil", nil, ""},
-		{"short", errors.New("oops"), "oops"},
-		{"exactly-200", errors.New(strings.Repeat("x", 200)), strings.Repeat("x", 200)},
-		{"long-gets-suffix", errors.New(strings.Repeat("x", 250)), strings.Repeat("x", 200) + "…"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := truncateError(tc.err)
-			if got != tc.want {
-				t.Errorf("len(got)=%d, len(want)=%d", len(got), len(tc.want))
-			}
-		})
 	}
 }
 

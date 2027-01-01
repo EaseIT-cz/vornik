@@ -28,13 +28,17 @@ import (
 const (
 	cpSourceArchitect = "architect"
 	cpSourceHealing   = "healing"
+	cpSourceSelfHeal  = "self-heal" // a ledger proposer; its drafts are the open incidents
 )
 
 // cpStatusRegressed is the hub display state for a memetic proposal that
-// regressed after apply. It is NOT a control-plane ledger status — regressed
-// rows render as a warning with no action buttons; the native detail page
-// owns the re-propose/rollback flow (design review #5).
+// regressed after apply. Unlike the ledger's REGRESSED, which was rolled back,
+// it is still in effect, so its row offers Rollback (#1491).
 const cpStatusRegressed = "REGRESSED"
+
+// cpWorkflowRegressedNote is what is true of a regressed workflow proposal:
+// a rollback would have moved it to rolled_back.
+const cpWorkflowRegressedNote = "This change made results worse, and Vornik has not rolled it back. It is still in effect, unless the workflow was changed since."
 
 // cpWorkflowDisplayStatus maps a memetic workflow-proposal status onto the
 // hub's display states (§5.2 #1: pending→DRAFT, approved→APPROVED,
@@ -72,7 +76,7 @@ func (s *Server) buildCPInboxRows(ctx context.Context) (rows []AdminCPRow, archi
 	if !architectWired {
 		return nil, false, false
 	}
-	wps, err := s.workflowProposalsRepo.List(ctx, persistence.WorkflowProposalFilter{PageSize: adminCPPageLimit})
+	wps, err := s.workflowProposalsRepo.List(ctx, persistence.WorkflowProposalFilter{PageSize: adminCPInboxLimit})
 	if err != nil {
 		s.logger.Warn().Err(err).Msg("cp inbox: workflow-proposal list failed; rendering ledger rows only")
 		return nil, architectWired, healingWired
@@ -81,7 +85,7 @@ func (s *Server) buildCPInboxRows(ctx context.Context) (rows []AdminCPRow, archi
 	// lists newest first — keep the newest candidate per proposal.
 	byProposal := map[string]*persistence.HealingCandidate{}
 	if healingWired {
-		cands, cerr := s.healingCandidateRepo.List(ctx, persistence.HealingCandidateListFilter{PageSize: adminCPPageLimit})
+		cands, cerr := s.healingCandidateRepo.List(ctx, persistence.HealingCandidateListFilter{PageSize: adminCPInboxLimit})
 		if cerr != nil {
 			s.logger.Warn().Err(cerr).Msg("cp inbox: healing candidate list failed; rows render as architect")
 		} else {
@@ -107,7 +111,7 @@ func (s *Server) buildCPInboxRows(ctx context.Context) (rows []AdminCPRow, archi
 // pending, apply only when approved (+ applier wired), rollback only when
 // applied (+ rollbacker wired); healing rows offer promote/reject only for a
 // trial_passed candidate and run-trial for draft/trial_failed. A REGRESSED
-// row gets NO actions — detail link only (review #5).
+// row of either kind is an applied change nobody undid: rollback only.
 func (s *Server) cpInboxRow(ctx context.Context, wp *persistence.WorkflowProposal, cand *persistence.HealingCandidate) AdminCPRow {
 	row := AdminCPRow{
 		ID:         wp.ID,
@@ -132,9 +136,8 @@ func (s *Server) cpInboxRow(ctx context.Context, wp *persistence.WorkflowProposa
 		}
 	}
 	if row.Regressed {
-		// Warning state: no action buttons; the detail link stays on the
-		// workflow-proposal page, where the native re-propose/rollback flow
-		// lives (review #5).
+		row.CanRollback = s.workflowRollbacker != nil
+		row.OutcomeNote = cpWorkflowRegressedNote
 		return row
 	}
 	if cand != nil {
@@ -142,6 +145,11 @@ func (s *Server) cpInboxRow(ctx context.Context, wp *persistence.WorkflowProposa
 		// decide/apply forms — promotion IS the gated apply.
 		if s.healingPromoter != nil && cand.Status == persistence.HealingCandidateTrialPassed && !cand.Status.IsTerminal() {
 			row.CanPromote = true
+			row.CanReject = true
+		}
+		// A rejected candidate whose proposal still waits: rejecting it again
+		// closes the proposal (GitHub #1519).
+		if s.healingPromoter != nil && cand.Status == persistence.HealingCandidateRejected && wp.Status.Closable() {
 			row.CanReject = true
 		}
 		if s.healingTrialRunner != nil &&
@@ -155,7 +163,9 @@ func (s *Server) cpInboxRow(ctx context.Context, wp *persistence.WorkflowProposa
 		row.CanApprove = true
 		row.CanReject = true
 	case persistence.WorkflowProposalStatusApproved:
-		row.CanApply = s.workflowApplier != nil
+		row.OutcomeNote = s.workflowProposalStale(ctx, wp)
+		row.CanApply = s.workflowApplier != nil && row.OutcomeNote == ""
+		row.CanReject = true
 	case persistence.WorkflowProposalStatusApplied:
 		row.CanRollback = s.workflowRollbacker != nil
 	}
@@ -193,13 +203,13 @@ func cpHubProposalsURL(done, errMsg string) string {
 	if done != "" {
 		u += "&done=" + url.QueryEscape(done)
 	}
-	if errMsg != "" {
-		if len(errMsg) > 200 {
-			errMsg = errMsg[:200]
-		}
-		u += "&action_error=" + url.QueryEscape(errMsg)
-	}
 	return u
+}
+
+// cpHubProposalsURLSigned is cpHubProposalsURL with errMsg signed, so the
+// hub banner shows only a failure this process sent.
+func (s *Server) cpHubProposalsURLSigned(done, errMsg string) string {
+	return s.signedNoticeURL(cpHubProposalsURL(done, ""), "action_error", errMsg)
 }
 
 // cpHubOverviewURL builds the hub Overview-tab redirect target — where the
@@ -210,13 +220,13 @@ func cpHubOverviewURL(done, errMsg string) string {
 	if done != "" {
 		u += "&done=" + url.QueryEscape(done)
 	}
-	if errMsg != "" {
-		if len(errMsg) > 200 {
-			errMsg = errMsg[:200]
-		}
-		u += "&action_error=" + url.QueryEscape(errMsg)
-	}
 	return u
+}
+
+// cpHubOverviewURLSigned is cpHubOverviewURL with errMsg signed, so the
+// hub banner shows only a failure this process sent.
+func (s *Server) cpHubOverviewURLSigned(done, errMsg string) string {
+	return s.signedNoticeURL(cpHubOverviewURL(done, ""), "action_error", errMsg)
 }
 
 // cpAwareCandidateRedirect routes a healing-candidate action outcome either
@@ -229,14 +239,14 @@ func cpHubOverviewURL(done, errMsg string) string {
 // safeSameOriginPath before http.Redirect so a value that somehow resolved to
 // an absolute or scheme-relative URL collapses to a fixed in-app fallback
 // rather than redirecting the browser off-site (go/unvalidated-url-redirection).
-func cpAwareCandidateRedirect(w http.ResponseWriter, r *http.Request, id, done, errMsg string) {
+func (s *Server) cpAwareCandidateRedirect(w http.ResponseWriter, r *http.Request, id, done, errMsg string) {
 	if cpHubReturnRequested(r) {
-		target := safeSameOriginPath(cpHubProposalsURL(done, errMsg),
+		target := safeSameOriginPath(s.cpHubProposalsURLSigned(done, errMsg),
 			"/ui/admin/control-plane?section="+cpSectionProposals)
 		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
-	target := safeSameOriginPath(candidateDetailURL(id, errMsg), "/ui/admin/blackbox")
+	target := safeSameOriginPath(s.candidateDetailURL(id, errMsg), "/ui/admin/blackbox")
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 

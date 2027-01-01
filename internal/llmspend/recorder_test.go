@@ -24,8 +24,8 @@ func (f *fakeRepo) Record(_ context.Context, u *persistence.TaskLLMUsage) error 
 // fixedPricing bills $1 per 1k prompt tokens and $2 per 1k completion tokens.
 type fixedPricing struct{}
 
-func (fixedPricing) CostUSD(_ string, prompt, completion int) float64 {
-	return float64(prompt)/1000 + float64(completion)*2/1000
+func (fixedPricing) CostUSDWithCache(_ string, prompt, completion, cacheWrite, cacheRead int) float64 {
+	return float64(prompt)/1000 + float64(completion)*2/1000 + float64(cacheWrite+cacheRead)/10000
 }
 
 type countingSink struct{ counts map[string]int }
@@ -295,5 +295,16 @@ func TestRecord_CacheHitWritesAZeroTokenRow(t *testing.T) {
 	if row.PromptTokens != 0 || row.CostUSD != 0 {
 		t.Errorf("a hit reached no provider, so it must cost nothing: tokens=%d cost=%v",
 			row.PromptTokens, row.CostUSD)
+	}
+}
+
+// PromptTokens leaves out what a cache served, so a row priced without the
+// cache counts is under-priced (GitHub #1236).
+func TestRecord1236_CachedInputIsPriced(t *testing.T) {
+	repo := &fakeRepo{}
+	New(repo, fixedPricing{}, "s", "r").Record(context.Background(),
+		Input{ProjectID: "p", Model: "m", PromptTokens: 1000, CacheReadTokens: 9000, CacheCreationTokens: 1000})
+	if len(repo.rows) != 1 || repo.rows[0].CostUSD != 2 {
+		t.Fatalf("rows %+v, want one of $2", repo.rows)
 	}
 }

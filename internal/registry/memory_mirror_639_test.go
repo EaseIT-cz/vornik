@@ -36,3 +36,16 @@ func TestMemoryMirrorPathsValidation_639(t *testing.T) {
 		})
 	}
 }
+
+// #1316: the setting for marked files says nothing without mirrored paths.
+func TestMemoryMirror_MarkedFilesNeedPaths_1316(t *testing.T) {
+	p := &Project{ID: "p", RepoScope: "github.com/acme/widgets"}
+	p.Memory.MirrorMarkedFiles = true
+	if err := p.validateMemoryMirror("p.yaml"); err == nil {
+		t.Error("mirror_marked_files without mirror_paths loaded")
+	}
+	p.Memory.MirrorPaths = []string{"docs/"}
+	if err := p.validateMemoryMirror("p.yaml"); err != nil {
+		t.Errorf("with paths: %v", err)
+	}
+}

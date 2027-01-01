@@ -1,9 +1,9 @@
 ---
 sources:
     - path: internal/executor/retry_from_step.go
-      sha256: 7f84117d157056ad1511802c021fcbf789ef14e7915e7ffe817534157df96fac
+      sha256: 4b417a6dad669cb0e0f6100f1b0119e6eaa0286a191e78a259eb9eab91b15394
     - path: internal/ui/execution_actions.go
-      sha256: 4bc831fcd997c44a6310ae779ff1761921cbb3885f6b2a1b31c6bf4460ae59a2
+      sha256: 98269186bf15525e4124807b2ed7912a166c016e95647ab90e2dd7836f97cbaa
 ---
 # Recovering failed work
 
@@ -48,8 +48,12 @@ point — keeping the upstream steps' results and artifacts — and runs forward
 again. The chosen step's earlier outcome is marked *superseded*, so workflow
 statistics count the rerun, not both attempts.
 
-Two things to know:
+Three things to know:
 
+- **Changes to the project's files may be missing.** The project's own files are
+  merged only when a task succeeds. A rerun of a failed task starts from those
+  files as they are now, without what the failed run changed in them. When the
+  later step needs those changes, rerun from the step that made them.
 - It **rewinds the same execution** rather than cloning a new one, so the
   execution's URL and audit history are preserved in place.
 - vornik warns you when an upstream step had **external side effects** (for

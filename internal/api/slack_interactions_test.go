@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,8 @@ func TestParseSteerAction(t *testing.T) {
 		{"", "", 0, false},
 		{"nonsense", "", 0, false},
 	} {
-		gotTask, gotIdx, ok := parseSteerAction(tc.in)
+		got, ok := parseSteerAction(tc.in)
+		gotTask, gotIdx := got.TaskID, got.Option
 		if ok != tc.wantOK || gotTask != tc.wantTask || gotIdx != tc.wantIdx {
 			t.Errorf("parseSteerAction(%q) = (%q,%d,%v), want (%q,%d,%v)",
 				tc.in, gotTask, gotIdx, ok, tc.wantTask, tc.wantIdx, tc.wantOK)
@@ -43,7 +45,7 @@ func TestParseSteerAction(t *testing.T) {
 // rejects '-'), which is what keeps slackOptionIDAt's bounds check from ever
 // seeing one. Pinned because the option lookup trusts it.
 func TestParseSteerAction_RejectsNegativeIndex(t *testing.T) {
-	if _, _, ok := parseSteerAction("steer:c:task_1:-1"); ok {
+	if _, ok := parseSteerAction("steer:c:task_1:-1"); ok {
 		t.Error("a negative index must not parse — the option lookup relies on it")
 	}
 }
@@ -104,7 +106,7 @@ func TestSlackInteractions_RouteIsMountedAndAcksEmpty200(t *testing.T) {
 		// No repos wired on this server, so the work goroutine bails
 		// immediately after the ack — which is exactly what we are asserting:
 		// the ack does not depend on anything downstream succeeding.
-		got: slack.Interaction{UserID: "U_alice", ActionValue: "steer:c:task_1:0"},
+		got: slack.Interaction{Admitted: func() bool { return true }, UserID: "U_alice", ActionValue: "steer:c:task_1:0"},
 	}))
 	h := SetupRoutes(s, &config.Config{})
 
@@ -119,6 +121,25 @@ func TestSlackInteractions_RouteIsMountedAndAcksEmpty200(t *testing.T) {
 	}
 	if body := w.Body.String(); body != "" {
 		t.Errorf("ack body = %q, want empty — the outcome rides response_url", body)
+	}
+}
+
+// GitHub #1378: the button of a mission's message goes to the missions, with
+// the person and the message Slack's signed payload names.
+func TestSlackInteractions_1378_MissionButton(t *testing.T) {
+	taps := make(chan slack.Interaction, 1)
+	s := NewServer(
+		WithSlackInteractionParser(stubParser{got: slack.Interaction{Admitted: func() bool { return true }, TeamID: "T1", ChannelID: "D1", UserID: "U_alice", MessageTS: "1.2", ActionValue: "mission:talk:msn_1"}}),
+		WithSlackMissionPress(func(_ context.Context, tap slack.Interaction) string { taps <- tap; return "" }),
+	)
+	w := httptest.NewRecorder()
+	SetupRoutes(s, &config.Config{}).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/slack/interactions", strings.NewReader("payload=%7B%7D")))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	tap := <-taps
+	if tap.UserID != "U_alice" || tap.MessageTS != "1.2" || tap.ActionValue != "mission:talk:msn_1" {
+		t.Errorf("tap = %+v", tap)
 	}
 }
 

@@ -302,3 +302,12 @@ func (m *memIdentityRepo) RevokeIdentityOwnedBy(_ context.Context, channel, ext,
 	m.revoked[k] = true
 	return nil
 }
+
+// GitHub #1558: the answer was "not found", and the audit named the account.
+func TestAccounts1558_RevokeOfNoAccountIsNotAudited(t *testing.T) {
+	audit := &memAudit{}
+	err := NewAccounts(newMemRepo(), audit).Revoke(context.Background(), "nope", actor)
+	if !errors.Is(err, persistence.ErrUserNotFound) || len(audit.rows) != 0 {
+		t.Fatalf("err %v, %d audit rows", err, len(audit.rows))
+	}
+}

@@ -297,6 +297,8 @@ func (s *Server) DeliverableSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	msg.NameTask(task.ID)
+
 	// Art 50 (GitHub #342): the deliverable is agent output pushed outside
 	// ChannelReceiver, so it takes the shared disclosure path.
 	if _, sendErr := conversation.SendDisclosed(ctx, s.aiDisclosure, res.Channel, msg, true); sendErr != nil {

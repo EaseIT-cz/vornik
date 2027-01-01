@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -82,7 +81,7 @@ func (s *Server) Approvers(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/settings/approvers"), "/")
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
-		s.renderApprovers(w, r, ApproversData{Notice: r.URL.Query().Get("notice")})
+		s.renderApprovers(w, r, ApproversData{Notice: s.signedNotice(r)})
 	case rest == "pair" && r.Method == http.MethodPost:
 		s.pairApprover(w, r, role)
 	case strings.HasSuffix(rest, "/revoke") && r.Method == http.MethodPost:
@@ -150,7 +149,7 @@ func (s *Server) approverOrigin(r *http.Request) string {
 		return o.Origin()
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if uiRequestIsHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -181,7 +180,7 @@ func (s *Server) revokeApprover(w http.ResponseWriter, r *http.Request, role, id
 		http.Error(w, "the device could not be revoked", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/ui/settings/approvers?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+	s.redirectNotice(w, r, "/ui/settings/approvers", notice)
 }
 
 func (s *Server) removeApprover(w http.ResponseWriter, r *http.Request, id string) {
@@ -196,5 +195,5 @@ func (s *Server) removeApprover(w http.ResponseWriter, r *http.Request, id strin
 		http.Error(w, "the device could not be removed", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/ui/settings/approvers?notice=Removed", http.StatusSeeOther)
+	s.redirectNotice(w, r, "/ui/settings/approvers", "Removed")
 }

@@ -83,7 +83,7 @@ func (s *Server) AdminHealingTriggersList(w http.ResponseWriter, r *http.Request
 	}
 	if s.healingTriggerRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing trigger repository not wired on this deployment")
+			"healing triggers are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	q := r.URL.Query()
@@ -123,7 +123,7 @@ func (s *Server) AdminHealingTriggerDismiss(w http.ResponseWriter, r *http.Reque
 	}
 	if s.healingTriggerRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing trigger repository not wired on this deployment")
+			"healing triggers are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -214,7 +214,7 @@ func (s *Server) AdminHealingTriggersBulkDismiss(w http.ResponseWriter, r *http.
 	}
 	if s.healingTriggerRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing trigger repository not wired on this deployment")
+			"healing triggers are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	var body HealingTriggerBulkDismissRequest
@@ -304,10 +304,7 @@ func (s *Server) AdminHealingTriggerGenerateCandidate(w http.ResponseWriter, r *
 // on this deployment: config_assistant.request_timeout plus the margin
 // (GitHub #908). The console reads it through its generator seam.
 func (s *Server) HealingGenerateBudget() time.Duration {
-	if s.config == nil {
-		return config.DefaultHealingGenerateBudget
-	}
-	return s.config.ConfigAssistant.HealingGenerateBudget()
+	return s.assistantConfig().HealingGenerateBudget()
 }
 
 // respondGenerateCandidateError maps a producer failure to the HTTP answer that
@@ -318,7 +315,7 @@ func (s *Server) respondGenerateCandidateError(w http.ResponseWriter, id string,
 	switch {
 	case errors.Is(err, ErrHealingTriggerRepoUnavailable):
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing trigger repository not wired on this deployment")
+			"healing triggers are not available on this installation: they need a PostgreSQL database")
 	case errors.Is(err, ErrHealingTriggerNotFound):
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "no trigger with id "+id)
 	case errors.Is(err, ErrHealingTriggerNotOpen):
@@ -359,7 +356,9 @@ func (s *Server) persistHealingCandidate(ctx context.Context, t *persistence.Hea
 	// producer that no longer exists on the row an operator reads before
 	// trusting a candidate (observed 2026-09-16).
 	cand := workflowhealing.CandidateFromWorkflowProposal(t, proposal)
-	if s.projectRegistry != nil {
+	if proposal.BaseHash != "" {
+		cand.BaselineGenomeHash = proposal.BaseHash
+	} else if s.projectRegistry != nil {
 		workflowhealing.StampBaselineGenome(cand, s.projectRegistry.GetWorkflow(t.WorkflowID))
 	}
 	if err := s.healingCandidateRepo.Insert(ctx, cand); err != nil {
@@ -402,7 +401,7 @@ func (s *Server) tryRecipeCandidate(ctx context.Context, t *persistence.HealingT
 	// declared in the genome so validation fails).
 	verifierFailures := workflowhealing.VerifierFailuresByStep(rows)
 	if proposal, cand, err := workflowhealing.BuildVerifierInsertionCandidate(
-		baseline, t, verifierFailures, defaultHealingVerifierRole, time.Now()); err == nil {
+		baseline, t, verifierFailures, defaultHealingVerifierRole, time.Now()); err == nil && s.checkProposedRoles(proposal) == nil {
 		return proposal, cand, true
 	}
 
@@ -416,10 +415,10 @@ func (s *Server) tryRecipeCandidate(ctx context.Context, t *persistence.HealingT
 }
 
 // defaultHealingVerifierRole is the role assigned to a verifier step the
-// verifier-insertion recipe synthesizes. When a workflow's swarm doesn't
-// declare this role the generated genome fails validation and the recipe
-// no-ops to the retry-budget recipe / architect, so this is a safe
-// default rather than a hard requirement.
+// verifier-insertion recipe synthesizes. When a project running the workflow
+// has no such role, checkProposedRoles refuses the result and the retry-budget
+// recipe is tried. The recipe's own validation does not see swarms: until
+// 2026-12-27 this comment said it did, and such proposals were filed (#1538).
 const defaultHealingVerifierRole = "verifier"
 
 // evidenceStepOutcomes fetches all step-outcome rows for the given executions,

@@ -59,20 +59,6 @@ func TestStageSecrets581_RefusesAMissingDirectory(t *testing.T) {
 	}
 }
 
-func TestCreatePrivateFile581_IsNeverWiderThan0600(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "backup.tgz")
-	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := createPrivateFile(p); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(p)
-	if err != nil || info.Mode().Perm() != 0o600 || info.Size() != 0 {
-		t.Errorf("after createPrivateFile: %v %v; want an empty 0600 file", info, err)
-	}
-}
-
 func TestRestoreSecrets581_PutsThemBackAt0600(t *testing.T) {
 	staged := t.TempDir()
 	if _, err := stageSecrets(writeSecretsFixture(t), staged); err != nil {

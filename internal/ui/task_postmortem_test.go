@@ -91,8 +91,8 @@ func TestTaskPostMortemGenerate_GenerateError_RedirectsWithError(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Header().Get("Location"), "post_mortem_error=") {
-		t.Errorf("expected post_mortem_error in redirect: %q", rec.Header().Get("Location"))
+	if !strings.Contains(rec.Header().Get("Location"), "notice=post-mortem-failed") {
+		t.Errorf("expected notice=post-mortem-failed in redirect: %q", rec.Header().Get("Location"))
 	}
 }
 

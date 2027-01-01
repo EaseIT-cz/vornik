@@ -544,8 +544,8 @@ func (s *Searcher) Subgraph(ctx context.Context, projectID string, seedIDs []str
 // --- GDPR Art 18 restriction screen (GitHub #350, design §4.16.7) -----------
 //
 // The entity and edge rules live in persistence (ScreenRestrictedEntities,
-// ScreenRestrictedEdges) so the graph Searcher and memory.KGQueryExpander apply
-// one definition. These wrappers map a missing screen to the package's sentinel.
+// ScreenRestrictedEdges) so every reader applies one
+// definition. These wrappers map a missing screen to the package's sentinel.
 
 func (s *Searcher) screenEntities(ctx context.Context, ents []*persistence.KnowledgeEntity) ([]*persistence.KnowledgeEntity, error) {
 	if s.restrictions == nil {

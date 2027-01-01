@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,10 @@ func TestUnblockParent_AllChildrenCancelled_ParentCancelled_641(t *testing.T) {
 	e.SetCompletionNotifier(rec)
 	e.unblockParentIfChildrenDone(context.Background(), parentID)
 
+	// The notice goes out in the background (ClaimEndNotice, #1250).
+	for deadline := time.Now().Add(10 * time.Second); rec.count() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if len(rec.calls) != 1 || rec.calls[0].success || rec.calls[0].taskID != parentID {
 		t.Fatalf("notifications = %+v, want one failure notice for the parent (the chat's follow-up waits on it)", rec.calls)
 	}
@@ -85,8 +90,19 @@ type completionCall641 struct {
 	success bool
 }
 
-type completionRecorder641 struct{ calls []completionCall641 }
+type completionRecorder641 struct {
+	mu    sync.Mutex
+	calls []completionCall641
+}
+
+func (r *completionRecorder641) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
 
 func (r *completionRecorder641) NotifyTaskCompleted(_ context.Context, task *persistence.Task, success bool, _ string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.calls = append(r.calls, completionCall641{taskID: task.ID, success: success})
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -287,5 +288,44 @@ func TestLocalBackend_ContextCancelled(t *testing.T) {
 	}
 	if err := b.List(ctx, "", func(ObjectInfo) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("List: err = %v", err)
+	}
+}
+
+type breakingReader1542 struct{ sent bool }
+
+func (b *breakingReader1542) Read(p []byte) (int, error) {
+	if b.sent {
+		return 0, errors.New("no space left on device")
+	}
+	b.sent = true
+	return copy(p, "half"), nil
+}
+
+// GitHub #1542: a second write of a key truncated the file first and removed it
+// when the write failed, so a full disk took an artifact whose row still names it.
+func TestLocalBackend_AFailedPutKeepsTheEarlierFile(t *testing.T) {
+	b, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := b.Put(ctx, "p/e/report.md", strings.NewReader("the first report")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Put(ctx, "p/e/report.md", &breakingReader1542{}); err == nil {
+		t.Fatal("the broken write reported success")
+	}
+	rc, err := b.Get(ctx, "p/e/report.md")
+	if err != nil {
+		t.Fatalf("the earlier file is gone: %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+	got, _ := io.ReadAll(rc)
+	if string(got) != "the first report" {
+		t.Fatalf("the earlier file is %q", got)
+	}
+	n := 0
+	if err := b.List(ctx, "", func(ObjectInfo) error { n++; return nil }); err != nil || n != 1 {
+		t.Fatalf("the store lists %d files (%v), want 1", n, err)
 	}
 }

@@ -20,7 +20,7 @@ import (
 func (s *Server) featureDeps() featuredoctor.Deps {
 	var cr featuredoctor.ConfigReader
 	if s.config != nil {
-		cr = configGateReader{cfg: s.config}
+		cr = configGateReader{cfg: s.config, live: func() *config.Config { cfg, _ := s.effectiveConfig(); return cfg }}
 	}
 
 	var mp featuredoctor.ModelPinger
@@ -58,18 +58,22 @@ func (s *Server) featureDeps() featuredoctor.Deps {
 
 // ConfigA2APeerLister lists a2a.peers keys from the daemon config so the
 // architect-consult feature can confirm its configured peer exists.
-func ConfigA2APeerLister(cfg *config.Config) featuredoctor.A2APeerLister {
-	return configA2APeerLister{cfg: cfg}
+//
+// live is asked at each use: the consultation uses the peers of the last
+// reload (GitHub #1486).
+func ConfigA2APeerLister(live func() *config.Config) featuredoctor.A2APeerLister {
+	return configA2APeerLister{live: live}
 }
 
-type configA2APeerLister struct{ cfg *config.Config }
+type configA2APeerLister struct{ live func() *config.Config }
 
 func (l configA2APeerLister) A2APeerNames() []string {
-	if l.cfg == nil {
+	cfg := l.live()
+	if cfg == nil {
 		return nil
 	}
-	out := make([]string, 0, len(l.cfg.A2A.Peers))
-	for k := range l.cfg.A2A.Peers {
+	out := make([]string, 0, len(cfg.A2A.Peers))
+	for k := range cfg.A2A.Peers {
 		out = append(out, k)
 	}
 	return out
@@ -128,12 +132,19 @@ func defaultSecretsDir() string {
 	return p
 }
 
-// configGateReader adapts *config.Config to featuredoctor.ConfigReader.
+// configGateReader adapts *config.Config to featuredoctor.ConfigReader. It
+// answers with the value in force: config_assistant follows a reload (GitHub
+// #1486), every other gate belongs to a feature that needs a restart, so its
+// value is the one of the start.
 type configGateReader struct {
-	cfg *config.Config
+	cfg  *config.Config
+	live func() *config.Config
 }
 
 func (r configGateReader) GateValue(key string) (any, bool) {
+	if strings.HasPrefix(key, "config_assistant.") {
+		return config.LookupByPath(r.live(), key)
+	}
 	return config.LookupByPath(r.cfg, key)
 }
 
@@ -199,23 +210,5 @@ type taskListerAdapter struct {
 }
 
 func (t taskListerAdapter) HasActiveTasks(ctx context.Context) (bool, error) {
-	if t.repo == nil {
-		return false, nil
-	}
-	// Count RUNNING tasks.
-	sRunning := persistence.TaskStatusRunning
-	nRunning, err := t.repo.Count(ctx, persistence.TaskFilter{Status: &sRunning})
-	if err != nil {
-		return false, err
-	}
-	if nRunning > 0 {
-		return true, nil
-	}
-	// Count LEASED tasks.
-	sLeased := persistence.TaskStatusLeased
-	nLeased, err := t.repo.Count(ctx, persistence.TaskFilter{Status: &sLeased})
-	if err != nil {
-		return false, err
-	}
-	return nLeased > 0, nil
+	return persistence.HasActiveTasks(ctx, t.repo)
 }

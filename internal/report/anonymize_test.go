@@ -638,3 +638,12 @@ func TestLineScrubber_FailsClosed(t *testing.T) {
 		t.Errorf("want the static errAnonymize, got %v", err)
 	}
 }
+
+// scrubber is what NewLineScrubber rewrites a line with, without its withholding.
+func scrubber(hostname string) (func(string) string, error) {
+	det, err := newDetector()
+	if err != nil || det == nil {
+		return nil, errAnonymize
+	}
+	return scrubberWith(det, hostname), nil
+}

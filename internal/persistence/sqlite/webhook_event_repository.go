@@ -54,7 +54,7 @@ func (r *WebhookEventRepository) List(ctx context.Context, filter persistence.We
 		b.WriteString(" AND status = ?")
 		args = append(args, *filter.Status)
 	}
-	b.WriteString(" ORDER BY created_at DESC")
+	b.WriteString(" ORDER BY created_at DESC, id DESC")
 	if filter.PageSize > 0 {
 		b.WriteString(" LIMIT ?")
 		args = append(args, filter.PageSize)

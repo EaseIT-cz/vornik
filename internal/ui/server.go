@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"vornik.io/vornik/internal/modelcheck"
@@ -46,8 +48,10 @@ import (
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/report"
 	"vornik.io/vornik/internal/sessionstore"
+	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/taskcreate"
 	"vornik.io/vornik/internal/templates"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/webchat"
 	"vornik.io/vornik/internal/workspacelock"
 )
@@ -102,16 +106,10 @@ type ExecutorInterface interface {
 	// executor.PausableWithoutExecution. Any other error means a
 	// container could not be stopped and must be surfaced.
 	Pause(taskID string) error
-	// ResumeTask is the task-driven inverse of Pause: load the
-	// existing PAUSED execution for this task, flip it back to
-	// RUNNING in-place, and spawn the goroutine off the existing
-	// row (preserving checkpoint / step pointer / fork lineage).
-	// Returns "no active execution" or "execution is not paused"
-	// when there's nothing to resume; callers fall through to a
-	// fresh dispatch in that case (2026-05-26 fix — the UI's
-	// resume button was flipping task→QUEUED which created a NEW
-	// execution while the paused one sat parked).
-	ResumeTask(taskID string) error
+	// ResumeTask ends a PAUSED task's pause and says what the task became
+	// (05-scheduler.md §4.8, GitHub #1439). An error wrapping
+	// executor.ErrResumeRefused means that nothing was changed.
+	ResumeTask(taskID string) (persistence.TaskStatus, error)
 	// ResumePaused kicks an in-process resume of a Paused
 	// execution — added 2026.6.0 for the retry-from-step
 	// surface so the operator doesn't have to wait for a daemon
@@ -146,6 +144,8 @@ type ExecutorInterface interface {
 	// still running and could not be stopped.
 	CancelIfActive(taskID string) (bool, error)
 	CancelChildren(ctx context.Context, parentTaskID string)
+	// ClaimEndNotice: see taskcancel.Teardown.
+	ClaimEndNotice(taskID string) func(reason string)
 }
 
 // TaskLogSource provides best-effort logs for task debugging.
@@ -190,7 +190,13 @@ type archiveOutcomeReporter interface {
 // for the wipe's outcome (LifecycleServiceAdapter). Without it delete-now
 // falls back to schedule-and-redirect.
 type archiveDeleteWaiter interface {
-	DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration) (projectarchive.DeleteNowResult, error)
+	DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration, confirmedBy string) (projectarchive.DeleteNowResult, error)
+}
+
+// archiveRestrictedCounter is the optional part of an ArchiveLifecycle that counts
+// the project's records under a restriction, for the archived banner (GitHub #1474).
+type archiveRestrictedCounter interface {
+	RestrictedRecords(ctx context.Context, projectID string) (persistence.RestrictedRecords, error)
 }
 
 // ArchiveLifecycle is the narrow contract the UI uses to mutate
@@ -271,6 +277,9 @@ type Server struct {
 	// feature off hides every section and refuses every revoke at once.
 	companionOAuth   persistence.CompanionOAuthRepository
 	companionOAuthOn func() bool
+	// oauthAccounts reports whether people connect apps with their own account
+	// (GitHub #1164); nil means a companion key.
+	oauthAccounts func() bool
 	// sessionUser answers "who is signed in", for the self-service
 	// /ui/account page. Nil means nobody ever is.
 	sessionUser SessionUserResolver
@@ -280,6 +289,10 @@ type Server struct {
 	// is something behind it (llm-exchange record/replay design §7).
 	llmExchangeRepo  persistence.LLMExchangeRepository
 	judgeVerdictRepo persistence.TaskJudgeVerdictRepository
+	writeDecisions   writeDecisions
+	taintDefaults    taintlineage.Setting // the daemon's, for a project that sets none
+	missions         missionsService      // GitHub #1295; nil when missions are off
+	missionDaemon    MissionDaemon        // GitHub #1379
 	// narrationRepo backs the Narrated Execution "story" panel on the
 	// live task page and the task-detail page (task 2.2, narrated-
 	// execution-design.md §5.6). Nil-safe: a nil repo just means no
@@ -301,6 +314,9 @@ type Server struct {
 	// proposalStore + proposalApplier back the EE control-plane console
 	// (/ui/admin/control-plane). Nil-safe: the page renders "not wired".
 	proposalStore persistence.ProposalRepository
+	// costCanaries holds when and why the canary guard rolled a proposal back.
+	// Nil-safe: the row then says only that it was rolled back.
+	costCanaries persistence.CostTuningCanaryRepository
 	// mcpOAuthAdmin backs the control-plane MCP tab's auth columns and the
 	// Connect/Disconnect buttons. Nil = the columns render empty, which is
 	// what a deployment with no token store gets.
@@ -344,23 +360,16 @@ type Server struct {
 	// captured string would be empty. A lazy provider reads the value at request
 	// time, long after SetVersion. Nil ⇒ fall back to the static `version`.
 	versionFn func() string
-	// allUICallersAdmin makes the nav render AdminOnly entries visible
-	// on every page. Set when the deployment cannot produce a non-admin
-	// browser session, so the AdminOnly gate (which exists only to hide
-	// links a project-scoped RoleUser session would 403 on) is
-	// protecting against a case that can't occur. Two triggers, both
-	// wired by the container: (a) no session-login capability — the
-	// SessionBackend + login flow live entirely in internal/enterprise/
-	// identity, so Community NEVER has browser sessions; (b) API auth
-	// off — admin.Middleware then stamps IsAdmin for every caller.
+	// allUICallersAdmin makes the nav render AdminOnly entries visible on
+	// every page. The container sets it in two cases: (a) the Enterprise
+	// login flow is absent, which is always so in Community; (b) API auth is
+	// off, and admin.Middleware stamps IsAdmin for every caller.
 	//
-	// Root cause it fixes (2026-07-13 Community report): the nav's two
-	// admin signals both require EE. Page-data IsAdmin is set only by
-	// /ui/admin handlers; the vornik_session_ui marker cookie is set
-	// only by the EE login flow. In CE neither ever fires, so
-	// Swarms/Workflows/Admin stayed hidden on every non-admin page
-	// regardless of auth_enabled. (An earlier fix keyed on auth-off
-	// alone missed CE's default auth_enabled=true.)
+	// Why (2026-07-13 Community report): a caller with an API key has neither
+	// unhide signal, the page data's IsAdmin (set only by /ui/admin handlers)
+	// nor the vornik_session_ui marker cookie, so Swarms, Workflows and Admin
+	// stayed hidden. A Community session does have the marker; the footer's
+	// script hides the entries again when it says user (#1381).
 	allUICallersAdmin bool
 	// accounts backs /ui/operator/accounts (the CE operator shell,
 	// 2026-09-13). Nil → "not wired" page, 503 on POST.
@@ -387,6 +396,11 @@ type Server struct {
 	restrictionMarker restrictionMarker
 	resolveScreen     persistence.RestrictionScreen
 	resolveLimiter    *searchLimiter
+	// assistLimiter bounds each caller's questions to the integrations helper
+	// (GitHub #1739).
+	assistLimiter *searchLimiter
+	// probeLimiter bounds each caller's connection tests there (GitHub #1769).
+	probeLimiter *searchLimiter
 	// operatorCapability is admin.allowed_keys, accepted by the CE shell as
 	// an explicit operator capability in both editions.
 	//
@@ -522,6 +536,7 @@ type Server struct {
 	// Nil: every line of that text is withheld from such a caller.
 	errorTextScrubber report.LineScrubber
 	templates         *template.Template
+	navCounts         sync.Map // a page's data -> func() int, while it is executed (nav_count_1421.go)
 	logger            zerolog.Logger
 	artifactBasePath  string // root directory for artifact files; used to validate download paths
 	// extractedDocsRepo backs the /ui/projects/{id}/documents pages.
@@ -549,6 +564,8 @@ type Server struct {
 	// NewServer (falls back to workspacelock.New()).
 	workspaceLock  *workspacelock.Locker
 	configReloader ConfigReloader
+	// activity backs Home's "What happened" (GitHub #250); nil shows it empty.
+	activity activityReader
 	// restartPending records that a config edit was saved to disk but could
 	// not be applied live (reloader busy/wedged/slow, or activation
 	// gated/failed). It is in-memory only, so it clears on the next daemon
@@ -841,6 +858,8 @@ type Server struct {
 	// "not wired" hint when absent (for example, a Postgres
 	// deployment that has not yet run migration 60).
 	operatorProfiles OperatorProfileSource
+	// operatorIdentityLinks are deleted with the profile they lead to.
+	operatorIdentityLinks persistence.OperatorIdentityLinkRepository
 	// operatorProfileAudit reads admin_audit rows for the
 	// operator-profile detail page's audit panel. Lifted off
 	// the wider AdminAuditRepository to keep the UI surface
@@ -921,12 +940,15 @@ type Server struct {
 	// write/CAS contract.
 	webWriteRepo persistence.WebWriteRepo
 
-	// webWriteApprovalDeliver is the Task-10 resume-signal seam: on a
-	// successful approve it delivers the freshly-minted capability token to the
-	// owning agent run (submission_id + agent_run_id + raw token). Nil until
-	// Task 10 wires it — the approve still persists the approval and logs a
-	// TODO(web-write Task 10) so the operator decision is never lost. The raw
-	// token is delivered to the agent ONLY; it is never rendered in the UI.
+	// webWriteApprovalDeliver stores the freshly-minted capability token in
+	// the shared dispatcher.WebWriteTokenStore, keyed by submission_id alone
+	// (the wired hook discards agent_run_id), from which the next web_submit
+	// picks it up. It is wired
+	// by the container only when the web-write components are built (an MCP
+	// manager and a DB pool are present); nil otherwise, in which case the
+	// approve still persists the approval and logs that no hook was wired so
+	// the operator decision is never lost. The raw token is delivered to the
+	// store ONLY; it is never rendered in the UI.
 	webWriteApprovalDeliver WebWriteApprovalDeliverFunc
 
 	// brokerActionRepo backs the broker write-action cards in /inbox
@@ -943,6 +965,8 @@ type Server struct {
 	approverNotices *ApproverNoticeActions
 	// ownerMemoryProbe probes the model-provider page's embeddings (#807).
 	ownerMemoryProbe onboarding.MemoryValidatorInterface
+	// ownerEmbeddedProjects backs its re-embed notice (#1191).
+	ownerEmbeddedProjects api.EmbeddedProjects
 	// agents backs /ui/admin/agents (agent-administered Vornik plan P6.5).
 	agents           AgentsSource
 	brokerActionKick func(actionID string)
@@ -953,11 +977,13 @@ type Server struct {
 	standingGrants func() *brokergrants.Service
 }
 
-// WebWriteApprovalDeliverFunc delivers an approved web-write's one-time
-// capability token to the owning agent run. It is the seam Task 10 fills to
-// route {submission_id, agent_run_id, approval_token} to the paused run (and no
-// other). Returning an error is logged but does not roll back the persisted
-// approval — the token can still be re-delivered via the resume path.
+// WebWriteApprovalDeliverFunc stores an approved web-write's one-time
+// capability token in the shared dispatcher.WebWriteTokenStore for the next
+// web_submit to pick up. It takes {submission_id, agent_run_id,
+// approval_token}, but the wired implementation discards agent_run_id and
+// stores only (submission_id, token). Returning an error is logged but does
+// not roll back the persisted approval — the token simply is not stored for
+// the next submit.
 type WebWriteApprovalDeliverFunc func(submissionID, agentRunID, token string) error
 
 // ActiveChatSource exposes a count of live chat sessions for the
@@ -1125,6 +1151,12 @@ func WithCompanionOAuth(store persistence.CompanionOAuthRepository, enabled func
 		s.companionOAuth = store
 		s.companionOAuthOn = enabled
 	}
+}
+
+// WithCompanionOAuthAccounts wires the API server's answer to who signs in when
+// an app connects, for the setup page's "Connect AI apps" step (GitHub #1164).
+func WithCompanionOAuthAccounts(accounts func() bool) ServerOption {
+	return func(s *Server) { s.oauthAccounts = accounts }
 }
 
 // companionOAuthEnabled reports whether the Connected apps sections show.
@@ -1379,11 +1411,10 @@ func WithWebWriteRepo(repo persistence.WebWriteRepo) ServerOption {
 	return func(s *Server) { s.webWriteRepo = repo }
 }
 
-// WithWebWriteApprovalDeliver wires the Task-10 resume-signal seam that routes
-// an approved web-write's one-time capability token to its owning agent run.
-// Optional — nil makes approve persist the decision and log a TODO(web-write
-// Task 10) instead of delivering, so the surface is testable and usable before
-// Task 10 lands.
+// WithWebWriteApprovalDeliver wires the delivery seam that stores an
+// approved web-write's one-time capability token for the next web_submit.
+// Optional — nil (web-write components not built) makes approve persist the
+// decision and log that no hook was wired instead of delivering.
 func WithWebWriteApprovalDeliver(deliver WebWriteApprovalDeliverFunc) ServerOption {
 	return func(s *Server) { s.webWriteApprovalDeliver = deliver }
 }
@@ -1484,8 +1515,10 @@ type RetentionPreviewCounts struct {
 	Executions    int
 	Artifacts     int
 	ArtifactFiles int
+	FilesUnknown  bool // the file storage did not answer: ArtifactFiles is no number
 	TaskMessages  int
 	MemoryChunks  int
+	Restricted    map[string]int // due, but kept: a restriction (Art 18) covers them
 }
 
 // Total reports the sum of all row counts across tables. Used by
@@ -1522,8 +1555,10 @@ type MemoryEvictor interface {
 	// projectID, writes one memory_eviction_audit row per
 	// deleted chunk, and reports what was removed — including
 	// the rows DERIVED from those chunks, which the tombstones
-	// do not cover.
-	HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string) (MemoryEvictionResult, error)
+	// do not cover. It answers persistence.RestrictedMemoryError
+	// when a chunk is under a restriction and restrictedToo is
+	// not set.
+	HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string, restrictedToo bool) (MemoryEvictionResult, error)
 	// ListEvictionAudits returns recent tombstones for the
 	// project, newest first. Powers the audit panel under
 	// /ui/memory/<project>.
@@ -1726,6 +1761,22 @@ func WithJudgeVerdictRepository(repo persistence.TaskJudgeVerdictRepository) Ser
 	}
 }
 
+// WithTaintDefaults says which taint_lineage a project without its own has.
+func WithTaintDefaults(d taintlineage.Setting) ServerOption {
+	return func(s *Server) { s.taintDefaults = d }
+}
+
+// WithWriteDecisions wires what the judge of taint-lineage mode judge said, for
+// the task page (GitHub #1288) and the mission page (#1295).
+func WithWriteDecisions(repo writeDecisions) ServerOption {
+	return func(s *Server) { s.writeDecisions = repo }
+}
+
+type writeDecisions interface {
+	ForTask(ctx context.Context, taskID string) ([]persistence.WriteDecision, error)
+	ForMission(ctx context.Context, missionID string, limit int) ([]persistence.WriteDecision, error)
+}
+
 // WithRecoveryEventRepository wires the recovery-event store for the Trends
 // page's recovery series. Optional — without it the recovery chart is hidden.
 func WithRecoveryEventRepository(repo persistence.RecoveryEventRepository) ServerOption {
@@ -1794,6 +1845,12 @@ func WithMCPOAuthAdmin(a MCPOAuthAdmin) ServerOption {
 // (/ui/admin/control-plane). Nil-safe (page renders "not wired").
 func WithProposalStore(repo persistence.ProposalRepository) ServerOption {
 	return func(s *Server) { s.proposalStore = repo }
+}
+
+// WithCostCanaries wires the canary guard's records, which the proposals page
+// reads to say when and why a change was rolled back.
+func WithCostCanaries(repo persistence.CostTuningCanaryRepository) ServerOption {
+	return func(s *Server) { s.costCanaries = repo }
 }
 
 // WithProposalApplier wires the apply/rollback engine. Typed-nil-safe.
@@ -2304,6 +2361,12 @@ func WithOperatorProfileSource(src OperatorProfileSource) ServerOption {
 	return func(s *Server) { s.operatorProfiles = src }
 }
 
+// WithOperatorIdentityLinks lets the profile page's forget delete the channel
+// identities linked to the profile.
+func WithOperatorIdentityLinks(repo persistence.OperatorIdentityLinkRepository) ServerOption {
+	return func(s *Server) { s.operatorIdentityLinks = repo }
+}
+
 // WithOperatorProfileAuditSource wires the audit-log reader
 // the operator-profile detail page consumes. Nil-safe; the
 // "Recent changes" panel hides when unwired.
@@ -2418,8 +2481,10 @@ func WithLogoutHandler(h http.Handler) ServerOption {
 // NewServer creates a new UI server.
 func NewServer(opts ...ServerOption) *Server {
 	s := &Server{
-		logger: zerolog.Nop(),
-		sseBus: NewSSEBus(), // Phase 80 — always allocated; cheap when no subscribers.
+		logger:        zerolog.Nop(),
+		sseBus:        NewSSEBus(), // Phase 80 — always allocated; cheap when no subscribers.
+		assistLimiter: newSearchLimiter(assistCallsPerWindow, assistWindow),
+		probeLimiter:  newSearchLimiter(probesPerWindow, probeWindow),
 	}
 
 	for _, opt := range opts {
@@ -2439,13 +2504,12 @@ func NewServer(opts ...ServerOption) *Server {
 	// default navModel func with the edition-aware one here rather than
 	// threading the flag through uiFuncMap (kept edition-agnostic + testable).
 	fm := uiFuncMap()
-	// navModelForPage (not the bare navModelFunc) so the "My requests"
-	// nav destination can carry a per-request attention-count badge
-	// (task 4.4, design §5.7 Q4) — see nav_model.go's doc comment.
+	// navModelForPage (not the bare navModelFunc) so the Needs you door
+	// carries the request's count — see nav_count_1421.go.
 	// tradingNavEnabled (not the bare s.tradingEnabled flag) so the Trading
 	// destination also disappears on an EE deployment that has no trading
 	// project configured — see its doc comment.
-	fm["navModel"] = navModelForPage(s.tradingNavEnabled)
+	fm["navModel"] = s.navModelWithCount()
 	// Deployments with no non-admin browser sessions (Community, or
 	// auth off) treat every caller as admin-class — mirror that in the
 	// nav so AdminOnly entries (Swarms, Workflows, the Admin area)
@@ -2455,6 +2519,8 @@ func NewServer(opts ...ServerOption) *Server {
 	if s.allUICallersAdmin {
 		fm["hasAdminFlag"] = func(any) bool { return true }
 	}
+	fm["navOpenToAll"] = func() bool { return s.allUICallersAdmin }
+	fm["credentialsPage"] = func() bool { return s.operatorCredentials != nil }
 	// Server-bound so the persistent "restart required" banner reflects live
 	// pending-restart state on every render (see the nav partial).
 	fm["restartPending"] = s.restartBanner
@@ -2670,6 +2736,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		http.Redirect(w, r, "/ui/companion", http.StatusMovedPermanently)
 	})
+	mux.HandleFunc("/missions", s.Missions)             // #1295
+	mux.HandleFunc("/missions/", s.Missions)            // #1295
 	mux.HandleFunc("/settings/approvers", s.Approvers)  // #763
 	mux.HandleFunc("/settings/approvers/", s.Approvers) // #763
 	mux.HandleFunc("/account", s.MyAccount)
@@ -2739,12 +2807,18 @@ func (s *Server) Handler() http.Handler {
 	// withConsoleErrorPages renders a page load's plain-text error in the
 	// console layout (GitHub #1089); inside the security headers so the
 	// error page carries the CSP like any page.
-	return withConsoleSecurityHeaders(s.withConsoleErrorPages(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return withConsoleSecurityHeaders(withRequestOnWriter(s.withConsoleErrorPages(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// GitHub #560 (M1b B2b): managed hosting's instance owner
 		// (tenant_admin) is refused the daemon-global authoring surfaces
 		// too, except project creation (/projects/new: the gallery and the
 		// wizard, granted by the B3 allowlist).
-		if role := api.SessionRoleFromContext(r.Context()); globalAuthoringRefused(role, r.Method, r.URL.Path) {
+		if role := api.SessionRoleFromContext(r.Context()); globalAuthoringRefused(role, r.Method, r.URL.Path) || (role == "" && projectKeyRefused(r, r.URL.Path)) { // #1393
+			if role == "" {
+				// A script that used a project's key here gets 403 since #1393;
+				// this line tells its owner why.
+				s.logger.Info().Str("surface", "ui_project_key").Str("outcome", "refused").Str("path", r.URL.Path).
+					Msg("console: a key limited to a project was refused an installation-wide page")
+			}
 			if role == auth.RoleTenantAdmin {
 				s.logger.Info().Str("surface", "ui_global_authoring").Str("outcome", "refused").Str("path", r.URL.Path).
 					Msg("operator surface: tenant_admin refused")
@@ -2764,7 +2838,7 @@ func (s *Server) Handler() http.Handler {
 				Msg("operator surface: tenant_admin allowed")
 		}
 		mux.ServeHTTP(w, r)
-	})))
+	}))))
 }
 
 // uiRequireAdminMutation gates a mutating UI handler on admin scope.
@@ -2786,14 +2860,17 @@ func (s *Server) Handler() http.Handler {
 // stops the middleware from stamping the auth-off IsAdmin bit, the same
 // failure mode incident b777ef4a hit).
 func (s *Server) uiRequireAdminMutation(w http.ResponseWriter, r *http.Request) bool {
-	if admin.IsAdminFromContext(r.Context()) {
-		return true
-	}
-	if !api.IsAuthEnabledFromContext(r.Context()) {
+	if uiMayMutate(r) {
 		return true
 	}
 	http.Error(w, "admin scope required", http.StatusForbidden)
 	return false
+}
+
+// uiMayMutate is uiRequireAdminMutation's question without its answer to the
+// client, for a page that leaves out what would be refused.
+func uiMayMutate(r *http.Request) bool {
+	return admin.IsAdminFromContext(r.Context()) || !api.IsAuthEnabledFromContext(r.Context())
 }
 
 // uiRequireProjectScope enforces multi-tenant isolation for a per-project
@@ -2900,6 +2977,13 @@ func globalAuthoringRefused(role, method, path string) bool {
 		return !tenantAdminAuthoringPath(path) && !tenantAdminReadPath(method, path)
 	}
 	return false
+}
+
+// mayCreate reports whether the page at path, a form that creates something
+// for the whole installation, opens for r: a list links only to a form its
+// reader may use (#1381).
+func mayCreate(r *http.Request, path string) bool {
+	return !globalAuthoringRefused(api.SessionRoleFromContext(r.Context()), http.MethodGet, path)
 }
 
 // ownerReadOnly reports whether r comes from managed hosting's instance
@@ -3311,11 +3395,21 @@ func (s *Server) executionRouter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
-	err := s.templates.ExecuteTemplate(w, name, data)
+	err := s.executePage(w, requestOf(w), name, data)
+	if clientGone(err) {
+		s.logger.Debug().Err(err).Str("template", name).Msg("the browser left before the page was written")
+		return
+	}
 	if err != nil {
 		s.logger.Error().Err(err).Str("template", name).Msg("failed to render template")
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
+}
+
+// clientGone reports whether err only says that the browser closed the page
+// (GitHub #1499): nobody waits for the answer and nothing is wrong.
+func clientGone(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // --- Task actions ---
@@ -3328,9 +3422,12 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 // nav helpers (and any future entry) are unit-testable in isolation.
 func uiFuncMap() template.FuncMap {
 	return template.FuncMap{
+		// See approverdevice.pageFuncs (GitHub #1736).
+		"shown": textutil.EscapeControl,
 		// The double-submit CSRF sender, rendered inline by pageHead
 		// (csrf_client.go; design §6.3 of the CE human-login LLD).
 		"csrfClientScript": csrfClientScript,
+		"htmlPattern":      htmlPattern,
 		// The prebuilt stylesheet's URL with its content hash (#165).
 		"tailwindCSSHref": tailwindCSSHref,
 		// markAt is the Art 50(2) mark of chat history entry i (chat_aimark.go);
@@ -3342,6 +3439,8 @@ func uiFuncMap() template.FuncMap {
 			}
 			return m[key]
 		},
+		// index1 reads one value of a string map ("index" above is typed).
+		"index1": func(m map[string]string, key string) string { return m[key] },
 		// roleQuality looks up per-role quality stats by role name.
 		// Separate helper because the custom `index` above is
 		// narrowly typed to TaskStatus maps (overrides the builtin).
@@ -3883,6 +3982,9 @@ func uiFuncMap() template.FuncMap {
 		"navInMore":      navInMore,
 		"keysAccessTab":  keysAccessTab,
 		"navOwner":       navOwner,
+		// Bound to the server in NewServer; these are what a bare map says.
+		"navOpenToAll":    func() bool { return false },
+		"credentialsPage": func() bool { return true },
 	}
 }
 

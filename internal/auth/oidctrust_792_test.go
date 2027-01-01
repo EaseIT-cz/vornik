@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,9 +28,11 @@ import (
 )
 
 type issuer792 struct {
-	srv   *httptest.Server
-	key   *rsa.PrivateKey
-	other *rsa.PrivateKey
+	srv     *httptest.Server
+	key     *rsa.PrivateKey
+	other   *rsa.PrivateKey
+	kid     atomic.Value // string: the kid the JWKS publishes key under
+	fetches atomic.Int64 // JWKS requests served
 }
 
 func newIssuer792(t *testing.T) *issuer792 {
@@ -37,8 +40,10 @@ func newIssuer792(t *testing.T) *issuer792 {
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	o, _ := rsa.GenerateKey(rand.Reader, 2048)
 	is := &issuer792{key: k, other: o}
+	is.kid.Store("k1")
 	is.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &k.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
+		is.fetches.Add(1)
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &k.PublicKey, KeyID: is.kid.Load().(string), Algorithm: "RS256", Use: "sig"}}})
 	}))
 	t.Cleanup(is.srv.Close)
 	return is
@@ -46,7 +51,12 @@ func newIssuer792(t *testing.T) *issuer792 {
 
 func (is *issuer792) sign(t *testing.T, key *rsa.PrivateKey, claims map[string]any) string {
 	t.Helper()
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k1"))
+	return is.signKid(t, key, "k1", claims)
+}
+
+func (is *issuer792) signKid(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", kid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,5 +323,34 @@ func TestOIDCTrust792_TheKeyIsTouchedOnce(t *testing.T) {
 	defer tc.mu.Unlock()
 	if len(tc.ids) != 1 || tc.ids[0] != "akey-ci" {
 		t.Fatalf("key touches %v, want exactly [akey-ci]", tc.ids)
+	}
+}
+
+// Design 27 §7: the hold on JWKS fetches ends, so a key GitHub rotates to is
+// served, and a failed fetch is tried again.
+func TestOIDCTrust792_TheJWKSHoldEnds(t *testing.T) {
+	f := newFixture792(t)
+	if _, err := f.auth(t, f.is.sign(t, f.is.key, f.is.claims(f.now))); err != nil {
+		t.Fatal(err)
+	}
+	f.is.kid.Store("k2")
+	rotated := f.is.signKid(t, f.is.key, "k2", f.is.claims(f.now))
+	if _, err := f.auth(t, rotated); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("inside the hold: %v", err)
+	}
+	f.now = f.now.Add(jwksFetchHold)
+	// go-oidc answers a fetch's callers before it marks the fetch finished. A
+	// token that arrives in between gets that fetch's answer, here the refusal
+	// from inside the hold, so ask again until the library is done with it
+	// (GitHub #1686: two CI runs failed on this).
+	_, err := f.auth(t, rotated)
+	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); _, err = f.auth(t, rotated) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("after the hold: %v", err)
+	}
+	if n := f.is.fetches.Load(); n != 2 {
+		t.Fatalf("%d JWKS fetches, want 2", n)
 	}
 }

@@ -2,7 +2,7 @@
 workflowId: "issue-subtask"
 displayName: "Issue Subtask"
 description: "Implement ONE self-contained subtask of an issue fix plus its test. Used as the SEQUENTIAL child workflow that issue-fix's decompose step delegates to — each child merges its change to the project clone before the next subtask starts."
-version: "1.0.0"
+version: "1.0.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 maxStepVisits: 2
@@ -29,7 +29,7 @@ steps:
 terminals:
   complete:
     status: "COMPLETED"
-    message: "Subtask implemented and tested."
+    message: "The coder finished the subtask. Its result says what changed and which test covers it."
   failed:
     status: "FAILED"
     message: "Subtask could not be implemented."

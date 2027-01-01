@@ -116,6 +116,26 @@ var adminClassResolvers = map[string]int{
 	// mcp_oauth_connect (the API's surface). The listener gate refuses admin
 	// keys on the public listener first.
 	"internal/ui/project_mcp_oauth_765.go": 1,
+	// GitHub #1393: the gate that refuses a project's key the console's
+	// installation-wide pages; an administrator's key passes it. It only
+	// refuses, and the listener gate refuses admin keys on the public listener
+	// first.
+	"internal/ui/project_key_pages.go": 1,
+	// GitHub #1407: an administrator reads every row of use and spend per key.
+	// It widens what is read, on pages the caller may open already, and gates no
+	// action. The listener gate refuses admin keys on the public listener first.
+	"internal/ui/started_by.go": 1,
+	// GitHub #250: Home's "What happened" shows a failed configuration reload
+	// to an admin class only. It reads; the page it links to keeps its gate.
+	"internal/ui/home_activity.go": 1,
+	// GitHub #1712: only an administrator sets up the channels that serve the
+	// whole daemon, so a managed instance's owner is refused them. The listener
+	// gate refuses admin keys on the public listener first.
+	"internal/ui/integrations.go": 1,
+	// GitHub #1406: marks a typed task as the operator's own words for the write
+	// judge, by the rule that may approve the held write. It admits nobody; on
+	// a public managed listener an administrator is demoted first and gets no mark.
+	"internal/ui/project_create_task.go": 1,
 	// GitHub #759: the Manage overview shows an admin every card. A view,
 	// not a gate: each card's destination keeps its own server gate.
 	"internal/ui/manage.go":            1,

@@ -109,9 +109,13 @@ LLM_MAX_TOKENS="${VORNIK_LLM_MAX_TOKENS:-8192}"
 # The setting that chose LLM_MAX_TOKENS, named by the daemon (GitHub #1074),
 # so an output-cap failure says which knob to raise. Empty from an older daemon.
 LLM_MAX_TOKENS_SOURCE="${VORNIK_LLM_MAX_TOKENS_SOURCE:-}"
-# The role's reasoning level (GitHub #869): off, low, medium or high, resolved
-# by the daemon (role, then model). Empty sends no reasoning field, as before.
+# The role's reasoning level (GitHub #869): off, low, medium, high, xhigh or
+# max, resolved by the daemon (role, then model). Empty sends no reasoning
+# field, as before. It and the thinking cap (GitHub #1259; 0 = none) are set
+# here once: changing either within a conversation can make a model server read
+# the whole prompt again. The one exception is OUTPUT_CAP_RETRY_REASONING.
 LLM_REASONING="${VORNIK_LLM_REASONING:-}"
+LLM_REASONING_BUDGET_TOKENS="${VORNIK_LLM_REASONING_BUDGET_TOKENS:-0}"
 MAX_TOOL_ITERATIONS="${VORNIK_MAX_TOOL_ITERATIONS:-30}"
 SHELL_TIMEOUT="${VORNIK_SHELL_TIMEOUT:-300}"
 # Max bytes of a single tool result fed back to the model. Historically a hard
@@ -134,6 +138,9 @@ AGENT_TOOL_SEARCH_LIMIT="${VORNIK_AGENT_TOOL_SEARCH_LIMIT:-8}"
 # .tool_results/ and rehydratable via tool_result_read. Set
 # VORNIK_TOOL_RESULT_HYGIENE=0 to disable per-agent if needed.
 TOOL_RESULT_HYGIENE="${VORNIK_TOOL_RESULT_HYGIENE:-1}"
+# Conversation size, in bytes, below which nothing is trimmed (tool-result
+# hygiene design, amendment 2026-12-24, GitHub #1313). 0 trims at every size.
+TOOL_TRIM_START_BYTES="${VORNIK_TOOL_TRIM_START_BYTES:-160000}"
 TOOL_RAW_COMPACT_CHARS="${VORNIK_TOOL_RAW_COMPACT_CHARS:-12000}"
 TOOL_RAW_KEEP_RECENT_BATCHES="${VORNIK_TOOL_RAW_KEEP_RECENT_BATCHES:-3}"
 TOOL_RAW_HEAD_CHARS="${VORNIK_TOOL_RAW_HEAD_CHARS:-1200}"
@@ -161,6 +168,8 @@ BUDGET_FINALIZE_MAX_CALLS=3
 # values keep cost logging at 0.00 — tokens still log, just without the $.
 LLM_COST_INPUT_PER_M="${VORNIK_LLM_COST_INPUT_PER_M:-0}"
 LLM_COST_OUTPUT_PER_M="${VORNIK_LLM_COST_OUTPUT_PER_M:-0}"
+LLM_COST_CACHE_READ_PER_M="${VORNIK_LLM_COST_CACHE_READ_PER_M:-0}"
+LLM_COST_CACHE_WRITE_PER_M="${VORNIK_LLM_COST_CACHE_WRITE_PER_M:-0}"
 
 log() { echo "[vornik-agent] $1"; }
 debug() { [ "${VORNIK_LOG_LEVEL:-info}" = "debug" ] && echo "[vornik-agent] $1" || true; }
@@ -183,6 +192,67 @@ tool_result_hygiene_enabled() {
             ;;
     esac
     [ "$threshold" -gt 0 ] 2>/dev/null
+}
+
+# account_llm_usage RESPONSE adds one reply's usage to the step's totals and
+# leaves its counts in _in, _p, _c, _cc and _cr. _in is the whole input: what
+# the step budget and the context size count. _p is the part no cache served:
+# what the ledger bills at the input price. A daemon older than GitHub #1236
+# sends no fresh_prompt_tokens, so _p is the whole input too and the daemon is
+# told so (PROMPT_TOKENS_EXCLUDE_CACHE). The cost is the provider's when the
+# reply carries one (provider_cost_usd, GitHub #1240; 0 is a cost), else this
+# container's estimate; the tokens of a call without one are kept apart, for
+# the daemon to price.
+account_llm_usage() {
+    _in=0 _p=0 _c=0 _cc=0 _cr=0 _est_cost=0
+    # A usage that is not an object says nothing, not that the daemon is old.
+    printf '%s' "$1" | jq -e '.usage | type == "object"' >/dev/null 2>&1 || return 0
+    local _provider_cost
+    read -r _in _p _c _cc _cr _fresh _provider_cost <<<"$(printf '%s' "$1" | jq -r '.usage as $u | [
+        ($u.prompt_tokens // 0), ($u.fresh_prompt_tokens // $u.prompt_tokens // 0), ($u.completion_tokens // 0),
+        ($u.cache_creation_tokens // $u.cache_creation_input_tokens // 0),
+        ($u.cache_read_tokens // $u.cache_read_input_tokens // $u.prompt_tokens_details.cached_tokens // 0),
+        ($u | has("fresh_prompt_tokens")),
+        ($u.provider_cost_usd | if type == "number" then . else "none" end)] | map(tostring) | join(" ")')"
+    [ "$_fresh" = true ] || PROMPT_TOKENS_EXCLUDE_CACHE=false
+    TOTAL_PROMPT_TOKENS=$((TOTAL_PROMPT_TOKENS + _p))
+    TOTAL_COMPLETION_TOKENS=$((TOTAL_COMPLETION_TOKENS + _c))
+    TOTAL_CACHE_CREATION_TOKENS=$((TOTAL_CACHE_CREATION_TOKENS + _cc))
+    TOTAL_CACHE_READ_TOKENS=$((TOTAL_CACHE_READ_TOKENS + _cr))
+    if [ "$_in" -gt "${MAX_PROMPT_TOKENS_ACTUAL:-0}" ] 2>/dev/null; then
+        MAX_PROMPT_TOKENS_ACTUAL="$_in"
+    fi
+    # Per-iteration cost hint. Uses injected pricing so a runaway tool loop is
+    # visible as a rising trail in the log stream rather than only surfacing
+    # after the task completes. Cached input is priced only when it is counted
+    # apart; inside prompt_tokens it is already charged.
+    local crp="$LLM_COST_CACHE_READ_PER_M" cwp="$LLM_COST_CACHE_WRITE_PER_M"
+    [ "$_fresh" = true ] || { crp=0; cwp=0; }
+    _est_cost=$(awk -v p="$_p" -v c="$_c" -v r="$_cr" -v w="$_cc" -v ip="$LLM_COST_INPUT_PER_M" \
+        -v op="$LLM_COST_OUTPUT_PER_M" -v rp="$crp" -v wp="$cwp" \
+        'BEGIN { printf "%.6f", (p*ip + c*op + r*rp + w*wp) / 1000000.0 }')
+    if [ "$_provider_cost" != none ]; then
+        _est_cost="$_provider_cost"
+        TOTAL_PROVIDER_COST_USD=$(awk -v t="${TOTAL_PROVIDER_COST_USD:-0}" -v i="$_provider_cost" 'BEGIN { printf "%.10f", t + i }')
+    else
+        UNREPORTED_PROMPT_TOKENS=$((${UNREPORTED_PROMPT_TOKENS:-0} + _p))
+        UNREPORTED_COMPLETION_TOKENS=$((${UNREPORTED_COMPLETION_TOKENS:-0} + _c))
+        UNREPORTED_CACHE_CREATION_TOKENS=$((${UNREPORTED_CACHE_CREATION_TOKENS:-0} + _cc))
+        UNREPORTED_CACHE_READ_TOKENS=$((${UNREPORTED_CACHE_READ_TOKENS:-0} + _cr))
+    fi
+    LAST_ITERATION_COST_USD="$_est_cost"
+    TOTAL_COST_USD=$(awk -v t="$TOTAL_COST_USD" -v i="$_est_cost" 'BEGIN { printf "%.6f", t + i }')
+}
+
+# provider_cost_json prints what a usage report adds when the provider charged
+# for at least one call of the step: its sum, and the tokens of the calls it said
+# nothing about. {} when it said nothing: no cost is not a cost of 0.
+provider_cost_json() {
+    [ -n "${TOTAL_PROVIDER_COST_USD:-}" ] || { printf '{}'; return 0; }
+    jq -nc --argjson cost "$TOTAL_PROVIDER_COST_USD" \
+        --argjson p "${UNREPORTED_PROMPT_TOKENS:-0}" --argjson c "${UNREPORTED_COMPLETION_TOKENS:-0}" \
+        --argjson cc "${UNREPORTED_CACHE_CREATION_TOKENS:-0}" --argjson cr "${UNREPORTED_CACHE_READ_TOKENS:-0}" \
+        '{provider_cost_usd: $cost, unreported_tokens: {prompt: $p, completion: $c, cache_creation: $cc, cache_read: $cr}}'
 }
 
 step_prompt_token_budget() {
@@ -616,6 +686,101 @@ clamp_tool_contents() {
     ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
 
+# above_trim_start FILE says whether the conversation is large enough to trim
+# (tool-result hygiene design, amendment 2026-12-24). A step with a prompt-token
+# budget is trimmed at every size: that budget counts all input of every round.
+above_trim_start() {
+    local start="$TOOL_TRIM_START_BYTES"
+    case "$start" in
+        ""|*[!0-9]*) start=160000 ;;
+    esac
+    if [ "$(step_prompt_token_budget)" -gt 0 ]; then
+        start=0
+    elif [ "$start" -gt "$SIZE_COMPACT_THRESHOLD" ]; then
+        start="$SIZE_COMPACT_THRESHOLD"
+    fi
+    [ "$(wc -c < "$1" 2>/dev/null || echo 0)" -gt "$start" ]
+}
+
+# remove_old_exchanges FILE KEEP removes everything between the first two
+# messages and about the last KEEP, and leaves a note that names the removed
+# calls (tool-result hygiene design, amendment 2026-12-24). Incident
+# task_20261224165332_6e02e9ce687b5a27: the old note gave only a number, so
+# the model made the same calls again.
+#
+# A cut that would land on a tool result moves back to the assistant message
+# that asked for it: Bedrock refuses a result without its call.
+remove_old_exchanges() {
+    python3 - "$1" "$2" "$WORKSPACE/.tool_results" <<'PY'
+import json
+import os
+import re
+import sys
+
+path, keep, stash = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+MAX_LINES, MAX_CHARS, MAX_ARGS = 40, 6000, 160
+OPENING = "(Conversation compacted: "
+
+with open(path, "r", encoding="utf-8") as f:
+    messages = json.load(f)
+cut = len(messages) - keep
+if cut > 2 and messages[cut].get("role") == "tool":
+    cut = max([i for i in range(cut) if messages[i].get("tool_calls")] or [cut])
+if cut <= 2:
+    raise SystemExit(0)
+
+removed, left_out, lines = 0, 0, []  # lines: oldest first
+for msg in messages[2:cut]:
+    text = msg.get("content")
+    note = isinstance(text, str) and re.match(re.escape(OPENING) + r"(\d+) ", text)
+    if msg.get("role") == "user" and note:  # the note of an earlier trim
+        removed += int(note.group(1))
+        listed = text.split("\n")[1:]
+        lines += [line for line in reversed(listed) if line.startswith("- ")]
+        more = re.search(r"\n(\d+) older calls are not listed", text)
+        left_out += int(more.group(1)) if more else 0
+        continue
+    removed += 1
+    for call in msg.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        args = " ".join(str(fn.get("arguments") or "").split())
+        if len(args) > MAX_ARGS:
+            args = args[:MAX_ARGS] + "..."
+        line = f"- {fn.get('name', '?')} {args}"
+        tool_id = str(call.get("id") or "")
+        if re.fullmatch(r"[A-Za-z0-9_.:-]+", tool_id) and os.path.isfile(os.path.join(stash, tool_id + ".txt")):
+            line += f" [tool_call_id={tool_id}]"
+        lines.append(line)
+
+listed, seen, size = [], set(), 0
+for line in reversed(lines):
+    call = line.split(" [tool_call_id=")[0]
+    if call in seen:
+        continue
+    seen.add(call)
+    if len(listed) == MAX_LINES or size + len(line) > MAX_CHARS:
+        left_out += 1
+        continue
+    listed.append(line)
+    size += len(line) + 1
+
+note = f"{OPENING}{removed} earlier messages were removed to save context. Continue from where you left off."
+if listed:
+    note += " These calls were already made, newest first."
+    if any("[tool_call_id=" in line for line in listed):
+        note += " To see a result again, call tool_result_read with its tool_call_id instead of repeating the call."
+note = "\n".join([note + ")"] + listed)
+if left_out:
+    note += f"\n{left_out} older calls are not listed."
+
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(messages[:2] + [{"role": "user", "content": note}] + messages[cut:], f, ensure_ascii=False, separators=(",", ":"))
+    f.write("\n")
+os.replace(tmp, path)
+PY
+}
+
 compact_old_tool_results() {
     local file="$1"
     if ! tool_result_hygiene_enabled; then
@@ -862,9 +1027,25 @@ append_user_message() {
     jq --arg c "$2" '. + [{"role":"user","content":$c}]' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
 
-# Output cap (LLD 09 §8.4). The third capped response in a step fails it;
-# the first two are each answered with a nudge.
-OUTPUT_CAP_MAX_NUDGES=2
+# Output cap (LLD 09 §8.4). A capped response is answered with a nudge; the
+# second IN A ROW fails the step (GitHub #1252: the same request is cut off the
+# same way, at a full cap of output each). A completed turn starts that count
+# again, so the third in the step fails it too: a bound for a model that
+# alternates.
+OUTPUT_CAP_MAX_IN_A_ROW=2
+OUTPUT_CAP_MAX_IN_STEP=3
+
+# lower_reasoning LEVEL: the level for the retry after the whole limit went to
+# thinking (GitHub #1252). The same ladder as lowerReasoning in
+# internal/configassist/loop.go (#922); "" is the model's own default.
+lower_reasoning() {
+    case "$1" in
+        max|xhigh) printf high ;;
+        high) printf medium ;;
+        medium|"") printf low ;;
+        *) printf off ;;
+    esac
+}
 
 # response_hit_output_cap RESPONSE — true when the response was cut off at the
 # output token limit: finish_reason "length". Incident 2026-10-03
@@ -885,6 +1066,25 @@ response_hit_output_cap() {
     [ "$fr" = "length" ]
 }
 
+# response_is_answer RESPONSE: true when a response has text, calls no tool and
+# was not cut off.
+response_is_answer() {
+    ! response_hit_output_cap "$1" && printf '%s' "$1" | jq -e \
+        '.choices[0].message | ((.tool_calls // []) | length == 0) and ((.content // "") != "")' >/dev/null 2>&1
+}
+
+# output_cap_all_thinking RESPONSE: true when a capped response has no visible
+# text and no tool call, so the whole limit went to reasoning. A thinking block
+# the cut-off left open counts as thinking. The nudge and the retry's reasoning
+# level both read this.
+output_cap_all_thinking() {
+    printf '%s' "$1" | jq -e '.choices[0].message
+        | ((.tool_calls // []) | length == 0)
+          and ((.content // "" | if type == "string" then . else tostring end)
+               | gsub("<(think|thinking|reasoning)>[\\s\\S]*?(</(think|thinking|reasoning)>|\\z)"; "")
+               | test("\\S") | not)' >/dev/null 2>&1
+}
+
 # output_cap_nudge RESPONSE REQUEST — the user message that answers a capped
 # response. The response itself is NOT appended to the conversation (its
 # tool-call arguments may be cut-off JSON the converters must re-parse, and
@@ -893,13 +1093,12 @@ response_hit_output_cap() {
 # any tool calls that did not run. Tool advice names only tools the capped
 # REQUEST offered — the step's full set is not what a finalization turn offers.
 output_cap_nudge() {
-    local resp="$1" request="$2" content names ct offered msg
-    content=$(printf '%s' "$resp" | jq -r '.choices[0].message.content // "" | if type == "string" then . else tostring end' 2>/dev/null)
+    local resp="$1" request="$2" names ct offered msg
     names=$(printf '%s' "$resp" | jq -r '[.choices[0].message.tool_calls[]? | (.function.name // "?")] | join(", ")' 2>/dev/null)
     ct=$(printf '%s' "$resp" | jq -r '.usage.completion_tokens // 0' 2>/dev/null)
     offered=$(printf '%s' "$request" | jq -r '[.tools[]?.function.name] | join(" ")' 2>/dev/null)
     msg="Your previous response was cut off at the output limit (after ${ct:-?} output tokens) and has been discarded."
-    if [ -z "$(printf '%s' "$content" | tr -d '[:space:]')" ] && [ -z "$names" ]; then
+    if output_cap_all_thinking "$resp"; then
         msg="$msg It contained no visible text: the whole limit was spent on reasoning."
     fi
     if [ -n "$names" ]; then
@@ -1106,6 +1305,8 @@ write_result() {
         --argjson cache_creation_tokens "${TOTAL_CACHE_CREATION_TOKENS:-0}" \
         --argjson cache_read_tokens "${TOTAL_CACHE_READ_TOKENS:-0}" \
         --argjson iterations "${TOTAL_ITERATIONS:-0}" \
+        --argjson exclude_cache "${PROMPT_TOKENS_EXCLUDE_CACHE:-false}" \
+        --argjson provider_cost "$(provider_cost_json)" \
         --argjson max_request_bytes "${MAX_REQUEST_BYTES:-0}" \
         --argjson max_prompt_tokens_estimate "${MAX_PROMPT_TOKENS_ESTIMATE:-0}" \
         --argjson prompt_tokens_estimated_total "${TOTAL_PROMPT_TOKENS_ESTIMATED:-0}" \
@@ -1118,12 +1319,14 @@ write_result() {
             outputArtifacts: $artifacts_arr[0],
             delegatedTasks: [],
             toolAudit: $tool_audit_arr[0],
-            usage: {
+            usage: ($provider_cost + {
                 prompt_tokens: $prompt_tokens,
                 completion_tokens: $completion_tokens,
                 cache_creation_tokens: $cache_creation_tokens,
                 cache_read_tokens: $cache_read_tokens,
-                total_tokens: ($prompt_tokens + $completion_tokens),
+                prompt_tokens_exclude_cache: $exclude_cache,
+                total_tokens: ($prompt_tokens + $completion_tokens
+                    + if $exclude_cache then $cache_creation_tokens + $cache_read_tokens else 0 end),
                 iterations: $iterations,
                 max_request_bytes: $max_request_bytes,
                 max_prompt_tokens_estimate: $max_prompt_tokens_estimate,
@@ -1131,7 +1334,7 @@ write_result() {
                 max_prompt_tokens_actual: $max_prompt_tokens_actual,
                 context_size: $context_size,
                 max_tokens: $max_tokens
-            },
+            }),
             diagnostics: ({exitCode: $exit_code, durationSeconds: $duration} + if $error_arr[0] != null then {error: $error_arr[0]} else {} end)
         }')
     rm -f "$tool_audit_f" "$artifacts_f" "$error_f"
@@ -1452,12 +1655,17 @@ build_llm_request_file() {
     # non-empty on a forced turn, so the guard below suppresses the directive
     # exactly as it does during the tool phase. Sending both is the combination
     # measured to yield finish_reason=stop and no call.
+    # The step's lower level after a cut-off, else the role's. No thinking cap is
+    # sent at off (reasoning control design, 2026-12-24).
+    local reasoning="${OUTPUT_CAP_RETRY_REASONING:-$LLM_REASONING}" reasoning_budget="${LLM_REASONING_BUDGET_TOKENS:-0}"
+    [ "$reasoning" != "off" ] || reasoning_budget=0
     jq -n --arg model "$LLM_MODEL" \
         --slurpfile msgs "$msgs_file" \
         --slurpfile tools "$tools_file" \
         --argjson ctx_size "${LLM_CONTEXT_SIZE:-0}" \
         --argjson max_tokens "${LLM_MAX_TOKENS:-0}" \
-        --arg reasoning "$LLM_REASONING" \
+        --arg reasoning "$reasoning" \
+        --argjson reasoning_budget "$reasoning_budget" \
         --arg response_format "$response_format" \
         --arg schema_name "$schema_name" \
         --argjson response_schema "$response_schema_json" \
@@ -1465,6 +1673,7 @@ build_llm_request_file() {
         '{"model":$model,"messages":$msgs[0],"tools":$tools[0]}
          | if $max_tokens > 0 then . + {"max_tokens":$max_tokens} else . end
          | if $reasoning != "" then . + {"reasoning_effort": (if $reasoning == "off" then "none" else $reasoning end)} else . end
+         | if $reasoning_budget > 0 then . + {"reasoning_budget_tokens":$reasoning_budget} else . end
          | if $ctx_size > 0 then . + {"options":{"num_ctx":$ctx_size}} else . end
          | if $force_tool != "" then
              . + {"tool_choice":{"type":"function","function":{"name":$force_tool}}}
@@ -1974,7 +2183,9 @@ handle_memory_search() {
     # X-API-Key: required since the 2026-06-06 auth flip. This bare curl
     # was the one straggler the dry-run soak caught (401s on
     # /memory/search from live agents).
-    response=$(curl -sS --max-time 10 $VORNIK_CURL_OPT \
+    # 30 s: the daemon allows 5 s for the query's embedding, and the SQL of a
+    # large project took more than the 10 s this once waited (#1633).
+    response=$(curl -sS --max-time 30 $VORNIK_CURL_OPT \
         -H "X-API-Key: ${VORNIK_API_KEY:-}" \
         "$url" 2>/dev/null || echo '{"error":"request failed"}')
     printf '%s' "$response"
@@ -2121,7 +2332,8 @@ handle_query_api() {
 
     vornik_resolve_url "${VORNIK_API_URL%/}/api/v1/projects/${project_id}/api/query"; url="$VORNIK_URL"
 
-    out=$(printf '%s' "$req" | curl -sS --max-time 30 $VORNIK_CURL_OPT -X POST \
+    # 30 s for the call, and the 2 minutes a write may wait for its judge.
+    out=$(printf '%s' "$req" | curl -sS --max-time 150 $VORNIK_CURL_OPT -X POST \
         -w '\n%{http_code}' \
         -H "Content-Type: application/json" \
         -H "X-API-Key: ${VORNIK_API_KEY:-}" \
@@ -2172,17 +2384,14 @@ handle_forge_issue() {
     # An argument outside the request's fields is refused by name, not
     # dropped: a listing sent page and state at the top level instead of
     # inside filter, and every page came back as page 1 (GitHub #1046).
-    local unknown
-    unknown=$(printf '%s' "$params" | jq -r '[keys[] | select(. as $k | ["repo","number","filter","labels","duplicate_of","explanation","body","from","to","sha"] | index($k) | not)] | join(", ")' 2>/dev/null) || unknown=""
+    local unknown known='["repo","number","filter","labels","duplicate_of","explanation","body","from","to","sha","line"]'
+    unknown=$(printf '%s' "$params" | jq -r --argjson known "$known" 'keys - $known | join(", ")' 2>/dev/null) || unknown=""
     if [ -n "$unknown" ]; then
         jq -cn --arg u "$unknown" '{error: ("unknown forge argument(s): " + $u + "; a listing'"'"'s state, page, per_page, sort and direction go inside filter")}'
         return
     fi
     req=$(printf '%s' "$params" | jq -c --arg operation "$operation" '
-        {operation:$operation, repo:.repo}
-        + (with_entries(select(.key == "number" or .key == "filter" or
-            .key == "labels" or .key == "duplicate_of" or .key == "explanation" or
-            .key == "body" or .key == "from" or .key == "to" or .key == "sha")))') || {
+        {repo:null} + . + {operation:$operation}') || {
         printf '{"error":"invalid forge arguments"}'; return;
     }
     vornik_resolve_url "${VORNIK_API_URL%/}/api/v1/projects/${project_id}/forge/issues"; url="$VORNIK_URL"
@@ -2448,6 +2657,18 @@ cap_shell_output() {
     fi
 }
 
+# near_call_sig TOOL ARGS: a call with its numbers left out, so calls that differ
+# only in numbers compare equal. The number of a forge tool names an issue or a
+# pull request, so it stays: one label on a dozen issues is a dozen pieces of work
+# (GitHub #1019; design 09 §8.2c).
+near_call_sig() {
+    local target=""
+    case "$1" in
+        forge_*) target=$(printf '%s' "$2" | jq -r '.number // empty' 2>/dev/null) || target="" ;;
+    esac
+    printf '%s:%s:%s' "$1" "$target" "$(printf '%s' "$2" | tr -s '0-9' '#')"
+}
+
 # Execute a single tool call. Prints the result string.
 # repeat_nudge_result is the answer to an adjacent identical tool call (agent
 # runtime contract design §8.2, §8.2b; GitHub #1221). The previous result is
@@ -2482,6 +2703,55 @@ repeat_nudge_result() {
         return
     fi
     printf '%s Change your approach or produce your final answer now.]\n\n%s' "$intro" "$prev"
+}
+
+# circle_reads_only TOOL: true for a tool whose answer changes only when this step
+# changes something (agent runtime contract §8.2d, GitHub #1358). Default-deny:
+# live reads, clocks, run_shell and unknown tools are not here.
+circle_reads_only() {
+    case "$1" in
+        file_read|grep|glob|read_many_files|git_log|git_show|git_diff|git_status|tool_result_read)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# circle_observe TOOL ARGS RESULT counts in CIRCLE_COUNT the calls that brought
+# nothing new since the step last did something that may change a result. The
+# second time a call gives the same result is free: the first may have been
+# trimmed out of the conversation. Keeps hashes only, and answers no call. Prints
+# nothing; returns 0 when this call was counted.
+circle_observe() {
+    if ! circle_reads_only "$1"; then
+        CIRCLE_COUNT=0
+        CIRCLE_NOTED_AT=0
+        CIRCLE_SEEN=()
+        return 1
+    fi
+    local key
+    key=$(printf '%s\0%s\0%s' "$1" "$2" "$3" | sha256sum | cut -d' ' -f1)
+    [ -n "$key" ] || return 1
+    CIRCLE_SEEN[$key]=$(( ${CIRCLE_SEEN[$key]:-0} + 1 ))
+    [ "${CIRCLE_SEEN[$key]}" -gt 2 ] || return 1
+    CIRCLE_COUNT=$((CIRCLE_COUNT + 1))
+}
+
+# circle_note is the text put before the result of a counted call. Before, not
+# after: a large result enters the conversation cut at its end.
+circle_note() {
+    local owed=""
+    if ! output_contract_satisfied; then
+        owed=" This step must still write a file matching ${REQUIRE_OUTPUT_GLOB}: write it now."
+    fi
+    printf '[%s calls in this step brought nothing new: each returned exactly what the same call had returned at least twice before, and nothing was changed in between. Reading the same things again will not help. Decide from what you have and finish.%s At %s such calls the tools are taken away.]' \
+        "$CIRCLE_COUNT" "$owed" "$CIRCLE_MAX"
+}
+
+# final_write_instruction WHY asks for the owed file in a turn that has only
+# file_write (§8.2d).
+final_write_instruction() {
+    printf '%s The tool phase is over. This step must produce a file matching %s and it has not been written yet. Call file_write now to write it in full from what you already have, and say in it what is unfinished. No other tool is available. You will then be asked for the final answer.' "$1" "${REQUIRE_OUTPUT_GLOB:-}"
 }
 
 exec_tool() {
@@ -2865,9 +3135,9 @@ run_decide_mode() {
     case "$result" in
         winner)
             if [ "$mode" = "cross_test" ]; then
-                write_result "COMPLETED" "decide: $winner passed the most of its peers' tests (cross_test); it is committed on this task's branch (decision.json has the matrix)." "" "$(get_duration)"
+                write_result "COMPLETED" "decide: $winner passed the most of its peers' tests (cross_test); its change is applied to this task's files (decision.json has the matrix)." "" "$(get_duration)"
             else
-                write_result "COMPLETED" "decide: $winner passed the tests with the smallest change; it is committed on this task's branch (decision.json has every candidate)." "" "$(get_duration)"
+                write_result "COMPLETED" "decide: $winner passed the tests with the smallest change; its change is applied to this task's files (decision.json has every candidate)." "" "$(get_duration)"
             fi ;;
         no_passing)
             if [ "$mode" = "cross_test" ]; then
@@ -2919,6 +3189,10 @@ main() {
     # 2026-09-28). TOTAL_PROMPT_TOKENS_BUDGETED is the gate's base: reported
     # usage per call where the provider gave one, the estimate otherwise.
     TOTAL_PROMPT_TOKENS_BUDGETED=0
+    # Whether every reply so far gave its fresh input apart from the cached
+    # part (fresh_prompt_tokens, GitHub #1236). The daemon takes the cached part
+    # out of prompt_tokens itself when this is false.
+    PROMPT_TOKENS_EXCLUDE_CACHE=true
     PROMPT_TOKEN_BUDGET_WARNED=0
     BUDGET_FINALIZE_CALLS=0
     BUDGET_FINALIZE_KIND=""
@@ -2933,6 +3207,8 @@ main() {
     # task in the SAME shell: without these resets a task inherited the previous
     # task's "finalization already happened" state.
     SCHEMA_FINALIZE_PENDING=0
+    # The prompt file is per step too (GitHub #1335).
+    STEP_PROMPT_WRITTEN=0
     EMIT_FORCE_ACTIVE=0
     TOOL_PHASE_HAPPENED=0
     NO_TOOL_NUDGE_SENT=0
@@ -2941,12 +3217,24 @@ main() {
     # Per step, like the flags above: warm mode must not carry one task's
     # output-cap hits into the next (LLD 09 §8.4).
     OUTPUT_CAP_HITS=0
+    OUTPUT_CAP_IN_A_ROW=0
+    # The step's lower thinking level after a cut-off; "" until then.
+    OUTPUT_CAP_RETRY_REASONING=""
     BUDGET_TRIPWIRE_DETAIL=""
+    ITERATION_CAP_DETAIL=""
+    DEGENERATE_LOOP_DETAIL=""
     # Cumulative cost in USD across all iterations of this step.
     # Streamed to the daemon after every iteration so cancelled
     # tasks still carry the correct cost summary even when the
     # step-finalize path doesn't run.
     TOTAL_COST_USD="0"
+    # What the provider said it charged ("" when it said nothing) and the
+    # tokens of the calls it said nothing about (GitHub #1240).
+    TOTAL_PROVIDER_COST_USD=""
+    UNREPORTED_PROMPT_TOKENS=0
+    UNREPORTED_COMPLETION_TOKENS=0
+    UNREPORTED_CACHE_CREATION_TOKENS=0
+    UNREPORTED_CACHE_READ_TOKENS=0
     check_cancel
     if [ "$CANCELLED" = "1" ]; then return 0; fi
 
@@ -2979,6 +3267,14 @@ main() {
     local task_id role prompt system_prompt previous_result project_id execution_id
     task_id=$(jq -r '.taskId // "unknown"' "$INPUT_FILE")
     role=$(jq -r '.swarm.role // "agent"' "$INPUT_FILE")
+    # A warm container's environment names the task it was started for. The
+    # tools and mcp-bridge read these two, so without this a later task's tool
+    # calls are recorded under the first one (GitHub #1335).
+    if [ "${VORNIK_WARM_MODE:-}" = "1" ]; then
+        VORNIK_TASK_ID=$(jq -r '.taskId // ""' "$INPUT_FILE")
+        VORNIK_EXECUTION_ID=$(jq -r '.workflow.executionId // ""' "$INPUT_FILE")
+        export VORNIK_TASK_ID VORNIK_EXECUTION_ID
+    fi
     STEP_ID=$(jq -r '.workflow.stepId // "unknown"' "$INPUT_FILE")
     # The step's declared output-file contract, when it has one. The daemon
     # enforces this AFTER the agent exits (executor/container.go), so before
@@ -3195,13 +3491,15 @@ ${previous_result}
         log "tool-free step: no tools offered, MCP discovery skipped"
     elif command -v mcp-bridge >/dev/null 2>&1 && [ -n "${VORNIK_API_URL:-}" ]; then
         log "MCP: discovering tools"
-        if mcp_out=$(mcp-bridge discover 2>/tmp/mcp_discover_err); then
+        local discover_err
+        discover_err=$(mktemp 2>/dev/null) || discover_err=/dev/null
+        if mcp_out=$(mcp-bridge discover 2>"$discover_err"); then
             printf '%s' "$mcp_out" > "$mcp_tools_file"
             log "MCP: $(jq 'length' "$mcp_tools_file" 2>/dev/null || echo '?') tool(s) loaded"
         else
-            log "WARN: mcp-bridge discover failed: $(cat /tmp/mcp_discover_err 2>/dev/null || true)"
+            log "WARN: mcp-bridge discover failed: $(cat "$discover_err" 2>/dev/null || true)"
         fi
-        rm -f /tmp/mcp_discover_err
+        [ "$discover_err" = /dev/null ] || rm -f "$discover_err"
     fi
 
     # Build base built-in tool file once. The visible merged tool list is
@@ -3265,6 +3563,18 @@ ${previous_result}
     NEAR_MAX_REPEATS=12
     NEAR_REPEAT_NUDGE_AT=5
 
+    # Reading in circles (§8.2d, GitHub #1358): calls that bring nothing new, not
+    # next to each other, so neither detector above sees them. 5 and 20 come from
+    # 18,997 step attempts of the production audit; the design has the table.
+    declare -gA CIRCLE_SEEN=()
+    CIRCLE_COUNT=0
+    CIRCLE_NOTED_AT=0
+    CIRCLE_NOTE_AT=5
+    CIRCLE_MAX=20
+    # Turns with file_write alone after the tool phase, for a file still owed.
+    FINAL_WRITE_MAX=2
+    local circle_ended=0 final_writes=0 final_write_turn=0 tool_phase_why=""
+
     # Per-turn file_read cache. Two maps keyed by resolved absolute path:
     #   FILE_READ_CACHE[path] = "<iter>|<body>"   (successful reads)
     #   FILE_READ_MISSES[path] = "<iter>"          (file-not-found hits)
@@ -3309,9 +3619,9 @@ ${previous_result}
     #     recheck before a time-sensitive decision
     declare -gA TOOL_READ_CACHE=()
 
-    # Conversation compaction interval: every N iterations, trim old tool
-    # exchanges to prevent context exhaustion. Keep system + user + last
-    # KEEP_RECENT messages, replace everything in between with a summary.
+    # Conversation compaction interval: above the start size, every N
+    # iterations, remove old tool exchanges. Keep system + user + last
+    # KEEP_RECENT messages; a note names what was removed.
     COMPACT_EVERY=8
     KEEP_RECENT=10
 
@@ -3345,7 +3655,24 @@ ${previous_result}
 
     # Tool-calling loop
     local iteration=0
-    while [ "$iteration" -lt "$MAX_TOOL_ITERATIONS" ]; do
+    while true; do
+        # The count ends the tool phase like the iteration cap, but not before
+        # the model has had a turn after its first note, and not when the tool
+        # phase is already over.
+        if [ "$circle_ended" = "0" ] && [ "$CIRCLE_COUNT" -ge "$CIRCLE_MAX" ] && \
+           [ "$iteration" -gt "$CIRCLE_NOTED_AT" ] && [ "$iteration" -lt "$MAX_TOOL_ITERATIONS" ] && \
+           [ "${PROMPT_TOKEN_BUDGET_FINAL_CALL:-0}" != "1" ] && [ "${SCHEMA_FINALIZE_PENDING:-0}" != "1" ]; then
+            circle_ended=1
+            log "reading in circles: $CIRCLE_COUNT calls brought nothing new — ending the tool phase at iteration $iteration"
+        fi
+        if [ "$circle_ended" = "1" ] || [ "$iteration" -ge "$MAX_TOOL_ITERATIONS" ]; then
+            if [ "$final_writes" -ge "$FINAL_WRITE_MAX" ] || [ "${PROMPT_TOKEN_BUDGET_FINAL_CALL:-0}" = "1" ] || \
+               ! output_contract_write_pending "$tools_file"; then
+                break
+            fi
+            final_writes=$((final_writes + 1))
+            final_write_turn=1
+        fi
         iteration=$((iteration + 1))
         check_cancel
         if [ "$CANCELLED" = "1" ]; then return 0; fi
@@ -3362,35 +3689,22 @@ ${previous_result}
             exit 2
         fi
 
-        # Compact conversation history periodically to stay within the
-        # LLM context window. The first two messages (system + user) are
-        # always preserved. Middle messages are replaced with a summary.
-        if [ "$iteration" -gt 1 ] && [ "$(( (iteration - 1) % COMPACT_EVERY ))" -eq 0 ]; then
-            local msg_count
-            msg_count=$(jq 'length' "$msgs_file")
-            if [ "$msg_count" -gt "$(( KEEP_RECENT + 2 ))" ]; then
-                debug "compacting conversation: $msg_count messages"
-                # Safe-start compaction: if the cut point lands on a tool-result
-                # message, walk back to the owning assistant+tool_calls message so
-                # we never send an orphaned toolResult with no matching toolUse.
-                # Bedrock rejects requests where toolResult blocks appear without a
-                # preceding toolUse in the same conversation turn.
-                jq --argjson keep "$KEEP_RECENT" '
-                    . as $all |
-                    (length - $keep) as $raw |
-                    (if ($raw > 2) and ($all[$raw] | .role == "tool") then
-                        [range($raw) | . as $i |
-                         if ($all[$i].role == "assistant" and ($all[$i] | has("tool_calls")))
-                         then $i else empty end] |
-                        if length > 0 then last else $raw end
-                    else $raw end) as $safe |
-                    ($safe - 2) as $trim |
-                    [.[0], .[1]] +
-                    (if $trim > 0 then
-                        [{"role":"user","content":("(Previous " + ($trim|tostring) + " tool exchanges were compacted to save context. Continue from where you left off.)")}]
-                    else [] end) +
-                    .[$safe:]
-                ' "$msgs_file" > "$msgs_file.tmp" && mv "$msgs_file.tmp" "$msgs_file"
+        # Trimming (tool-result hygiene design, amendment 2026-12-24). Nothing
+        # goes while the conversation is small. Above the start size, old large
+        # results are cut first; exchanges are removed only when that was not
+        # enough, and at most every COMPACT_EVERY rounds.
+        if above_trim_start "$msgs_file"; then
+            local hygiene_before_bytes hygiene_after_bytes
+            hygiene_before_bytes=$(wc -c < "$msgs_file" 2>/dev/null || echo 0)
+            compact_old_tool_results "$msgs_file"
+            hygiene_after_bytes=$(wc -c < "$msgs_file" 2>/dev/null || echo 0)
+            if [ "$hygiene_after_bytes" -lt "$hygiene_before_bytes" ]; then
+                debug "tool result hygiene: compacted message history ${hygiene_before_bytes}->${hygiene_after_bytes} bytes"
+            fi
+            if [ "$iteration" -gt 1 ] && [ "$(( (iteration - 1) % COMPACT_EVERY ))" -eq 0 ] && \
+               above_trim_start "$msgs_file"; then
+                debug "compacting conversation ($hygiene_after_bytes bytes)"
+                remove_old_exchanges "$msgs_file" "$KEEP_RECENT"
             fi
         fi
 
@@ -3401,27 +3715,8 @@ ${previous_result}
         local msgs_bytes
         msgs_bytes=$(wc -c < "$msgs_file" 2>/dev/null || echo 0)
         if [ "$msgs_bytes" -gt "$SIZE_COMPACT_THRESHOLD" ]; then
-            local msg_count
-            msg_count=$(jq 'length' "$msgs_file")
-            if [ "$msg_count" -gt "$(( SIZE_KEEP_RECENT + 2 ))" ]; then
-                debug "size compaction ($msgs_bytes bytes): $msg_count messages"
-                jq --argjson keep "$SIZE_KEEP_RECENT" '
-                    . as $all |
-                    (length - $keep) as $raw |
-                    (if ($raw > 2) and ($all[$raw] | .role == "tool") then
-                        [range($raw) | . as $i |
-                         if ($all[$i].role == "assistant" and ($all[$i] | has("tool_calls")))
-                         then $i else empty end] |
-                        if length > 0 then last else $raw end
-                    else $raw end) as $safe |
-                    ($safe - 2) as $trim |
-                    [.[0], .[1]] +
-                    (if $trim > 0 then
-                        [{"role":"user","content":("(Conversation compacted: " + ($trim|tostring) + " earlier tool exchanges removed to stay within context window. Continue from where you left off.)")}]
-                    else [] end) +
-                    .[$safe:]
-                ' "$msgs_file" > "$msgs_file.tmp" && mv "$msgs_file.tmp" "$msgs_file"
-            fi
+            debug "size compaction ($msgs_bytes bytes)"
+            remove_old_exchanges "$msgs_file" "$SIZE_KEEP_RECENT"
             # Emergency clamp (2026-07-12): keep-tail compaction preserves the
             # last $SIZE_KEEP_RECENT messages VERBATIM, so with fat tool
             # results the compacted conversation can still exceed the model
@@ -3434,13 +3729,6 @@ ${previous_result}
                 debug "emergency clamp: $msgs_bytes bytes still over threshold — capping tool contents at $per_msg_cap bytes"
                 clamp_tool_contents "$msgs_file" "$per_msg_cap"
             fi
-        fi
-        local hygiene_before_bytes hygiene_after_bytes
-        hygiene_before_bytes=$(wc -c < "$msgs_file" 2>/dev/null || echo 0)
-        compact_old_tool_results "$msgs_file"
-        hygiene_after_bytes=$(wc -c < "$msgs_file" 2>/dev/null || echo 0)
-        if [ "$hygiene_after_bytes" -lt "$hygiene_before_bytes" ]; then
-            debug "tool result hygiene: compacted message history ${hygiene_before_bytes}->${hygiene_after_bytes} bytes"
         fi
 
         debug "LLM call iteration $iteration/$MAX_TOOL_ITERATIONS"
@@ -3485,7 +3773,17 @@ ${previous_result}
         # lets build_llm_request_file emit the response_format directive at all.
         local step_tools_file="$tools_file"
         local step_force_tool=""
-        if [ "${EMIT_FORCE_ACTIVE:-0}" = "1" ]; then
+        if [ "$final_write_turn" = "1" ]; then
+            tool_phase_why="You have used all $MAX_TOOL_ITERATIONS of your tool calls."
+            if [ "$circle_ended" = "1" ]; then
+                tool_phase_why="You have read the same things again $CIRCLE_COUNT times without changing anything."
+            fi
+            log "the tool phase is over and $REQUIRE_OUTPUT_GLOB is not written: turn $final_writes/$FINAL_WRITE_MAX with file_write alone"
+            append_user_message "$msgs_file" "$(final_write_instruction "$tool_phase_why")"
+            step_tools_file="$WORKSPACE/.final_write_tools.json"
+            jq '[.[] | select(.function.name == "file_write")]' "$tools_file" > "$step_tools_file"
+            step_force_tool="file_write"
+        elif [ "${EMIT_FORCE_ACTIVE:-0}" = "1" ]; then
             # Forced-emit finalization: keep the emit tool OFFERED (tools_file was
             # swapped to it) and name it in tool_choice. Do NOT blank the tools
             # array — tool_choice alone names a tool the model cannot see.
@@ -3626,28 +3924,9 @@ ${previous_result}
         # the validation branch so even error responses with a usage block
         # (rare, but some gateways return it on partial completions) count.
         if printf '%s' "$response" | jq -e '.usage' >/dev/null 2>&1; then
-            _p=$(printf '%s' "$response" | jq -r '.usage.prompt_tokens // 0')
-            _c=$(printf '%s' "$response" | jq -r '.usage.completion_tokens // 0')
-            _cc=$(printf '%s' "$response" | jq -r '.usage.cache_creation_tokens // .usage.cache_creation_input_tokens // 0')
-            _cr=$(printf '%s' "$response" | jq -r '.usage.cache_read_tokens // .usage.cache_read_input_tokens // .usage.prompt_tokens_details.cached_tokens // 0')
-            TOTAL_PROMPT_TOKENS=$((TOTAL_PROMPT_TOKENS + _p))
-            if [ "$_p" -gt 0 ] 2>/dev/null; then
-                _call_budget_tokens="$_p"
-            fi
-            TOTAL_COMPLETION_TOKENS=$((TOTAL_COMPLETION_TOKENS + _c))
-            TOTAL_CACHE_CREATION_TOKENS=$((TOTAL_CACHE_CREATION_TOKENS + _cc))
-            TOTAL_CACHE_READ_TOKENS=$((TOTAL_CACHE_READ_TOKENS + _cr))
-            if [ "$_p" -gt "${MAX_PROMPT_TOKENS_ACTUAL:-0}" ] 2>/dev/null; then
-                MAX_PROMPT_TOKENS_ACTUAL="$_p"
-            fi
-            # Per-iteration cost hint. Uses injected pricing so a runaway
-            # tool loop is visible as a rising trail in the log stream
-            # rather than only surfacing after the task completes.
-            _est_cost=$(awk -v p="$_p" -v c="$_c" -v ip="$LLM_COST_INPUT_PER_M" -v op="$LLM_COST_OUTPUT_PER_M" \
-                'BEGIN { printf "%.4f", (p*ip + c*op) / 1000000.0 }')
-            LAST_ITERATION_COST_USD="$_est_cost"
-            TOTAL_COST_USD=$(awk -v t="$TOTAL_COST_USD" -v i="$_est_cost" 'BEGIN { printf "%.6f", t + i }')
-            log "iteration=$iteration tokens_in=$_p tokens_out=$_c cache_write=$_cc cache_read=$_cr est_cost=\$$_est_cost (cumulative in=$TOTAL_PROMPT_TOKENS out=$TOTAL_COMPLETION_TOKENS cache_write=$TOTAL_CACHE_CREATION_TOKENS cache_read=$TOTAL_CACHE_READ_TOKENS)"
+            account_llm_usage "$response"
+            [ "$_in" -gt 0 ] 2>/dev/null && _call_budget_tokens="$_in"
+            log "iteration=$iteration tokens_in=$_in tokens_out=$_c cache_write=$_cc cache_read=$_cr est_cost=\$$_est_cost (cumulative in=$TOTAL_PROMPT_TOKENS out=$TOTAL_COMPLETION_TOKENS cache_write=$TOTAL_CACHE_CREATION_TOKENS cache_read=$TOTAL_CACHE_READ_TOKENS)"
         fi
         TOTAL_ITERATIONS=$iteration
         TOTAL_PROMPT_TOKENS_BUDGETED=$(( ${TOTAL_PROMPT_TOKENS_BUDGETED:-0} + _call_budget_tokens ))
@@ -3677,7 +3956,9 @@ ${previous_result}
                 --argjson crt "$TOTAL_CACHE_READ_TOKENS" \
                 --argjson it "$TOTAL_ITERATIONS" \
                 --argjson cost "$TOTAL_COST_USD" \
-                '{usage_id:$uid, project_id:$pid, task_id:$tid, execution_id:$eid, step_id:$sid, role:$role, model:$model, prompt_tokens:$pt, completion_tokens:$ct, cache_creation_tokens:$cct, cache_read_tokens:$crt, iterations:$it, cost_usd:$cost}')
+                --argjson excl "$PROMPT_TOKENS_EXCLUDE_CACHE" \
+                --argjson prov "$(provider_cost_json)" \
+                '$prov + {usage_id:$uid, project_id:$pid, task_id:$tid, execution_id:$eid, step_id:$sid, role:$role, model:$model, prompt_tokens:$pt, completion_tokens:$ct, cache_creation_tokens:$cct, cache_read_tokens:$crt, iterations:$it, cost_usd:$cost, prompt_tokens_exclude_cache:$excl}')
             local usage_url
             vornik_resolve_url "${VORNIK_API_URL%/}/api/v1/internal/llm-usage"; local usage_url="$VORNIK_URL"
             curl -sS --max-time 5 -o /dev/null -w "%{http_code}" $VORNIK_CURL_OPT \
@@ -3712,13 +3993,13 @@ ${previous_result}
             _envelope=$(awk -v d="${VORNIK_BUDGET_DAILY_REMAINING_USD:-999999999}" \
                             -v m="${VORNIK_BUDGET_MONTHLY_REMAINING_USD:-999999999}" \
                 'BEGIN { printf "%.4f", (d < m) ? d : m }')
-            _step_spent=$(awk -v p="$TOTAL_PROMPT_TOKENS" -v c="$TOTAL_COMPLETION_TOKENS" \
-                              -v ip="$LLM_COST_INPUT_PER_M" -v op="$LLM_COST_OUTPUT_PER_M" \
-                'BEGIN { printf "%.4f", (p*ip + c*op) / 1000000.0 }')
+            _step_spent=$(awk -v t="$TOTAL_COST_USD" 'BEGIN { printf "%.4f", t }')
             _projected_next="$LAST_ITERATION_COST_USD"
             _bail=$(awk -v sp="$_step_spent" -v np="$_projected_next" -v env="$_envelope" \
                 'BEGIN { print ((sp + np) >= env) ? 1 : 0 }')
-            if [ "$_bail" = "1" ]; then
+            # A complete answer needs no next call: it is the step's result,
+            # and the loop below takes it. Until 2026-12-26 it was thrown away.
+            if [ "$_bail" = "1" ] && ! response_is_answer "$response"; then
                 log "BUDGET TRIPWIRE: step_spent=\$${_step_spent} projected_next_call=\$${_projected_next} remaining_envelope=\$${_envelope} — bailing before next LLM call"
                 # Take the most recent non-empty assistant text as the
                 # bail-out message so the operator sees what the agent had
@@ -3764,21 +4045,7 @@ ${previous_result}
                 [ "$SIZE_COMPACT_THRESHOLD" -lt 12000 ] && SIZE_COMPACT_THRESHOLD=12000
                 log "WARN: context overflow from proxy — halving budget to $SIZE_COMPACT_THRESHOLD bytes, compacting and retrying (rescue $OVERFLOW_RESCUES/2)"
                 local rescue_cap=$(( SIZE_COMPACT_THRESHOLD / (SIZE_KEEP_RECENT + 4) ))
-                jq --argjson keep "$SIZE_KEEP_RECENT" '
-                    . as $all |
-                    (length - $keep) as $raw |
-                    (if ($raw > 2) and ($all[$raw] | .role == "tool") then
-                        [range($raw) | . as $i |
-                         if ($all[$i].role == "assistant" and ($all[$i] | has("tool_calls")))
-                         then $i else empty end] |
-                        if length > 0 then last else $raw end
-                    else $raw end) as $safe |
-                    (if $safe > 2 then
-                        [.[0], .[1],
-                         {"role":"user","content":("(Conversation compacted: " + (($safe - 2)|tostring) + " earlier tool exchanges removed to stay within context window. Continue from where you left off.)")}] +
-                        .[$safe:]
-                    else . end)
-                ' "$msgs_file" > "$msgs_file.tmp" && mv "$msgs_file.tmp" "$msgs_file"
+                remove_old_exchanges "$msgs_file" "$SIZE_KEEP_RECENT"
                 clamp_tool_contents "$msgs_file" "$rescue_cap"
                 continue
             fi
@@ -3796,6 +4063,7 @@ ${previous_result}
         # never wrote its findings — a false clean review downstream.
         if response_hit_output_cap "$response"; then
             OUTPUT_CAP_HITS=$(( ${OUTPUT_CAP_HITS:-0} + 1 ))
+            OUTPUT_CAP_IN_A_ROW=$(( ${OUTPUT_CAP_IN_A_ROW:-0} + 1 ))
             local _cap_ct _cap_bytes _cap_calls
             _cap_ct=$(printf '%s' "$response" | jq -r '.usage.completion_tokens // 0')
             _cap_bytes=$(printf '%s' "$response" | jq -r '.choices[0].message.content // "" | if type == "string" then . else tostring end | utf8bytelength')
@@ -3806,8 +4074,8 @@ ${previous_result}
             local _cap_rbytes _cap_rtok
             _cap_rbytes=$(printf '%s' "$response" | jq -r '.usage.reasoning_bytes // 0')
             _cap_rtok=$(printf '%s' "$response" | jq -r '.usage.completion_tokens_details.reasoning_tokens // "unknown"')
-            log "output cap: iteration=$iteration finish_reason=length completion_tokens=$_cap_ct requested_max_tokens=${LLM_MAX_TOKENS:-0} content_bytes=$_cap_bytes reasoning_bytes=$_cap_rbytes reasoning_tokens=$_cap_rtok tool_calls_not_run=[${_cap_calls}] hit=$OUTPUT_CAP_HITS/$((OUTPUT_CAP_MAX_NUDGES + 1))"
-            if [ "$OUTPUT_CAP_HITS" -gt "$OUTPUT_CAP_MAX_NUDGES" ]; then
+            log "output cap: iteration=$iteration finish_reason=length completion_tokens=$_cap_ct requested_max_tokens=${LLM_MAX_TOKENS:-0} content_bytes=$_cap_bytes reasoning_bytes=$_cap_rbytes reasoning_tokens=$_cap_rtok tool_calls_not_run=[${_cap_calls}] hit=$OUTPUT_CAP_HITS/$OUTPUT_CAP_MAX_IN_STEP in_a_row=$OUTPUT_CAP_IN_A_ROW/$OUTPUT_CAP_MAX_IN_A_ROW"
+            if [ "$OUTPUT_CAP_IN_A_ROW" -ge "$OUTPUT_CAP_MAX_IN_A_ROW" ] || [ "$OUTPUT_CAP_HITS" -ge "$OUTPUT_CAP_MAX_IN_STEP" ]; then
                 # Which model ran under which cap, and the setting behind it
                 # (GitHub #1074): a fallback model inherits a cap sized for
                 # the primary, and the operator must know which knob it was.
@@ -3818,6 +4086,10 @@ ${previous_result}
                 local _cap_src="$LLM_MAX_TOKENS_SOURCE"
                 [ -n "$_cap_src" ] || _cap_src="the agent's default (8192)"
                 _cap_ran="$_cap_ran under max_tokens ${LLM_MAX_TOKENS:-0}, set by $_cap_src; the route's cap (chat.router.<route>.max_tokens, else chat.max_tokens) can clamp it lower."
+                # GitHub #1252: 32768 requested, every reply stopped at 16384.
+                if [ "$_cap_ct" -gt 0 ] && [ "$_cap_ct" -lt "${LLM_MAX_TOKENS:-0}" ]; then
+                    _cap_ran="$_cap_ran It asked for $LLM_MAX_TOKENS output tokens and was cut off at $_cap_ct, so something lower applied: the route's cap, the model's own limit or a full context window."
+                fi
                 write_result "FAILED" "Output cap: the model's response was cut off at its output token limit $OUTPUT_CAP_HITS times in this step (the last after $_cap_ct output tokens; reasoning: $_cap_rbytes bytes of text, tokens $_cap_rtok), so it never produced a complete answer. $_cap_ran Raise the output token limit the model actually runs under: for this model alone, runtime.agent_llm.model_limits.<model>.max_tokens; for the role, its maxTokens (it wins over model_limits and applies to its fallback too); and the route's cap if the limit is already at it (codex-subscription sends no cap). Or use a model that spends less of its output on reasoning." "" "$(get_duration)" "output_cap"
                 log "failed (output cap)"
                 return 1
@@ -3832,12 +4104,32 @@ ${previous_result}
                     BUDGET_FINALIZE_WRITE_TRIED=0
                 fi
             fi
+            # The whole limit went to thinking: the same request at the same
+            # level is cut off the same way, so the rest of the step thinks one
+            # level less (GitHub #1252). A cut-off answer keeps the level.
+            if output_cap_all_thinking "$response"; then
+                OUTPUT_CAP_RETRY_REASONING=$(lower_reasoning "$LLM_REASONING")
+                log "output cap: no visible output; the rest of the step runs at reasoning=$OUTPUT_CAP_RETRY_REASONING (was ${LLM_REASONING:-the model default})"
+            fi
             append_user_message "$msgs_file" "$(output_cap_nudge "$response" "$request")"
             continue
         fi
+        OUTPUT_CAP_IN_A_ROW=0
 
         local finish_reason
         finish_reason=$(printf '%s' "$response" | jq -r '.choices[0].finish_reason // "stop"')
+        if [ "$final_write_turn" = "1" ] && [ "${PROMPT_TOKEN_BUDGET_FINAL_CALL:-0}" != "1" ]; then
+            # A forced call may come back with finish_reason "stop" (OpenAI).
+            if printf '%s' "$response" | jq -e '.choices[0].message.tool_calls | length > 0' >/dev/null 2>&1; then
+                finish_reason="tool_calls"
+            else
+                log "the turn with file_write alone was answered without a call"
+                printf '%s' "$response" | jq -c '[.choices[0].message]' > "$WORKSPACE/.final_msg.json"
+                jq --slurpfile msg "$WORKSPACE/.final_msg.json" '. + $msg[0]' "$msgs_file" > "$msgs_file.tmp" \
+                    && mv "$msgs_file.tmp" "$msgs_file"
+                continue
+            fi
+        fi
 
         if [ "$finish_reason" != "tool_calls" ]; then
             # Final text response
@@ -4104,6 +4396,8 @@ ${previous_result}
             # Per-call, not per-step: without the reset the first near-repeat
             # would brand every later call's result with the advisory.
             local near_repeat_warn=0
+            # What the call returned, without the harness's own words around it.
+            local circle_body=""
             # A tool call answering a budget finalization turn that did not
             # offer it (incident shape 2: retry 1 returned file_write with
             # tools: []). Executed as before — it is within the role's grants
@@ -4120,7 +4414,11 @@ ${previous_result}
                     log "prompt-token budget finalization: $tc_name called on a tool-free finalization turn — executing it as that turn"
                 fi
             fi
-            if [ "$tc_name" = "file_read" ]; then
+            if [ "$final_write_turn" = "1" ] && [ "$tc_name" != "file_write" ]; then
+                log "$tc_name called on a turn with file_write alone — not executed"
+                tool_result="[not executed: the tool phase is over; only file_write is available]"
+                tc_cache_hit=1
+            elif [ "$tc_name" = "file_read" ]; then
                 local rp_raw rp_abs
                 rp_raw=$(printf '%s' "$tc_args" | jq -r '.path // empty')
                 if [ -n "$rp_raw" ] && [ "$rp_raw" != "null" ]; then
@@ -4131,6 +4429,7 @@ ${previous_result}
                             local _prev_body="${_cached#*|}"
                             tool_result=$(printf '[already read on turn %s — content unchanged]\n\n%s' "$_prev_iter" "$_prev_body")
                             tc_cache_hit=1
+                            circle_body="$_prev_body"
                             debug "tool: file_read (id=$tc_id) [cache hit from turn $_prev_iter]"
                         fi
                     fi
@@ -4171,6 +4470,7 @@ ${previous_result}
                         log "degenerate repeat $repeat_count/$MAX_REPEATS on $tc_name — returning the previous result with a nudge instead of re-running"
                         tool_result=$(repeat_nudge_result "$tc_name" "$last_tool_call_id" "$last_tool_result")
                         tc_cache_hit=1
+                        circle_body="$last_tool_result"
                     fi
                     if [ "$repeat_count" -ge "$MAX_REPEATS" ]; then
                         log "ERROR: degenerate loop detected — $tc_name called $MAX_REPEATS times with identical args"
@@ -4233,7 +4533,7 @@ ${previous_result}
                 # sliding window never repeats exactly, so the exact counter
                 # stays at 1 throughout while this one climbs.
                 local near_sig
-                near_sig="${tc_name}:$(printf '%s' "$tc_args" | tr -s '0-9' '#')"
+                near_sig="$(near_call_sig "$tc_name" "$tc_args")"
                 if [ "$near_sig" = "$last_near_sig" ]; then
                     near_repeat_count=$((near_repeat_count + 1))
                     if [ "$near_repeat_count" -ge "$NEAR_MAX_REPEATS" ]; then
@@ -4277,6 +4577,7 @@ ${previous_result}
                 # the answer to a repeat.
                 last_tool_result="$tool_result"
                 last_tool_call_id="$tc_id"
+                circle_body="$tool_result"
 
                 # Populate the cache / miss tracker AFTER exec_tool for
                 # file_read. Must happen here (parent shell) — the
@@ -4343,6 +4644,15 @@ ${previous_result}
                             ;;
                     esac
                 fi
+            fi
+
+            # After the caches are filled, so they hold the result without the note.
+            if circle_observe "$tc_name" "$tc_args" "$circle_body" && [ "$CIRCLE_COUNT" -ge "$CIRCLE_NOTE_AT" ]; then
+                [ "$CIRCLE_NOTED_AT" -gt 0 ] || CIRCLE_NOTED_AT="$iteration"
+                log "reading in circles: $CIRCLE_COUNT/$CIRCLE_MAX calls brought nothing new ($tc_name) — adding a note"
+                tool_result="$(circle_note)
+
+$tool_result"
             fi
 
             if tool_result_hygiene_enabled; then
@@ -4500,12 +4810,22 @@ ${previous_result}
     # reads ok. Raising the caps is deliberately NOT the fix here: the analyst
     # is already at 50 and the tester at 100, and the degenerate-loop nudge
     # reduces wasted iterations at the source.
-    log "tool iteration cap reached ($MAX_TOOL_ITERATIONS) — one tool-free finalization turn before giving up"
+    #
+    # A step that read in circles comes here too, before the cap (§8.2d).
+    local end_ask="You have used all $MAX_TOOL_ITERATIONS of your tool calls and no more are available."
+    local end_where="at the iteration cap ($MAX_TOOL_ITERATIONS tool calls)"
+    if [ "$circle_ended" = "1" ]; then
+        end_where="after the step read in circles"
+        end_ask="You have read the same things again $CIRCLE_COUNT times without changing anything, so no more tool calls are available."
+        log "reading in circles — one tool-free finalization turn"
+    else
+        log "tool iteration cap reached ($MAX_TOOL_ITERATIONS) — one tool-free finalization turn before giving up"
+    fi
     local last_content
     last_content=$(jq -r 'map(select(.role=="assistant" and .content != null)) | last.content // ""' "$msgs_file")
 
-    jq --argjson cap "$MAX_TOOL_ITERATIONS" \
-       '. + [{"role":"user","content":("You have used all " + ($cap|tostring) + " of your tool calls and no more are available. Do not call tools. Using only what you already have, produce your best complete final answer now, in the required output format. If some part is unfinished, say so explicitly rather than omitting it.")}]' \
+    jq --arg ask "$end_ask" \
+       '. + [{"role":"user","content":($ask + " Do not call tools. Using only what you already have, produce your best complete final answer now, in the required output format. If some part is unfinished, say so explicitly rather than omitting it.")}]' \
        "$msgs_file" > "$msgs_file.tmp" && mv "$msgs_file.tmp" "$msgs_file"
 
     # Same answer-turn shape as the budget finalization (prompt-token budget
@@ -4548,21 +4868,30 @@ ${previous_result}
     fi
 
     if [ -n "$cap_content" ]; then
-        ITERATION_CAP_DETAIL="tool iteration cap reached ($MAX_TOOL_ITERATIONS iterations); answered on a forced tool-free finalization turn"
-        log "iteration cap: produced a final answer without tools (${#cap_content} chars)"
+        if [ "$circle_ended" = "1" ]; then
+            DEGENERATE_LOOP_DETAIL="read the same things in circles: $CIRCLE_COUNT calls brought nothing new; stopped at iteration $iteration of $MAX_TOOL_ITERATIONS and answered on a forced tool-free finalization turn"
+        else
+            ITERATION_CAP_DETAIL="tool iteration cap reached ($MAX_TOOL_ITERATIONS iterations); answered on a forced tool-free finalization turn"
+        fi
+        log "produced a final answer without tools (${#cap_content} chars)"
         write_result "COMPLETED" "$cap_content" "$cap_content" "$(get_duration)"
         return 0
     fi
 
-    log "ERROR: tool iteration cap reached ($MAX_TOOL_ITERATIONS) and the tool-free finalization produced nothing"
+    log "ERROR: the tool-free finalization produced nothing (iteration $iteration of $MAX_TOOL_ITERATIONS)"
     if [ "$cap_capped" = "1" ]; then
         # The cut-off, not the iteration limit, is what left the step without
         # an answer, so it fails as output_cap and takes the model-fallback
-        # hop like an in-loop third cap (LLD 09 §8.4; review 12ed F2). The
+        # hop like an in-loop output-cap failure (LLD 09 §8.4; review 12ed F2). The
         # wording avoids "tool iteration limit", which the daemon's earlier,
         # pinned refiner arm would read as iteration_cap.
-        write_result "FAILED" "Output cap: the final tool-free turn at the iteration cap ($MAX_TOOL_ITERATIONS tool calls) was cut off at the model's output token limit, so the step has no answer. Raise the output token limit the model actually runs under, or use a model that spends less of its output on reasoning." "$last_content" "$(get_duration)" "output_cap"
+        write_result "FAILED" "Output cap: the final tool-free turn $end_where was cut off at the model's output token limit, so the step has no answer. Raise the output token limit the model actually runs under, or use a model that spends less of its output on reasoning." "$last_content" "$(get_duration)" "output_cap"
         log "failed (output cap on the iteration-cap finalization)"
+        return 1
+    fi
+    if [ "$circle_ended" = "1" ]; then
+        write_result "FAILED" "Agent entered a degenerate loop (read the same things in circles: $CIRCLE_COUNT calls brought nothing new) and a final tool-free turn produced no answer." "$last_content" "$(get_duration)" "degenerate tool loop"
+        log "failed (reading in circles)"
         return 1
     fi
     write_result "FAILED" "Tool iteration limit ($MAX_TOOL_ITERATIONS) reached and a final tool-free turn produced no answer. The task was too complex for the configured limit. Increase VORNIK_MAX_TOOL_ITERATIONS or simplify the task." "$last_content" "$(get_duration)" "tool iteration cap reached ($MAX_TOOL_ITERATIONS iterations)"
@@ -4574,9 +4903,12 @@ ${previous_result}
 # Set VORNIK_WARM_MODE=1 to enable.
 warm_loop() {
     log "warm mode enabled — waiting for tasks"
-    READY_FILE="/app/input/.ready"
-    SHUTDOWN_FILE="/app/input/.shutdown"
-    DONE_FILE="/app/output/.done"
+    local in_dir out_dir
+    in_dir=$(dirname "$INPUT_FILE")
+    out_dir=$(dirname "$OUTPUT_FILE")
+    READY_FILE="$in_dir/.ready"
+    SHUTDOWN_FILE="$in_dir/.shutdown"
+    DONE_FILE="$out_dir/.done"
 
     while true; do
         # Wait for ready signal or shutdown
@@ -4589,7 +4921,7 @@ warm_loop() {
         done
 
         # Clear previous output
-        rm -f "$OUTPUT_FILE" "$DONE_FILE"
+        rm -f "$OUTPUT_FILE" "$DONE_FILE" "$out_dir/step_prompt.json"
         rm -rf "$WORKSPACE/artifacts/out"
         START_TIME=$(date +%s)
 

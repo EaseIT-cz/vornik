@@ -61,10 +61,11 @@ type SpendData struct {
 
 	// Headline cache observability. CacheHitRatioPct is the
 	// dashboard's flagship "are we benefiting from prompt caching"
-	// number: cache_read / (cache_read + prompt_tokens) × 100,
-	// summed across all (role, model) cohorts. SavedUSD is what
-	// those cache reads would have cost at the full input rate —
-	// the "$ saved by cache" tile.
+	// number: cache_read / (prompt_tokens + cache_creation + cache_read)
+	// × 100, summed across all (role, model) cohorts.
+	// TotalCacheSavingsUSD is what those reads would have cost more at
+	// the full input rate, less what the writes cost above it. Negative
+	// when the writes were not read back often enough.
 	TotalCacheCreationTokens int64
 	TotalCacheReadTokens     int64
 	TotalCacheSavingsUSD     float64
@@ -93,6 +94,18 @@ type SpendData struct {
 	ResponseCachePurposes   int
 	ResponseCacheHits       int64
 	ResponseCacheSavingsUSD float64
+
+	// TotalUSD by how it is known (GitHub #1240): said by the provider,
+	// calculated from pricing.yaml, or calculated for a self-hosted model
+	// nobody bills for. UnlabelledUSD is from rows older than the label.
+	ProviderUSD   float64
+	ComputedUSD   float64
+	NotionalUSD   float64
+	UnlabelledUSD float64
+	// ProviderCosts compares, per model, what the provider said it charged
+	// with what Vornik calculated for the same calls. Empty when no provider
+	// sent a cost.
+	ProviderCosts []ProviderCostRow
 
 	// Per-source breakdown (workflow_step vs dispatcher).
 	BySource []SourceSpendRow
@@ -127,6 +140,9 @@ type SpendData struct {
 	// per-key granularity and under-reports anyone holding two keys. Rows
 	// with no attributed key collapse into one "Unattributed" bucket.
 	ByAPIKey []APIKeySpendRow
+	// OwnKeysOnly: the reader is no administrator, so ByAPIKey holds the rows of
+	// their own keys and the page says so (#1407).
+	OwnKeysOnly bool
 
 	// Phase 1 signal cohorts — one row per (worker role, model) seen
 	// in step-outcome hallucination signals over the active window.
@@ -192,6 +208,40 @@ type HallucinationRollupRow struct {
 	LastRecordedAt time.Time
 }
 
+// ProviderCostRow is one model's reported cost beside the calculated one.
+type ProviderCostRow struct {
+	Model         string
+	ProviderUSD   float64
+	CalculatedUSD float64
+	DeltaUSD      float64 // positive when the provider charged more
+}
+
+// providerCostRows folds the (role, model) rows that carry a provider cost
+// into one row per model, highest charge first.
+func providerCostRows(rows []persistence.RoleModelSpend) []ProviderCostRow {
+	byModel := map[string]int{}
+	var out []ProviderCostRow
+	for _, r := range rows {
+		if r.ProviderRows == 0 {
+			continue
+		}
+		i, ok := byModel[r.Model]
+		if !ok {
+			i = len(out)
+			byModel[r.Model] = i
+			out = append(out, ProviderCostRow{Model: r.Model})
+		}
+		out[i].ProviderUSD += r.ProviderCostUSD
+		out[i].DeltaUSD += r.ProviderDeltaUSD
+		out[i].CalculatedUSD += r.ProviderCostUSD - r.ProviderDeltaUSD
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ProviderUSD > out[j].ProviderUSD })
+	return out
+}
+
+// CacheLossUSD is what prompt caching cost beyond what it saved.
+func (d SpendData) CacheLossUSD() float64 { return -d.TotalCacheSavingsUSD }
+
 // SourceSpendRow is the display shape: thin wrapper over the repo
 // type plus a derived percentage column.
 type SourceSpendRow struct {
@@ -203,7 +253,7 @@ type SourceSpendRow struct {
 	CompletionTokens int64
 	PctOfTotal       float64
 	// Cache observability per source. CacheHitRatioPct is
-	// cache_read / (cache_read + prompt_tokens) × 100; zero when
+	// cache_read / (prompt + cache_creation + cache_read) × 100; zero when
 	// the source never produced cache reads (the common case for
 	// non-Anthropic providers).
 	CacheCreationTokens int64
@@ -274,8 +324,8 @@ type RoleModelSpendRow struct {
 	// pair has met both the spend floor and baseline-oks threshold.
 	DriftHasBaseline bool
 	// Cache observability per (role, model). Sourced from the
-	// aggregation query; ratio = cache_read / (cache_read +
-	// prompt_tokens) × 100.
+	// aggregation query; ratio = cache_read / (prompt_tokens +
+	// cache_creation + cache_read) × 100.
 	CacheCreationTokens int64
 	CacheReadTokens     int64
 	CacheHitRatioPct    float64
@@ -398,13 +448,16 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 				CompletionTokens:    r.CompletionTokens,
 				CacheCreationTokens: r.CacheCreationTokens,
 				CacheReadTokens:     r.CacheReadTokens,
-				CacheHitRatioPct:    decorateCacheRatioPct(r.PromptTokens, r.CacheReadTokens),
+				CacheHitRatioPct:    decorateCacheRatioPct(r.PromptTokens, r.CacheCreationTokens, r.CacheReadTokens),
 			}
 			if total > 0 {
 				row.PctOfTotal = r.CostUSD / total * 100
 			}
 			data.BySource = append(data.BySource, row)
 			data.TotalUSD += r.CostUSD
+			data.ProviderUSD += r.ProviderCostUSD
+			data.ComputedUSD += r.ComputedCostUSD
+			data.NotionalUSD += r.NotionalCostUSD
 			data.TotalPromptTokens += r.PromptTokens
 			data.TotalCompletionTokens += r.CompletionTokens
 			data.TotalCalls += r.CallCount
@@ -412,6 +465,10 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 			// not nothing either — surfacing them keeps "why is my call count lower
 			// than my stage count" answerable on the page itself.
 			data.TotalCacheHits += r.CacheHitCount
+		}
+		// Below a ten-thousandth of a dollar it is rounding, not old rows.
+		if rest := data.TotalUSD - data.ProviderUSD - data.ComputedUSD - data.NotionalUSD; rest >= 0.0001 {
+			data.UnlabelledUSD = rest
 		}
 		if total := data.TotalPromptTokens + data.TotalCompletionTokens; total > 0 {
 			data.InputRatioPct = float64(data.TotalPromptTokens) / float64(total) * 100
@@ -435,7 +492,7 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 				CompletionTokens:    spend.CompletionTokens,
 				CacheCreationTokens: spend.CacheCreationTokens,
 				CacheReadTokens:     spend.CacheReadTokens,
-				CacheHitRatioPct:    decorateCacheRatioPct(spend.PromptTokens, spend.CacheReadTokens),
+				CacheHitRatioPct:    decorateCacheRatioPct(spend.PromptTokens, spend.CacheCreationTokens, spend.CacheReadTokens),
 			}
 			if spend.TaskCount > 0 {
 				row.CostPerTaskUSD = spend.CostUSD / float64(spend.TaskCount)
@@ -481,6 +538,7 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 		// local-llm-response-cache-design.md). The cap is applied to the
 		// displayed rows after the totals are taken.
 		rows := s.roleModelSpendForScope(ctx, iter, since, 0)
+		data.ProviderCosts = providerCostRows(rows)
 		// Compute drift first so the leaderboard rows can join
 		// against it. Drift uses its own current/baseline windows
 		// (24h vs 7d) regardless of the page's selected window —
@@ -530,7 +588,8 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 			// (un-displayed) model name so the pricing lookup hits;
 			// the displayed role label has already been mapped above.
 			if s.assistantPricing != nil {
-				data.TotalCacheSavingsUSD += s.assistantPricing.CacheSavingsUSD(r.Model, int(r.CacheReadTokens))
+				data.TotalCacheSavingsUSD += s.assistantPricing.CacheSavingsUSD(r.Model, int(r.CacheReadTokens)) -
+					s.assistantPricing.CacheWriteSurchargeUSD(r.Model, int(r.CacheCreationTokens))
 			}
 			data.TopRoleModels = append(data.TopRoleModels, row)
 		}
@@ -546,7 +605,9 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	{
-		rows := s.apiKeySpendForScope(ctx, iter, since)
+		use := s.credentialUse(r)
+		data.OwnKeysOnly = !use.All
+		rows := s.apiKeySpendForScope(ctx, use, iter, since)
 		for _, r := range rows {
 			row := APIKeySpendRow{
 				KeyName:             r.KeyName,
@@ -559,7 +620,7 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 				CompletionTokens:    r.CompletionTokens,
 				CacheCreationTokens: r.CacheCreationTokens,
 				CacheReadTokens:     r.CacheReadTokens,
-				CacheHitRatioPct:    decorateCacheRatioPct(r.PromptTokens, r.CacheReadTokens),
+				CacheHitRatioPct:    decorateCacheRatioPct(r.PromptTokens, r.CacheCreationTokens, r.CacheReadTokens),
 			}
 			if data.TotalUSD > 0 {
 				row.PctOfTotal = r.CostUSD / data.TotalUSD * 100
@@ -664,7 +725,7 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 
 // computeCacheHeadline decorates each leaderboard row in place with its
 // CacheHitRatioPct and returns aggregate cache totals + the global hit
-// ratio (cache_read / (cache_read + prompt_tokens) × 100). Returns zero
+// ratio (cache_read / (prompt + cache_creation + cache_read) × 100). Returns zero
 // instead of NaN when no cache or prompt traffic exists in the window —
 // the template would otherwise render "NaN%".
 //
@@ -678,21 +739,16 @@ func computeCacheHeadline(rows []RoleModelSpendRow) (decorated []RoleModelSpendR
 		totalRead += rows[i].CacheReadTokens
 		totalPrompt += rows[i].PromptTokens
 
-		if denom := rows[i].PromptTokens + rows[i].CacheReadTokens; denom > 0 {
-			rows[i].CacheHitRatioPct = float64(rows[i].CacheReadTokens) / float64(denom) * 100
-		}
+		rows[i].CacheHitRatioPct = decorateCacheRatioPct(rows[i].PromptTokens, rows[i].CacheCreationTokens, rows[i].CacheReadTokens)
 	}
-	if denom := totalPrompt + totalRead; denom > 0 {
-		hitRatioPct = float64(totalRead) / float64(denom) * 100
-	}
-	return rows, totalCreation, totalRead, hitRatioPct
+	return rows, totalCreation, totalRead, decorateCacheRatioPct(totalPrompt, totalCreation, totalRead)
 }
 
-// decorateCacheRatioPct fills the CacheHitRatioPct on a per-source /
-// per-project row given prompt + cache_read counts. Same divide-by-zero
-// guard as computeCacheHeadline.
-func decorateCacheRatioPct(promptTokens, cacheReadTokens int64) float64 {
-	denom := promptTokens + cacheReadTokens
+// decorateCacheRatioPct is the share of all input tokens read from the cache,
+// in percent, or 0 without input. The three counts are disjoint; writes are
+// input too (GitHub #1330).
+func decorateCacheRatioPct(promptTokens, cacheCreationTokens, cacheReadTokens int64) float64 {
+	denom := promptTokens + cacheCreationTokens + cacheReadTokens
 	if denom <= 0 {
 		return 0
 	}
@@ -761,6 +817,8 @@ func displaySource(s string) string {
 		return "Chat dispatcher"
 	case "judge":
 		return "Hallucination judge"
+	case "write_judge":
+		return "Write judge"
 	case "post_mortem":
 		return "Post-mortem explainer"
 	case "kg_extraction":
@@ -1086,6 +1144,9 @@ func (s *Server) sourceSpendForScope(ctx context.Context, iter []string, since t
 				e.CompletionTokens += r.CompletionTokens
 				e.CacheCreationTokens += r.CacheCreationTokens
 				e.CacheReadTokens += r.CacheReadTokens
+				e.ProviderCostUSD += r.ProviderCostUSD
+				e.ComputedCostUSD += r.ComputedCostUSD
+				e.NotionalCostUSD += r.NotionalCostUSD
 			} else {
 				cp := r
 				m[r.Source] = &cp
@@ -1125,6 +1186,9 @@ func (s *Server) roleModelSpendForScope(ctx context.Context, iter []string, sinc
 				e.CompletionTokens += r.CompletionTokens
 				e.CacheCreationTokens += r.CacheCreationTokens
 				e.CacheReadTokens += r.CacheReadTokens
+				e.ProviderCostUSD += r.ProviderCostUSD
+				e.ProviderDeltaUSD += r.ProviderDeltaUSD
+				e.ProviderRows += r.ProviderRows
 			} else {
 				cp := r
 				m[k] = &cp
@@ -1156,11 +1220,18 @@ func (s *Server) roleModelSpendForScope(ctx context.Context, iter []string, sinc
 // truncation is logged rather than left to look like completeness (review
 // finding 5, 2026-08-04); a global top-N would need one query across projects,
 // which the per-project scoping this page is built on does not offer.
-func (s *Server) apiKeySpendForScope(ctx context.Context, iter []string, since time.Time) []persistence.APIKeySpend {
+//
+// A reader who is no administrator gets the rows of their own keys only
+// (#1407). Their key may be the project's smallest, so for them each project is
+// read far past the leaderboard's 20.
+func (s *Server) apiKeySpendForScope(ctx context.Context, use api.CredentialUse, iter []string, since time.Time) []persistence.APIKeySpend {
 	m := map[string]*persistence.APIKeySpend{}
 	var order []string
 	for _, pid := range iter {
-		const perProject = 20
+		perProject := 20
+		if !use.All {
+			perProject = adoptionSampleCap
+		}
 		rows, err := s.llmUsageRepo.AggregateByAPIKey(ctx, since, time.Time{}, perProject, pid)
 		if err != nil {
 			s.logger.Warn().Err(err).Str("project_id", pid).Msg("spend: API key leaderboard failed")
@@ -1172,6 +1243,9 @@ func (s *Server) apiKeySpendForScope(ctx context.Context, iter []string, since t
 		}
 		for _, r := range rows {
 			k := r.APIKeyID
+			if !use.All && !use.Sees(k) {
+				continue
+			}
 			if e := m[k]; e != nil {
 				e.CostUSD += r.CostUSD
 				e.CallCount += r.CallCount

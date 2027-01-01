@@ -113,11 +113,11 @@ func TestRetrySuppressPressureRatioIgnoresInvalidEnv(t *testing.T) {
 
 func TestCostAwareRetrySuppressedErrorWrapsOriginal(t *testing.T) {
 	orig := errors.New("PROVIDER_ERROR upstream 500")
-	err := costAwareRetrySuppressedError("infra retry", "large request", orig)
+	err := costAwareRetrySuppressedError("shape retry", "large request", orig)
 	if !errors.Is(err, orig) {
 		t.Fatalf("suppression error should wrap original error")
 	}
-	if !strings.Contains(err.Error(), "cost-aware retry suppressed for infra retry") {
+	if !strings.Contains(err.Error(), "cost-aware retry suppressed for shape retry") {
 		t.Fatalf("suppression error missing context: %v", err)
 	}
 }

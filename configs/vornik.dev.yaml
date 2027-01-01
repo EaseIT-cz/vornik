@@ -42,7 +42,6 @@ scheduler:
 
 logging:
   level: debug   # chattier than prod; flip to info to quiet down
-  format: text   # human-readable console output for dev
 
 # Loopback bind + auth off = friction-free local API/UI. Do NOT copy this
 # combination to any non-loopback deployment.

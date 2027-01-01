@@ -115,6 +115,18 @@ type ChannelReceiver struct {
 	// decides, never message text. Nil, or "", leaves those tasks
 	// unattributed, which memory verification does not trust.
 	TaskPrincipal func(ctx context.Context, msg conversation.ChannelMessage) string
+	// AuditUser fills Request.AuditUser. Nil: the speaker names the person.
+	AuditUser func(ctx context.Context, msg conversation.ChannelMessage) string
+
+	// MissionTalk takes a message that is for a mission before the agent sees
+	// it (GitHub #1378; missions design 10.30). Nil means never. Telegram leaves
+	// it nil and asks earlier, before its queue of turns.
+	MissionTalk conversation.MissionTalk
+
+	// TaskReplies takes a message in a thread about a task, after the missions
+	// (GitHub #1382). Nil means never. Telegram has a reply gesture and asks
+	// earlier, in the bot.
+	TaskReplies conversation.TaskReplies
 }
 
 // DefaultChannelTurnTimeout is the turn bound for a channel that sets none
@@ -171,9 +183,10 @@ type SessionStore interface {
 	Load(ctx context.Context, msg conversation.ChannelMessage) (Session, error)
 
 	// Append records the dispatcher's reply turn into the session's
-	// persistent state. Implementations also update the active
-	// project from result.NewProject when non-empty and trim history
-	// per the session's max-history policy.
+	// persistent state and trims history per the session's max-history
+	// policy. The turn goes to the conversation in which it began
+	// (result.Began), never to the one of result.NewProject; a store whose
+	// sessions can change project starts the next turn there (GitHub #1473).
 	Append(ctx context.Context, msg conversation.ChannelMessage, result Result) error
 }
 
@@ -187,9 +200,19 @@ type Session struct {
 	// dispatcher.
 	History []chat.Message
 
+	// StoredText maps the text of a user message in History to the text the
+	// store keeps, where the two differ: a group's store marks the messages of
+	// other people for one turn (GitHub #1751). The receiver puts the original
+	// back before Append.
+	StoredText map[string]string
+
 	// ActiveProject is the project_id currently /project'd into for
 	// this session. Empty when no project has been selected.
 	ActiveProject string
+
+	// ProjectChoice is TurnStart.Choice as it was with ActiveProject. Zero for
+	// a store whose sessions keep one project.
+	ProjectChoice uint64
 
 	// AvailableProjects is the registry snapshot used to populate
 	// the dispatcher's system prompt. Nil acceptable; the dispatcher
@@ -197,8 +220,8 @@ type Session struct {
 	AvailableProjects []*registry.Project
 
 	// AllowedProjects is the speaker's project-access scope (same
-	// shape as Request.AllowedProjects). Nil = no restriction;
-	// non-empty = exact-match whitelist with "*" wildcard.
+	// shape as Request.AllowedProjects): project ids, or "*" for every
+	// project. Empty or nil is none.
 	AllowedProjects []string
 
 	// LeadSystemPrompt overrides the default dispatcher system
@@ -238,7 +261,7 @@ type Session struct {
 // Receive implements conversation.Receiver. Runs the dispatcher with
 // the channel's session state, routes the assistant reply back
 // through Channel.Send (or StreamingSend when supported), and
-// persists the updated session.
+// persists the updated session. A panic in the turn is its error.
 func (r *ChannelReceiver) Receive(ctx context.Context, msg conversation.ChannelMessage) error {
 	if r.Agent == nil {
 		return errors.New("dispatcher: ChannelReceiver.Agent is nil")
@@ -256,7 +279,7 @@ func (r *ChannelReceiver) Receive(ctx context.Context, msg conversation.ChannelM
 		}
 		turnCtx, cancel := context.WithTimeoutCause(ctx, limit, errChannelTurnTimeout)
 		defer cancel()
-		if err := r.receive(turnCtx, msg); err != nil {
+		if err := conversation.Guarded(func() error { return r.receive(turnCtx, msg) }); err != nil {
 			// Only this bound is the turn's deadline; an inner call that timed
 			// out inside a live turn stays an ordinary error.
 			if errors.Is(context.Cause(turnCtx), errChannelTurnTimeout) && ctx.Err() == nil {
@@ -269,7 +292,7 @@ func (r *ChannelReceiver) Receive(ctx context.Context, msg conversation.ChannelM
 		}
 		return nil
 	}
-	return r.receive(ctx, msg)
+	return conversation.Guarded(func() error { return r.receive(ctx, msg) })
 }
 
 // receive is Receive's body, run under the turn's bound.
@@ -292,6 +315,19 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 	if err := r.serveDisclosure(ctx, msg); err != nil {
 		return err
 	}
+	if r.MissionTalk != nil && r.MissionTalk.Take(ctx, r.Channel, msg) {
+		return nil
+	}
+	if r.TaskReplies != nil {
+		about, done := r.TaskReplies.Take(ctx, r.Channel, msg)
+		if done {
+			return nil
+		}
+		msg.About = about
+	}
+	if q, ok := r.Channel.(conversation.QuotingChannel); ok && msg.Quoted == nil {
+		msg.Quoted = q.QuotedMessage(ctx, msg)
+	}
 
 	// Media on this turn: classify each attachment, decide whether this
 	// model can perceive it, and append a directive generated from the
@@ -300,7 +336,7 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 	// see LLD § https://docs.vornik.io §4.3
 	outcomes := r.buildSightOutcomes(ctx, msg)
 	r.observeOutcomes(outcomes)
-	turnText := enrichUserContent(msg) + mediaNotes(outcomes)
+	turnText := enrichUserContent(msg) + ReplyContext(msg) + mediaNotes(outcomes)
 	userTurn := chat.Message{Role: "user", Content: turnText}
 	if blocks := mediaBlocks(turnText, outcomes); blocks != nil {
 		userTurn.Blocks = blocks
@@ -351,6 +387,7 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 		OperatorID:           operatorID,
 		OperatorView:         r.OperatorView != nil && r.OperatorView(ctx, msg),
 		TaskPrincipal:        r.taskPrincipal(ctx, msg),
+		AuditUser:            r.auditUser(ctx, msg),
 	}
 
 	result := r.dispatch(ctx, msg.SessionID, req)
@@ -371,6 +408,12 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 		// regardless of size) and a cache-prefix invalidation each turn.
 		// see LLD § https://docs.vornik.io §4.3(1)
 		result.Messages = stripInlineMedia(result.Messages)
+		for i, m := range result.Messages {
+			if original, ok := sess.StoredText[m.Content]; ok && m.Role == "user" {
+				result.Messages[i].Content = original // stripInlineMedia made the copy
+			}
+		}
+		result.Began = TurnStart{Project: sess.ActiveProject, Choice: sess.ProjectChoice}
 		if err := r.Sessions.Append(ctx, msg, result); err != nil {
 			return fmt.Errorf("dispatcher: session append: %w", err)
 		}
@@ -581,15 +624,27 @@ func (r *ChannelReceiver) dispatch(ctx context.Context, sessionID string, req Re
 	}
 
 	_, closeErr := stream.Close()
-	if (streamErr != nil || closeErr != nil) && streamedText == "" {
-		// Stream finalisation failed — fall back to a one-shot Send
-		// only when nothing was delivered. If Telegram already has a
-		// partially edited message, sending a second full reply is the
-		// duplicate-message failure mode this path is meant to avoid.
-		r.sendReply(ctx, sessionID, finalText)
+	if streamErr == nil && closeErr == nil {
+		return result
 	}
+	// What the person sees of the stream is unknown: a channel may buffer the
+	// last deltas. Send the reply once more, whole, and when part of it was
+	// shown say why, so that it does not read as a second answer (GitHub
+	// #1326). Detached: the turn's own context may have broken the stream.
+	r.logger().Warn().Errs("errors", []error{streamErr, closeErr}).Str("channel", r.Channel.Name()).Str("session", sessionID).
+		Msg("dispatcher: the reply's stream broke; sending the whole reply")
+	if streamedText != "" && finalText != "" {
+		finalText = brokenStreamLead + finalText
+	}
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), streamFailureNoticeTimeout)
+	defer cancel()
+	r.sendReply(sendCtx, sessionID, finalText)
 	return result
 }
+
+// brokenStreamLead stands above a reply that is sent again because its stream
+// broke.
+const brokenStreamLead = "[The message above may be incomplete. This is the whole reply:]\n\n"
 
 // streamFailureNoticeTimeout bounds the one-message fallback of the failure
 // notice, sent on a context detached from the (possibly ended) turn.
@@ -620,6 +675,8 @@ func FailureNotice(ctx context.Context, err error, partial bool) string {
 	}
 	var why string
 	switch cause := ctxerr.Classify(ctx, err); {
+	case errors.Is(err, conversation.ErrTurnPanicked):
+		why = "a fault in Vornik ended this chat turn; the log has the details"
 	case errors.Is(err, conversation.ErrTurnDeadline):
 		// The receiver's own turn bound, reported to a caller whose
 		// context is still live (Slack's dispatch bound, #914).
@@ -782,6 +839,18 @@ func (r *ChannelReceiver) logger() *zerolog.Logger {
 	}
 	nop := zerolog.Nop()
 	return &nop
+}
+
+// SubjectOfTurn reads back the subject line enrichUserContent wrote into a
+// stored user turn, "" when the turn has none.
+func SubjectOfTurn(userMessage string) string {
+	headers, _, _ := strings.Cut(userMessage, "\n\n")
+	for _, line := range strings.Split(headers, "\n") {
+		if subject, ok := strings.CutPrefix(line, "Subject: "); ok {
+			return strings.TrimSpace(subject)
+		}
+	}
+	return ""
 }
 
 // enrichUserContent folds the envelope context — the subject line and
@@ -970,6 +1039,14 @@ func humanBytes(n int64) string {
 // Compile-time guard: *ChannelReceiver satisfies the conversation
 // Receiver contract.
 var _ conversation.Receiver = (*ChannelReceiver)(nil)
+
+// auditUser is the account behind a turn as the channel knows it, or "".
+func (r *ChannelReceiver) auditUser(ctx context.Context, msg conversation.ChannelMessage) string {
+	if r == nil || r.AuditUser == nil {
+		return ""
+	}
+	return r.AuditUser(ctx, msg)
+}
 
 // taskPrincipal is the channel's attribution of a turn, or "".
 func (r *ChannelReceiver) taskPrincipal(ctx context.Context, msg conversation.ChannelMessage) string {

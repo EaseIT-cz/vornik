@@ -60,7 +60,7 @@ REPO_URL="${VORNIK_REPO_URL:-https://github.com/EaseIT-cz/vornik}"
 # (`make quickstart-stamp-ref REF=<tag>`), so the PUBLISHED installer pins a
 # concrete release rather than a moving branch. Keep it a real, recent tag in
 # the repo. Override at runtime with VORNIK_REF (e.g. VORNIK_REF=main).
-DEFAULT_VORNIK_REF="2026.12.7"
+DEFAULT_VORNIK_REF="2027.1.0"
 REF="${VORNIK_REF:-$DEFAULT_VORNIK_REF}"
 DIR="${VORNIK_DIR:-$HOME/vornik}"
 HTTP_PORT="${VORNIK_HTTP_PORT:-8080}"
@@ -90,6 +90,8 @@ vornik_scrub() {
   sed -E \
     -e 's/(Bearer|token|secret|password|passwd|api[_-]?key|access[_-]?key)([=: ]+)[^[:space:]"'"'"']+/\1\2<redacted>/Ig' \
     -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/<redacted-jwt>/g' \
+    -e 's/sk-(vornik|swarmd)-[A-Za-z0-9_.-]{12,}/<redacted-key>/g' \
+    -e 's/vo_(at|rt|tk)_[A-Za-z0-9_-]{12,}/<redacted-key>/g' \
     -e 's/\bsk-[A-Za-z0-9_-]{12,}/<redacted-key>/g' \
     -e 's/\bAKIA[0-9A-Z]{12,}/<redacted-key>/g' \
     -e 's/([?&](token|key|api_key|secret|password|access_key)=)[^&[:space:]]+/\1<redacted>/Ig' \
@@ -185,17 +187,37 @@ fi
 have_compose() { podman compose version >/dev/null 2>&1 || command -v podman-compose >/dev/null 2>&1; }
 is_immutable() { [ -f /run/ostree-booted ] || command -v rpm-ostree >/dev/null 2>&1; }
 
-# install_sys <pkg...> — best-effort system package install. brew first
-# (immutable-friendly, no root), then the classic distro managers. Returns
-# non-zero WITHOUT dying so the caller can fall back or print guidance.
-install_sys() {
-  if   command -v brew    >/dev/null 2>&1; then brew install "$@"
-  elif command -v dnf     >/dev/null 2>&1; then sudo dnf install -y "$@"
-  elif command -v apt-get >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y "$@"
-  elif command -v zypper  >/dev/null 2>&1; then sudo zypper install -y "$@"
-  elif command -v pacman  >/dev/null 2>&1; then sudo pacman -Sy --noconfirm "$@"
+# sys_install_cmd <pkg...> — print the system package command. brew first
+# (immutable-friendly, no root), then the classic distro managers.
+sys_install_cmd() {
+  if   command -v brew    >/dev/null 2>&1; then echo "brew install $*"
+  elif command -v dnf     >/dev/null 2>&1; then echo "sudo dnf install -y $*"
+  elif command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get update && sudo apt-get install -y $*"
+  elif command -v zypper  >/dev/null 2>&1; then echo "sudo zypper install -y $*"
+  elif command -v pacman  >/dev/null 2>&1; then echo "sudo pacman -Sy --noconfirm $*"
   else return 1
   fi
+}
+
+# install_sys <pkg...> — run it. Returns non-zero WITHOUT dying so the caller
+# can fall back or print guidance.
+install_sys() {
+  _cmd="$(sys_install_cmd "$@")" || return 1
+  eval "$_cmd"
+}
+
+# require_sudo_can_ask <pkg...> — a coding agent's shell usually has no
+# terminal, so a sudo that needs a password fails there. Stop before that with
+# the whole command, so the user is asked once (#944). brew needs no sudo.
+require_sudo_can_ask() {
+  _cmd="$(sys_install_cmd "$@")" || return 0
+  case "$_cmd" in sudo*) ;; *) return 0 ;; esac
+  [ "$(id -u)" != 0 ] || return 0
+  sudo -n true >/dev/null 2>&1 && return 0
+  (: <"${QUICKSTART_TTY:-/dev/tty}") 2>/dev/null && return 0
+  die "sudo needs a password, and this shell has no terminal to ask for it.
+  Run this in a terminal, then run the installer again:
+      $_cmd"
 }
 
 # Compose provider: podman's `compose` subcommand just shells out to whatever
@@ -278,6 +300,14 @@ EOF
       *) warn "Please answer y, n, or s." ;;
     esac
   done
+}
+
+# make_data_dir <path>: create Vornik's data folder, closed to the machine's
+# other accounts, as the Enterprise package does: task results lie in it, and the
+# files below it are 0644 (GitHub #1563). An existing folder keeps its mode.
+make_data_dir() {
+  [ -d "$1" ] && return 0
+  mkdir -p "$1" && chmod 0750 "$1"
 }
 
 # require_safe_checkout_dir <path> — quickstart may delete and re-clone the
@@ -399,6 +429,25 @@ ensure_api_key() {
   ok "Generated an API key in $_cfg/secrets/api.env (0600)"
 }
 
+# ensure_scraper_token <config_dir> <deps_env> <scraper port> — a token for a
+# scraper this install is about to register (GitHub #1711): one value in the deps
+# .env (the container's) and in <config_dir>/secrets/scraper.env (the daemon's),
+# both 0600. Returns 1, and touches nothing, when config.yaml or a project
+# already names a scraper: that entry may send no token, and a scraper that asks
+# for one would then refuse every call. The doctor's scraper_token check says
+# how to turn it on there. Never prints the token.
+ensure_scraper_token() {
+  grep -Eqs '^[^#]*name:[[:space:]]*["'"'"']?scraper["'"'"']?([[:space:],}#]|$)' "$1/config.yaml" && return 1
+  grep -Eqs "^[^#]*url:.*:$3([/\"'[:space:]]|\$)" "$1"/configs/projects/*.yaml && return 1
+  _st="$(env_get "$2" SCRAPER_AUTH_TOKEN)"
+  [ -n "$_st" ] || _st="$(rand_hex)"
+  mkdir -p "$1/secrets" && chmod 700 "$1/secrets" || return 1
+  ( umask 077; printf '# The scraper token the daemon sends; the same value is in the deps .env.\n# Generated by quickstart.sh.\nSCRAPER_AUTH_TOKEN=%s\n' "$_st" > "$1/secrets/scraper.env" ) || return 1
+  chmod 600 "$1/secrets/scraper.env"
+  env_set "$2" SCRAPER_AUTH_TOKEN "$_st" || { rm -f "$1/secrets/scraper.env"; return 1; }
+  ok "The scraper asks for a token (secrets/scraper.env + deps .env, 0600)"
+}
+
 # db_volume_absent — true only when podman lists volumes and none is
 # vornik-postgres-data, i.e. no local database can hold a password yet
 # (Postgres fixes it when the volume is first initialised). A podman that
@@ -517,6 +566,16 @@ db_host_local() {
     postgres|localhost|127.*|::1|"[::1]"|0.0.0.0|::) return 0 ;;
   esac
   return 1
+}
+
+# stamp_host_values <vornik.env> <uid:gid> <database port> <HTTP port>:
+# writes both ports to every setting that names one, so an install on other
+# ports starts (GitHub #1690).
+stamp_host_values() {
+  env_set "$1" VORNIK_RUN_AS_USER "$2" && env_set "$1" VORNIK_DATABASE_PORT "$3" || return 1
+  [ "$3" = 5432 ] || env_set "$1" VORNIK_DB_WAIT_PORT "$3" || return 1
+  [ "$4" = 8080 ] && return 0
+  env_set "$1" VORNIK_SERVER_ADDRESS "0.0.0.0:$4" && env_set "$1" AGENT_LLM_ENDPOINT "http://host.containers.internal:$4/api/v1"
 }
 
 # seed_db_password <config_dir> <deps_env> <deps_env_example> — keep the
@@ -757,6 +816,10 @@ missing=()
 for t in podman git curl; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
 if [ "${#missing[@]}" -gt 0 ]; then
   log "Installing: ${missing[*]}"
+  compose_pkg=""
+  have_compose || compose_pkg=podman-compose
+  # shellcheck disable=SC2086 # empty means no extra package
+  is_immutable || require_sudo_can_ask "${missing[@]}" $compose_pkg
   if ! install_sys "${missing[@]}"; then
     if is_immutable; then
       die "Immutable OS detected and these tools are missing: ${missing[*]}.
@@ -770,9 +833,8 @@ fi
 command -v podman >/dev/null 2>&1 || die "podman is required but still not available."
 check_user_namespaces
 
-ensure_compose || die "No podman compose provider available. Install one without root via:
-      python3 -m pip install --user podman-compose      (or: brew install podman-compose)
-  then re-run."
+ensure_compose || die "No podman compose provider available. Install one in a terminal, then re-run:
+      $(sys_install_cmd podman-compose || echo 'python3 -m pip install --user podman-compose')"
 
 compose=(podman compose)
 podman compose version >/dev/null 2>&1 || compose=(podman-compose)
@@ -856,6 +918,8 @@ esac
 # silently rewriting a user's shell rc is not ours to do.
 if [ -x "$DIR/scripts/gen-shell-env.sh" ] || [ -r "$DIR/scripts/gen-shell-env.sh" ]; then
   if bash "$DIR/scripts/gen-shell-env.sh" "$CONFIG_DIR" "$DATA_DIR" "$CONFIG_DIR/shell-env.sh" >/dev/null 2>&1; then
+    # vornikctl asks 8080 unless told otherwise (#1690).
+    [ "$HTTP_PORT" = 8080 ] || printf 'export VORNIK_API_URL="http://localhost:%s"\n' "$HTTP_PORT" >> "$CONFIG_DIR/shell-env.sh"
     ok "Wrote $CONFIG_DIR/shell-env.sh (makes vornikctl resolve the same config as the daemon)"
     log "  To use it in every shell, add this line to your shell rc:"
     log "    [ -r \"$CONFIG_DIR/shell-env.sh\" ] && . \"$CONFIG_DIR/shell-env.sh\""
@@ -895,6 +959,7 @@ fi
 # 5. Seed host config (XDG) on first run. Never clobber existing files so a
 #    re-run preserves operator edits and project/swarm changes.
 # ---------------------------------------------------------------------------
+make_data_dir "$DATA_DIR" || die "Could not create $DATA_DIR."
 mkdir -p "$CONFIG_DIR/configs" "$DATA_DIR/artifacts" "$DATA_DIR/workspaces"
 
 # Guard: the seed templates must exist in the checkout. If they don't, $DIR is
@@ -924,16 +989,19 @@ if [ ! -f "$CONFIG_DIR/vornik.env" ]; then
   cp "$DIR/deployments/podman/vornik.env.example" "$CONFIG_DIR/vornik.env"
   chmod 600 "$CONFIG_DIR/vornik.env"
   # Stamp host-specific values into the freshly seeded env only.
-  sed -i \
-    -e "s|^VORNIK_RUN_AS_USER=.*|VORNIK_RUN_AS_USER=$(id -u):$(id -g)|" \
-    -e "s|^VORNIK_DATABASE_PORT=.*|VORNIK_DATABASE_PORT=${PG_PORT}|" \
-    "$CONFIG_DIR/vornik.env"
+  stamp_host_values "$CONFIG_DIR/vornik.env" "$(id -u):$(id -g)" "$PG_PORT" "$HTTP_PORT" || die "cannot write $CONFIG_DIR/vornik.env"
   ok "Seeded $CONFIG_DIR/vornik.env (add your LLM key here)"
 fi
 # One database password in vornik.env and the deps .env, generated per install
 # and never the shipped constant (GitHub #412, design §3.3). This owns the deps
 # .env: it creates it from the example, so step 6 does not.
+new_deps_env=""; [ -f "$DIR/deployments/podman/.env" ] || new_deps_env=1
 seed_db_password "$CONFIG_DIR" "$DIR/deployments/podman/.env" "$DIR/deployments/podman/.env.example"
+# Every later compose run reads the port here. A re-run without POSTGRES_PORT
+# keeps the port that the service uses (#1690).
+[ -n "${POSTGRES_PORT:-}" ] || PG_PORT="$(env_get "$CONFIG_DIR/vornik.env" VORNIK_DATABASE_PORT)"
+PG_PORT="${PG_PORT:-5432}"
+[ -z "$new_deps_env" ] || env_set "$DIR/deployments/podman/.env" POSTGRES_PORT "$PG_PORT" || die "cannot write $DIR/deployments/podman/.env"
 ensure_api_key "$CONFIG_DIR"
 [ -n "$new_install" ] || warn_auth_disabled "$CONFIG_DIR/config.yaml"
 if [ -n "${VORNIK_PUBLIC_HOSTNAME:-}" ] && [ -z "$new_install" ] && ! grep -q 'header: X-Real-IP' "$CONFIG_DIR/config.yaml"; then
@@ -967,11 +1035,14 @@ enable_podman_restart
 # scraper.compose.yaml is Enterprise-only (stripped from the CE tree).
 if [ -f scraper.compose.yaml ]; then
   log "Starting the scraper (Enterprise)..."
+  scraper_auth=()
+  if ensure_scraper_token "$CONFIG_DIR" .env "${SCRAPER_PORT:-8787}"; then scraper_auth=(--bearer-secret SCRAPER_AUTH_TOKEN); fi
   if "${compose[@]}" -f scraper.compose.yaml up -d --build; then
     # Register it daemon-wide (#1216), unless config.yaml already names a
     # scraper: an operator's entry is never edited. Projects still subscribe.
     "$BIN_DIR/vornikctl" config mcp-server-ensure --config "$CONFIG_DIR/config.yaml" \
       --name scraper --transport sse --url "http://127.0.0.1:${SCRAPER_PORT:-8787}/sse" --timeout-seconds 90 \
+      ${scraper_auth[@]+"${scraper_auth[@]}"} \
       || warn "could not register the scraper in $CONFIG_DIR/config.yaml; vornikctl doctor names the entry to add."
   else
     warn "scraper failed to start — research-via-browser features will be unavailable."
@@ -987,7 +1058,9 @@ install -m 0644 "$DIR/deployments/podman/systemd/vornik.service" "$UNIT_DIR/vorn
 systemctl --user daemon-reload
 systemctl --user enable --now vornik.service || die "Failed to start vornik.service. Check: journalctl --user -u vornik -e"
 # Daily scheduled backup (#1203); never replaces an existing unit, never fails.
-bash "$DIR/deployments/podman/install-backup-timer.sh" "$UNIT_DIR" "$CONFIG_DIR" "$BIN_DIR" || true
+bash "$DIR/deployments/podman/install-timer.sh" vornik-backup on "$UNIT_DIR" "$CONFIG_DIR" "$BIN_DIR" || true
+# Project dependencies on a timer (#1365): installed, off until turned on.
+bash "$DIR/deployments/podman/install-timer.sh" vornik-deps off "$UNIT_DIR" "$CONFIG_DIR" "$BIN_DIR" || true
 
 # Optional HTTPS front door (#839): Caddy terminates TLS for the daemon.
 if [ -n "${VORNIK_PUBLIC_HOSTNAME:-}" ]; then
@@ -1032,6 +1105,7 @@ cat <<EOF
     guided   open http://localhost:${HTTP_PORT}/ui — the first-run setup guide
              (/ui/setup) tests your endpoint + key and creates a first project
     manual   edit ${CONFIG_DIR}/vornik.env    # set VORNIK_CHAT_API_KEY (+ CHAT_ENDPOINT / CHAT_MODEL)
+             and  ${CONFIG_DIR}/config.yaml   # chat: enabled: true
              then  systemctl --user restart vornik
 
   ${c_green}Control${c_off}
@@ -1043,7 +1117,7 @@ cat <<EOF
     logs     journalctl --user -u vornik -f
     restart  systemctl --user restart vornik
     stop     systemctl --user stop vornik
-    deps     (cd ${DIR}/deployments/podman && ${compose[*]} -f deps.compose.yaml down)   # add -v to wipe data
+    deps     (cd ${DIR}/deployments/podman && ${compose[*]} -f deps.compose.yaml down)   # the data stays; never add -v, see deployments/podman/README.md
 
 EOF
 

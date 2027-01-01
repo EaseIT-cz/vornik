@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"vornik.io/vornik/internal/atomicfile"
 )
 
 // WriteEnvSecret writes or replaces one NAME=value line in the file at
@@ -42,7 +44,9 @@ func WriteEnvSecret(dir, filename, name, value string) (string, error) {
 		lines = append(lines, prefix+value)
 	}
 	content := strings.Join(lines, "\n") + "\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	// Whole or not at all: the file holds the other secrets too, and a full
+	// disk in the middle of a write in place would take them (GitHub #1542).
+	if err := atomicfile.Write(path, []byte(content)); err != nil {
 		return "", fmt.Errorf("write %q: %w", path, err)
 	}
 	// Chmod after write in case the file already existed with looser perms.

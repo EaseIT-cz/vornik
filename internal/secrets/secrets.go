@@ -29,10 +29,14 @@
 package secrets
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -177,6 +181,9 @@ type Finding struct {
 	Match string
 	Start int
 	End   int
+
+	joined bool   // MergeOverlaps put more than one finding in the span
+	quote  string // what Redact writes around the marker, for a JSON number
 }
 
 // FindingTypeEntropy is the Type value for high-entropy (Shannon)
@@ -254,7 +261,7 @@ func DefaultPatterns() []Pattern {
 			Description: "AWS Access Key ID",
 		},
 		{
-			Name:        "aws_secret_key",
+			Name:        typeAWSSecretKey,
 			Regex:       `(?i)aws(.{0,20})?(secret|sk)(.{0,20})?['"]?([A-Za-z0-9/+=]{40})['"]?`,
 			Description: "AWS Secret Access Key (40-char base64-shaped value following an aws_secret label)",
 		},
@@ -289,6 +296,16 @@ func DefaultPatterns() []Pattern {
 			Regex:       `\bxox[baprs]-[A-Za-z0-9-]{10,}\b`,
 			Description: "Slack API token (bot/app/user/legacy/refresh)",
 		},
+		{
+			Name: "telegram_bot_token",
+			// GitHub #1404. The bot's number, a colon (%3A in a query) and 35
+			// characters, of which the first is an A in every token BotFather
+			// issues. No boundary on the left: in /bot<token>/ and in the JSON
+			// text \n<token> a letter touches the number. The last character is
+			// spelled out because \b alone fails after a dash.
+			Regex:       `[0-9]{6,16}(?::|%3[Aa])A[A-Za-z0-9_-]{33}(?:[A-Za-z0-9_]\b|-\B)`,
+			Description: "Telegram bot token, alone or in a Bot API address",
+		},
 		// LLM provider keys — common in our deployment.
 		{
 			Name:        "openai_key",
@@ -300,11 +317,35 @@ func DefaultPatterns() []Pattern {
 			Regex:       `\bsk-ant-[A-Za-z0-9_-]{32,}\b`,
 			Description: "Anthropic API key",
 		},
+		{
+			Name: "vornik_api_key",
+			// GitHub #1433: every form internal/apikey has issued. The first
+			// sk-swarmd keys had a dash before the random part, later ones a
+			// dot. No boundary on the left: in the JSON text \nsk-… a letter
+			// touches the key. The display prefix has no 32 characters to match.
+			Regex:       `sk-(?:vornik-[A-Za-z0-9_.-]+\.|swarmd-[A-Za-z0-9_.-]+[.-])[A-Za-z0-9_-]{32,}`,
+			Description: "Vornik API key, companion key or per-task key",
+		},
+		{
+			Name: "vornik_connector_token",
+			// GitHub #1438: the access and refresh token of a connected
+			// assistant and a one-use call ticket (internal/auth), each with 43
+			// random characters. No boundary on the left, as above.
+			Regex:       `vo_(?:at|rt|tk)_[A-Za-z0-9_-]{43,}`,
+			Description: "Sign-in token or call ticket of a connected assistant",
+		},
 		// Cryptographic material.
 		{
 			Name:        "private_key_block",
-			Regex:       `-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----`,
-			Description: "PEM private key header (RSA/EC/DSA/OpenSSH/PGP)",
+			Regex:       privateKeyBlock,
+			Description: "Private key, from its BEGIN line to its END line (PEM, OpenSSH, PGP)",
+		},
+		{
+			// A rule of its own, not a branch of the one above: each keeps its
+			// literal prefix, which makes the search fast.
+			Name:        "private_key_remainder",
+			Regex:       privateKeyRemainder,
+			Description: "Private key whose BEGIN line an older version already replaced by the marker",
 		},
 		// JWTs (header.payload.signature, all base64url).
 		{
@@ -314,7 +355,7 @@ func DefaultPatterns() []Pattern {
 		},
 		// Connection strings with embedded credentials.
 		{
-			Name:        "connection_string",
+			Name:        typeConnectionString,
 			Regex:       `\b(?:postgres|postgresql|mysql|mongodb|redis|amqp)://[^\s/:]+:[^\s/@]+@`,
 			Description: "Database/queue URI with embedded password",
 		},
@@ -369,13 +410,13 @@ type MultiDetector struct {
 	entropyEnabled bool
 	entropyMinLen  int
 	entropyMinBits float64
-	entropyTokenRe *regexp.Regexp
 	mu             sync.RWMutex
 }
 
 type compiledPattern struct {
-	name string
-	re   *regexp.Regexp
+	name    string
+	re      *regexp.Regexp
+	needles [][]byte // see needlesOf; empty: the rule always runs
 }
 
 // Config bundles the construction-time options. Zero values pick
@@ -416,7 +457,7 @@ func NewMultiDetector(cfg Config) (*MultiDetector, error) {
 		if err != nil {
 			return nil, fmt.Errorf("secrets: pattern %q failed to compile: %w", p.Name, err)
 		}
-		compiled = append(compiled, compiledPattern{name: p.Name, re: re})
+		compiled = append(compiled, compiledPattern{name: p.Name, re: re, needles: needlesOf(p.Regex)})
 	}
 
 	allowlist := cfg.Allowlist
@@ -445,10 +486,6 @@ func NewMultiDetector(cfg Config) (*MultiDetector, error) {
 	if d.entropyMinBits <= 0 {
 		d.entropyMinBits = 4.5
 	}
-	// Tokens for the entropy pass: contiguous base64-ish runs.
-	// Constrains the search to plausibly-secret-shaped strings so
-	// we don't waste cycles on prose.
-	d.entropyTokenRe = regexp.MustCompile(`[A-Za-z0-9+/=_\-]{` + fmt.Sprintf("%d", d.entropyMinLen) + `,}`)
 	return d, nil
 }
 
@@ -466,8 +503,12 @@ func (d *MultiDetector) Scan(text []byte) []Finding {
 	var findings []Finding
 
 	// Regex pass. Each pattern yields all non-overlapping matches.
+	folded := foldedText(text)
 	for _, p := range d.patterns {
-		for _, m := range p.re.FindAllIndex(text, -1) {
+		if !p.mayMatch(folded) {
+			continue
+		}
+		for _, m := range Matches(p.name, p.re, text) {
 			// generic_kv has a captured group for the value;
 			// callers care about the value bytes, not the
 			// label+separator preamble, so prefer the inner
@@ -492,16 +533,22 @@ func (d *MultiDetector) Scan(text []byte) []Finding {
 	// covered this byte range — saves duplicate findings on the
 	// same secret (e.g. a long base64-ish string that already
 	// matched openai_key shouldn't also fire entropy).
+	// The candidates are contiguous base64-ish runs, so prose costs
+	// nothing.
+	var runs [][2]int
 	if d.entropyEnabled {
+		runs = tokenRuns(text, d.entropyMinLen)
+	}
+	if len(runs) > 0 {
 		regexSpans := spanIndex(findings)
 		documentSpans := googleDocumentURLSpans(text)
-		for _, m := range d.entropyTokenRe.FindAllIndex(text, -1) {
+		for _, m := range runs {
 			start, end := m[0], m[1]
 			if regexSpans.overlaps(start, end) || withinGoogleDocumentURL(documentSpans, start, end) {
 				continue
 			}
 			tok := text[start:end]
-			if shannonEntropy(tok) < d.entropyMinBits {
+			if shannonEntropy(tok) < d.entropyMinBits || goTestName(tok) {
 				continue
 			}
 			findings = append(findings, Finding{
@@ -591,6 +638,67 @@ func (d *MultiDetector) Scan(text []byte) []Finding {
 	return findings
 }
 
+// awsMarker is how Redact opens the marker of the AWS rule.
+var awsMarker = []byte("[REDACTED:" + typeAWSSecretKey)
+
+// longEncodedRun is the length from which a run of base64 characters is taken for
+// an encoded file and not for a label with its value.
+const longEncodedRun = 200
+
+// Matches returns the matches of the rule called name in order. Every caller that
+// runs a rule of this package goes through it (outputguard does too). The AWS
+// rule looks for the words "aws" and "secret" or "sk" before a value, and two
+// kinds of match are none:
+//   - one that begins inside the rule's own marker, which has both words. The
+//     search goes on after the marker's name, so a labelled key behind it is found;
+//   - a chance "aws…sk" inside a long encoded text (GitHub #1498). The search goes
+//     on one character further.
+func Matches(name string, re *regexp.Regexp, text []byte) (out [][]int) {
+	if name != typeAWSSecretKey {
+		return re.FindAllIndex(text, -1)
+	}
+	var run [2]int // the run of base64 characters looked at last
+	for at := 0; ; {
+		m := re.FindIndex(text[at:])
+		if m == nil {
+			return out
+		}
+		start, end := at+m[0], at+m[1]
+		switch {
+		case bytes.HasSuffix(text[:start+len(typeAWSSecretKey)], awsMarker):
+			at = start + len(typeAWSSecretKey)
+		case chanceAWS(text, start, end, &run):
+			at = start + 1
+		default:
+			out, at = append(out, []int{start, end}), end
+		}
+	}
+}
+
+// chanceAWS reports whether a match of the AWS rule is part of an encoded text:
+// all of it, label included, is inside one long run of base64 characters, it does
+// not say "secret" (by chance that is about once in 10^12 characters), and nothing
+// separates a label from a value. An = is such a separator: base64 has it only at
+// its end.
+func chanceAWS(text []byte, start, end int, run *[2]int) bool {
+	match := text[start:end]
+	if bytes.IndexByte(match, '=') >= 0 || bytes.Contains(bytes.ToLower(match), []byte("secret")) {
+		return false
+	}
+	if start >= run[1] {
+		*run = [2]int{start, start}
+		for run[0] > 0 && isBase64(text[run[0]-1]) {
+			run[0]--
+		}
+		for run[1] < len(text) && isBase64(text[run[1]]) {
+			run[1]++
+		}
+	}
+	return end <= run[1] && run[1]-run[0] >= longEncodedRun
+}
+
+func isBase64(c byte) bool { return isTokenByte[c] && c != '=' && c != '-' && c != '_' }
+
 // allowed reports whether `match` is suppressed by any allowlist
 // regex. A match anywhere in the bytes (not just full-match)
 // suppresses — short SHAs inside longer strings are still safe.
@@ -646,12 +754,6 @@ type Span struct {
 	End   int
 }
 
-// Redact applies findings to `text`, replacing each finding with
-// the typed marker `[REDACTED:<type>]`. Returns the new bytes; the
-// input is not modified. Findings must be in offset order (Scan's
-// guarantee) and non-overlapping after Scan's dedup pass —
-// callers passing hand-constructed Findings out of order may get
-// truncated output.
 // FilterAllowlisted drops findings that overlap a system-supplied allowlisted
 // value, so a specific, provenance-known value (e.g. a tool-issued access
 // credential captured into task_credentials) can pass the outbound redactor
@@ -736,12 +838,20 @@ func DropHeuristic(findings []Finding) []Finding {
 }
 
 // ToolNameMatchesPrefix reports whether a tool name is covered by an
-// operator-configured prefix. Exact match, or the prefix followed by "_" — so
-// "mcp__pagedrop__pagedrop_publish" covers "…_publish_page" but never a
-// look-alike like "…_publisher_evil".
+// operator-configured prefix. The prefix must end at a "_" boundary: exact
+// match, or the prefix followed by "_". So "mcp__pages__pages_publish"
+// covers "…_publish_page" but never a look-alike like "…_publisher_evil".
+//
+// A prefix written with its final "_" already ends at the boundary, so
+// "mcp__pages__pages_" covers "…pages_publish_page" (GitHub #1383: it
+// matched nothing). The underscores are never trimmed: "mcp__pages__" must
+// not cover the other server "mcp__pages_evil__x".
 func ToolNameMatchesPrefix(tool, prefix string) bool {
-	if prefix == "" {
+	if strings.Trim(prefix, "_") == "" {
 		return false
+	}
+	if strings.HasSuffix(prefix, "_") {
+		return strings.HasPrefix(tool, prefix)
 	}
 	return tool == prefix || strings.HasPrefix(tool, prefix+"_")
 }
@@ -783,45 +893,89 @@ func findingAllowlisted(match string, allow [][]byte) bool {
 // Redact replaces each finding's span with a typed [REDACTED:<type>] marker and
 // returns the rewritten bytes. One-way: the original bytes are not retained.
 //
-// CONTRACT: findings must be in ASCENDING OFFSET ORDER and non-overlapping —
-// the detector produces them that way, and the filters that narrow a finding set
-// (DropHeuristic, StrongPatterns, the CLI's rule selection) all preserve source
-// order rather than re-sorting. Passing an unordered set corrupts the output
-// silently, which is why every caller filters rather than rebuilds.
+// Findings may overlap and come in any order: MergeOverlaps joins them first.
 //
-// INVARIANT the content stores rely on: a finding's span must not cross a
-// JSON string boundary, and the marker carries no quote or backslash, so a
-// JSON body stays parseable after redaction. The step-prompt store's tools
-// part and the step-I/O store's task.json/result.json (step-I/O persistence
+// INVARIANT the content stores rely on: a text that is one JSON value is one
+// after redaction too, whatever the rule matched, an operator's own rule included
+// (withinFields, GitHub #1498). In any other text the marker takes the place of
+// the match, and an escape before it stays whole (escapeTail).
+//
+// The step-prompt store's tools part and the step-I/O store's task.json/result.json (step-I/O persistence
 // design §4) are served as bytes and replayed as JSON; a detector kind whose
 // match could straddle a delimiter must be checked against this before it is
-// added. TestPersistStepIO_RedactedBodyStaysJSONAndFailureIsEmpty pins it at
+// added; the private key rule, which spans lines, is checked by
+// TestScan1426_JSONStaysJSON. TestPersistStepIO_RedactedBodyStaysJSONAndFailureIsEmpty pins it at
 // the executor.
 func Redact(text []byte, findings []Finding) []byte {
 	if len(findings) == 0 {
 		return text
 	}
+	valid := make([]Finding, 0, len(findings))
+	for _, f := range findings {
+		// Defensive: skip an empty or malformed range rather than panic.
+		// Scan does not emit one.
+		if f.Start >= 0 && f.End > f.Start && f.End <= len(text) {
+			valid = append(valid, f)
+		}
+	}
 	var out strings.Builder
 	out.Grow(len(text))
 	cur := 0
-	for _, f := range findings {
-		if f.Start < cur || f.End < f.Start || f.End > len(text) {
-			// Defensive: skip malformed range rather than
-			// panic. The caller's downstream sees the
-			// remaining un-redacted prefix; the Scan-emitted
-			// findings won't take this branch.
-			continue
-		}
+	for _, f := range MergeOverlaps(withinFields(text, valid)) {
+		f.Start = min(f.Start+escapeTail(text, f.Start), f.End)
 		out.Write(text[cur:f.Start])
-		out.WriteString("[REDACTED:")
-		out.WriteString(f.Type)
-		out.WriteString("]")
+		out.WriteString(f.quote + "[REDACTED:" + f.Type + "]" + f.quote)
 		cur = f.End
 	}
-	if cur < len(text) {
-		out.Write(text[cur:])
-	}
+	out.Write(text[cur:])
 	return []byte(out.String())
+}
+
+// escapeTail is how many bytes from start on belong to a JSON escape whose
+// backslash stands right before start: 1 for \n, 5 for \u003c, else 0. A rule
+// that matches letters takes them for the beginning of a secret; replaced, they
+// left "\[REDACTED:…]", which is no JSON, and PostgreSQL refused the result of a
+// finished job (GitHub #1453). In text that is no JSON, this leaves at most
+// those letters of a secret behind a backslash.
+func escapeTail(text []byte, start int) int {
+	if start == 0 || start >= len(text) || text[start-1] != '\\' {
+		return 0
+	}
+	switch text[start] {
+	case 'b', 'f', 'n', 'r', 't', '/':
+		return 1
+	case 'u':
+		if start+5 <= len(text) {
+			if _, err := hex.DecodeString(string(text[start+1 : start+5])); err == nil {
+				return 5
+			}
+		}
+	}
+	return 0
+}
+
+// MergeOverlaps is the one rule for findings that overlap (GitHub #1404,
+// #1419): in offset order, a finding that begins inside the one before it
+// joins it, and the joined span ends where the later of the two ends. The
+// first finding, at one offset the longest, gives the type. Its Match stays
+// what that rule matched and can be shorter than the span. The input is not
+// changed. A caller that joins findings itself instead of calling this loses the
+// joined mark, by which Redact knows to replace all of the span.
+func MergeOverlaps(findings []Finding) []Finding {
+	sorted := slices.Clone(findings)
+	slices.SortStableFunc(sorted, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End))
+	})
+	merged := sorted[:0]
+	for _, f := range sorted {
+		if n := len(merged); n > 0 && f.Start < merged[n-1].End {
+			merged[n-1].End = max(merged[n-1].End, f.End)
+			merged[n-1].joined = true
+			continue
+		}
+		merged = append(merged, f)
+	}
+	return merged
 }
 
 // CountByType groups findings by Type and returns the per-type

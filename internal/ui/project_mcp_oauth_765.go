@@ -8,12 +8,14 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/admin"
+	"vornik.io/vornik/internal/agenttokens"
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/mcpauth"
 )
@@ -25,6 +27,10 @@ type mcpToolsOAuth struct {
 	ConnectedAt    string
 	ExpiresAt      string
 	NeedsReconnect bool
+	// Unreadable says why the stored sign-in could not be read, else "" (GitHub #1496).
+	Unreadable string
+	// Locked is a stored sign-in that does not open: it can be removed.
+	Locked bool
 	// Inherited is true when the grant the project reads is the instance's
 	// (daemon scope): a disconnect removes it for every project that
 	// inherits it.
@@ -65,6 +71,7 @@ func (s *Server) mcpToolsOAuthRow(ctx context.Context, projectID, server string)
 	tok, err := s.mcpOAuthAdmin.Grant(ctx, ref.ProjectID, server)
 	if err != nil {
 		s.logger.Warn().Err(err).Str("project", projectID).Str("server", server).Msg("mcp tools page: the grant could not be read")
+		row.Unreadable, row.Locked = grantUnreadableReason(err), errors.Is(err, agenttokens.ErrUnreadable)
 		return row
 	}
 	if tok == nil {
@@ -86,7 +93,7 @@ func (s *Server) mcpToolsDisconnect(w http.ResponseWriter, r *http.Request, proj
 		http.Error(w, "the mcp_oauth_connect surface is required", http.StatusForbidden)
 		return
 	}
-	actor := keysActor(r)
+	actor := adminPrincipal(r)
 	if s.mcpOAuthAdmin == nil || actor == "" || !s.mcpToolsListed(r.Context(), server) {
 		s.mcpToolsRedirect(w, r, projectID, server, "disconnect-refused")
 		return

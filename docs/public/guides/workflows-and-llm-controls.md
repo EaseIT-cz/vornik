@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/operator/workflows-and-llm-controls.md
-      sha256: 85755f26cb13af2da71d215388b3d770f7230e3ed850e0222c387ffc0b8d6f3d
+      sha256: 6ac18717a4e21d61476eeb81b84d02555e26cfef61b30f0858c488f964ce3d80
 ---
 # Workflows and LLM Controls
 
@@ -106,15 +106,16 @@ configuration, but it helps to know what they do and what you will see.
 
 ### Intent judge
 
-Before a tool runs, vornik assesses how risky the call is and records a verdict
+Before the chat assistant runs a tool, vornik assesses how risky the call is and records a verdict
 — a risk level (`critical`, `high`, `medium`, or `low`), a recommendation, and a
 short reason. A fast rule-based check runs instantly inline, and a model-based
 refiner runs in the background to add a second opinion.
 
-Today these verdicts are **informational**: they appear in the audit trail so
-you can see what vornik thought of each action, and they do not yet block
-anything. This gives you visibility before any enforcement is switched on in a
-later release.
+These verdicts are **informational**: they block nothing. Vornik stores them with
+the call's arguments in the database table `intent_verdicts`; no page or command
+shows them. Passwords and keys in the arguments are replaced before they are
+stored or sent to the refiner (since 2027.1.0). With retention on, a verdict is
+deleted at the age of the tool-call audit.
 
 You can choose which model performs the background refinement. A small,
 inexpensive open-weight classifier is plenty — it does not need a heavyweight
@@ -167,6 +168,52 @@ you are using.
     models with large windows. Same project, same tools, but fewer visible at
     once — that is expected, not a bug. It is one more reason model choice
     matters; see [Cost and caching](cost-and-caching.md).
+
+### Reasoning level and thinking cap
+
+A reasoning model thinks before it answers, and its thinking counts against
+the reply limit. Two settings control it, for a role in the swarm file or for
+a model in the daemon configuration. A role's value wins.
+
+| | role (swarm file) | model (`runtime.agent_llm.model_limits.<model>`) |
+|---|---|---|
+| Level: `off`, `low`, `medium`, `high`, `xhigh`, `max` | `reasoning` | `reasoning` |
+| Cap on thinking, in tokens | `reasoningBudgetTokens` | `reasoning_budget_tokens` |
+
+```yaml
+roles:
+  - name: reviewer
+    model: my-local-model
+    maxTokens: 8000
+    reasoning: xhigh
+    reasoningBudgetTokens: 2048
+```
+
+A model may treat neighbouring levels as the same; the cap is the finer
+control.
+
+More thinking is not always better. In one code review we measured, `xhigh`
+was no better than `high` and used up to 60,500 tokens. Try a lower level on
+your own work before you raise it, and
+[compare](run-a-model-comparison.md) when it matters.
+
+- **Set a level with the cap.** A cap alone does not turn thinking on.
+- **Keep the cap below the reply limit** (`maxTokens`), or thinking can use
+  the whole reply. `vornikctl doctor` warns about both mistakes
+  (`role_thinking_cap`).
+- **Not every provider takes a cap.** OpenAI-compatible servers
+  configured as `http` or as a named endpoint get it (llama.cpp reads it), and it lowers the thinking budget of
+  the Claude subscription models that have one. Elsewhere only the level
+  applies.
+- **A level the model refuses is sent one lower**, or left out when the model
+  takes none lower. The levels it takes are still sent. A cap the server
+  refuses is left out. The call goes on, and the daemon log says so once.
+- **Some models refuse `off`** (gpt-oss on Bedrock does). Without a level they
+  think as much as they like; set `low` instead.
+- **A model may ignore `off`** and think anyway. Check its token use.
+
+A level that is not in the list refuses a swarm file. On a model it is ignored
+and the daemon log says so at start; `none` there means `off`.
 
 ### Reliable memory search
 

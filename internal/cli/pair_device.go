@@ -15,7 +15,6 @@ import (
 	"vornik.io/vornik/internal/approverdevice"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/storage"
 )
 
 // `vornikctl pair-device` and `vornikctl devices list|revoke|remove` (agent-
@@ -125,11 +124,11 @@ func init() {
 }
 
 func openApproverDevices(ctx context.Context) (*approverdevice.Service, *config.Config, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open the daemon's database (pair-device runs as the account that runs Vornik): %w", err)
 	}

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // EvalExpectation is the predicate the operator declares for a case.
@@ -206,5 +208,5 @@ func truncateForLog(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "...[truncated]"
+	return textutil.TruncateBytes(s, max) + "...[truncated]"
 }

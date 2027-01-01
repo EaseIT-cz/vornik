@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vornik.io/vornik/internal/actor"
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/conversation"
@@ -383,6 +384,7 @@ type chatTurnInput struct {
 	projectID, prompt, sessionID, historyKey string
 	operatorView                             bool
 	principal                                string
+	auditUser                                string
 	// keepHistory: the no-JS send renders the turn's history, so the turn
 	// keeps it; a script's turn does not (the poll returns only the HTML),
 	// so a finished turn does not hold a transcript for ten minutes.
@@ -415,14 +417,28 @@ func (s *Server) prepareChatTurn(w http.ResponseWriter, r *http.Request, project
 	operatorView := s.chatOperatorView(r)
 	in := chatTurnInput{
 		projectID: projectID, prompt: prompt, sessionID: data.SessionID,
-		historyKey: chatHistoryKey(data.SessionID, operatorView), operatorView: operatorView,
+		historyKey: s.chatKey(r, projectID, data.SessionID), operatorView: operatorView,
 	}
 	// #499: the web chat's tasks carry the request's principal (the
 	// presented key first, then the session user).
 	if a := s.uiSessionActor(r); !a.IsZero() {
 		in.principal = a.String()
 	}
+	in.auditUser = chatAuditUser(r, in.principal)
 	return in, data, 0, ""
+}
+
+// chatAuditUser names whose web chat a turn belongs to: the database key or
+// the signed-in account. The browser's cookie names nobody, and an erasure must
+// tell one person's chat from another's (GitHub #1398).
+func chatAuditUser(r *http.Request, principal string) string {
+	if id := api.APIKeyIDFromContext(r.Context()); id != "" {
+		return actor.APIKey(id).String()
+	}
+	if strings.HasPrefix(principal, string(actor.KindUser)+":") {
+		return principal
+	}
+	return ""
 }
 
 // beginChatTurn starts a turn in the background. On a refusal it returns the
@@ -628,6 +644,9 @@ func (s *Server) chatReceiver(channel conversation.Channel, store *webchat.Sessi
 		TaskPrincipal: func(context.Context, conversation.ChannelMessage) string {
 			return in.principal
 		},
+		AuditUser: func(context.Context, conversation.ChannelMessage) string {
+			return in.auditUser
+		},
 		ResultPostprocessor: func(result dispatcher.Result) string {
 			// For the web chat turn, produced files belong to a separate
 			// task surface (the dispatcher submits work asynchronously);
@@ -668,12 +687,12 @@ func writeChatJSONError(w http.ResponseWriter, status int, code, msg string) {
 }
 
 // chatRequestKey is the requester's history key, or "" without a cookie.
-func (s *Server) chatRequestKey(r *http.Request) string {
+func (s *Server) chatRequestKey(r *http.Request, projectID string) string {
 	c, err := r.Cookie(chatSessionCookie)
 	if err != nil || c.Value == "" {
 		return ""
 	}
-	return chatHistoryKey(c.Value, s.chatOperatorView(r))
+	return s.chatKey(r, projectID, c.Value)
 }
 
 // ChatTurnStart handles POST /ui/projects/<id>/chat/turns: start a turn and
@@ -710,7 +729,7 @@ func (s *Server) ChatTurnPoll(w http.ResponseWriter, r *http.Request, projectID,
 		api.RespondProjectScopeRequired(w)
 		return
 	}
-	v, ok := s.chatTurnRegistry().lookup(turnID, s.chatRequestKey(r), projectID)
+	v, ok := s.chatTurnRegistry().lookup(turnID, s.chatRequestKey(r, projectID), projectID)
 	if !ok {
 		writeChatJSONError(w, http.StatusNotFound, "TURN_NOT_FOUND", "This reply was lost, probably in a restart.")
 		return
@@ -751,7 +770,7 @@ func (s *Server) ChatTurnCancel(w http.ResponseWriter, r *http.Request, projectI
 		api.RespondProjectScopeRequired(w)
 		return
 	}
-	if !s.chatTurnRegistry().stop(turnID, s.chatRequestKey(r), projectID) {
+	if !s.chatTurnRegistry().stop(turnID, s.chatRequestKey(r, projectID), projectID) {
 		writeChatJSONError(w, http.StatusNotFound, "TURN_NOT_FOUND", "No such reply.")
 		return
 	}
@@ -770,7 +789,7 @@ func (s *Server) ChatReset(w http.ResponseWriter, r *http.Request, projectID str
 		http.NotFound(w, r)
 		return
 	}
-	key := s.chatRequestKey(r)
+	key := s.chatRequestKey(r, projectID)
 	if key != "" {
 		// Refused only while this project's chat has a running turn: a turn
 		// in another project writes to that project's store, not this one.

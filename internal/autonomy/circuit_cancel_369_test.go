@@ -28,10 +28,10 @@ func TestCircuit369_BareCancelsDoNotTripCausedOnesDo(t *testing.T) {
 		bare = append(bare, mkTerminal(fmt.Sprintf("b%d", i), persistence.TaskStatusCancelled, time.Duration(i)*time.Minute))
 		caused = append(caused, caused369(mkTerminal(fmt.Sprintf("c%d", i), persistence.TaskStatusCancelled, time.Duration(i)*time.Minute)))
 	}
-	if _, open := autonomyCircuitOpen(bare); open {
+	if _, _, open := autonomyCircuitOpen(nil, bare, time.Now()); open {
 		t.Fatal("eight bare operator cancels tripped the circuit")
 	}
-	reason, open := autonomyCircuitOpen(caused)
+	reason, open := CircuitOpen(nil, caused, time.Now()) // the exported form, which missions use (#1230)
 	if !open || !strings.Contains(reason, "8 cancelled with a cause") {
 		t.Fatalf("eight cancels with a cause: open %v, reason %q", open, reason)
 	}
@@ -45,7 +45,7 @@ func TestCircuit369_BareCancelsTakeNoSlotInTheWindow(t *testing.T) {
 	for i := 0; i < 12; i++ { // older: twelve failures
 		tasks = append(tasks, mkTerminal(fmt.Sprintf("f%d", i), persistence.TaskStatusFailed, time.Hour+time.Duration(i)*time.Minute))
 	}
-	reason, open := autonomyCircuitOpen(tasks)
+	reason, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	if !open {
 		t.Fatal("twelve failures behind twenty bare cancels did not trip: the bare cancels took the window")
 	}

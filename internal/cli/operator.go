@@ -164,6 +164,7 @@ func runOperatorList(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(out.Entries), operatorListLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "OPERATOR\tCHANNEL\tKEYS\tNOTES\tUPDATED"); err != nil {
 		return err
@@ -171,11 +172,11 @@ func runOperatorList(_ *cobra.Command, _ []string) error {
 	for _, e := range out.Entries {
 		keys := summariseStructuredKeys(e.Structured)
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			truncate(e.OperatorID, 30),
+			e.OperatorID,
 			truncate(e.Channel, 12),
 			truncate(keys, 40),
 			truncate(e.Notes, 30),
-			truncate(e.UpdatedAt, 19)); err != nil {
+			trimTS(e.UpdatedAt)); err != nil {
 			return err
 		}
 	}
@@ -267,7 +268,15 @@ func runOperatorForget(_ *cobra.Command, args []string) error {
 	if resp.StatusCode != 200 {
 		return ParseAPIError(resp)
 	}
-	fmt.Printf("Forgotten %s.\n", id)
+	var done struct {
+		HadProfile *bool `json:"had_profile"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&done)
+	if done.HadProfile != nil && !*done.HadProfile {
+		fmt.Printf("%s has no profile. Identities linked to that id, if there were any, are deleted.\n", id)
+		return nil
+	}
+	fmt.Printf("Forgotten %s: the profile and the identities linked to it.\n", id)
 	return nil
 }
 

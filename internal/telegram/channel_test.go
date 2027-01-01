@@ -452,52 +452,6 @@ func TestChannel_StreamingSend_BadSessionID(t *testing.T) {
 	}
 }
 
-// TestTelegramStream_AppendEditFails_SetsTerminated — when
-// editMessageText errors mid-stream, terminated becomes sticky
-// (subsequent Append + Close return the original error). Uses a
-// cancelled context to force editMessageText to return an HTTP
-// transport error.
-func TestTelegramStream_AppendEditFails_SetsTerminated(t *testing.T) {
-	api := &telegramAPI{}
-	server := httptest.NewServer(api.handler())
-	defer server.Close()
-	bot := newTestBotWithStub(t, server)
-	ch := NewChannel(bot)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := ch.StreamingSend(ctx, "555")
-	if err != nil {
-		t.Fatalf("StreamingSend: %v", err)
-	}
-	ts := stream.(*telegramStream)
-	ts.minEditEvery = 0 // every Append flushes
-	ts.lastEdit = time.Time{}
-
-	// Take the API away before Append fires so editMessageText returns a
-	// transport error. (This used to cancel the stream's context; since
-	// #142 #20 edits run detached from the turn's context so a final flush
-	// survives a turn deadline, which is what
-	// TestTelegramStream_FinalEditLandsAfterTheTurnContextEnded pins.)
-	defer cancel()
-	server.Close()
-
-	if err := stream.Append("hello"); err == nil {
-		t.Fatal("Append returned nil after editMessageText failed, want error")
-	}
-
-	// Subsequent Append returns the same sticky terminal error.
-	first := stream.Append("again")
-	second := stream.Append("more")
-	if first == nil || second == nil || first.Error() != second.Error() {
-		t.Errorf("sticky terminal error did not match: first=%v second=%v", first, second)
-	}
-
-	// Close on a terminated stream returns the same sticky error.
-	if _, err := stream.Close(); err == nil {
-		t.Error("Close on terminated stream returned nil, want sticky error")
-	}
-}
-
 // TestTelegramStream_CloseEditFails — Close path's editMessageText
 // error branch. Uses a cancelled context to force the upstream
 // flush in Close to fail.
@@ -593,35 +547,6 @@ func TestTelegramStream_AppendAfterCloseErrors(t *testing.T) {
 	}
 	if _, err := stream.Close(); !errors.Is(err, ErrStreamClosed) {
 		t.Errorf("second Close = %v, want ErrStreamClosed", err)
-	}
-}
-
-// TestTelegramStream_AppendUpstreamErrorIsTerminal — when the
-// upstream edit fails, the error becomes sticky: subsequent Append
-// and Close both return the same error.
-func TestTelegramStream_AppendUpstreamErrorIsTerminal(t *testing.T) {
-	api := &telegramAPI{}
-	server := httptest.NewServer(api.handler())
-	defer server.Close()
-	bot := newTestBotWithStub(t, server)
-	ch := NewChannel(bot)
-
-	stream, err := ch.StreamingSend(context.Background(), "1")
-	if err != nil {
-		t.Fatalf("StreamingSend: %v", err)
-	}
-	ts := stream.(*telegramStream)
-	ts.minEditEvery = 0 // force every Append to hit upstream
-	ts.lastEdit = time.Time{}
-
-	// editMessageText currently always returns 200 in this stub.
-	// To exercise the terminal-error path we'd need a stub that
-	// fails on the editMessageText path; this is left as a TODO
-	// because editMessageText in the production bot swallows the
-	// upstream OK=false response. Verify the happy path here and
-	// leave the terminal-error path covered by integration tests.
-	if err := stream.Append("ok"); err != nil {
-		t.Fatalf("Append: %v", err)
 	}
 }
 

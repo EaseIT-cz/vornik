@@ -2,9 +2,7 @@ package memory
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -63,23 +61,7 @@ type ResponseCache interface {
 // edited in source, the hash changes and the cache misses on
 // the next call. No explicit invalidation needed.
 func ResponseCacheKey(model, purpose string, messages []chat.Message) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(model))
-	_ = writeNul(h)
-	_, _ = h.Write([]byte(purpose))
-	_ = writeNul(h)
-	for _, m := range messages {
-		_, _ = h.Write([]byte(m.Role))
-		_ = writeNul(h)
-		_, _ = h.Write([]byte(m.Content))
-		_ = writeNul(h)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func writeNul(w interface{ Write([]byte) (int, error) }) error {
-	_, err := w.Write([]byte{0})
-	return err
+	return chat.ResponseCacheKey(model, purpose, messages)
 }
 
 // responseCacheRepo is the postgres-backed ResponseCache. Wraps

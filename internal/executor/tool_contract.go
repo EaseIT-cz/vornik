@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -124,7 +125,7 @@ func checkRequiredTools(step *registry.WorkflowStep, stepID string, entries []*p
 		succeeded[e.ToolName] = true
 		// Also index the bare segment, so a contract written either way is
 		// satisfied by a row recorded either way.
-		if bare := bareToolName(e.ToolName); bare != e.ToolName {
+		if bare := agenttools.BareToolName(e.ToolName); bare != e.ToolName {
 			succeeded[bare] = true
 		}
 	}
@@ -135,7 +136,7 @@ func checkRequiredTools(step *registry.WorkflowStep, stepID string, entries []*p
 		if want == "" {
 			continue
 		}
-		if succeeded[want] || succeeded[bareToolName(want)] {
+		if succeeded[want] || succeeded[agenttools.BareToolName(want)] {
 			continue
 		}
 		missing = append(missing, want)
@@ -159,7 +160,7 @@ const (
 	failureClassAuth = "auth"
 )
 
-// Tool-name matching reuses bareToolName from tool_grant_prompt.go rather than
+// Tool-name matching reuses agenttools.BareToolName rather than
 // growing a second implementation — it already handles both the MCP ("__") and
 // function-namespace (".") conventions, which is exactly the two-shape rule the
 // role allowlist uses. An author writes what they already write in

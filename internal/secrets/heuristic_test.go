@@ -100,13 +100,13 @@ func TestAllowlistEligibleUsesSharedPredicate(t *testing.T) {
 // so its boundary is a security boundary: an operator granting "…_publish"
 // must not thereby grant "…_publisher_evil".
 func TestToolNameMatchesPrefix(t *testing.T) {
-	const prefix = "mcp__pagedrop__pagedrop_publish"
+	const prefix = "mcp__pages__pages_publish"
 	cases := map[string]bool{
-		"mcp__pagedrop__pagedrop_publish":        true,  // exact
-		"mcp__pagedrop__pagedrop_publish_page":   true,  // delimiter
-		"mcp__pagedrop__pagedrop_publisher_evil": false, // look-alike
-		"mcp__pagedrop__pagedrop_publishing":     false, // look-alike
-		"mcp__scraper__web_fetch":                false,
+		"mcp__pages__pages_publish":        true,  // exact
+		"mcp__pages__pages_publish_page":   true,  // delimiter
+		"mcp__pages__pages_publisher_evil": false, // look-alike
+		"mcp__pages__pages_publishing":     false, // look-alike
+		"mcp__scraper__web_fetch":          false,
 	}
 	for tool, want := range cases {
 		if got := ToolNameMatchesPrefix(tool, prefix); got != want {
@@ -115,5 +115,30 @@ func TestToolNameMatchesPrefix(t *testing.T) {
 	}
 	if ToolNameMatchesPrefix("anything", "") {
 		t.Error("an empty prefix must never match — it would exempt every tool")
+	}
+}
+
+// GitHub #1383: the configured prefix "mcp__pages__pages_" matched
+// nothing, so no viewing password was ever captured. A prefix that ends in "_"
+// ends at the boundary already, and must not reach past it.
+func TestToolNameMatchesPrefix_1383_TrailingUnderscore(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, tool string
+		want         bool
+	}{
+		{"mcp__pages__pages_", "mcp__pages__pages_publish_page", true},
+		{"mcp__pages__pages_", "mcp__pages__pages_republish_page", true},
+		{"mcp__pages__pages_", "mcp__pages__pagesque_publish", false},
+		{"mcp__pages__pages_", "mcp__pages__pages", false},
+		{"mcp__pages__", "mcp__pages__pages_publish_page", true},
+		{"mcp__pages__", "mcp__pages_evil__x", false},
+		{"mcp__pages__", "mcp__pagesque__x", false},
+		// Only underscores name no tool; they must not cover every tool.
+		{"_", "_x", false},
+		{"__", "__x", false},
+	} {
+		if got := ToolNameMatchesPrefix(tc.tool, tc.prefix); got != tc.want {
+			t.Errorf("ToolNameMatchesPrefix(%q, %q) = %v, want %v", tc.tool, tc.prefix, got, tc.want)
+		}
 	}
 }

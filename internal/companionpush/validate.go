@@ -41,6 +41,41 @@ func ValidateNotifyURL(raw string, allowed []netip.Prefix) error {
 	return nil
 }
 
+// ValidateBearerURL refuses to send a bearer to a URL that is not encrypted:
+// anyone on the way could read it. Only a loopback address may be http
+// (GitHub #1705).
+func ValidateBearerURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("notify.url is not an absolute URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if a, err := netip.ParseAddr(u.Hostname()); err == nil && a.Unmap().IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("notify.url must be https when a credential is sent with it")
+}
+
+// MaySendBearer reports whether a push to an approved URL may carry its
+// credential. ValidateBearerURL is the rule for a new definition; one approved
+// before 2027.1.0 may name an http address, and keeps its credential only when
+// the host is written as a private address: that is how a Home Assistant at
+// home is reached. A push goes to a private address only when the operator
+// allowed it (GitHub #1705, #1759).
+func MaySendBearer(raw string) bool {
+	if ValidateBearerURL(raw) == nil {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	a, err := netip.ParseAddr(u.Hostname())
+	return err == nil && a.Unmap().IsPrivate()
+}
+
 // ValidateNotifyToken bounds notify.token: at most 512 printable ASCII
 // characters, since it is sent back as a header value.
 func ValidateNotifyToken(tok string) error {

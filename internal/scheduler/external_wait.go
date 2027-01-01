@@ -188,12 +188,11 @@ const closureGracePeriod = 14 * 24 * time.Hour
 // operator never explicitly closed. Auto-closes them with
 // closed_by='system_after_grace_period'.
 //
-// Cheap implementation: list COMPLETED tasks (limit 500,
-// updated_at filter not applied at the SQL level — production
-// fleet stays under that ceiling for the foreseeable future).
-// For each, fetch its messages, check whether the most recent
-// closure_request is older than the grace window with no system-
-// kind close after it, and auto-close.
+// The database picks COMPLETED tasks that carry a closure_request
+// and have not changed within the grace window (limit 500). For
+// each, fetch the most recent request, check that it is older than
+// the window, and auto-close. A closed task leaves the set, so a
+// larger backlog drains over the next scans.
 func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 	if m.taskRepo == nil || m.persistRepo == nil || m.msgRepo == nil {
 		return
@@ -207,10 +206,15 @@ func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 	// but a per-tick latency hazard for the adjacent external_wait
 	// re-queue path on a busy deployment.
 	cutoff := time.Now().UTC().Add(-closureGracePeriod)
+	// GitHub #1248: without HasMessageKind the 500 newest old COMPLETED
+	// tasks filled the page, whether or not they proposed to close, and a
+	// proposal on an older task was never closed.
+	closureRequest := persistence.TaskMessageKindClosureRequest
 	tasks, err := m.taskRepo.List(ctx, persistence.TaskFilter{
-		Status:        &completed,
-		UpdatedBefore: &cutoff,
-		PageSize:      500,
+		Status:         &completed,
+		UpdatedBefore:  &cutoff,
+		HasMessageKind: &closureRequest,
+		PageSize:       500,
 	})
 	if err != nil {
 		m.logger.Warn().Err(err).Msg("closure_grace: list COMPLETED failed")
@@ -239,7 +243,7 @@ func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 		if latest.CreatedAt.After(cutoff) {
 			continue
 		}
-		closer := "system_after_grace_period"
+		closer := persistence.TaskClosedByGracePeriod
 		ok, err := m.persistRepo.TransitionConditional(ctx, t.ID,
 			[]persistence.TaskStatus{persistence.TaskStatusCompleted},
 			persistence.TaskStatusClosed,
@@ -271,31 +275,21 @@ func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 	}
 }
 
-// findExpired returns AWAITING_EXTERNAL tasks whose expected_by
-// has passed. Pulls via the standard List filter + in-memory
-// time check (no Status+ExpectedBy compound filter on the repo
-// today; the partial index introduced in v25 keeps the table
-// scan cheap).
+// findExpired returns up to limit AWAITING_EXTERNAL tasks whose expected_by
+// has passed, longest overdue first. The database picks them: until GitHub
+// #1248 this listed the newest limit waiting tasks and then looked for due
+// ones among them, so a due task behind that many others was not seen.
 func (m *ExternalWaitMonitor) findExpired(ctx context.Context, limit int) ([]*persistence.Task, error) {
 	if m.taskRepo == nil {
 		return nil, nil
 	}
 	awaiting := persistence.TaskStatusAwaitingExternal
-	tasks, err := m.taskRepo.List(ctx, persistence.TaskFilter{
+	now := time.Now().UTC()
+	return m.taskRepo.List(ctx, persistence.TaskFilter{
 		Status:   &awaiting,
+		DueBy:    &now,
 		PageSize: limit,
 	})
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	out := make([]*persistence.Task, 0, len(tasks))
-	for _, t := range tasks {
-		if t.ExpectedBy != nil && !t.ExpectedBy.After(now) {
-			out = append(out, t)
-		}
-	}
-	return out, nil
 }
 
 // requeue does the per-task work: write a system message

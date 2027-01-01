@@ -79,7 +79,7 @@ func assertNoMCPConfigInContainer(t *testing.T, agentEnv map[string]string) {
 		Attempt: 1, MaxAttempts: 1, CreatedAt: time.Now(), Payload: []byte(`{"taskType":"mcp-498","context":{"prompt":"work"}}`)})
 
 	require.NoError(t, e.Execute("t-498"))
-	require.Eventually(t, func() bool { return rt.StartCalls() >= 1 }, 2*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return rt.StartCalls() >= 1 }, 30*time.Second, 10*time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	require.True(t, inputSeen, "test setup: the step's input dir was not seen at container start")

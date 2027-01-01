@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -25,8 +26,8 @@ func TestCallMCPTool_AgentReadRejudgeIsForbidden(t *testing.T) {
 	srv := NewServer(WithLogger(zerolog.Nop()), WithMCPExecutor(exec), WithAgentGrants(memGrants{rows: map[string]persistence.AgentIntegrationApproval{
 		"hermes--comms/mail": {ReadTools: []string{"search_messages"}, WriteTools: []string{}},
 	}}))
-	srv.agentRoleAllowlistForTest = func(context.Context, string) ([]string, mcpGapReason) {
-		return []string{"mcp__mail__search_messages"}, ""
+	srv.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"mcp__mail__search_messages"}}, ""
 	}
 	body := `{"name":"mcp__mail__search_messages","arguments":{}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/hermes--comms/mcp/tools/call", strings.NewReader(body))

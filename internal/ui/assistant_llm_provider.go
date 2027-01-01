@@ -96,5 +96,7 @@ func (a *ProviderAssistant) Complete(ctx context.Context, model, system, user st
 		CompletionTokens:    resp.Usage.CompletionTokens,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	}, nil
 }

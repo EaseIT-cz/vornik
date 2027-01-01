@@ -56,7 +56,13 @@ type LiveTaskPageData struct {
 	// PauseText says why a PAUSED execution is paused and what releases it;
 	// empty otherwise. PauseKindTexts is the same table for the JS onPaused
 	// handler (outcome-quality LLD §S7 #13).
-	PauseText      string
+	PauseText string
+	// ApprovalStep is the approval step the run waits at. The page names it
+	// when a person resumes, so that a repeated or late click cannot approve
+	// a step they have not seen (GitHub #1505). WaitingSince is when that wait
+	// began: a loop can come back to the same step (GitHub #1508).
+	ApprovalStep   string
+	WaitingSince   string
 	PauseKindTexts map[string]string
 }
 
@@ -157,7 +163,7 @@ func (s *Server) TaskLive(w http.ResponseWriter, r *http.Request, taskID string)
 	// doc — once the task is finished the live stream has nothing
 	// useful to say. CLOSED is the conversational-lifecycle terminal
 	// for COMPLETED tasks; we treat it the same here.
-	if isTerminalTaskStatus(task.Status) {
+	if task.Status.IsTerminal() {
 		http.Redirect(w, r, "/ui/tasks/"+taskID, http.StatusFound)
 		return
 	}
@@ -180,7 +186,7 @@ func (s *Server) TaskLive(w http.ResponseWriter, r *http.Request, taskID string)
 		if e == nil {
 			continue
 		}
-		if !isTerminalExecutionStatus(e.Status) {
+		if !e.Status.IsTerminal() {
 			exec = e
 			break
 		}
@@ -202,9 +208,9 @@ func (s *Server) TaskLive(w http.ResponseWriter, r *http.Request, taskID string)
 		Task:           task,
 		Execution:      exec,
 		IsRoleUser:     isStoryDefaultViewer(r),
-		PauseText:      executionPauseText(exec),
 		PauseKindTexts: pauseKindTexts,
 	}
+	data.PauseText, data.ApprovalStep, data.WaitingSince = executionPause(exec)
 	if exec != nil {
 		data.CompletedSteps = exec.CompletedSteps
 		if exec.CurrentStepID != nil {
@@ -261,7 +267,7 @@ func (s *Server) ExecutionLive(w http.ResponseWriter, r *http.Request, execID st
 	// Terminal executions go to the replay page — the operator
 	// lands there for post-hoc forensics rather than an empty live
 	// stream.
-	if isTerminalExecutionStatus(exec.Status) {
+	if exec.Status.IsTerminal() {
 		http.Redirect(w, r, "/ui/executions/"+execID+"/replay", http.StatusFound)
 		return
 	}
@@ -281,43 +287,13 @@ func (s *Server) ExecutionLive(w http.ResponseWriter, r *http.Request, execID st
 		Execution:      exec,
 		CompletedSteps: exec.CompletedSteps,
 		IsRoleUser:     isStoryDefaultViewer(r),
-		PauseText:      executionPauseText(exec),
 		PauseKindTexts: pauseKindTexts,
 	}
+	data.PauseText, data.ApprovalStep, data.WaitingSince = executionPause(exec)
 	if exec.CurrentStepID != nil {
 		data.CurrentStep = *exec.CurrentStepID
 	}
 	data.Outcomes = s.liveStepOutcomes(ctx, exec.ID, s.errorTextOrRaw(r)) // GitHub #466
 	data.StoryLines = s.storyLines(ctx, exec.ID)
 	s.render(w, "task_live.html", data)
-}
-
-// isTerminalTaskStatus encodes the design-doc rule: COMPLETED,
-// FAILED, CANCELLED, and CLOSED visits skip the live page and land
-// on the task detail / replay surface. AWAITING_INPUT and
-// AWAITING_EXTERNAL are conversational waits — not terminal, the
-// task may resume — so they stay on the live page.
-func isTerminalTaskStatus(s persistence.TaskStatus) bool {
-	switch s {
-	case persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled,
-		persistence.TaskStatusClosed:
-		return true
-	}
-	return false
-}
-
-// isTerminalExecutionStatus is the execution-side companion. Mirrors
-// the executor's terminal set so a fork-spawned execution that
-// completed independently of its parent task still redirects to
-// replay.
-func isTerminalExecutionStatus(s persistence.ExecutionStatus) bool {
-	switch s {
-	case persistence.ExecutionStatusCompleted,
-		persistence.ExecutionStatusFailed,
-		persistence.ExecutionStatusCancelled:
-		return true
-	}
-	return false
 }

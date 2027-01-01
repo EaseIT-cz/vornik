@@ -339,8 +339,9 @@ func withheldNote(withheld []string) string {
 	if len(withheld) == 0 {
 		return ""
 	}
-	return "the server's tools " + strings.Join(withheld, ", ") + " change things and are not approved as reads; " +
-		"to propose changes with them, remove the server and add it again naming them in write_tools"
+	return "Vornik cannot tell that the server's tools " + strings.Join(withheld, ", ") + " only read, so they are not approved as reads. " +
+		agentns.ReadHint + " To use them, remove the server and add it again: as reads once it declares that, or named in write_tools to propose changes with them. " +
+		agentns.RemovalCost
 }
 
 // waitingNote is list_my_setup's note for a server whose tools approval

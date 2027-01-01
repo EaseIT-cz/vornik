@@ -30,8 +30,9 @@ import (
 var ErrNoRecipeApplies = errors.New("workflowhealing: no deterministic recipe applies")
 
 // FailuresByStep tallies failure outcomes per step from a set of outcome
-// rows: a failure is a TERMINAL (finalized) outcome that is not `ok` and not
-// one of the audit-companion labels (`superseded`, `verifier_warn`). Pure —
+// rows: a failure is a TERMINAL (finalized) outcome that is not `ok`, not one
+// of the audit-companion labels (`superseded`, `verifier_warn`), and not
+// `orphaned`, whose true outcome was never learned (GitHub #1274). Pure —
 // the caller fetches the rows for a trigger's evidence executions and passes
 // them here, so the heuristic stays unit-testable without a repository.
 func FailuresByStep(rows []*persistence.ExecutionStepOutcome) map[string]int {
@@ -41,7 +42,7 @@ func FailuresByStep(rows []*persistence.ExecutionStepOutcome) map[string]int {
 			continue
 		}
 		o := stepoutcome.Outcome(row.Outcome)
-		if o.IsTerminal() && o != stepoutcome.OK && o != stepoutcome.Superseded && o != stepoutcome.VerifierWarn {
+		if o.IsTerminal() && o != stepoutcome.OK && o != stepoutcome.Superseded && o != stepoutcome.VerifierWarn && o != stepoutcome.Orphaned {
 			failures[row.StepID]++
 		}
 	}
@@ -71,8 +72,8 @@ func VerifierFailuresByStep(rows []*persistence.ExecutionStepOutcome) map[string
 // on_success), synthesizing a pending WorkflowProposal + linked
 // HealingCandidate via VerifierInsertionRecipe. Returns ErrNoRecipeApplies
 // whenever the recipe can't/shouldn't produce a candidate (no offending
-// step, anchor has no on_success, verifier role absent from the genome so
-// validation fails, etc.) so the caller falls back to the retry-budget
+// step, anchor has no on_success, etc.) so the caller falls back to the
+// retry-budget
 // recipe or the architect. The candidate is a PROPOSAL — it goes through
 // the trial + operator-approval flow before promotion, never auto-applied.
 func BuildVerifierInsertionCandidate(baseline *registry.Workflow, trigger *persistence.HealingTrigger, verifierFailuresByStep map[string]int, verifierRole string, now time.Time) (*persistence.WorkflowProposal, *persistence.HealingCandidate, error) {
@@ -90,9 +91,9 @@ func BuildVerifierInsertionCandidate(baseline *registry.Workflow, trigger *persi
 		return nil, nil, ErrNoRecipeApplies
 	}
 	if !res.Valid {
-		// A structurally-derived genome that fails WORKFLOW.md validation
-		// (e.g. the verifier role isn't declared in the swarm) must not be
-		// promoted; defer rather than ship a broken candidate.
+		// A structurally-derived genome that fails WORKFLOW.md validation must
+		// not be promoted. Whether the swarms have the role is not seen here;
+		// the caller checks it (GitHub #1538).
 		return nil, nil, ErrNoRecipeApplies
 	}
 	proposal := ProposalFromRecipeResult(baseline.ID, res, now)

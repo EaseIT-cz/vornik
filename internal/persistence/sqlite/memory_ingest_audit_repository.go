@@ -125,7 +125,7 @@ func (r *MemoryIngestAuditRepository) List(ctx context.Context, filter persisten
 	if len(where) > 0 {
 		q += " WHERE " + joinAndSqlite(where)
 	}
-	q += " ORDER BY ingested_at DESC LIMIT ? OFFSET ?"
+	q += " ORDER BY ingested_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, filter.PageSize, filter.Offset)
 
 	rows, err := r.db.QueryContext(ctx, q, args...)

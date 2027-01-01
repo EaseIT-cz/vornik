@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/atomicfile"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/registry"
@@ -16,6 +17,7 @@ import (
 
 // ProjectConfigData backs the project YAML editor.
 type ProjectConfigData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	Title       string
 	CurrentPage string
 	ProjectID   string
@@ -59,9 +61,15 @@ func (s *Server) ProjectConfigSave(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "project_config.html", data)
+		return
+	}
+	if staleForm(r, data.ConfigPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "project_config.html", data)
 		return
 	}
@@ -83,6 +91,7 @@ func (s *Server) ProjectConfigSave(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.ConfigPath)
 
 	res := s.applyConfigEdit("project " + projectID + " config")
 	if res.Level == "error" {
@@ -121,12 +130,13 @@ func (s *Server) projectConfigData(projectID string) ProjectConfigData {
 	// the config tree. CleanPathComponent already rejects separators/./.. so
 	// JoinUnder cannot escape; this replaces the old strings.Contains guard,
 	// which was not a recognised barrier and missed backslash/".." cases.
-	path, err := safepath.JoinUnder(configDir, "projects", cleanID+".yaml")
+	path, err := projectFilePath(configDir, cleanID)
 	if err != nil {
-		data.Error = "Invalid project id"
+		data.Error = err.Error()
 		return data
 	}
 	data.ConfigPath = path
+	data.BaseVersion = fileVersion(path)
 	content, err := os.ReadFile(path)
 	if err != nil {
 		data.Error = "Project config not found: " + err.Error()
@@ -172,7 +182,7 @@ func validateProjectConfigEdit(configDir, projectID string, content []byte) erro
 		return err
 	}
 	reg := registry.New()
-	if err := reg.Load(tmp); err != nil {
+	if err := reg.LoadEdited(configDir, tmp); err != nil {
 		return err
 	}
 	if reg.GetProject(cleanID) == nil {
@@ -232,8 +242,14 @@ func writeProjectConfigAtomic(path string, content []byte) (string, error) {
 		return "", err
 	}
 	if existing, err := os.ReadFile(path); err == nil {
-		backupPath = filepath.Join(dir, fmt.Sprintf("%s.bak-%s", base, time.Now().Format("20060102150405")))
-		if err := os.WriteFile(backupPath, existing, mode); err != nil {
+		name := filepath.Join(dir, fmt.Sprintf("%s.bak-%s", base, time.Now().Format("20060102150405")))
+		backupPath, err = atomicfile.WriteNew(func(n int) string {
+			if n == 1 {
+				return name
+			}
+			return fmt.Sprintf("%s-%d", name, n)
+		}, existing, mode)
+		if err != nil {
 			return "", err
 		}
 	} else if !os.IsNotExist(err) {

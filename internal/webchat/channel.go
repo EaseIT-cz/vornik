@@ -13,10 +13,9 @@
 //     per request, dispatches one turn via dispatcher.ChannelReceiver,
 //     then reads back the captured reply.
 //   - Sessions are keyed on a UUID cookie (set on the first GET).
-//     History is held in memory in the package-level SessionStore
-//     and survives across requests for the same browser. Daemon
-//     restart clears history — the operator can re-prompt; we
-//     don't try to persist short-lived chat in the database.
+//     History is in the package-level SessionStore and survives across
+//     requests for the same browser, and a daemon restart too when the
+//     store has a persister.
 //   - Streaming is not wired today: the UI handler completes one
 //     full dispatcher turn before rendering. Adding SSE later is
 //     additive — implement conversation.StreamingChannel here and

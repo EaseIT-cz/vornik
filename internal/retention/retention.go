@@ -2,9 +2,12 @@
 // configured thresholds. It runs inside the daemon as a background
 // goroutine and is also exposed via `vornikctl retention [preview]`.
 //
-// What gets pruned:
+// What gets pruned for each project (the main ones; run() is the full list):
 //   - task_llm_usage   — cost history
-//   - tool_audit_log   — debug audit entries
+//   - tool_audit_log   — tool calls, kept at least the floor of
+//     ResolveToolAuditFloor
+//   - chat_audit_log; with it, in any project, the chat and step
+//     prompts nothing refers to
 //   - terminal tasks + their cascaded executions
 //   - terminal executions (stand-alone)
 //   - artifacts — both the DB record and the file on disk
@@ -13,7 +16,12 @@
 //     parent task's retention; tasks still cascade-delete their
 //     messages regardless)
 //   - project_memory_chunks — when MemoryChunksDays > 0 (operator
-//     opt-in escape hatch on top of per-class TTL)
+//     opt-in escape hatch on top of per-class TTL), and those whose
+//     class TTL has passed
+//   - the audit rows of memory ingest, retrieval, policy and eviction
+//
+// Tables without a project (sessions, sign-in codes and tokens, web chats,
+// companion events, caches) are pruned by runGlobal.
 //
 // What is NEVER pruned:
 //   - project_memory_chunks unless MemoryChunksDays > 0 (it's the
@@ -28,12 +36,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/artifacts"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/safepath"
 
 	"github.com/lib/pq"
 	"github.com/rs/zerolog"
@@ -282,10 +290,6 @@ type Policy struct {
 	// old — they are the only record of where a finished task's result gets
 	// delivered.
 	ChatAuditDays int
-	// ArtifactsRoot is the host-side base path for artifact files. Needed
-	// for on-disk unlink when pruning the DB record. Empty disables the
-	// filesystem unlink step (DB-only prune).
-	ArtifactsRoot string
 }
 
 // Resolve combines a per-project policy with daemon-wide defaults, filling
@@ -328,10 +332,6 @@ func Resolve(projectID string, perProject, defaults Policy) Policy {
 		MemoryPolicyEvalBlockDays: pick(perProject.MemoryPolicyEvalBlockDays, defaults.MemoryPolicyEvalBlockDays, DefaultMemoryPolicyEvalBlockDays),
 		MemoryEvictionAuditDays:   pick(perProject.MemoryEvictionAuditDays, defaults.MemoryEvictionAuditDays, DefaultMemoryEvictionAuditDays),
 		ChatAuditDays:             pick(perProject.ChatAuditDays, defaults.ChatAuditDays, DefaultChatAuditDays),
-		ArtifactsRoot:             perProject.ArtifactsRoot,
-	}
-	if out.ArtifactsRoot == "" {
-		out.ArtifactsRoot = defaults.ArtifactsRoot
 	}
 	// Apply the floor — only to the always-on fields. Opt-in fields
 	// (TaskMessages, MemoryChunks) stay at 0 = disabled, otherwise
@@ -431,10 +431,20 @@ type Counts struct {
 	// autonomy tick, with observe mode's proposed prompt) pruned, on the
 	// tool_audit_log window (retention design §5b, GitHub #870).
 	AutonomyEvaluations int
-	Tasks               int
-	Executions          int
+	// IntentVerdicts is the count of intent_verdicts rows (safety checks of tool
+	// calls, with the arguments) pruned, on the tool_audit_log window (retention
+	// design, amendment 2026-12-30, GitHub #1454).
+	IntentVerdicts int
+	Tasks          int
+	Executions     int
+	// RunRows counts, by table, the rows deleted because their run or task no
+	// longer exists (step 5a, GitHub #1450). Database-wide, like StepPrompts.
+	RunRows map[string]int
+	// StepOutcomesEmptied is the count of outcome rows of gone runs that lost
+	// their words and links and stay as figures (step 5a, GitHub #1450).
+	StepOutcomesEmptied int
 	// StepPrompts is the count of step_prompts rows no outcome row referenced
-	// any more (pruned after executions, since outcome rows go with them).
+	// any more (pruned after step 5a emptied the outcome rows of gone runs).
 	StepPrompts int
 	// ChatAuditLog is the count of chat_audit_log rows pruned: past the
 	// horizon AND not referenced by any task's chat_turn_id.
@@ -450,7 +460,15 @@ type Counts struct {
 	// no longer exists (step 5f, GitHub #996).
 	LLMCallFailures int
 	Artifacts       int
-	ArtifactFiles   int
+	// ArtifactFiles is the number of files that went with Artifacts.
+	ArtifactFiles int
+	// ArtifactFilesFailed is the number of artifacts whose file could not be
+	// removed. Their rows stay, and the next run tries again (GitHub #1423).
+	ArtifactFilesFailed int
+	// ArtifactFilesUncounted is set by a preview that could not count the
+	// files (an S3 server that does not answer): ArtifactFiles is then no
+	// number.
+	ArtifactFilesUncounted bool
 	// TaskMessages is the count of rows pruned from task_messages
 	// by the independent prune. Zero when TaskMessagesDays is 0 or
 	// nothing matched.
@@ -491,6 +509,9 @@ type Counts struct {
 	// (drift-mitigation §8.3).
 	MemoryPolicyEvalAllow int
 	MemoryPolicyEvalBlock int
+	// Restricted counts, by table, the rows that were due and stay because of an
+	// active Art 18 restriction (GitHub #1474). Nil when there are none.
+	Restricted map[string]int
 }
 
 // GlobalCounts reports rows pruned from non-project-scoped tables
@@ -526,6 +547,10 @@ type GlobalCounts struct {
 	// (Phase 4 consumes it); wiring the sweep now means a row can never
 	// outlive its grace once Phase 4 starts minting codes.
 	LinkCodes int
+	// KeyClaimAttempts is the count of key_claim_attempts rows older than
+	// the claim window hard-deleted by the sweep (GitHub #1641). No config
+	// knob — the one-hour claim window is the only horizon the table has.
+	KeyClaimAttempts int
 	// ExecutionRatings is how many human verdicts aged past their horizon.
 	ExecutionRatings int
 	// ConfigApplyJournal is how many TERMINAL config-apply journal rows aged
@@ -563,6 +588,12 @@ type GlobalCounts struct {
 	// CallTickets counts companion call tickets expired over
 	// oauthCodeGraceDays (GitHub #1227, LLD 25 Amendment 2026-12-21).
 	CallTickets int
+	// ChatMemoryConfirmations counts chat_memory_write_confirmations rows
+	// expired over chatConfirmationGraceDays; ChatMemoryAudit counts
+	// chat_memory_write_audit rows older than ChatMemoryAuditDays (GitHub
+	// #1430, chat memory write design §5.3.4).
+	ChatMemoryConfirmations int
+	ChatMemoryAudit         int
 	// A2APushConfigs counts push targets (URL and bearer token) removed:
 	// their task purged, or the task and every broker action of it settled,
 	// over pushConfigGraceDays ago (GitHub #1127).
@@ -571,6 +602,12 @@ type GlobalCounts struct {
 	// companionEventGraceDays (GitHub #1115). companion_subscriptions is
 	// never age-swept: a live subscription must not vanish.
 	CompanionEvents int
+	// WebChats counts stored web chats removed WebChatDays after their last
+	// write (GitHub #1445).
+	WebChats int
+	// RestrictedWebChats is how many were due and stay because of an active Art 18
+	// restriction (GitHub #1474).
+	RestrictedWebChats int
 }
 
 // uiSessionGraceDays is the fixed window kept after a session
@@ -598,6 +635,15 @@ const linkCodeGraceDays = 7
 // lives 60 seconds, so the day is only an audit margin (GitHub #673 slice 4a).
 const oauthCodeGraceDays = 1
 
+// chatConfirmationGraceDays keeps an expired question whether to save a chat
+// memory for everyone for a day. It could be answered for 15 minutes.
+const chatConfirmationGraceDays = 1
+
+// ChatMemoryAuditDays keeps the record of who allowed a shared chat memory: the
+// 90 days the memory lives plus 7 (chat memory write design §5.3.4).
+// TestChatMemoryAuditOutlivesTheMemory ties it to the class policy.
+const ChatMemoryAuditDays = 97
+
 // oauthTokenGraceDays keeps an expired or revoked companion OAuth token for 7
 // days, as sessions and keys are kept.
 const oauthTokenGraceDays = 7
@@ -611,6 +657,12 @@ const pushConfigGraceDays = 7
 // grace (GitHub #1115, event-subscriptions design section B). A subscriber
 // offline longer loses older events and is told so by a gap body.
 const companionEventGraceDays = 7
+
+// WebChatDays is how long a stored web chat is kept after its last write, and how
+// long the browser's chat cookie lives. A cookie is at least as old as its chat's
+// last write, so a chat past this period can no longer be opened
+// (web-chat-design.md §11.4).
+const WebChatDays = 30
 
 // oauthClientIdleDays deletes a companion OAuth client idle this long that
 // holds no token row at all (LLD 25 F2.10's 30 days).
@@ -632,6 +684,23 @@ type Sweeper struct {
 	//
 	// see LLD § https://docs.vornik.io §4
 	sqlite bool
+	// files removes and counts artifact files. Nil: this sweeper deletes no
+	// file, and a row whose file exists stays.
+	files Files
+}
+
+// Files is the artifact store as the sweeper needs it. *artifacts.Store
+// implements it (15-artifact-store.md §15).
+type Files interface {
+	// RemoveFile deletes the file a row names. An error means that it may
+	// still exist.
+	RemoveFile(ctx context.Context, projectID, storagePath string) (removed bool, err error)
+	CountFiles(ctx context.Context, projectID string, storagePaths []string) (int, error)
+}
+
+// WithFiles gives the sweeper the store that holds the artifact files.
+func WithFiles(f Files) Option {
+	return func(s *Sweeper) { s.files = f }
 }
 
 // ErrPostgresOnly is returned by the memory-store steps on SQLite: they need
@@ -889,6 +958,8 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly, ho
 				counts.ProjectGistsExamined = examined
 				return n, err
 			}, &counts.ProjectGists, &firstErr)
+		s.runGlobalPrune(ctx, "chat_memory_write_audit", days(ChatMemoryAuditDays, ChatMemoryAuditDays), previewOnly,
+			s.pruneChatMemoryAudit, &counts.ChatMemoryAudit, &firstErr)
 	}
 
 	// The companion OAuth tables (GitHub #673 slice 4a): codes, then tokens,
@@ -906,6 +977,8 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly, ho
 		s.pruneOAuthRevokedFamilies, &counts.OAuthRevokedFamilies, &firstErr)
 	s.runGlobalPrune(ctx, "companion_call_tickets", days(oauthCodeGraceDays, oauthCodeGraceDays), previewOnly,
 		s.pruneCallTickets, &counts.CallTickets, &firstErr)
+	s.runGlobalPrune(ctx, "chat_memory_write_confirmations", days(chatConfirmationGraceDays, chatConfirmationGraceDays), previewOnly,
+		s.pruneChatMemoryConfirmations, &counts.ChatMemoryConfirmations, &firstErr)
 
 	// Push targets and their bearer tokens (GitHub #1127): fixed grace, no
 	// config knob.
@@ -916,6 +989,22 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly, ho
 	// subscriptions table is not swept here; a key's row goes with the key.
 	s.runGlobalPrune(ctx, "companion_events", days(companionEventGraceDays, companionEventGraceDays), previewOnly,
 		s.pruneCompanionEvents, &counts.CompanionEvents, &firstErr)
+
+	// Claim attempts older than the claim window (GitHub #1641): rows only
+	// count for the window, but until this step every attempt, including
+	// guesses against a nonexistent key id, added a row forever. Fixed
+	// one-hour window, no config knob — mirrors authz.ClaimAttemptWindow
+	// without importing authz for one constant.
+	s.runGlobalPrune(ctx, "key_claim_attempts", now.Add(-claimAttemptWindow), previewOnly,
+		s.pruneKeyClaimAttempts, &counts.KeyClaimAttempts, &firstErr)
+
+	// Web chats nobody can open any more (GitHub #1445).
+	s.runGlobalPrune(ctx, persistence.LinkedTableChannelSessions, days(WebChatDays, WebChatDays), previewOnly,
+		func(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+			n, restricted, err := s.pruneWebChats(ctx, threshold, previewOnly)
+			counts.RestrictedWebChats = restricted
+			return n, err
+		}, &counts.WebChats, &firstErr)
 
 	return counts, firstErr
 }
@@ -1146,11 +1235,14 @@ var globalCleanupTables = map[string]bool{
 	"companion_oauth_clients":          true,
 	"companion_oauth_revoked_families": true,
 	"companion_call_tickets":           true, // GitHub #1227
+	"chat_memory_write_confirmations":  true, // GitHub #1430
+	"chat_memory_write_audit":          true,
 	// Push targets and their bearer tokens (GitHub #1127).
-	"a2a_push_configs": true,
-	"api_keys":         true,
-	"link_codes":       true,
-	"embedding_cache":  true,
+	"a2a_push_configs":   true,
+	"api_keys":           true,
+	"link_codes":         true,
+	"embedding_cache":    true,
+	"key_claim_attempts": true, // GitHub #1641: claim window, one hour
 }
 
 // pruneGlobalByThreshold hard-deletes rows from a global table whose rows match
@@ -1216,6 +1308,21 @@ func (s *Sweeper) pruneAPIKeys(ctx context.Context, threshold time.Time, preview
 		`(expires_at IS NOT NULL AND expires_at < $1) OR (revoked_at IS NOT NULL AND revoked_at < $1)`, threshold, previewOnly)
 }
 
+// claimAttemptWindow mirrors authz.ClaimAttemptWindow (one hour): attempts
+// older than this no longer count toward the claim bound, so the sweep may
+// delete them. Kept local so retention does not import authz for one
+// duration.
+const claimAttemptWindow = time.Hour
+
+// pruneKeyClaimAttempts hard-deletes key_claim_attempts rows at or past the
+// threshold (GitHub #1641). The repository's PruneClaimAttempts uses the
+// same `attempted_at <= before` boundary; pruneGlobalByThreshold's
+// dialect-aware probe and preview counting are shared with the other
+// fixed-grace tables.
+func (s *Sweeper) pruneKeyClaimAttempts(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "key_claim_attempts", `attempted_at <= $1`, threshold, previewOnly)
+}
+
 // pruneLinkCodes hard-deletes self-service channel-link codes expired or used
 // before the grace cutoff. No writers yet (Phase 4), so this is a no-op today
 // — wired now so codes can't accumulate once minting starts.
@@ -1247,6 +1354,18 @@ func (s *Sweeper) pruneOAuthTokens(ctx context.Context, threshold time.Time, pre
 // cutoff, used or not (GitHub #1227). A live ticket is never touched.
 func (s *Sweeper) pruneCallTickets(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "companion_call_tickets", `expires_at < $1`, threshold, previewOnly)
+}
+
+// pruneChatMemoryConfirmations deletes the questions whether to save a chat
+// memory for everyone that expired before the cutoff (GitHub #1430).
+func (s *Sweeper) pruneChatMemoryConfirmations(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "chat_memory_write_confirmations", `expires_at < $1`, threshold, previewOnly)
+}
+
+// pruneChatMemoryAudit deletes the records of who allowed a shared chat memory
+// before the cutoff. Exempt from erasure, not from retention (GitHub #1430).
+func (s *Sweeper) pruneChatMemoryAudit(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "chat_memory_write_audit", `granted_at < $1`, threshold, previewOnly)
 }
 
 // pruneOAuthRevokedFamilies hard-deletes family revocation marks written
@@ -1281,7 +1400,7 @@ var pushConfigSettledWhere = `created_at < $1 AND (
 	NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = a2a_push_configs.task_id)
 	OR (
 		EXISTS (SELECT 1 FROM tasks t WHERE t.id = a2a_push_configs.task_id
-			AND t.status IN ('COMPLETED','FAILED','CANCELLED') AND t.updated_at < $1)
+			AND t.status IN (` + persistence.EndedTaskStatusesSQL + `) AND t.updated_at < $1)
 		AND NOT EXISTS (SELECT 1 FROM broker_actions b WHERE b.task_id = a2a_push_configs.task_id
 			AND (b.status IN ('` + strings.Join(pushConfigNonFinalActionStatuses, "','") + `')
 				OR b.decided_at >= $1 OR b.executed_at >= $1 OR b.expires_at >= $1))))`
@@ -1290,6 +1409,39 @@ var pushConfigSettledWhere = `created_at < $1 AND (
 // push can still use (pushConfigSettledWhere).
 func (s *Sweeper) prunePushConfigs(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "a2a_push_configs", pushConfigSettledWhere, threshold, previewOnly)
+}
+
+// webChatDueWhere selects the web chats, of either key form, not written since $1
+// and not of a person under an active Art 18 restriction. A link names a chat by
+// "webchat/<id>", or by the bare id in rows written before that form.
+var webChatDueWhere = `kind = 'webchat' AND updated_at < $1 AND ` + webChatNotRestricted
+
+var webChatNotRestricted = persistence.LinkedRowNotRestrictedSQL(persistence.LinkedTableChannelSessions, `'webchat/' || channel_sessions.session_id`) + `
+	AND ` + persistence.LinkedRowNotRestrictedSQL(persistence.LinkedTableChannelSessions, `channel_sessions.session_id`)
+
+// pruneWebChats deletes the web chats past the threshold with the data-subject
+// links that name them, in one statement (GitHub #1445, web-chat-design.md
+// §11.4). The chats of the other channels stay (#1449). Postgres only: SQLite
+// stores no chat.
+func (s *Sweeper) pruneWebChats(ctx context.Context, threshold time.Time, previewOnly bool) (n, restricted int, err error) {
+	present, err := s.tableExists(ctx, persistence.LinkedTableChannelSessions)
+	if err != nil || !present {
+		return 0, 0, err
+	}
+	q := `SELECT COUNT(*) FROM channel_sessions WHERE ` + webChatDueWhere
+	if !previewOnly {
+		q = `WITH gone AS (
+			DELETE FROM channel_sessions WHERE ` + webChatDueWhere + ` RETURNING session_id
+		), unlinked AS (
+			DELETE FROM data_subject_links WHERE table_name = 'channel_sessions'
+			AND row_id IN (SELECT 'webchat/' || session_id FROM gone UNION ALL SELECT session_id FROM gone)
+		) SELECT COUNT(*) FROM gone`
+	}
+	if err := s.db.QueryRowContext(ctx, q, s.bindTime(threshold)).Scan(&n); err != nil {
+		return 0, 0, fmt.Errorf("delete old web chats: %w", err)
+	}
+	restricted, err = s.countRestrictedWebChats(ctx, threshold)
+	return n, restricted, err
 }
 
 // pruneCompanionEvents deletes companion events older than the threshold and
@@ -1494,19 +1646,45 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 		counts.AutonomyEvaluations = n
 	}
 
-	// 3. Artifacts — DB record + file on disk. Do this BEFORE tasks so
-	//    the cascaded delete from tasks → artifacts via FK doesn't orphan
-	//    files. We read rows, unlink files, then delete DB records.
-	artThreshold := now.AddDate(0, 0, -p.ArtifactsDays)
-	artFiles, n, err := s.pruneArtifacts(ctx, p.ProjectID, artThreshold, p.ArtifactsRoot, previewOnly)
-	if err != nil {
+	// 2e. intent_verdicts — safety checks of tool calls, with the arguments;
+	//     tool_audit_log's window, floor included (retention design, amendment
+	//     2026-12-30, GitHub #1454).
+	if n, err := s.pruneOlderThan(ctx,
+		"intent_verdicts", "created_at",
+		"project_id = $2", p.ProjectID,
+		now.AddDate(0, 0, -p.toolAuditWindow()),
+		previewOnly,
+	); err != nil {
+		s.warn("intent_verdicts", err)
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else {
+		counts.IntentVerdicts = n
+	}
+
+	// 3. Artifacts — the file, then its row. Before the tasks and executions,
+	//    whose deletion takes the artifact rows along (foreign keys): this step
+	//    covers those artifacts too, or their files would stay without a row.
+	due := artifactsDue{
+		artifacts:  now.AddDate(0, 0, -p.ArtifactsDays),
+		executions: now.AddDate(0, 0, -p.ExecutionsDays),
+		tasks:      now.AddDate(0, 0, -p.TasksDays),
+	}
+	if err := s.pruneArtifacts(ctx, p.ProjectID, due, previewOnly, &counts); err != nil {
 		s.warn("artifacts", err)
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
-	counts.Artifacts = n
-	counts.ArtifactFiles = artFiles
+	// What still has an artifact row has a file that could not be removed. It
+	// stays, or the cascade would drop the only pointer to the file.
+	tasksWhere := "project_id = $2 AND status IN (" + persistence.EndedTaskStatusesSQL + ") AND " + taskFree("tasks")
+	executionsWhere := "project_id = $2 AND status IN (" + endedExecutionsSQL + ") AND " + executionFree("executions")
+	if !previewOnly {
+		tasksWhere += " AND NOT EXISTS (SELECT 1 FROM artifacts a JOIN executions e ON e.id = a.execution_id WHERE e.task_id = tasks.id)"
+		executionsWhere += " AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.execution_id = executions.id)"
+	}
 
 	// 4. Tasks — terminal only. Cascades to executions via FK.
 	//
@@ -1518,9 +1696,9 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 	// See chatAuditLiveTaskWhere.
 	if n, err := s.pruneOlderThan(ctx,
 		"tasks", "updated_at",
-		"project_id = $2 AND status IN ('COMPLETED','FAILED','CANCELLED')",
+		tasksWhere,
 		p.ProjectID,
-		now.AddDate(0, 0, -p.TasksDays),
+		due.tasks,
 		previewOnly,
 	); err != nil {
 		s.warn("tasks", err)
@@ -1535,9 +1713,9 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 	//    pruned or that outlived the tasks window on their own.
 	if n, err := s.pruneOlderThan(ctx,
 		"executions", "created_at",
-		"project_id = $2 AND status IN ('COMPLETED','FAILED','CANCELLED')",
+		executionsWhere,
 		p.ProjectID,
-		now.AddDate(0, 0, -p.ExecutionsDays),
+		due.executions,
 		previewOnly,
 	); err != nil {
 		s.warn("executions", err)
@@ -1548,11 +1726,35 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 		counts.Executions = n
 	}
 
+	// 5a. What belongs to a run goes with it (GitHub #1450). No foreign key ties
+	//     these rows to their run, so they are found by its absence, which also
+	//     reaches the rows of runs that an earlier sweep removed.
+	counts.RunRows = map[string]int{}
+	for _, t := range persistence.RunTablesFor(!s.sqlite) {
+		n, err := s.inPortions(ctx, t.Name, t.Key, t.OwnerGone(), "DELETE FROM "+t.Name, previewOnly)
+		counts.RunRows[t.Name] = n
+		if err != nil {
+			s.warn(t.Name, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	n, err := s.inPortions(ctx, "execution_step_outcomes", "id", persistence.StepOutcomeWordsLeft(),
+		"UPDATE execution_step_outcomes SET "+persistence.StepOutcomeEmpty(), previewOnly)
+	counts.StepOutcomesEmptied = n
+	if err != nil {
+		s.warn("execution_step_outcomes", err)
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	// 5b. step_prompts — content-addressed parts of each step's first model
 	//     request (step-prompt persistence design §6). No horizon of its own:
 	//     a part lives exactly as long as an execution_step_outcomes row
-	//     references it, and those rows go with their executions above, so
-	//     this runs AFTER the execution prune and removes what nothing points
+	//     references it. Step 5a emptied the references of the runs that are
+	//     gone, so this runs after it and removes what nothing points
 	//     at any more. Project-agnostic by construction — a hash is shared
 	//     across projects when the bytes are, and it is unreferenced only when
 	//     no project's outcome references it.
@@ -1581,7 +1783,7 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 
 	// 5d. chat_system_prompts — content-addressed prompt bodies. Same shape
 	//     as step_prompts above: no horizon, project-agnostic, removes what
-	//     nothing points at any more.
+	//     nothing has pointed at for StepPromptGrace.
 	if n, err := s.pruneUnreferencedChatPrompts(ctx, previewOnly); err != nil {
 		s.warn("chat_system_prompts", err)
 		if firstErr == nil {
@@ -1634,6 +1836,14 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 			}
 		} else {
 			counts.TaskMessages = n
+		}
+	}
+	if !previewOnly && counts.Tasks+counts.TaskMessages > 0 {
+		if err := s.unlinkDeletedMessages(ctx); err != nil {
+			s.warn("data_subject_links", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 
@@ -1758,6 +1968,14 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 		counts.MemoryEvictionRuns = n.headers
 	}
 
+	// 11. What was due and stays because of a restriction (GitHub #1474).
+	if counts.Restricted, err = s.countRestricted(ctx, p, now); err != nil {
+		s.warn("data_subject_restrictions", err)
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	return counts, firstErr
 }
 
@@ -1773,8 +1991,7 @@ func (s *Sweeper) pruneTaskMessages(ctx context.Context, projectID string, thres
 		err := s.db.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM task_messages tm
 			JOIN tasks t ON t.id = tm.task_id
-			WHERE t.project_id = $1 AND tm.created_at < $2
-		`, projectID, s.bindTime(threshold)).Scan(&n)
+			WHERE t.project_id = $1 AND tm.created_at < $2 AND `+messageFree, projectID, s.bindTime(threshold)).Scan(&n)
 		if err != nil {
 			return 0, fmt.Errorf("count task_messages: %w", err)
 		}
@@ -1785,7 +2002,7 @@ func (s *Sweeper) pruneTaskMessages(ctx context.Context, projectID string, thres
 		WHERE id IN (
 			SELECT tm.id FROM task_messages tm
 			JOIN tasks t ON t.id = tm.task_id
-			WHERE t.project_id = $1 AND tm.created_at < $2
+			WHERE t.project_id = $1 AND tm.created_at < $2 AND `+messageFree+`
 		)
 	`, projectID, s.bindTime(threshold))
 	if err != nil {
@@ -1865,6 +2082,8 @@ func (s *Sweeper) pruneChunks(
 	if projectID == "" {
 		return 0, parked, nil
 	}
+	due := where
+	where += " AND " + chunkFree
 	countEligible := func() (int, error) {
 		var n int
 		if err := s.db.QueryRowContext(ctx, `
@@ -1924,7 +2143,7 @@ func (s *Sweeper) pruneChunks(
 					"refusing to loop further; %d chunk(s) were deleted, re-run to continue",
 				chunkSweepMaxRounds, chunkSweepBatchSize, projectID, total)
 		}
-		n, got, err := s.pruneChunkBatch(ctx, projectID, where, threshold)
+		n, got, err := s.pruneChunkBatch(ctx, projectID, due, threshold)
 		total += n
 		parked.Edges += got.Edges
 		parked.Entities += got.Entities
@@ -1973,6 +2192,7 @@ func (s *Sweeper) pruneChunkBatch(
 		// future caller from meeting a syntax error instead of the reason.
 		return 0, parked, ErrPostgresOnly
 	}
+	where += " AND " + chunkFree // also for a deletion approved on the phone
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2099,11 +2319,11 @@ func (s *Sweeper) purgeQuarantinedGraph(
 			  (SELECT COUNT(*) FROM knowledge_entities ke
 			     WHERE ke.project_id = $1 AND ke.lifecycle_state = 'quarantined'
 			       AND ke.quarantined_at IS NOT NULL AND ke.quarantined_at < $2
-			       AND NOT (`+graphsweep.StillEvidenced+`))
+			       AND NOT (`+graphsweep.StillEvidenced+`) AND `+graphsweep.EntityFree+`)
 			+ (SELECT COUNT(*) FROM knowledge_edges
 			     WHERE project_id = $1 AND lifecycle_state = 'quarantined'
 			       AND quarantined_at IS NOT NULL AND quarantined_at < $2
-			       AND cardinality(source_chunks) = 0)
+			       AND cardinality(source_chunks) = 0 AND `+graphsweep.EdgeFree+`)
 		`, p.ProjectID, s.bindTime(before)).Scan(&n); err != nil {
 			return 0, fmt.Errorf("count quarantined graph rows: %w", err)
 		}
@@ -2143,8 +2363,6 @@ func scanIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]stri
 	}
 	return out, rows.Err()
 }
-
-// pruneOlderThan runs a COUNT or DELETE on table rows older than threshold
 
 type evictionSweepCounts struct {
 	tombstones int
@@ -2225,6 +2443,7 @@ func (s *Sweeper) pruneEvictionEvidence(ctx context.Context, p Policy, now time.
 	return out, nil
 }
 
+// pruneOlderThan runs a COUNT or DELETE on table rows older than threshold
 // matching extraWhere. $1 is the timestamp threshold; $2+ are bound to
 // extraWhereArgs. previewOnly switches DELETE → COUNT.
 func (s *Sweeper) pruneOlderThan(ctx context.Context, table, tsCol, extraWhere string, extraWhereArg string, threshold time.Time, previewOnly bool) (int, error) {
@@ -2237,6 +2456,7 @@ func (s *Sweeper) pruneOlderThan(ctx context.Context, table, tsCol, extraWhere s
 		"agent_admin_refusals":      true, // tool_audit_log's window — retention design §5
 		"memory_retrieval_audit":    true, // tool_audit_log's window — retention design §5a
 		"autonomy_evaluations":      true, // tool_audit_log's window — retention design §5b
+		"intent_verdicts":           true, // tool_audit_log's window — retention design, 2026-12-30
 		"tasks":                     true,
 		"executions":                true,
 		"step_prompts":              true,
@@ -2316,116 +2536,265 @@ func (s *Sweeper) pruneOlderThan(ctx context.Context, table, tsCol, extraWhere s
 	return int(aff), nil
 }
 
-// pruneArtifacts needs special handling because we have to unlink files on
-// disk, not just rows. We read matching paths first, delete the file (or
-// count it in preview mode), then delete the DB record.
-func (s *Sweeper) pruneArtifacts(ctx context.Context, projectID string, threshold time.Time, root string, previewOnly bool) (filesRemoved int, rowsRemoved int, err error) {
-	rows, qErr := s.db.QueryContext(ctx,
-		`SELECT id, storage_path FROM artifacts WHERE project_id = $1 AND created_at < $2`,
-		projectID, s.bindTime(threshold),
-	)
-	if qErr != nil {
-		return 0, 0, fmt.Errorf("query artifacts: %w", qErr)
+// endedExecutionsSQL lists the statuses of an execution that has ended.
+const endedExecutionsSQL = "'COMPLETED','FAILED','CANCELLED'"
+
+// artifactsDue holds the three thresholds that make an artifact due.
+type artifactsDue struct{ artifacts, executions, tasks time.Time }
+
+// artifactFilesLimit bounds the file deletions of one project in one run, so
+// a store that answers slowly does not hold up the other projects.
+const artifactFilesLimit = 30 * time.Minute
+
+type artifactRow struct{ id, project, path string }
+
+// pruneArtifacts removes the files of the artifacts that are due, then the
+// rows whose file is gone (GitHub #1423). An artifact is due by its own age, or
+// because its execution is about to be deleted.
+func (s *Sweeper) pruneArtifacts(ctx context.Context, projectID string, due artifactsDue, previewOnly bool, counts *Counts) error {
+	rows, err := s.artifactsDueRows(ctx, projectID, due)
+	if err != nil {
+		return err
+	}
+	dueIDs := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		dueIDs[r.id] = true
+	}
+	if previewOnly {
+		return s.previewArtifacts(ctx, projectID, rows, dueIDs, counts)
+	}
+	fctx, cancel := context.WithTimeout(ctx, artifactFilesLimit)
+	defer cancel()
+	var failed artifactFileFailures
+	for start := 0; start < len(rows); start += artifactDeleteBatch {
+		batch := rows[start:min(start+artifactDeleteBatch, len(rows))]
+		kept, err := s.pathsStillNamed(ctx, batch, dueIDs)
+		if err != nil {
+			return err
+		}
+		n, err := s.deleteArtifactRows(ctx, s.removeArtifactFiles(fctx, batch, kept, counts, &failed))
+		counts.Artifacts += n
+		if err != nil {
+			return err
+		}
+	}
+	s.logArtifactFileFailures(projectID, counts.ArtifactFilesFailed, failed)
+	return nil
+}
+
+// previewArtifacts counts what pruneArtifacts would remove.
+func (s *Sweeper) previewArtifacts(ctx context.Context, projectID string, rows []artifactRow, dueIDs map[string]bool, counts *Counts) error {
+	counts.Artifacts = len(rows)
+	files, err := s.filesToRemove(ctx, rows, dueIDs)
+	if err != nil {
+		return err
+	}
+	counts.ArtifactFiles, err = s.countFiles(ctx, files)
+	if err != nil {
+		s.logger.Warn().Err(err).Str("project", projectID).Msg("retention preview: the artifact files could not be counted")
+		counts.ArtifactFilesUncounted = true
+	}
+	return nil
+}
+
+// artifactFileFailures keeps the first error of a run and the first path that
+// lies outside the store.
+type artifactFileFailures struct {
+	first       error
+	outsidePath string
+}
+
+// removeArtifactFiles removes the files of one batch and returns the ids of the
+// rows that can go. A row whose file could not be removed is not among them.
+func (s *Sweeper) removeArtifactFiles(ctx context.Context, batch []artifactRow, kept map[string]bool, counts *Counts, failed *artifactFileFailures) []string {
+	var gone []string
+	for _, r := range batch {
+		if kept[r.path] {
+			gone = append(gone, r.id) // the row alone: the file is the other row's
+			continue
+		}
+		removed, err := s.removeFile(ctx, r)
+		if err != nil {
+			counts.ArtifactFilesFailed++
+			if failed.first == nil {
+				failed.first = err
+			}
+			if failed.outsidePath == "" && errors.Is(err, artifacts.ErrOutsideStore) {
+				failed.outsidePath = r.path
+			}
+			continue
+		}
+		if removed {
+			counts.ArtifactFiles++
+		}
+		gone = append(gone, r.id)
+	}
+	return gone
+}
+
+func (s *Sweeper) logArtifactFileFailures(projectID string, files int, failed artifactFileFailures) {
+	if failed.first != nil {
+		s.logger.Warn().Err(failed.first).Str("project", projectID).Int("files", files).
+			Msg("retention: artifact files could not be removed; their rows stay and the next run tries again")
+	}
+	if failed.outsidePath != "" {
+		s.logger.Warn().Str("project", projectID).Str("outside_path", failed.outsidePath).
+			Msg("retention: this file is outside storage.artifacts_path, so Vornik does not delete it, and its artifact, execution and task stay; " +
+				"set the folder back or move the files (storage and retention guide, \"When a file cannot be deleted\")")
+	}
+}
+
+// pathsStillNamed returns the paths of batch that an artifact row outside dueIDs
+// names too. A step that writes one output name twice leaves two rows with one
+// path: the file has the newer row's content and must stay for it.
+func (s *Sweeper) pathsStillNamed(ctx context.Context, batch []artifactRow, dueIDs map[string]bool) (map[string]bool, error) {
+	marks, args := make([]string, len(batch)), make([]any, len(batch))
+	for i, r := range batch {
+		marks[i], args[i] = fmt.Sprintf("$%d", i+1), r.path
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, storage_path FROM artifacts WHERE storage_path IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query shared artifact files: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
-	var toDelete []string
+	kept := map[string]bool{}
 	for rows.Next() {
-		var id, storagePath string
-		if err := rows.Scan(&id, &storagePath); err != nil {
-			return filesRemoved, rowsRemoved, err
+		var id, path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return nil, fmt.Errorf("query shared artifact files: %w", err)
 		}
-		toDelete = append(toDelete, id)
-		// File cleanup. Only touch paths under the configured root —
-		// never chase symlinks or absolute paths outside. This is
-		// belt-and-braces even though storage_path is operator-owned.
-		if storagePath != "" && pathWithinRoot(storagePath, root) {
-			if previewOnly {
-				if _, statErr := os.Stat(storagePath); statErr == nil {
-					filesRemoved++
-				}
-			} else {
-				if rmErr := os.Remove(storagePath); rmErr == nil {
-					filesRemoved++
-				} else if !os.IsNotExist(rmErr) {
-					s.logger.Warn().Err(rmErr).Str("path", storagePath).Msg("retention: failed to unlink artifact file")
-				}
+		if !dueIDs[id] {
+			kept[path] = true
+		}
+	}
+	return kept, rows.Err()
+}
+
+// filesToRemove is what the preview counts: each path once, without those that
+// a row that is not due names too.
+func (s *Sweeper) filesToRemove(ctx context.Context, rows []artifactRow, dueIDs map[string]bool) ([]artifactRow, error) {
+	var out []artifactRow
+	seen := map[string]bool{}
+	for start := 0; start < len(rows); start += artifactDeleteBatch {
+		batch := rows[start:min(start+artifactDeleteBatch, len(rows))]
+		kept, err := s.pathsStillNamed(ctx, batch, dueIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			if !kept[r.path] && !seen[r.path] {
+				seen[r.path] = true
+				out = append(out, r)
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return filesRemoved, rowsRemoved, err
-	}
-
-	if previewOnly {
-		return filesRemoved, len(toDelete), nil
-	}
-	if len(toDelete) == 0 {
-		return 0, 0, nil
-	}
-
-	if s.sqlite {
-		n, err := s.deleteArtifactsIn(ctx, toDelete)
-		return filesRemoved, n, err
-	}
-	// Batch DELETE by ID. One round-trip, no N+1.
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM artifacts WHERE id = ANY($1)`, pq.Array(toDelete),
-	)
-	if err != nil {
-		return filesRemoved, 0, fmt.Errorf("delete artifacts: %w", err)
-	}
-	aff, err := res.RowsAffected()
-	if err != nil {
-		return filesRemoved, 0, fmt.Errorf("rows affected for artifacts: %w", err)
-	}
-	return filesRemoved, int(aff), nil
+	return out, nil
 }
 
-// sqliteDeleteBatch bounds the ids one SQLite artifact delete binds — far
-// under SQLite's bound-parameter limit (32766 since 3.32).
-const sqliteDeleteBatch = 500
+func (s *Sweeper) artifactsDueRows(ctx context.Context, projectID string, due artifactsDue) ([]artifactRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, project_id, storage_path FROM artifacts
+		WHERE ((project_id = $1 AND created_at < $2)
+		   OR execution_id IN (SELECT e.id FROM executions e
+			WHERE e.project_id = $1 AND e.status IN (`+endedExecutionsSQL+`) AND e.created_at < $3 AND `+executionFree("e")+`)
+		   OR execution_id IN (SELECT e.id FROM executions e JOIN tasks t ON t.id = e.task_id
+			WHERE t.project_id = $1 AND t.status IN (`+persistence.EndedTaskStatusesSQL+`) AND t.updated_at < $4 AND `+taskFree("t")+`))
+		  AND `+artifactFree,
+		projectID, s.bindTime(due.artifacts), s.bindTime(due.executions), s.bindTime(due.tasks))
+	if err != nil {
+		return nil, fmt.Errorf("query artifacts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []artifactRow
+	for rows.Next() {
+		var r artifactRow
+		if err := rows.Scan(&r.id, &r.project, &r.path); err != nil {
+			return nil, fmt.Errorf("query artifacts: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
 
-// deleteArtifactsIn is the SQLite artifact delete: SQLite has no array type
-// and no ANY, so the ids are bound as an IN list, in batches (design §4.2 D4).
-// Partial progress is returned with the error, as each batch commits alone.
-func (s *Sweeper) deleteArtifactsIn(ctx context.Context, ids []string) (int, error) {
+func (s *Sweeper) removeFile(ctx context.Context, r artifactRow) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if s.files != nil {
+		return s.files.RemoveFile(ctx, r.project, r.path)
+	}
+	if _, err := os.Lstat(r.path); r.path != "" && !errors.Is(err, os.ErrNotExist) {
+		return false, errors.New("retention: no artifact store is configured, and the file exists")
+	}
+	return false, nil
+}
+
+// countFiles uses at most half of the caller's time, so that a listing that
+// does not answer leaves the rest of the preview its share.
+func (s *Sweeper) countFiles(ctx context.Context, rows []artifactRow) (int, error) {
+	if s.files == nil || len(rows) == 0 {
+		return 0, nil
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	byProject := map[string][]string{}
+	for _, r := range rows {
+		byProject[r.project] = append(byProject[r.project], r.path)
+	}
 	total := 0
-	for start := 0; start < len(ids); start += sqliteDeleteBatch {
-		batch := ids[start:min(start+sqliteDeleteBatch, len(ids))]
-		marks := make([]string, len(batch))
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			marks[i] = fmt.Sprintf("$%d", i+1)
-			args[i] = id
-		}
-		// The artifacts' children (project_ingest_queue) go with them, in
-		// the batch's transaction (GitHub #361; design §6).
-		aff, err := persistence.SQLiteDeleteCascadingTx(ctx, s.db, "artifacts",
-			`id IN (`+strings.Join(marks, ", ")+`)`, args...)
+	for project, paths := range byProject {
+		n, err := s.files.CountFiles(ctx, project, paths)
 		if err != nil {
-			return total, fmt.Errorf("delete artifacts: %w", err)
+			return 0, err
 		}
-		total += int(aff)
+		total += n
 	}
 	return total, nil
 }
 
-// pathWithinRoot returns true when path lives under root (cleaned form).
-// Empty root means "no filesystem check configured" and we skip the unlink.
-// It uses safepath.JoinUnder to evaluate symlinks and prevent escape.
-func pathWithinRoot(path, root string) bool {
-	if root == "" {
-		return false
+// deleteArtifactRows deletes the rows by id.
+func (s *Sweeper) deleteArtifactRows(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
 	}
-	cleanRoot := filepath.Clean(root)
-	cleanPath := filepath.Clean(path)
-	rel, err := filepath.Rel(cleanRoot, cleanPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == "." {
-		return false
+	if s.sqlite {
+		return s.deleteArtifactsIn(ctx, ids)
 	}
-	_, err = safepath.JoinUnder(cleanRoot, rel)
-	return err == nil
+	res, err := s.db.ExecContext(ctx, `DELETE FROM artifacts WHERE id = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return 0, fmt.Errorf("delete artifacts: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected for artifacts: %w", err)
+	}
+	return int(n), nil
+}
+
+// artifactDeleteBatch is how many files are removed before their rows are
+// deleted. It also bounds the ids one SQLite delete binds, far under SQLite's
+// limit (32766 since 3.32).
+const artifactDeleteBatch = 500
+
+// deleteArtifactsIn is the SQLite artifact delete: SQLite has no array type
+// and no ANY, so the ids of one batch are bound as an IN list (design §4.2
+// D4). The artifacts' children (project_ingest_queue) go with them, in one
+// transaction (GitHub #361; design §6).
+func (s *Sweeper) deleteArtifactsIn(ctx context.Context, ids []string) (int, error) {
+	marks := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		marks[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = id
+	}
+	n, err := persistence.SQLiteDeleteCascadingTx(ctx, s.db, "artifacts",
+		`id IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("delete artifacts: %w", err)
+	}
+	return int(n), nil
 }
 
 func (s *Sweeper) warn(table string, err error) {
@@ -2434,22 +2803,6 @@ func (s *Sweeper) warn(table string, err error) {
 	}
 	s.logger.Warn().Err(err).Str("table", table).Msg("retention sweep failed on table")
 }
-
-// stepPromptsUnreferencedWhere is the reference check shared by the preview
-// count and the delete: a part is unreferenced when no outcome row points at it
-// through ANY of the five hash columns — the three prompt parts (migration
-// 175) and the two boundary files (migration 178, step-I/O persistence design
-// §3). Portable SQL (NOT EXISTS, no dialect functions) so it reads identically
-// on Postgres and SQLite; the partial indexes make each probe an index lookup.
-// One constant, one predicate: a sixth part is added HERE and in both
-// repositories' PruneUnreferenced, and TestStepPromptsPredicateNamesEveryColumn
-// fails until it is.
-const stepPromptsUnreferencedWhere = `
-	NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o.prompt_system_hash = step_prompts.hash)
-	AND NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o.prompt_user_hash = step_prompts.hash)
-	AND NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o.prompt_tools_hash = step_prompts.hash)
-	AND NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o.input_hash = step_prompts.hash)
-	AND NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o.result_hash = step_prompts.hash)`
 
 // chatAuditLiveTaskWhere protects a chat_audit_log row that some task still
 // points at. A chat-originated task carries the row's PK in
@@ -2481,58 +2834,78 @@ const chatAuditLiveTaskWhere = `
 func (s *Sweeper) pruneChatAuditLog(ctx context.Context, projectID string, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneOlderThan(ctx,
 		"chat_audit_log", "ts",
-		"project_id = $2 AND"+chatAuditLiveTaskWhere,
+		"project_id = $2 AND"+chatAuditLiveTaskWhere+" AND "+chatTurnFree,
 		projectID, threshold, previewOnly)
 }
 
-// chatPromptsUnreferencedWhere matches prompt bodies nothing points at.
-const chatPromptsUnreferencedWhere = `
-	NOT EXISTS (SELECT 1 FROM chat_audit_log c WHERE c.system_prompt_hash = chat_system_prompts.hash)`
-
 // pruneUnreferencedChatPrompts removes (or, in preview, counts) the
-// chat_system_prompts rows no chat_audit_log row references any more. The
-// sibling of pruneUnreferencedStepPrompts, and project-agnostic for the same
-// reason: a hash is shared across projects when the bytes are.
+// chat_system_prompts rows that no turn names and that were last saved longer ago
+// than StepPromptGrace: a turn saves its prompt before its own row (GitHub #1475).
+// Like the step texts they belong to no project: a prompt is shared when the bytes are.
 func (s *Sweeper) pruneUnreferencedChatPrompts(ctx context.Context, previewOnly bool) (int, error) {
-	if previewOnly {
-		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_system_prompts WHERE`+chatPromptsUnreferencedWhere).Scan(&n); err != nil {
-			return 0, fmt.Errorf("count unreferenced chat_system_prompts: %w", err)
-		}
-		return n, nil
-	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM chat_system_prompts WHERE`+chatPromptsUnreferencedWhere)
-	if err != nil {
-		return 0, fmt.Errorf("delete unreferenced chat_system_prompts: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("rows affected on chat_system_prompts prune: %w", err)
-	}
-	return int(n), nil
+	return s.inPortions(ctx, "chat_system_prompts", "hash", "created_at < $1 AND "+persistence.ChatPromptUnnamed,
+		"DELETE FROM chat_system_prompts", previewOnly, s.bindTime(s.clock().Add(-persistence.StepPromptGrace)))
 }
 
 // pruneUnreferencedStepPrompts removes (or, in preview, counts) the step_prompts
-// rows nothing references. The preview counts exactly what the delete would
-// remove — a preview that understates its own effect is the one thing a
-// preview must not do.
+// rows that no outcome row names and that were last saved longer ago than
+// StepPromptGrace: a step saves its texts before the row that names them
+// (GitHub #1475). A preview must not understate
+// its own effect: step 5a of a real sweep empties the references of gone runs
+// first, so the preview does not count those as references.
 func (s *Sweeper) pruneUnreferencedStepPrompts(ctx context.Context, previewOnly bool) (int, error) {
+	and := ""
+	if previewOnly {
+		and = " AND EXISTS (SELECT 1 FROM executions e WHERE e.id = o.execution_id)"
+	}
+	where := "created_at < $1 AND " + persistence.StepPromptUnnamed(and)
+	return s.inPortions(ctx, "step_prompts", "hash", where, "DELETE FROM step_prompts", previewOnly,
+		s.bindTime(s.clock().Add(-persistence.StepPromptGrace)))
+}
+
+// runSweepPortion is how many rows one transaction of inPortions changes. At
+// 1,000 a delete took 17 ms (median) on a table of a million rows and a writer
+// beside it was not slowed; at 5,000 it took 283 ms (retention design,
+// amendment 2026-12-26).
+var runSweepPortion = 1000
+
+// inPortions applies change ("DELETE FROM t", "UPDATE t SET …") to the rows of
+// table that match where, in one pass over key, each portion its own
+// transaction. In preview it counts them. table, key, where and change are
+// constants of this program, never input; args are the parameters of where.
+func (s *Sweeper) inPortions(ctx context.Context, table, key, where, change string, previewOnly bool, args ...any) (int, error) {
 	if previewOnly {
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM step_prompts WHERE`+stepPromptsUnreferencedWhere).Scan(&n); err != nil {
-			return 0, fmt.Errorf("count unreferenced step_prompts: %w", err)
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE `+where, args...).Scan(&n); err != nil {
+			return 0, fmt.Errorf("count %s: %w", table, err)
 		}
 		return n, nil
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM step_prompts WHERE`+stepPromptsUnreferencedWhere)
-	if err != nil {
-		return 0, fmt.Errorf("delete unreferenced step_prompts: %w", err)
+	portion := fmt.Sprintf(`SELECT MAX(k) FROM (SELECT %s AS k FROM %s WHERE %s AND %s > $%d ORDER BY %s LIMIT %d) p`,
+		key, table, where, key, len(args)+1, key, runSweepPortion)
+	// where comes first: SQLite numbers parameters in the order they appear.
+	apply := fmt.Sprintf(`%s WHERE %s AND %s > $%d AND %s <= $%d`, change, where, key, len(args)+1, key, len(args)+2)
+	from, total := "", 0
+	if table == "execution_live_events" {
+		from = "0" // its key is a number
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, nil
+	for {
+		var to sql.NullString
+		if err := s.db.QueryRowContext(ctx, portion, append(slices.Clone(args), from)...).Scan(&to); err != nil {
+			return total, fmt.Errorf("find the next portion of %s: %w", table, err)
+		}
+		if !to.Valid {
+			return total, nil
+		}
+		res, err := s.db.ExecContext(ctx, apply, append(slices.Clone(args), from, to.String)...)
+		if err != nil {
+			return total, fmt.Errorf("sweep %s: %w", table, err)
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			total += int(n)
+		}
+		from = to.String
 	}
-	return int(n), nil
 }
 
 // executionOrphanedWhere selects a table's rows whose execution row is gone.

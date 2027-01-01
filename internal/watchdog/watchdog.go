@@ -484,8 +484,9 @@ func (w *Watchdog) scanOnce() {
 
 	running := persistence.ExecutionStatusRunning
 	rows, err := w.execRepo.List(ctx, persistence.ExecutionFilter{
-		Status:   &running,
-		PageSize: 500, // bound the scan; a deployment with 500+ concurrently-RUNNING is itself a problem
+		// No page size: the list is newest first, so a limit hides the
+		// oldest rows, the ones that are stuck (GitHub #1499).
+		Status: &running,
 	})
 	if err != nil {
 		w.logger.Warn().Err(err).Msg("watchdog: failed to list RUNNING executions for scan")
@@ -595,7 +596,7 @@ func (w *Watchdog) sweepExpiredApprovals(ctx context.Context) {
 		return
 	}
 	status := persistence.TaskStatusAwaitingApproval
-	tasks, err := w.taskRepo.List(ctx, persistence.TaskFilter{Status: &status, PageSize: 500})
+	tasks, err := w.taskRepo.List(ctx, persistence.TaskFilter{Status: &status}) // no page size: as in scanOnce, the oldest are the expired ones
 	if err != nil {
 		w.logger.Warn().Err(err).Msg("watchdog: approval-timeout list failed; retry next tick")
 		return

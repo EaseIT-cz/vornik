@@ -16,7 +16,7 @@ func TestPublishDaemonMCPServers_GivesANameOnlyBrokerItsURL(t *testing.T) {
 	t.Cleanup(func() { registry.SetDaemonMCPURLs(nil) })
 	p := &registry.Project{MCP: registry.ProjectMCP{Servers: []registry.MCPServerConfig{{Name: "broker"}}}}
 	c := &Container{}
-	c.publishDaemonMCPServers([]config.MCPServerConfig{{Name: "broker", Transport: "sse", URL: "http://127.0.0.1:8788"}, {Name: "pagedrop", Transport: "stdio", Command: "x"}})
+	c.publishDaemonMCPServers([]config.MCPServerConfig{{Name: "broker", Transport: "sse", URL: "http://127.0.0.1:8788"}, {Name: "pages", Transport: "stdio", Command: "x"}})
 	if got := p.TradingBrokerURL(); got != "http://127.0.0.1:8788" {
 		t.Fatalf("after publish: got %q", got)
 	}

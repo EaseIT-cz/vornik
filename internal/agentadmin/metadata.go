@@ -71,7 +71,7 @@ func (r *Renderer) updateProject(st *State, raw json.RawMessage) Change {
 		updates[field.key] = value
 	}
 	path := projectPath(pid)
-	source, ok := st.ProjectYAML[path]
+	source, ok := st.Sources[path]
 	if !ok || HashContent(source) != st.FileHashes[path] {
 		return refuse(verb, st.Namespace, "project source is missing or changed; reload the setup and retry")
 	}
@@ -100,7 +100,12 @@ func (r *Renderer) updateProject(st *State, raw json.RawMessage) Change {
 		if *in.SharedMemory {
 			c.Class = Widening
 			c.Sentence = fmt.Sprintf("Your assistant (%s) wants project %q to share memory.", st.Namespace, pid) + sharedMemorySentence(st, pid)
-			if len(updates) > 0 || concurrency > 0 {
+			// A raised task limit must be named here, not hidden under
+			// "other settings": this branch returns before the limit
+			// branch below (GitHub #1734).
+			if now := p.MaxConcurrentTasks; now > 0 && concurrency > now {
+				c.Sentence += fmt.Sprintf(" It also lets project %q run up to %d tasks at once (now %d).", pid, concurrency, now)
+			} else if len(updates) > 0 || concurrency > 0 {
 				c.Sentence += " It also updates the project's other settings."
 			}
 			return c

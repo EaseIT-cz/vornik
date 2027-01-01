@@ -8,7 +8,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// responseCacheKey — the cache identity primitive. Two (model, prompt) pairs
+// chat.ResponseCacheKey — the cache identity primitive. Two (model, prompt) pairs
 // that should hit the same row MUST hash identically; anything that should
 // produce a distinct LLM answer MUST hash differently. The NUL-delimited
 // fingerprint also has to be collision-safe across field boundaries, or two
@@ -26,8 +26,8 @@ func msgs(pairs ...string) []chat.Message {
 
 func TestResponseCacheKey_DeterministicForIdenticalInputs(t *testing.T) {
 	m := msgs("system", "extract entities", "user", "CHUNK:\nVadim chose PostgreSQL")
-	a := responseCacheKey("gpt-oss:20b", responseCachePurposeKGExtract, m)
-	b := responseCacheKey("gpt-oss:20b", responseCachePurposeKGExtract, msgs(
+	a := chat.ResponseCacheKey("gpt-oss:20b", responseCachePurposeKGExtract, m)
+	b := chat.ResponseCacheKey("gpt-oss:20b", responseCachePurposeKGExtract, msgs(
 		"system", "extract entities", "user", "CHUNK:\nVadim chose PostgreSQL"))
 	if a != b {
 		t.Fatalf("same inputs must hash identically: %s != %s", a, b)
@@ -40,14 +40,14 @@ func TestResponseCacheKey_DeterministicForIdenticalInputs(t *testing.T) {
 
 func TestResponseCacheKey_SensitiveToModelAndPurposeAndContent(t *testing.T) {
 	base := msgs("system", "sys", "user", "body")
-	key := responseCacheKey("model-a", "purpose-x", base)
+	key := chat.ResponseCacheKey("model-a", "purpose-x", base)
 
 	cases := map[string]string{
-		"different model":   responseCacheKey("model-b", "purpose-x", base),
-		"different purpose": responseCacheKey("model-a", "purpose-y", base),
-		"different content": responseCacheKey("model-a", "purpose-x", msgs("system", "sys", "user", "body2")),
-		"different role":    responseCacheKey("model-a", "purpose-x", msgs("system", "sys", "assistant", "body")),
-		"extra message":     responseCacheKey("model-a", "purpose-x", msgs("system", "sys", "user", "body", "user", "")),
+		"different model":   chat.ResponseCacheKey("model-b", "purpose-x", base),
+		"different purpose": chat.ResponseCacheKey("model-a", "purpose-y", base),
+		"different content": chat.ResponseCacheKey("model-a", "purpose-x", msgs("system", "sys", "user", "body2")),
+		"different role":    chat.ResponseCacheKey("model-a", "purpose-x", msgs("system", "sys", "assistant", "body")),
+		"extra message":     chat.ResponseCacheKey("model-a", "purpose-x", msgs("system", "sys", "user", "body", "user", "")),
 	}
 	for name, other := range cases {
 		if other == key {
@@ -60,21 +60,21 @@ func TestResponseCacheKey_NULDelimiterIsCollisionSafe(t *testing.T) {
 	// Without a delimiter, concatenating ("ab","c") and ("a","bc") would
 	// fingerprint identically. The NUL separator must keep these distinct
 	// across BOTH the (role,content) join and the model/purpose join.
-	roleSplit := responseCacheKey("m", "p", msgs("ab", "c"))
-	roleSplit2 := responseCacheKey("m", "p", msgs("a", "bc"))
+	roleSplit := chat.ResponseCacheKey("m", "p", msgs("ab", "c"))
+	roleSplit2 := chat.ResponseCacheKey("m", "p", msgs("a", "bc"))
 	if roleSplit == roleSplit2 {
 		t.Error("role/content boundary not collision-safe (missing delimiter?)")
 	}
-	modelSplit := responseCacheKey("mp", "", msgs("user", "x"))
-	modelSplit2 := responseCacheKey("m", "p", msgs("user", "x"))
+	modelSplit := chat.ResponseCacheKey("mp", "", msgs("user", "x"))
+	modelSplit2 := chat.ResponseCacheKey("m", "p", msgs("user", "x"))
 	if modelSplit == modelSplit2 {
 		t.Error("model/purpose boundary not collision-safe (missing delimiter?)")
 	}
 }
 
 func TestResponseCacheKey_EmptyMessagesStillStable(t *testing.T) {
-	a := responseCacheKey("m", "p", nil)
-	b := responseCacheKey("m", "p", []chat.Message{})
+	a := chat.ResponseCacheKey("m", "p", nil)
+	b := chat.ResponseCacheKey("m", "p", []chat.Message{})
 	if a != b {
 		t.Fatalf("nil and empty message slices must hash identically")
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // featureStatusDTO mirrors api.featureStatusDTO for JSON decoding.
@@ -161,7 +163,7 @@ func renderFeatureTable(features []featureStatusDTO) string {
 		// Truncate summary to 40 chars for the table.
 		summary := f.Summary
 		if len(summary) > 40 {
-			summary = summary[:37] + "..."
+			summary = textutil.TruncateBytes(summary, 37) + "..."
 		}
 		fmt.Fprintf(&sb, "%-12s  %-36s  %s\n", icon+" "+f.Status, f.Title, summary)
 	}

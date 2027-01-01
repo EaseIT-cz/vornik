@@ -149,8 +149,8 @@ type Credential struct {
 // handlers (cost attribution, IDOR guards, audit) read from it.
 type Identity struct {
 	// Subject is the platform-stable user identifier. For
-	// static-keys this is the key string itself; for DB-keys
-	// it's the api_keys.id; for OIDC it's the `sub` claim;
+	// static-keys it's "static:" and 16 hex digits of the key's
+	// SHA-256, never the key (GitHub #1431); for DB-keys it's the api_keys.id; for OIDC it's the `sub` claim;
 	// for HMAC webhooks it's "webhook:<request path>". Used as the
 	// audit-trail principal.
 	Subject string
@@ -175,7 +175,7 @@ type Identity struct {
 	BoundProjectID string
 
 	// DisplayName is operator-friendly (OIDC `name` claim,
-	// static-keys "static:<prefix>", DB-keys's api_keys.name).
+	// static-keys "static:<16 hex>", DB-keys's api_keys.name).
 	DisplayName string
 
 	// IssuedAt is the credential's mint time, when available.

@@ -9,9 +9,11 @@ package ui
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,75 @@ func TestCPWorkflowDisplayStatus_Mapping(t *testing.T) {
 	}
 }
 
+// The overview's number of waiting proposals, the links beside it and the
+// Pending tab are the same rows. Reported by the operator, 2026-12-26 (GitHub
+// #1518): the overview said 2 and its link led to a list of 301, in which every
+// applied change counted as "Open".
+func TestCP_OverviewLeadsToWhatItCounts_1518(t *testing.T) {
+	ledger := newProposalRepoUI(t)
+	seedProposal(t, ledger, "d1", "waits", persistence.ProposalStatusDraft, false, "tune-detector")
+	seedProposal(t, ledger, "a1", "was applied", persistence.ProposalStatusApplied, true, "tune-detector")
+	wf := newStubProposalsRepo()
+	seedWorkflowProposal(wf, "w1", "wf", persistence.WorkflowProposalStatusPending)
+	seedWorkflowProposal(wf, "w2", "wf", persistence.WorkflowProposalStatusApplied)
+	s := NewServer(WithProposalStore(ledger), WithWorkflowProposalsRepository(wf))
+
+	rec := httptest.NewRecorder()
+	s.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet, "/ui/admin/control-plane", nil))
+	overview := html.UnescapeString(rec.Body.String())
+	if !strings.Contains(overview, `text-gray-100">2</div>`) {
+		t.Error("the overview does not count the two that wait")
+	}
+	for _, link := range regexp.MustCompile(`/ui/admin/control-plane\?section=proposals[^"]*`).FindAllString(overview, -1) {
+		if !strings.Contains(link, "status=DRAFT") {
+			t.Errorf("a link of the overview leads to more than what waits: %s", link)
+		}
+	}
+	pending := getCPProposals(t, s, "&status=DRAFT")
+	if !strings.Contains(pending, `Pending <span class="opacity-70">2</span>`) || strings.Contains(pending, "was applied") {
+		t.Error("the Pending tab shows other rows than the overview counts")
+	}
+	if strings.Contains(pending, "Open <span") {
+		t.Error("a tab still calls applied changes open")
+	}
+}
+
+// A rejected candidate whose proposal still waits can be closed from the list
+// and from its page, and the page does not ask for a replay trial. Reported by
+// the operator, 2026-12-26 (GitHub #1519).
+func TestCP_RejectedCandidateWithOpenProposal_1519(t *testing.T) {
+	wf, cands := newStubProposalsRepo(), newStubHealingCandidateRepoUI()
+	seedWorkflowProposal(wf, "w1", "wf", persistence.WorkflowProposalStatusPending)
+	_ = cands.Insert(context.Background(), &persistence.HealingCandidate{ID: "whc-1", WorkflowID: "wf", ProposalID: "w1", Status: persistence.HealingCandidateRejected})
+	s := NewServer(WithProposalStore(newProposalRepoUI(t)), WithWorkflowProposalsRepository(wf),
+		WithHealingCandidateRepository(cands), WithHealingCandidatePromoter(&stubPromoterUI{}))
+	const action = `action="/ui/admin/blackbox/candidates/whc-1/reject"`
+	page := func() string {
+		rec := httptest.NewRecorder()
+		s.AdminBlackBoxCandidateDetail(rec, httptest.NewRequest(http.MethodGet, "/ui/admin/blackbox/candidates/whc-1", nil), "whc-1")
+		return rec.Body.String()
+	}
+	if !strings.Contains(getCPProposals(t, s, "&status=DRAFT"), action) {
+		t.Error("the list offers nothing for the row")
+	}
+	open := page()
+	if !strings.Contains(open, action) || !strings.Contains(open, "Its proposal is still open") {
+		t.Error("the page does not offer to close the proposal")
+	}
+	if strings.Contains(open, "Promotion is unavailable until") {
+		t.Error("the page asks for a trial of a rejected candidate")
+	}
+	// Approved and never applied is open too (GitHub #1538).
+	wf.rows["w1"].Status = persistence.WorkflowProposalStatusApproved
+	if !strings.Contains(page(), action) || !strings.Contains(getCPProposals(t, s, "&status=APPROVED"), action) {
+		t.Error("the approved proposal of a rejected candidate cannot be closed")
+	}
+	wf.rows["w1"].Status = persistence.WorkflowProposalStatusRejected
+	if closed := page(); strings.Contains(closed, action) || !strings.Contains(closed, "nothing left to do") {
+		t.Error("the page offers an action that would be refused")
+	}
+}
+
 // Architect rows render with the source badge and post to the EXISTING
 // workflow-proposal endpoints with the return_to hint; gates mirror the
 // native surface (approve/reject pending-only, apply approved-only,
@@ -90,12 +161,12 @@ func TestAdminControlPlane_InboxArchitectRows(t *testing.T) {
 	if !strings.Contains(body, `name="return_to" value="control-plane"`) {
 		t.Error("hub action forms must carry return_to=control-plane")
 	}
-	// Approved → apply only; applied → rollback only.
+	// Approved → apply, or reject when nobody will (#1538); applied → rollback only.
 	if !strings.Contains(body, "/ui/admin/workflow-proposals/wfp-appr/apply") {
 		t.Error("approved architect row missing the apply form")
 	}
-	if strings.Contains(body, "/ui/admin/workflow-proposals/wfp-appr/decide") {
-		t.Error("approved architect row must NOT offer approve/reject")
+	if !strings.Contains(body, "/ui/admin/workflow-proposals/wfp-appr/decide") {
+		t.Error("approved architect row cannot be rejected")
 	}
 	if !strings.Contains(body, "/ui/admin/workflow-proposals/wfp-appl/rollback") {
 		t.Error("applied architect row missing the rollback form")
@@ -103,58 +174,6 @@ func TestAdminControlPlane_InboxArchitectRows(t *testing.T) {
 	// Native detail link for depth.
 	if !strings.Contains(body, `href="/ui/admin/workflow-proposals/wfp-pend"`) {
 		t.Error("architect row missing the detail link")
-	}
-}
-
-// REGRESSED rows render as a warning with NO action buttons — detail link
-// only (design review #5).
-func TestAdminControlPlane_InboxRegressedRowNoActions(t *testing.T) {
-	repo := newProposalRepoUI(t)
-	wf := newStubProposalsRepo()
-	seedWorkflowProposal(wf, "wfp-reg", "flaky", persistence.WorkflowProposalStatusRegressed)
-	s := NewServer(
-		WithProposalStore(repo),
-		WithWorkflowProposalsRepository(wf),
-		WithWorkflowApplierUI(&stubUIApplier{}),
-		WithWorkflowRollbackerUI(&stubUIRollbacker{}),
-	)
-	body := getCPProposals(t, s, "")
-	if !strings.Contains(body, "REGRESSED") || !strings.Contains(body, "Regressed after apply") {
-		t.Error("regressed warning state missing")
-	}
-	for _, action := range []string{"/decide", "/apply", "/rollback"} {
-		if strings.Contains(body, "/ui/admin/workflow-proposals/wfp-reg"+action) {
-			t.Errorf("regressed row must not offer the %s action", action)
-		}
-	}
-	if !strings.Contains(body, `href="/ui/admin/workflow-proposals/wfp-reg"`) {
-		t.Error("regressed row must keep the detail link")
-	}
-}
-
-// A regressed proposal that a healing candidate references still shows no
-// actions (promote included) and links the workflow-proposal detail page,
-// where the native re-propose/rollback flow lives (review #5).
-func TestAdminControlPlane_InboxRegressedHealingRowNoActions(t *testing.T) {
-	repo := newProposalRepoUI(t)
-	wf := newStubProposalsRepo()
-	seedWorkflowProposal(wf, "wpr-9", "ingest", persistence.WorkflowProposalStatusRegressed)
-	cands := newStubHealingCandidateRepoUI()
-	seedCandidate(cands, "whc-r", persistence.HealingCandidateTrialPassed) // links wpr-9
-	s := NewServer(
-		WithProposalStore(repo),
-		WithWorkflowProposalsRepository(wf),
-		WithHealingCandidateRepository(cands),
-		WithHealingCandidatePromoter(&stubPromoterUI{}),
-		WithHealingTrialRunner(&stubTrialRunnerUI{}),
-	)
-	body := getCPProposals(t, s, "")
-	if strings.Contains(body, "/ui/admin/blackbox/candidates/whc-r/promote") ||
-		strings.Contains(body, "/ui/admin/blackbox/candidates/whc-r/run-trial") {
-		t.Error("regressed healing row must not offer candidate actions")
-	}
-	if !strings.Contains(body, `href="/ui/admin/workflow-proposals/wpr-9"`) {
-		t.Error("regressed healing row must link the workflow-proposal detail page")
 	}
 }
 
@@ -322,7 +341,7 @@ func TestAdminControlPlane_DiagnoseTabCEGate(t *testing.T) {
 	// Direct deep-link falls back to the Overview.
 	rec = httptest.NewRecorder()
 	ce.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet, "/ui/admin/control-plane?section=diagnose", nil))
-	if !strings.Contains(rec.Body.String(), "open proposals awaiting review") {
+	if !strings.Contains(rec.Body.String(), "proposals waiting for your review") {
 		t.Error("?section=diagnose on CE should fall back to the Overview")
 	}
 
@@ -438,8 +457,8 @@ func TestAdminWorkflowProposalDecide_ReturnToHub(t *testing.T) {
 		"status": {"approved"}, "return_to": {"control-plane"},
 	}), "wfp-1")
 	loc := rec.Header().Get("Location")
-	if !strings.HasPrefix(loc, "/ui/admin/control-plane?section=proposals&action_error=") ||
-		!strings.Contains(loc, "decide+failed") {
+	if !strings.HasPrefix(loc, "/ui/admin/control-plane?section=proposals&") ||
+		!strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "decide+failed") {
 		t.Errorf("decide error redirect = %q", loc)
 	}
 
@@ -472,7 +491,7 @@ func TestAdminWorkflowProposalApplyRollback_ReturnToHub(t *testing.T) {
 	applier.err = errSentinel("git commit failed")
 	rec = httptest.NewRecorder()
 	s.AdminWorkflowProposalApply(rec, postCPForm(t, url.Values{"return_to": {"control-plane"}}), "wfp-2")
-	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "action_error=apply+failed%3A+git+commit+failed") {
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=apply+failed%3A+git+commit+failed") {
 		t.Errorf("apply error redirect = %q", loc)
 	}
 
@@ -485,7 +504,7 @@ func TestAdminWorkflowProposalApplyRollback_ReturnToHub(t *testing.T) {
 	rollbacker.err = errSentinel("nothing applied")
 	rec = httptest.NewRecorder()
 	s.AdminWorkflowProposalRollback(rec, postCPForm(t, url.Values{"return_to": {"control-plane"}}), "wfp-2")
-	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "action_error=rollback+failed") {
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=rollback+failed") {
 		t.Errorf("rollback error redirect = %q", loc)
 	}
 }
@@ -509,13 +528,13 @@ func TestAdminBlackBoxCandidateActions_ReturnToHub(t *testing.T) {
 	promoter.promoteErr = ErrUICandidateNotPromotable
 	rec = httptest.NewRecorder()
 	s.AdminBlackBoxCandidatePromote(rec, postCPForm(t, url.Values{"return_to": {"control-plane"}}), "whc-1")
-	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "action_error=promote+refused%3A+candidate+not+trial_passed") {
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=promote+refused%3A+candidate+not+trial_passed") {
 		t.Errorf("promote refusal redirect = %q", loc)
 	}
 	// Without the param the native banner redirect is unchanged.
 	rec = httptest.NewRecorder()
 	s.AdminBlackBoxCandidatePromote(rec, postCPForm(t, url.Values{}), "whc-1")
-	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "/ui/admin/blackbox/candidates/whc-1?action_error=") {
+	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "/ui/admin/blackbox/candidates/whc-1?") || !strings.Contains(loc, "kind=action_error") {
 		t.Errorf("native promote redirect changed: %q", loc)
 	}
 
@@ -539,7 +558,7 @@ func TestAdminBlackBoxCandidateActions_ReturnToHub(t *testing.T) {
 	runner.err = ErrUITrialRunning
 	rec = httptest.NewRecorder()
 	s.AdminBlackBoxCandidateRunTrial(rec, postCPForm(t, url.Values{"return_to": {"control-plane"}}), "whc-1")
-	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "action_error=a+trial+is+already+running") {
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=a+trial+is+already+running") {
 		t.Errorf("run-trial refusal redirect = %q", loc)
 	}
 }
@@ -559,8 +578,15 @@ func TestAdminControlPlane_HubFlashAndActionError(t *testing.T) {
 	rec = httptest.NewRecorder()
 	s.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet,
 		"/ui/admin/control-plane?section=proposals&action_error="+url.QueryEscape("promote refused: candidate not trial_passed"), nil))
+	if strings.Contains(rec.Body.String(), "promote refused: candidate not trial_passed") {
+		t.Error("unsigned action_error banner shown (#1735)")
+	}
+	// A signed round-trip still shows the banner.
+	signed := s.cpHubProposalsURLSigned("", "promote refused: candidate not trial_passed")
+	rec = httptest.NewRecorder()
+	s.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet, signed, nil))
 	if !strings.Contains(rec.Body.String(), "promote refused: candidate not trial_passed") {
-		t.Error("action_error banner missing")
+		t.Error("signed action_error banner missing")
 	}
 	// XSS: the free-text error must render escaped.
 	rec = httptest.NewRecorder()

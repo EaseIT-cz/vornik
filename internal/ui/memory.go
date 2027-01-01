@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // mathLog wraps math.Log so the log-scale node-radius math is
@@ -116,15 +118,17 @@ func (s *Server) Memory(w http.ResponseWriter, r *http.Request) {
 	// memory landing page rather than per-project. Nil-safe — when
 	// the chunkGraph repo isn't wired the template hides the panel.
 	type kgProgress struct {
-		Enabled        bool
-		ChunksPending  int
-		ChunksDone     int
-		ChunksTotal    int
-		PercentDone    float64
-		Entities       int
-		Edges          int
-		Mentions       int
-		EntitiesByType []kgTypeRow
+		Enabled       bool
+		ChunksPending int
+		ChunksDone    int
+		ChunksTotal   int
+		PercentDone   float64
+		// Replaced text that waits behind the current text (#1460).
+		ReplacedPending int
+		Entities        int
+		Edges           int
+		Mentions        int
+		EntitiesByType  []kgTypeRow
 	}
 	// The KG pipeline stats are INSTANCE-WIDE (Stats has no project
 	// filter — one worker drains all projects). A project-scoped session
@@ -135,12 +139,9 @@ func (s *Server) Memory(w http.ResponseWriter, r *http.Request) {
 	if s.chunkGraph != nil && requestHasAllProjectAccess(r) {
 		if stats, err := s.chunkGraph.Stats(ctx); err == nil && stats != nil {
 			kg.Enabled = true
-			kg.ChunksPending = stats.ChunksPending
-			kg.ChunksDone = stats.ChunksDone
-			kg.ChunksTotal = stats.ChunksPending + stats.ChunksDone
-			if kg.ChunksTotal > 0 {
-				kg.PercentDone = 100.0 * float64(stats.ChunksDone) / float64(kg.ChunksTotal)
-			}
+			kg.ChunksPending, kg.ChunksTotal, kg.PercentDone = stats.CurrentText()
+			kg.ChunksDone = kg.ChunksTotal - kg.ChunksPending
+			kg.ReplacedPending = stats.ReplacedPending
 			kg.Entities = stats.Entities
 			kg.Edges = stats.Edges
 			kg.Mentions = stats.Mentions
@@ -263,7 +264,7 @@ func (s *Server) MemoryProject(w http.ResponseWriter, r *http.Request, projectID
 		Pipeline      pipelineFunnel
 		Timeline      []epochBar
 		Scatter       scatterData
-		FlowGates     []pipelineGateNode
+		FlowStages    []pipelineStage
 		HasDryRun     bool
 		HasSearch     bool
 		ProducerRoles []string
@@ -326,7 +327,7 @@ func (s *Server) MemoryProject(w http.ResponseWriter, r *http.Request, projectID
 			for _, it := range items {
 				preview := it.Content
 				if len(preview) > 240 {
-					preview = preview[:237] + "..."
+					preview = textutil.TruncateBytes(preview, 237) + "..."
 				}
 				row := quarantineRow{
 					ID:               it.ID,
@@ -396,7 +397,7 @@ func (s *Server) MemoryProject(w http.ResponseWriter, r *http.Request, projectID
 	// renders an SVG with nodes + edges; the inspector form
 	// posts to /inspect and the result-trail JS lights up matching
 	// nodes by gate name.
-	data.FlowGates = canonicalPipelineGates(data.QuarantineByGate)
+	data.FlowStages = canonicalPipeline(data.QuarantineByGate)
 	// Producer roles offered in the inspector form. The set
 	// matches the deterministic role→class table (see
 	// memory/class.go); unknown roles fall through to
@@ -499,6 +500,10 @@ func (s *Server) MemoryProject(w http.ResponseWriter, r *http.Request, projectID
 	if s.vectorViz != nil && s.corpusEpochs != nil {
 		activeEpochs, _ := s.corpusEpochs.ListActive(ctx, projectID)
 		points, vErr := s.vectorViz.SampleProjection(ctx, projectID, activeEpochs, 500)
+		if vErr != nil {
+			data.Scatter.Failed = true
+			s.logger.Warn().Err(vErr).Str("project_id", projectID).Msg("ui: the vector map could not be read")
+		}
 		if vErr == nil && len(points) >= 2 {
 			data.Scatter.HasEmbeddings = true
 			data.Scatter.ClassLegend = make(map[string]int)
@@ -530,7 +535,7 @@ func (s *Server) MemoryProject(w http.ResponseWriter, r *http.Request, projectID
 			for i, p := range points {
 				preview := p.Preview
 				if len(preview) > 120 {
-					preview = preview[:117] + "..."
+					preview = textutil.TruncateBytes(preview, 117) + "..."
 				}
 				tip := fmt.Sprintf("%s · %s · %s · %d bytes\n%s",
 					p.SourceName, p.ContentClass, p.ValidationStatus, p.ContentSize, preview)
@@ -640,10 +645,7 @@ func (s *Server) MemoryRollbackAction(w http.ResponseWriter, r *http.Request, pr
 		httpError(w, http.StatusBadRequest, "rollback target required")
 		return
 	}
-	by := "ui"
-	if u := r.Header.Get("X-User"); u != "" {
-		by = "ui:" + u
-	}
+	by := s.memoryActor(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	if _, _, _, err := s.corpusEpochs.RollbackTo(ctx, projectID, target, by, reason); err != nil {
@@ -679,12 +681,11 @@ func (s *Server) MemoryQuarantineAction(w http.ResponseWriter, r *http.Request, 
 
 	// Defense-in-depth project check.
 	item, err := s.memoryQuarantine.Get(ctx, id)
-	if err != nil {
-		httpError(w, http.StatusNotFound, "quarantine row not found")
+	if s.storeFailed(w, err, "load quarantine row", id) {
 		return
 	}
-	if item.ProjectID != projectID {
-		httpError(w, http.StatusForbidden, "quarantine row belongs to another project")
+	if err != nil || item.ProjectID != projectID { // one answer (GitHub #1400)
+		httpError(w, http.StatusNotFound, "quarantine row not found")
 		return
 	}
 	switch strings.ToLower(action) {
@@ -699,10 +700,8 @@ func (s *Server) MemoryQuarantineAction(w http.ResponseWriter, r *http.Request, 
 		// signature accepts a released_chunk_id which we leave
 		// empty: nothing here stores the content. The row does
 		// carry it (recordQuarantine writes it), but promoting it
-		// into the store is not implemented; the corrector's
-		// InsertCorrection path writes content an operator
-		// supplies, not a quarantined row (pipeline design, update
-		// 2026-10-01). What this action DOES do: dismisses the item
+		// into the store is not implemented (pipeline design,
+		// update 2026-10-01). What this action DOES do: dismisses the item
 		// from the pending review list so the operator's queue
 		// stays clean.
 		if err := s.memoryQuarantine.MarkReleased(ctx, id, ""); err != nil {
@@ -771,12 +770,11 @@ func (s *Server) MemoryEvictAction(w http.ResponseWriter, r *http.Request, proje
 	// and falling back only when the request carries no identity at all —
 	// which the middleware normally rejects before reaching a handler. An
 	// explicit "unidentified" is honest; an empty column reads as a bug.
-	evictedBy := "ui:" + s.operatorIDForRequest(r)
-	if strings.TrimSpace(s.operatorIDForRequest(r)) == "" {
-		evictedBy = "ui:unidentified"
+	res, err := s.memoryEvictor.HardEvict(ctx, projectID, chunkIDs, reason, s.memoryActor(r), r.FormValue("confirm_restricted") == "yes")
+	if held := new(persistence.RestrictedMemoryError); errors.As(err, &held) {
+		httpError(w, http.StatusConflict, held.Error()+". To delete them too, tick the box about restrictions and submit again")
+		return
 	}
-
-	res, err := s.memoryEvictor.HardEvict(ctx, projectID, chunkIDs, reason, evictedBy)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "evict failed: "+err.Error())
 		return
@@ -907,6 +905,15 @@ func (s *Server) memoryRouter(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// memoryActor is who the record of a rollback or an eviction names: whom the
+// server authenticated, never what the client says (GitHub #1542).
+func (s *Server) memoryActor(r *http.Request) string {
+	if id := strings.TrimSpace(s.operatorIDForRequest(r)); id != "" {
+		return "ui:" + id
+	}
+	return "ui:unidentified"
+}
+
 // MemorySearchAction handles GET /ui/memory/<project>/search?q=<query>&limit=<n>.
 // Returns the top hybrid-search hits as JSON for the search panel.
 // The UI uses chunk_id to cross-reference results with the scatter
@@ -977,7 +984,7 @@ func (s *Server) MemorySearchAction(w http.ResponseWriter, r *http.Request, proj
 	for i, r := range results {
 		content := r.Content
 		if len(content) > snippetMax {
-			content = content[:snippetMax] + "…"
+			content = textutil.TruncateBytes(content, snippetMax) + "…"
 		}
 		out[i] = MemorySearchResult{
 			ChunkID:    r.ChunkID,
@@ -1059,48 +1066,46 @@ func (s *Server) MemoryInspectAction(w http.ResponseWriter, r *http.Request, pro
 	})
 }
 
-// pipelineGateNode is one node in the pipeline flow diagram.
-// Pre-positioned by the handler so the template just plots
-// rectangles and connecting lines.
-type pipelineGateNode struct {
-	Name        string // gate name (matches GateName in memory pkg)
-	Stage       string // logical stage: receive | chunk | classify | publish | snapshot
-	X, Y        int    // SVG coords of node centre
-	Trips       int    // operator-visible: how many times this gate has fired non-allow
-	Description string // one-liner shown in tooltip
+// pipelineStage is one stage of the ingest pipeline with its gates in order.
+type pipelineStage struct {
+	Name  string
+	Gates []pipelineGate
 }
 
-// canonicalPipelineGates returns the static list of gate nodes for
-// the flow diagram, with positions pre-computed for a 900×220 SVG
-// viewBox. Trip counts are filled in from the quarantine table.
-func canonicalPipelineGates(quarantineByGate map[string]int) []pipelineGateNode {
-	const yReceive, yChunk, yClassify, yPublish = 60, 60, 60, 60
-	nodes := []pipelineGateNode{
-		// Receive stage
-		{Name: "schema_match", Stage: "receive", X: 60, Y: yReceive,
-			Description: "Required fields present (project_id, source_artifact_id, producer_role, content)"},
-		{Name: "provenance_complete", Stage: "receive", X: 160, Y: yReceive,
-			Description: "Source artifact id + producer role present (refuse not quarantine)"},
-		// Chunk stage
-		{Name: "secret_scan", Stage: "chunk", X: 280, Y: yChunk,
-			Description: "Secret detector — redact (default) or quarantine on policy=block"},
-		{Name: "policy_match", Stage: "chunk", X: 380, Y: yChunk,
-			Description: "Project deny patterns — substring match → quarantine"},
-		{Name: "min_content", Stage: "chunk", X: 480, Y: yChunk,
-			Description: "<64 chars rejects, <10 words quarantines; a companion or chat note: <3 words or <10 chars rejects"},
-		// Classify stage
-		{Name: "class_known", Stage: "classify", X: 580, Y: yClassify,
-			Description: "Producer role → content_class lookup; unknown classes downgrade to unclassified with warn-log"},
-		// Publish stage
-		{Name: "dedup_hash", Stage: "publish", X: 700, Y: yPublish,
-			Description: "(project_id, content_hash) unique — exact dups silently rejected"},
-		{Name: "near_dup_supersede", Stage: "publish", X: 800, Y: yPublish,
-			Description: "Same source_name + content_class → older chunk marked superseded"},
+// pipelineGate is one gate: its name is the GateName of the memory package.
+type pipelineGate struct {
+	Name        string
+	Description string
+	Trips       int // how many chunks of the project it quarantined
+}
+
+// canonicalPipeline returns the ingest gates by stage, with the project's
+// counts from the quarantine table.
+func canonicalPipeline(quarantineByGate map[string]int) []pipelineStage {
+	stages := []pipelineStage{
+		{Name: "Receive", Gates: []pipelineGate{
+			{Name: "schema_match", Description: "Required fields present (project_id, source_artifact_id, producer_role, content)"},
+			{Name: "provenance_complete", Description: "Source artifact id + producer role present (refuse not quarantine)"},
+		}},
+		{Name: "Chunk", Gates: []pipelineGate{
+			{Name: "secret_scan", Description: "Secret detector — redact (default) or quarantine on policy=block"},
+			{Name: "policy_match", Description: "Project deny patterns — substring match → quarantine"},
+			{Name: "min_content", Description: "<64 chars rejects, <10 words quarantines; a companion or chat note: <3 words or <10 chars rejects"},
+		}},
+		{Name: "Classify", Gates: []pipelineGate{
+			{Name: "class_known", Description: "Producer role → content_class lookup; unknown classes downgrade to unclassified with warn-log"},
+		}},
+		{Name: "Publish", Gates: []pipelineGate{
+			{Name: "dedup_hash", Description: "(project_id, content_hash) unique — exact dups silently rejected"},
+			{Name: "near_dup_supersede", Description: "Same source_name + content_class → older chunk marked superseded"},
+		}},
 	}
-	for i := range nodes {
-		nodes[i].Trips = quarantineByGate[nodes[i].Name]
+	for _, stage := range stages {
+		for i := range stage.Gates {
+			stage.Gates[i].Trips = quarantineByGate[stage.Gates[i].Name]
+		}
 	}
-	return nodes
+	return stages
 }
 
 // pipelineFunnel summarises the funnel from queue → published over
@@ -1175,6 +1180,7 @@ type scatterData struct {
 	Points        []scatterPoint
 	ClassLegend   map[string]int // class → count for the legend
 	HasEmbeddings bool
+	Failed        bool // the sample could not be read (#1580)
 }
 
 // scatterPoint mirrors VizPoint as raw 3D coords + log-scaled

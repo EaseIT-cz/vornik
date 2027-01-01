@@ -12,7 +12,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/controlplane"
 	"vornik.io/vornik/internal/featuredoctor"
 	"vornik.io/vornik/internal/fixitdoctor"
 	"vornik.io/vornik/internal/persistence"
@@ -157,6 +156,8 @@ func (r *retryTaskRepo) Get(_ context.Context, _ string) (*persistence.Task, err
 	return r.task, r.getErr
 }
 
+func (*retryTaskRepo) OrphanChildren(context.Context, string) (int, error) { return 0, nil }
+
 func (r *retryTaskRepo) RequeueTerminalTask(_ context.Context, _ string, attempt, maxAttempts int) (bool, error) {
 	r.requeueAttempt, r.requeueMaxAtt = attempt, maxAttempts
 	return r.transitioned, r.requeueErr
@@ -284,147 +285,15 @@ func newTestProposalRepo(t *testing.T) persistence.ProposalRepository {
 	return sqlite.NewProposalRepository(db.DB)
 }
 
-func TestFixitConfigProposalPipeline_FilesAsFixItDoctor_AppliesAsHumanUser_Real(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(configPath, []byte("chat:\n  timeout: 10s\n"), 0o600); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-	repo := newTestProposalRepo(t)
-	engine := &controlplane.ApplyEngine{
-		Proposals: repo,
-		ConfigDir: dir,
-		Reload:    func() error { return nil },
-		Logger:    zerolog.Nop(),
-	}
-	pipe := &fixitConfigProposalPipeline{proposals: repo, applier: engine, configPath: configPath}
-
-	proposalID, diff, err := pipe.File(context.Background(), "proj-1", "chat.timeout", "30s")
-	if err != nil {
-		t.Fatalf("File: %v", err)
-	}
-	if diff == "" || proposalID == "" {
-		t.Fatalf("expected a non-empty proposal id/diff, got id=%q diff=%q", proposalID, diff)
-	}
-
-	stored, err := repo.GetByID(context.Background(), proposalID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
-	}
-	if stored.ProposedBy != "fix_it_doctor" {
-		t.Fatalf("ProposedBy = %q, want fix_it_doctor", stored.ProposedBy)
-	}
-	if stored.Status != persistence.ProposalStatusDraft {
-		t.Fatalf("Status = %q, want DRAFT before Apply", stored.Status)
-	}
-
-	// Apply as the HUMAN operator — proposer (fix_it_doctor) != approver
-	// (op-1) clears ErrProposalSelfApprove BY CONSTRUCTION, proven here
-	// against the real DB-backed SetStatus guard, not a mock.
-	if err := pipe.Apply(context.Background(), proposalID, "op-1"); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-
-	applied, err := repo.GetByID(context.Background(), proposalID)
-	if err != nil {
-		t.Fatalf("GetByID after apply: %v", err)
-	}
-	if applied.Status != persistence.ProposalStatusApplied {
-		t.Fatalf("Status = %q, want APPLIED", applied.Status)
-	}
-	if applied.Approver != "op-1" {
-		t.Fatalf("Approver = %q, want op-1 (the human)", applied.Approver)
-	}
-	written, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if !strings.Contains(string(written), "30s") {
-		t.Fatalf("expected the config change on disk, got:\n%s", written)
-	}
-
-	// Rollback restores the pre-apply snapshot.
-	if err := pipe.Rollback(context.Background(), proposalID); err != nil {
-		t.Fatalf("Rollback: %v", err)
-	}
-	restored, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read after rollback: %v", err)
-	}
-	if !strings.Contains(string(restored), "10s") {
-		t.Fatalf("expected the pre-apply content restored, got:\n%s", restored)
-	}
-}
-
 func TestFixitConfigProposalPipeline_NotWired(t *testing.T) {
 	pipe := &fixitConfigProposalPipeline{}
-	if _, _, err := pipe.File(context.Background(), "p1", "k", "v"); err == nil {
-		t.Fatal("expected an error with no proposals repo/config path wired")
-	}
-	if err := pipe.Apply(context.Background(), "id", "actor"); err == nil {
-		t.Fatal("expected an error with no proposals/applier wired")
+	for _, a := range []fixitdoctor.ProposedAction{setTimeout1440, raiseReviewer1632} {
+		if _, _, err := pipe.File(context.Background(), "p1", a); err == nil {
+			t.Fatalf("%s: expected an error with nothing wired", a.Kind)
+		}
 	}
 	if err := pipe.Rollback(context.Background(), "id"); err == nil {
 		t.Fatal("expected an error with no applier wired")
-	}
-}
-
-func TestFixitConfigProposalPipeline_ApplyBusy_ActionConflict(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(configPath, []byte("chat:\n  timeout: 10s\n"), 0o600); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-	repo := newTestProposalRepo(t)
-	engine := &controlplane.ApplyEngine{
-		Proposals: repo,
-		ConfigDir: dir,
-		Reload:    func() error { return nil },
-		Logger:    zerolog.Nop(),
-		HasActiveTasks: func(context.Context, string) (bool, error) {
-			return true, nil // simulate a busy daemon/project
-		},
-	}
-	pipe := &fixitConfigProposalPipeline{proposals: repo, applier: engine, configPath: configPath}
-
-	proposalID, _, err := pipe.File(context.Background(), "proj-1", "chat.timeout", "30s")
-	if err != nil {
-		t.Fatalf("File: %v", err)
-	}
-	if err := pipe.Apply(context.Background(), proposalID, "op-1"); !errors.Is(err, fixitdoctor.ErrActionConflict) {
-		t.Fatalf("err = %v, want ErrActionConflict (busy)", err)
-	}
-}
-
-func TestFixitConfigProposalPipeline_ApplySelfApprove_ActionConflict(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(configPath, []byte("chat:\n  timeout: 10s\n"), 0o600); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-	repo := newTestProposalRepo(t)
-	engine := &controlplane.ApplyEngine{Proposals: repo, ConfigDir: dir, Reload: func() error { return nil }, Logger: zerolog.Nop()}
-	pipe := &fixitConfigProposalPipeline{proposals: repo, applier: engine, configPath: configPath}
-
-	proposalID, _, err := pipe.File(context.Background(), "proj-1", "chat.timeout", "30s")
-	if err != nil {
-		t.Fatalf("File: %v", err)
-	}
-	// Approving as "fix_it_doctor" itself (the proposer) must be refused —
-	// this is the exact self-approval scenario the design forbids; the
-	// dispatcher always passes the HUMAN operator here in production, but
-	// this proves the guard actually fires if it somehow didn't.
-	if err := pipe.Apply(context.Background(), proposalID, "fix_it_doctor"); !errors.Is(err, fixitdoctor.ErrActionConflict) {
-		t.Fatalf("err = %v, want ErrActionConflict (self-approve)", err)
-	}
-}
-
-func TestBlastRadiusForProject(t *testing.T) {
-	if got := blastRadiusForProject(""); got != persistence.ProposalScopeDaemon {
-		t.Errorf("got %q, want daemon scope for an empty project", got)
-	}
-	if got := blastRadiusForProject("p1"); got != persistence.ProposalScopeProject {
-		t.Errorf("got %q, want project scope", got)
 	}
 }
 

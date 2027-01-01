@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/configassist"
 	"vornik.io/vornik/internal/registry"
@@ -81,6 +82,19 @@ func TestAssistActor_NeverCarriesTheBearer(t *testing.T) {
 	off = off.WithContext(context.WithValue(off.Context(), authEnabledKey, false))
 	if got := assistActor(off); got.Principal != "auth-disabled" {
 		t.Fatalf("auth off actor = %+v", got)
+	}
+}
+
+// GitHub #1463: the consult's audit row names a signed-in person as every other
+// record does. The credential stays the login session: the daily limit and the
+// request token are per credential.
+func TestAssistActor_NamesTheSignedInPersonLikeEveryRecord(t *testing.T) {
+	req := accountsReq(http.MethodPost, "/api/v1/operator/assist", "")
+	req = req.WithContext(context.WithValue(req.Context(), identityKey, &auth.Identity{Subject: "user:u-7",
+		Extra: map[string]any{auth.ExtraSessionRole: "admin", auth.ExtraSessionUserID: "u-7", auth.ExtraSessionID: "s-1"}}))
+	want := configassist.Actor{Kind: "human", AccountID: "u-7", CredentialID: "session:s-1", SourceID: "console:u-7", Principal: "console:u-7"}
+	if got := assistActor(req); got != want {
+		t.Fatalf("actor = %+v, want %+v", got, want)
 	}
 }
 

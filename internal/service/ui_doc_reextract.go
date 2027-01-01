@@ -1,9 +1,7 @@
 // UI → re-extract adapter. Bridges the documents-detail page's
 // POST /re-extract button to the existing extraction pipeline.
-// Forces a fresh extraction by deleting the cached
-// extracted_documents row first; the next runner pass produces
-// a brand-new row with the current extractor version + bumps
-// chunks into project memory.
+// Forces a fresh extraction past the cached row. The row is never
+// deleted: the runner replaces it once the new text is stored.
 package service
 
 import (
@@ -20,9 +18,8 @@ import (
 )
 
 // uiDocumentReExtractor satisfies ui.DocumentReExtractor by
-// reusing the same emailAutoExtractor logic with a "force"
-// preface — drop the cached row so the underlying Runner sees
-// no match and re-runs the parser. Pure wrapper.
+// reusing the emailAutoExtractor logic with its cache check
+// skipped. Pure wrapper.
 type uiDocumentReExtractor struct {
 	repo    persistence.ExtractedDocumentRepository
 	inner   *emailAutoExtractor
@@ -47,31 +44,22 @@ func newUIDocumentReExtractor(
 	}
 }
 
-// ReExtract drops any cached extracted_documents row for the
-// (sourceArtifactID) and runs the AutoExtractor again. The caller
-// (UI handler) renders the redirect message from the returned
-// error. Idempotent on the "no cached row" path — operators can
-// click the button on a freshly-failed extraction and the next
-// run produces a clean row.
+// ReExtract runs the extractor again over the original file. The caller
+// (UI handler) shows the returned error to the person.
+//
+// The stored document stays until the new text replaces it. Until GitHub #1793
+// its row was deleted first: when the original file was gone, broken or of a
+// type nothing reads, the document left the library, and its text folder stayed
+// without a record, where an erasure cannot find it.
 func (u *uiDocumentReExtractor) ReExtract(ctx context.Context, projectID, sourceArtifactID string) error {
 	if u == nil || u.repo == nil || u.inner == nil || u.artRepo == nil {
 		return errors.New("re-extract: pipeline not configured")
 	}
 
-	// Cache delete — the inner extractor short-circuits on a
-	// cached OK row, which is the wrong behaviour for a manual
-	// re-extract trigger. Drop the row so the runner re-parses.
-	// We accept the cost of losing existing memory_chunks
-	// provenance pointers (they were stamped against the old row
-	// id); the new chunks will re-stamp.
-	if cached, err := u.repo.GetByArtifact(ctx, sourceArtifactID); err == nil && cached != nil {
-		if delErr := u.repo.Delete(ctx, cached.ID); delErr != nil {
-			return fmt.Errorf("delete cached row: %w", delErr)
-		}
-	}
-
-	// Re-derive the AutoExtract request shape from the artifact.
 	art, err := u.artRepo.Get(ctx, sourceArtifactID)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return errors.New("the original file is no longer stored, so its text cannot be extracted again; the document is unchanged")
+	}
 	if err != nil {
 		return fmt.Errorf("lookup artifact: %w", err)
 	}
@@ -82,14 +70,18 @@ func (u *uiDocumentReExtractor) ReExtract(ctx context.Context, projectID, source
 	if art.MimeType != nil {
 		mime = *art.MimeType
 	}
-	if _, err := u.inner.AutoExtract(ctx, email.AutoExtractRequest{
+	done, err := u.inner.extract(ctx, email.AutoExtractRequest{
 		ProjectID:   projectID,
 		ArtifactID:  art.ID,
 		Name:        art.Name,
 		MimeType:    mime,
 		StoragePath: art.StoragePath,
-	}); err != nil {
+	}, true)
+	if err != nil {
 		return fmt.Errorf("re-extract: %w", err)
+	}
+	if done == nil {
+		return fmt.Errorf("no extractor reads this type of file (%q); the document is unchanged", mime)
 	}
 	return nil
 }

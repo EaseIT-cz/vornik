@@ -28,7 +28,7 @@ import (
 )
 
 // testEnvTagSets are the build-tag sets a daemon-building test can hide under.
-var testEnvTagSets = []string{"", "e2e", "e2e_http", "e2e_hermes", "e2e_podman", "e2e_migrate", "integration"}
+var testEnvTagSets = []string{"", "e2e", "e2e_http", "e2e_ui", "e2e_hermes", "e2e_podman", "e2e_migrate", "e2e_http,e2e_journeys", "integration"}
 
 func testEnvModule(t *testing.T, root string) string {
 	t.Helper()
@@ -403,7 +403,9 @@ func TestTestEnvLaw_OnlyTestsImportTestenv(t *testing.T) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		if strings.HasPrefix(filepath.ToSlash(rel), "internal/testutil/") {
+		// test/ is test code; TestNoProgramLinksEndToEndTestCode keeps it out of
+		// every program.
+		if rel := filepath.ToSlash(rel); strings.HasPrefix(rel, "internal/testutil/") || strings.HasPrefix(rel, "test/") {
 			return nil
 		}
 		file, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)

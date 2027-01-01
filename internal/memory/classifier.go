@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // RoleClassifier is the value stored in task_llm_usage.role for every
@@ -186,22 +187,18 @@ func (c *Classifier) Classify(
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		resp, err := client.Complete(callCtx, msgs)
+		// Before judging the answer, as Titler does (GitHub #1459).
+		c.recordUsage(ctx, resp, projectID, chunkID)
 		if err == nil && resp != nil && len(resp.Choices) > 0 {
 			raw := resp.Choices[0].Message.Content
 			cleaned, ok := parseClassifierResponse(raw)
 			if ok {
-				// Bill the successful call so the dashboard reflects
-				// the real spend; matches Titler's order.
-				c.recordUsage(ctx, resp, projectID, chunkID)
 				if c.Cache != nil && cacheKey != "" {
 					_ = c.Cache.Put(ctx, cacheKey, c.Model, ResponseCachePurposeClassifier,
-						raw, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+						raw, resp.InputTokens(), resp.Usage.CompletionTokens)
 				}
 				return cleaned, nil
 			}
-			// Tokens were spent on an unusable answer; record cost
-			// so the dashboard isn't undercounted.
-			c.recordUsage(ctx, resp, projectID, chunkID)
 			lastErr = fmt.Errorf("%w: %q", ErrClassifierUnparseable,
 				truncForClassifier(raw, 80))
 			break
@@ -308,6 +305,8 @@ func (c *Classifier) recordUsage(ctx context.Context, resp *chat.ChatResponse, p
 		StepID:              chunkID,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
 }
 
@@ -315,5 +314,5 @@ func truncForClassifier(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }

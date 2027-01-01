@@ -65,6 +65,11 @@ func (r *ReminderRepository) MarkErrored(context.Context, string, string) error 
 	return ErrSQLiteRemindersUnsupported
 }
 
+// MarkSendStarted is unsupported: reminders are Postgres-only (GitHub #1354).
+func (r *ReminderRepository) MarkSendStarted(context.Context, string) error {
+	return ErrSQLiteRemindersUnsupported
+}
+
 // MarkAttemptFailed is unsupported: reminders are Postgres-only (GitHub #861).
 func (r *ReminderRepository) MarkAttemptFailed(context.Context, string, string, persistence.ReminderAttemptOutcome) error {
 	return ErrSQLiteRemindersUnsupported
@@ -101,8 +106,18 @@ func (r *ReminderRepository) ClaimDelivery(context.Context, string) (*persistenc
 
 // FinalizeDelivery is unsupported on SQLite; task-kind reminders are
 // Postgres-only in v1.
-func (r *ReminderRepository) FinalizeDelivery(context.Context, string, string, bool) error {
+func (r *ReminderRepository) FinalizeDelivery(context.Context, string, string, bool, *time.Time) error {
 	return ErrSQLiteRemindersUnsupported
+}
+
+// ClaimEnded is unsupported: reminders are Postgres-only (GitHub #1258).
+func (r *ReminderRepository) ClaimEnded(context.Context, string, persistence.TaskStatus, time.Time) (*persistence.Reminder, bool, error) {
+	return nil, false, ErrSQLiteRemindersUnsupported
+}
+
+// ListAwaitingEnded is unsupported: reminders are Postgres-only (GitHub #1258).
+func (r *ReminderRepository) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return nil, ErrSQLiteRemindersUnsupported
 }
 
 // CountTaskByOperator is unsupported on SQLite; task-kind reminders

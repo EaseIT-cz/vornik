@@ -2,8 +2,10 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -102,6 +104,23 @@ func (s *stubCPCRepo) List(_ context.Context, filter persistence.CPCListFilter) 
 		}
 		cp := *r
 		out = append(out, &cp)
+	}
+	// Mirror the postgres driver: created_at DESC, then id DESC, then LIMIT/OFFSET.
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if filter.PageSize <= 0 {
+		filter.PageSize = 200
+	}
+	if filter.Offset >= len(out) {
+		return []*persistence.CrossProjectCall{}, nil
+	}
+	out = out[filter.Offset:]
+	if len(out) > filter.PageSize {
+		out = out[:filter.PageSize]
 	}
 	return out, nil
 }
@@ -291,5 +310,57 @@ func TestHumanDuration_Coarse(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("humanDuration(%v) = %q, want %q", tc.d, got, tc.want)
 		}
+	}
+}
+
+// Regression test for #1599: /ui/admin/cpc must reach rows past the
+// first page. Found at handler level: the handler never read ?page=
+// and CPCListFilter had no Offset. With limit=20 and 21 rows, page 1
+// shows a Next link to page=2 with filters preserved; page 2 shows
+// only the oldest row and a Prev link.
+func TestAdminCPC_Pagination_1599(t *testing.T) {
+	repo := newStubCPCRepo()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 21; i++ {
+		repo.seed(&persistence.CrossProjectCall{
+			ID: fmt.Sprintf("cpc-%02d", 20-i), CallerProject: "assistant", CallerTaskID: fmt.Sprintf("task-%02d", 20-i),
+			CalleeProject: "news-feed", CalleeWorkflow: "summary",
+			Status: persistence.CPCStatusCompleted, CreatedAt: base.Add(-time.Duration(i) * time.Minute),
+		})
+	}
+	s := NewServer(WithCrossProjectCallRepository(repo))
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/cpc?caller=assistant&limit=20&cancelled=cpc-99", nil)
+	rec := httptest.NewRecorder()
+	s.adminRouter(rec, withAdminUI(req))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 1 status: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "task-20") || strings.Contains(body, "task-00") {
+		t.Errorf("page 1 should show newest 20 (cpc-20..cpc-01) only")
+	}
+	if strings.Contains(body, "cancelled=") {
+		t.Errorf("a page link repeats the banner of a cancel")
+	}
+	if !strings.Contains(body, "page=2") || !strings.Contains(body, "caller=assistant") {
+		t.Errorf("page 1 Next link should point at page=2 preserving caller filter")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/admin/cpc?caller=assistant&limit=20&page=2", nil)
+	rec = httptest.NewRecorder()
+	s.adminRouter(rec, withAdminUI(req))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 2 status: %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, "task-00") {
+		t.Errorf("page 2 should show the oldest row cpc-00")
+	}
+	if strings.Contains(body, "task-20") {
+		t.Errorf("page 2 should not repeat page 1 rows")
+	}
+	if !strings.Contains(body, "page=1") || !strings.Contains(body, "caller=assistant") {
+		t.Errorf("page 2 Prev link should point at page=1 with filters preserved")
 	}
 }

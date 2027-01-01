@@ -1,11 +1,13 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/actor"
@@ -64,7 +66,7 @@ type callProjectResult struct {
 // The dispatch site routes it through the workflow's on_fail
 // branch so deployments can keep an unfinished YAML in place
 // without breaking the rest of the project.
-var errCrossProjectDisabled = errors.New("call_project: inter-project orchestration disabled (set VORNIK_INTER_PROJECT_ENABLED=true and wire CrossProjectCallRepository)")
+var errCrossProjectDisabled = errors.New("call_project: inter-project orchestration disabled (set VORNIK_INTER_PROJECT_ENABLED=true; it needs the Enterprise edition and a PostgreSQL database)")
 
 // interProjectEnabled reads the env flag. Centralised so tests
 // can flip it via t.Setenv without each handler call site
@@ -106,9 +108,13 @@ func (e *Executor) handleCallProjectStep(
 	currentStepID string,
 	step *registry.WorkflowStep,
 	stepResults map[string]json.RawMessage,
+	outputs []map[string]string,
 ) (callProjectResult, error) {
 	if isReplayTask(task) { // #1076: no task in another project
 		return callProjectResult{}, e.refuseInReplay(task, "call_project", currentStepID)
+	}
+	if err := e.refuseUnlistedCall(task, currentStepID, step.TargetProject); err != nil {
+		return callProjectResult{}, err
 	}
 	if !interProjectEnabled() || e.cpcRepo == nil {
 		return callProjectResult{}, errCrossProjectDisabled
@@ -233,9 +239,15 @@ func (e *Executor) handleCallProjectStep(
 	// reference. Phase A/B passed the payload verbatim; the
 	// interpolator is a no-op for payloads with no references.
 	resolvedPayload := interpolateOutputs(step.Payload, stepResults)
+	input, _ := resolvedPayload.(map[string]any) // a map in, a map out
 	payloadBytes, err := json.Marshal(resolvedPayload)
 	if err != nil {
 		return callProjectResult{}, fmt.Errorf("call_project: marshal payload: %w", err)
+	}
+
+	files, err := e.storeCallFiles(ctx, task.ProjectID, step.TargetProject, step.Files, outputs)
+	if err != nil {
+		return callProjectResult{}, err
 	}
 
 	// Create the CPC row first. If the next step (task create)
@@ -272,7 +284,7 @@ func (e *Executor) handleCallProjectStep(
 	calleeWorkflowID := step.TargetWorkflow
 	calleeTaskID := persistence.GenerateID("task")
 	cpcID := cpc.ID
-	calleePayload := buildCalleePayload(payloadBytes, proposedDepth)
+	calleePayload := buildCalleePayload(task.ProjectID, input, payloadBytes, files, proposedDepth)
 	now := time.Now()
 	callee := &persistence.Task{
 		ID:             calleeTaskID,
@@ -505,6 +517,14 @@ func (e *Executor) resolveCrossProjectCallForTask(
 		}
 	}
 
+	// The caller gets the answer, not the called agent's work log: that holds
+	// what its tools read in its own project.
+	var answer map[string]json.RawMessage // raw, so that no number changes
+	_ = json.Unmarshal(envelope, &answer) // parsed above
+	for _, internal := range []string{"toolAudit", "usage", "diagnostics"} {
+		delete(answer, internal)
+	}
+	envelope, _ = json.Marshal(answer)
 	if err := e.cpcRepo.MarkCompleted(ctx, cpcID, envelope); err != nil {
 		e.logger.Warn().Err(err).Str("cpc_id", cpcID).
 			Str("callee_task_id", task.ID).
@@ -616,34 +636,22 @@ func (e *Executor) emitCrossProjectCallReceivedIfCallee(ctx context.Context, tas
 	})
 }
 
-// buildCalleePayload constructs the task.Payload bytes for the
-// callee task. The v1 wire shape is the standard task payload
-// envelope:
-//
-//	{"context": {"prompt": "<from caller>", "callDepth": N},
-//	 "args":    {"cross_project_payload": <raw>}}
-//
-// callDepth is the post-hop chain depth (caller depth + 1) so the
-// callee's own call_project handler (and any audit row downstream)
-// can read it without re-walking the lineage. The depth + cycle
-// guards walk the lineage authoritatively at every hop so the
-// payload value is informational only — operator inspection,
-// debugging, and the in-progress dashboard tile read it.
-//
-// Phase B will introduce a richer schema with explicit
-// inputs.<name> mapping; for v1 the callee workflow reads the
-// raw payload from args.cross_project_payload.
-func buildCalleePayload(rawPayload []byte, callDepth int) []byte {
-	envelope := map[string]any{
-		"context": map[string]any{
-			"prompt":    "cross-project task — see args.cross_project_payload",
-			"callDepth": callDepth,
-		},
-		"args": map[string]any{
-			"cross_project_payload": json.RawMessage(rawPayload),
-		},
+// buildCalleePayload is the called task's payload. Its agents read the prompt;
+// args keeps the caller's payload as it was written. callDepth is the hop count
+// the next call checks against (readCarriedCallDepth).
+func buildCalleePayload(caller string, payload map[string]any, rawPayload []byte, files []*persistence.Artifact, callDepth int) []byte {
+	taskContext := map[string]any{"prompt": calledPrompt(caller, payload), "callDepth": callDepth}
+	if len(files) > 0 {
+		paths, ids := make([]string, len(files)), make([]string, len(files))
+		for i, f := range files {
+			paths[i], ids[i] = f.StoragePath, f.ID
+		}
+		taskContext["inputFiles"], taskContext["inputArtifactIDs"] = paths, ids
 	}
-	body, err := json.Marshal(envelope)
+	body, err := json.Marshal(map[string]any{
+		"context": taskContext,
+		"args":    map[string]any{"cross_project_payload": json.RawMessage(rawPayload)},
+	})
 	if err != nil {
 		// Should never happen — the input is already valid
 		// JSON. Fall back to the raw payload so the callee
@@ -651,6 +659,87 @@ func buildCalleePayload(rawPayload []byte, callDepth int) []byte {
 		return rawPayload
 	}
 	return body
+}
+
+// calledPrompt is what the first agent of a called task, or of a spawned
+// project, reads as its task: the payload's own prompt, then its other fields
+// as JSON (GitHub #1312: they were stored where no agent reads).
+func calledPrompt(caller string, payload map[string]any) string {
+	prompt, own := payload["prompt"].(string)
+	own = own && strings.TrimSpace(prompt) != ""
+	if !own {
+		prompt = fmt.Sprintf("A workflow of project %s asks for this work.", caller)
+	}
+	rest := map[string]any{}
+	for k, v := range payload {
+		if k != "prompt" || !own {
+			rest[k] = v
+		}
+	}
+	if len(rest) == 0 {
+		return prompt
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rest); err != nil { // it came from YAML and JSON values: it cannot
+		return prompt
+	}
+	return prompt + "\n\nInput from the calling workflow (JSON):\n" + strings.TrimSpace(b.String())
+}
+
+// callFilesMaxBytes bounds the files of one call together.
+const callFilesMaxBytes = 5 << 20
+
+// storeCallFiles copies the named outputs of earlier steps into the called
+// project. outputs holds the newest file of each name, from the execution's
+// state. Everything is checked before the first copy.
+func (e *Executor) storeCallFiles(ctx context.Context, caller, target string, names []string, outputs []map[string]string) ([]*persistence.Artifact, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if e.artifactStore == nil {
+		return nil, errors.New("CALL_FILES: no artifact store is configured")
+	}
+	paths := make([]string, len(names))
+	var total int64
+	for i, name := range names {
+		for _, out := range outputs {
+			if out["name"] == name {
+				paths[i] = out["sourcePath"]
+			}
+		}
+		if paths[i] == "" {
+			return nil, fmt.Errorf("CALL_FILES: no earlier step wrote artifacts/out/%s", name)
+		}
+		path, done, err := e.localStoredFile(ctx, caller, paths[i])
+		if err != nil {
+			return nil, fmt.Errorf("CALL_FILES: %s cannot be read: %w", name, err)
+		}
+		defer done() // after the copies below
+		paths[i] = path
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("CALL_FILES: %s cannot be read: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("CALL_FILES: %s is not a file", name)
+		}
+		total += info.Size()
+	}
+	if total > callFilesMaxBytes {
+		return nil, fmt.Errorf("CALL_FILES: the files have %d bytes together, the limit is %d", total, callFilesMaxBytes)
+	}
+	files := make([]*persistence.Artifact, len(names))
+	for i, name := range names {
+		file, err := e.artifactStore.StoreInput(ctx, target, name, paths[i])
+		if err != nil {
+			return nil, fmt.Errorf("CALL_FILES: %s: %w", name, err)
+		}
+		files[i] = file
+	}
+	return files, nil
 }
 
 // callResume is what a call_project step leaves for its caller's resume
@@ -692,12 +781,44 @@ type callResumeOutcome struct {
 	err    error
 }
 
+// waitedAtCall is the execution of the task that paused at a call_project
+// step, or nil. It is read before the start of a new execution finalizes it.
+// An unreadable one is an error: taken for "none", the call would be made again.
+func (e *Executor) waitedAtCall(ctx context.Context, taskID string) (*persistence.Execution, error) {
+	prev, err := e.execRepo.GetByTaskID(ctx, taskID)
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return nil, err
+	}
+	if prev == nil || prev.Status != persistence.ExecutionStatusPaused || loadExecutionState(prev).CallResume == nil {
+		return nil, nil
+	}
+	return prev, nil
+}
+
+// seedCallResume lets the new execution of a caller go on where the one that
+// waited stopped. The scheduler starts a woken task as a new execution; without
+// this it ran from the first step and called again, without end (GitHub #1314).
+func (e *Executor) seedCallResume(task *persistence.Task, execution, waited *persistence.Execution) error {
+	st := loadExecutionState(waited)
+	st.PausedReason = "" // else a shutdown's pause would keep it, and the next start would not resume
+	snap, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("the state of the execution that waits for the call: %w", err)
+	}
+	execution.CurrentStepID = &st.CurrentStepID
+	execution.CompletedSteps = append([]string{}, st.CompletedSteps...)
+	execution.StateSnapshot = snap
+	execution.ParentExecutionID = &waited.ID
+	e.logger.Info().Str("task_id", task.ID).Str("step", st.CurrentStepID).Msg("call_project: the call ended; the caller goes on")
+	return nil
+}
+
 // applyCallResume reads the CPC a paused call_project step left and decides
 // the resume (design amendment 2026-11-06, rule 2). It updates state in
 // place: on completed, StepResults[step] and LastResult take the envelope's
 // data; on a bad outcome, LastResult is an error result naming the CPC. It
 // never guesses success: an unreadable row fails the task.
-func (e *Executor) applyCallResume(ctx context.Context, plan *executionPlan, state *executionState) callResumeOutcome {
+func (e *Executor) applyCallResume(ctx context.Context, task *persistence.Task, plan *executionPlan, state *executionState) callResumeOutcome {
 	cr := state.CallResume
 	state.CallResume = nil
 	out := callResumeOutcome{stepID: cr.StepID}
@@ -713,6 +834,11 @@ func (e *Executor) applyCallResume(ctx context.Context, plan *executionPlan, sta
 		out.kind, out.err = callResumeFail, &crossProjectCallError{msg: fmt.Sprintf("cross-project call %s could not be read: %v", cr.CPCID, err)}
 		return out
 	}
+	if callClosed(cpc) {
+		if err := e.takeOverCalledSources(ctx, task, cpc); err != nil {
+			return callFailed(out, state, cpc.ID, fmt.Sprintf("cross-project call %s: %v", cpc.ID, err), "sources_unavailable")
+		}
+	}
 	switch cpc.Status {
 	case persistence.CPCStatusCompleted:
 		data := envelopeData(cpc.ResultEnvelope)
@@ -724,7 +850,8 @@ func (e *Executor) applyCallResume(ctx context.Context, plan *executionPlan, sta
 		out.kind = callResumeContinue
 		return out
 	case persistence.CPCStatusPending, persistence.CPCStatusRunning:
-		// Not reachable through the wake paths: fail closed, keep waiting.
+		// The called task is terminal a moment before its call is closed, and a
+		// caller that parks in between wakes itself (GitHub #1338). Keep waiting.
 		state.CallResume = cr
 		e.logger.Warn().Str("cpc_id", cpc.ID).Str("status", string(cpc.Status)).
 			Msg("call_project resume: the call is not resolved yet; the caller stays paused")
@@ -739,9 +866,19 @@ func (e *Executor) applyCallResume(ctx context.Context, plan *executionPlan, sta
 	if msg != "" {
 		text += ": " + msg
 	}
+	return callFailed(out, state, cpc.ID, text, string(cpc.Status))
+}
+
+// callClosed: the call has its outcome.
+func callClosed(cpc *persistence.CrossProjectCall) bool {
+	return cpc != nil && cpc.Status != persistence.CPCStatusPending && cpc.Status != persistence.CPCStatusRunning
+}
+
+// callFailed ends the resume as a failed call: on_fail, or the task fails.
+func callFailed(out callResumeOutcome, state *executionState, cpcID, text, status string) callResumeOutcome {
 	state.LastResult = resultJSON(map[string]any{
 		"status": "error", "message": text,
-		"cross_project_call_id": cpc.ID, "cross_project_call_status": string(cpc.Status),
+		"cross_project_call_id": cpcID, "cross_project_call_status": status,
 	})
 	out.err = &crossProjectCallError{msg: text}
 	if out.onFail != "" {

@@ -371,3 +371,51 @@ func TestSwarmSchemaRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `name="roles[0].name"`)
 }
+
+// GitHub #1428: the editor offered a yes/no setting as false or true only, so
+// saving a swarm wrote delegationAllowed: false into every role that left it
+// out, and an explicit false now denies.
+func TestSwarmSchemaConfig1428_LeftOutDelegationStaysLeftOut(t *testing.T) {
+	root := writeSwarmFixture(t)
+	server, _ := swarmEditServer(t, root)
+	rec := httptest.NewRecorder()
+	server.SwarmSchemaConfigEdit(rec, httptest.NewRequest(http.MethodGet, "/swarms/edit-swarm/schema", nil), "edit-swarm")
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// What a browser submits for the setting: the option the page selected.
+	submitted := func(role int) string {
+		_, rest, ok := strings.Cut(rec.Body.String(), fmt.Sprintf(`name="roles[%d].permissions.delegationAllowed"`, role))
+		require.True(t, ok)
+		sel, _, _ := strings.Cut(rest, "</select>")
+		for _, option := range strings.Split(sel, "<option ")[1:] {
+			if strings.Contains(option, " selected") {
+				value, _, _ := strings.Cut(strings.TrimPrefix(option, `value="`), `"`)
+				return value
+			}
+		}
+		return "false" // the first option of the old page
+	}
+	v := url.Values{}
+	v.Set("displayName", "Editable Swarm")
+	v.Set("leadRole", "lead")
+	lead, coder := leadRoleFields(), coderRoleFields()
+	lead["permissions.delegationAllowed"], coder["permissions.delegationAllowed"] = submitted(0), submitted(1)
+	setRole(v, 0, lead)
+	setRole(v, 1, coder)
+	rec2 := httptest.NewRecorder()
+	server.SwarmSchemaConfigSave(rec2, postSwarmSchema("edit-swarm", v), "edit-swarm")
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	saved, err := os.ReadFile(filepath.Join(root, "swarms", "edit-swarm.md"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "delegationAllowed", "a save chose a value nobody chose")
+
+	coder["permissions.delegationAllowed"] = "false"
+	setRole(v, 1, coder)
+	rec2 = httptest.NewRecorder()
+	server.SwarmSchemaConfigSave(rec2, postSwarmSchema("edit-swarm", v), "edit-swarm")
+	require.Equal(t, http.StatusOK, rec2.Code)
+	saved, err = os.ReadFile(filepath.Join(root, "swarms", "edit-swarm.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "delegationAllowed: false", "a chosen false is written")
+	assert.True(t, server.projectReg.GetSwarm("edit-swarm").Roles[1].Permissions.DelegationDenied(), "a chosen false is kept")
+}

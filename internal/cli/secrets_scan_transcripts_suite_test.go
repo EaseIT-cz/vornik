@@ -265,6 +265,7 @@ func runTranscriptRescanSuite(t *testing.T, rig transcriptRig, project string) {
 	}
 
 	runStepOutcomeRescan425(t, rig, project)
+	runVerdictRescan1691(t, rig, project)
 
 	if rig.orphans {
 		orphan := project + "-msg-orphan"
@@ -396,5 +397,75 @@ func runStepOutcomeRescan425(t *testing.T, rig transcriptRig, project string) {
 	}
 	if got := read(dirty); strings.Contains(got, cutRun414) {
 		t.Errorf("under --rules all the cut-edge run is replaced: %s", got)
+	}
+}
+
+// runVerdictRescan1691 is GitHub #1691: intent_verdicts kept the raw arguments
+// of checked tool calls and had no scan-history target. Found at: review;
+// observed at integration (the stored row). Runs on both drivers.
+func runVerdictRescan1691(t *testing.T, rig transcriptRig, project string) {
+	t.Helper()
+	ctx, db, det := context.Background(), rig.env.db, det414(t)
+	dirty, clean := project+"-iv-dirty", project+"-iv-clean"
+	cleanArgs := `{ "q": "the <open> issues", "n": 1.50 }`
+	for _, row := range []struct {
+		id, args string
+		reason   any
+	}{
+		{dirty, `{"url":"https://x.test/?k=` + gh414 + `","password":"hunter2"}`, "it sends " + aws414},
+		{clean, cleanArgs, nil},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO intent_verdicts
+			(id, project_id, tool_name, tool_args, heuristic_risk, heuristic_conf, heuristic_rec, final_risk, final_rec, llm_reason, created_at)
+			VALUES ($1, $2, 'http_request', $3, 'medium', 0.5, 'review', 'medium', 'review', $4, $5)`,
+			row.id, project, row.args, row.reason, rig.env.bindTime(time.Now().UTC())); err != nil {
+			t.Fatalf("seed safety check: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM intent_verdicts WHERE project_id = $1`, project)
+		_, _ = db.Exec(`DELETE FROM secret_redaction_audit WHERE project_id = $1`, project)
+	})
+	read := func(id string) (args string, reason sql.NullString) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT tool_args, llm_reason FROM intent_verdicts WHERE id = $1`, id).Scan(&args, &reason); err != nil {
+			t.Fatalf("read safety check %s: %v", id, err)
+		}
+		return args, reason
+	}
+	scan := func(project string, apply bool) scanHistoryResult {
+		t.Helper()
+		res, err := scanIntentVerdictsHistory(ctx, rig.env, det, project, time.Time{}, apply, strong414(t), 0)
+		if err != nil {
+			t.Fatalf("scan safety checks: %v", err)
+		}
+		return res
+	}
+
+	before, _ := read(dirty)
+	res := scan(project, false)
+	if res.RowsScanned != 2 || res.RowsMatched != 1 || res.ExaminedByColumn["tool_args"] != 2 ||
+		res.ExaminedByColumn["llm_reason"] != 1 || res.MatchedByColumn["llm_reason"] != 1 {
+		t.Errorf("dry run: %+v", res)
+	}
+	if after, _ := read(dirty); after != before {
+		t.Fatal("a dry run changed intent_verdicts")
+	}
+	if other := scan(project+"-other", false); other.RowsScanned != 0 {
+		t.Errorf("--project scoping: examined %d", other.RowsScanned)
+	}
+
+	scan(project, true)
+	args, reason := read(dirty)
+	if strings.Contains(args, "hunter2") || !json.Valid([]byte(args)) {
+		t.Errorf("tool_args after apply: %s", args)
+	}
+	noFragment414(t, "tool_args", args, gh414)
+	noFragment414(t, "llm_reason", reason.String, aws414)
+	if args, reason := read(clean); args != cleanArgs || reason.Valid {
+		t.Errorf("a clean row changed: %s %v", args, reason)
+	}
+	if again := scan(project, true); again.RowsMatched != 0 {
+		t.Errorf("a second run matched %d rows", again.RowsMatched)
 	}
 }

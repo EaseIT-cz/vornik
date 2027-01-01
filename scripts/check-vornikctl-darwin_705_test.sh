@@ -9,7 +9,7 @@
 # release. This test fails when the template gains a package the guard lacks.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tmpl=scripts/public-ce-templates/ci.yaml
+tmpl=scripts/public-ce-templates/macos.yaml
 # The CE tree has no template and skips; an Enterprise tree that lost the
 # template (a moved path) fails instead of skipping forever (review 42af).
 if [ ! -f "$tmpl" ]; then

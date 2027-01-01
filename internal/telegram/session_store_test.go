@@ -255,6 +255,33 @@ func TestTelegramSessionStore_Append_SetsActiveProject(t *testing.T) {
 	if got := bot.getActiveProject(100); got != "switched-to" {
 		t.Errorf("active project = %q, want switched-to", got)
 	}
+	// GitHub #1473: the turn stays in the conversation in which it began.
+	if got := bot.getConversation(100, "switched-to").GetMessages(); len(got) != 0 {
+		t.Errorf("the new project's conversation got the turn: %+v", got)
+	}
+	if got := bot.getConversation(100, "").GetMessages(); len(got) != 2 {
+		t.Errorf("the turn is not where it began: %+v", got)
+	}
+}
+
+// GitHub #1473: nobody asked a follow-up, which the bot starts itself after a
+// task, to move them to another project.
+func TestTelegramSessionStore_Append_AFollowupDoesNotSwitch(t *testing.T) {
+	bot := newBareTestBot(t, BotConfig{Token: "t"})
+	bot.chooseProject(100, "beta")
+	followup := conversation.ChannelMessage{SessionID: "100", ChannelSpecific: map[string]string{"project_override": "alpha"}}
+	if err := NewSessionStore(bot, nil).Append(context.Background(), followup, dispatcher.Result{
+		NewProject: "gamma", Began: dispatcher.TurnStart{Project: "alpha", Choice: bot.projectChoice(100).Choice},
+		Messages: []chat.Message{{Role: "user", Content: "x"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.getActiveProject(100); got != "beta" {
+		t.Errorf("active project = %q, want beta", got)
+	}
+	if got := bot.getConversation(100, "alpha").GetMessages(); len(got) != 1 {
+		t.Errorf("the follow-up is not in its task's conversation: %+v", got)
+	}
 }
 
 // TestTelegramSessionStore_Append_ReplacesConversation — the

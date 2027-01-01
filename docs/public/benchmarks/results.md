@@ -8,7 +8,7 @@ a result, because two systems whose intervals overlap have not been separated.
 | Benchmark | Latest | Result | Section |
 |---|---|---|---|
 | Agent quality on a small model: three attempts, instincts and the baseline | `2026.12.2-157-ge9112b7f3` (C; A and B on earlier builds) | hidden tests passed: A Baseline 51.8%, B Instincts 54.0%, C Three attempts 56.6%, no difference significant; tasks completed: C 97.8% against A 92.7% (p 0.0044); tokens per run: A 1.34M, B 1.22M, C 4.94M; B used fewer than A on 85 of 137 tasks (p 0.006) | [below](#agent-quality-on-a-small-model-three-attempts-instincts-and-the-baseline-2026-12) |
-| Memory retrieval, LongMemEval, 120 items, cold corpus | 2026.11.7 | recall 0.9851, precision 0.9854, MRR 0.9958, sd 0.0000 (unchanged since 2026.9.4) | [cold axis](#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus) |
+| Memory retrieval, LongMemEval, 120 items, cold corpus | 2027.1.0 | recall 0.9803 (0.9851 in 2026.11.7; Vornik's code is not the cause), precision 0.9854, MRR 0.9958, sd 0.0000 | [cold axis](#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus) |
 | Agent learning on a small open-weight model (Enterprise) | `2026.11.7-13` | instincts: not significant on tokens per run (95% CI -373,396 to +27,744); healing: no gain; both on (arm D): no better than the baseline; study ended 2026-12-04 | [below](#agent-learning-instincts-and-healing-on-a-small-open-weight-model-2026-11) |
 | Agent quality, open-weight model on one GPU | `2026.10.7-94` (in 2026.11.1) | 89 to 90 of 90 tasks; €1.34 to €1.40 of electricity per run | [below](#agent-quality-a-4b-active-open-weight-model-on-one-gpu-2026-10-31) |
 | Agent quality, first scored arm | 2026.9.0 | 30 tasks, 100% task success, 9.7% of steps produced no output | [history](results-history.md#agent-quality-202690-first-scored-arm) |
@@ -430,29 +430,82 @@ National Bank rate of 30 October 2026. Hardware cost is not included.
 
 ## LongMemEval — retrieval, all six abilities (tier 2, cold corpus)
 
-**Latest: unchanged since 2026.9.4.** The cold axis has given recall 0.9851,
-precision 0.9854 and MRR 0.9958 (sd 0.0000, three deterministic runs) on
-fourteen releases from 2026.9.4 to 2026.11.7: fifteen rows, each with a
-fresh key. The per-release table, what each row was measured for and what it
+**What it measures.** Vornik stores the documents of 120 questions, 20 of
+each of the six kinds in the LongMemEval set, in an empty memory ("cold"),
+and searches for each question. *Recall* is the share of the needed documents
+that the search returns, *precision* how few others come with them, and *MRR*
+how high the first needed one ranks. 1.0 is perfect. No model judges
+anything ("tier 2").
+
+**Latest, 2027.1.0: recall 0.9803, precision 0.9854, MRR 0.9958** (sd 0.0000
+over three runs, measured 2026-12-28). Recall is 0.0048 lower than the 0.9851
+of every release measured from 2026.9.4 to 2026.11.7: two more questions, both
+of the kind `multi-session`, now miss one of their documents.
+
+**The loss does not come from a change in Vornik's code.** We ran the code of
+2026.11.7 once more, on the same machine and against today's embedding server,
+the program that turns texts into numbers for the search. It misses the same
+documents of the same questions and also gives 0.9803. The likely cause is the
+embedding server, Ollama 0.40.26 on 2026-12-28: for the same text it now gives
+slightly other numbers than in August. We compared all 17 texts whose numbers
+from August were still stored; every one differs, by more than any of 113 texts
+stored in the last two days. We did not run the older server again, so that
+this costs exactly these two documents is a conclusion, not a measurement.
+
+The per-release table, what each row was measured for and what it
 does not show, is in the [results history](results-history.md#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus);
 the run command is in the [methodology](methodology.md#reproduce-the-memory-retrieval-run).
 
 ```mermaid
 xychart-beta
-    title "Context recall on the cold axis, major releases (n=3 each, sd 0.0000 from 2026.9.4)"
-    x-axis ["2026.8.8", "2026.9.4", "2026.10.7", "2026.11.7"]
+    title "Context recall on the cold axis, some of the releases (n=3 each, sd 0.0000 from 2026.9.4)"
+    x-axis ["2026.8.8", "2026.9.4", "2026.10.7", "2026.11.7", "2027.1.0"]
     y-axis "context recall" 0.95 --> 1.0
-    line [0.9900, 0.9851, 0.9851, 0.9851]
+    line [0.9900, 0.9851, 0.9851, 0.9851, 0.9803]
 ```
 
-**Not measured since 2026.11.7.** No LongMemEval run was taken for
-2026.11.8, 2026.12.0 or 2026.12.1; the history's
-[releases with no row](results-history.md#releases-with-no-row-and-why) says
-why for each. The figures above are 2026.11.7's.
+**Looking at more candidates did not help.** The new setting
+`memory.search_candidates_per_arm` lets a search look at more candidates before
+it picks its answers. We tried it on a harder set, 60 questions of
+LongMemEval's small set, which hides the needed documents among many others. Do not compare these figures with the ones above:
 
-**Where it loses.** `multi-session` is the only ability that misses recall,
-and which items it misses changes from run to run; `temporal-reasoning` has
-the lowest precision. The per-ability table is in the
+| Candidates | Runs | Context recall | `multi-session` recall |
+|---|---|---|---|
+| 20 (default) | 2, equal recall | 0.889 | 0.733 |
+| 50 | 1 | 0.900 | 0.800 |
+| 200 | 1 | 0.886 | 0.717 |
+
+The differences add up to less than one question of the ten in
+`multi-session`, so they show no gain, and the default stays. The reranker
+was off, and no answers were judged.
+
+**A larger embedding model did not help either.** On the same 60 questions,
+`qwen3-embedding:4b`, its vectors shortened to 1024 with
+`memory.embedding_shorten`, against `qwen3-embedding:0.6b`, the model of the
+rows above:
+
+| Embedding model | Runs | Context recall | `multi-session` recall | Precision | Run time |
+|---|---|---|---|---|---|
+| 0.6b | 2, equal recall | 0.889 | 0.733 | 0.399 | 2 h 01 min (first run) |
+| 4b, shortened | 1 | 0.878 | 0.617 | 0.328 | 6 h 03 min |
+
+It found more for `knowledge-update` and `temporal-reasoning`, and less for
+`multi-session` and `single-session-preference`. We did not measure the 4B model
+with vectors of its full width, or in languages other than English.
+
+**Not measured in 2027.1.0.** The optional LLM reranker, which is off by
+default: its search rounds changed in this release, and no figure here shows
+the effect. The agent benchmark was not run either; it compares models, and a
+release does not wait for it.
+
+**Not measured from 2026.11.8 to 2026.12.7.** The history's
+[releases with no row](results-history.md#releases-with-no-row-and-why) says
+why for each.
+
+**Where it loses.** Seven of the 120 questions miss a document, the same seven
+in each run: six of the 20 `multi-session` questions, whose answer is spread
+over several conversations, and one of the 20 `temporal-reasoning` questions.
+`temporal-reasoning` also has the lowest precision. An older per-ability table is in the
 [results history](results-history.md#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus).
 
 **Dataset:** LongMemEval v1-cleaned (`xiaowu0162/longmemeval-cleaned`,

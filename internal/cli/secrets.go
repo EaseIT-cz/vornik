@@ -2,9 +2,9 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -16,7 +16,6 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/secrets"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -57,19 +56,22 @@ var secretsScanHistoryCmd = &cobra.Command{
 cleans rows as it writes them — but rows written before that default changed, or
 under an explicit checkpoints.tool_audit: detect override, or by a writer that
 predates the redaction seam, can still hold raw secrets. This is the retro-scan
-that cleans them.
+that cleans them. Run it once after an upgrade that adds or widens a rule: rows
+written before 2027.1.0 can hold the rest of a private key behind the marker
+that replaced its first line.
 
 STORES AND COLUMNS. tool_audit_log (tool_input, tool_output); chat_audit_log
 (user_message, response, tool_calls_json, hallucination_signals_json, chat_id,
 user_id); task_messages (content, metadata, author_id); execution_step_outcomes
-(hallucination_signals); chat_system_prompts and step_prompts (body, re-keyed).
+(hallucination_signals); intent_verdicts (tool_args, llm_reason: the safety
+checks of tool calls); chat_system_prompts and step_prompts (body, re-keyed).
 Each column gets the rule its live write-time
-seam applies today: metadata is walked as JSON without the entropy class and a
-value under a secret-named key ("password", "apiKey", ...) is replaced whole
+seam applies today: metadata is walked as JSON without the entropy class;
+tool_args is walked as JSON with the entropy class kept; in both, a value under a secret-named key ("password", "apiKey", ...) is replaced whole
 (rule secret_field); identity columns are scanned without entropy; signals also
 lose fragments of a credential found elsewhere in the same row, and a long
 token-like run at a cut edge (rule cut_token, heuristic). For chat_audit_log,
-task_messages and execution_step_outcomes the report gives, per column, how many rows held a value
+task_messages, execution_step_outcomes and intent_verdicts the report gives, per column, how many rows held a value
 (examined) and how many matched, so "clean" never stands for "not looked at".
 --project filters task_messages through its task.
 
@@ -83,6 +85,16 @@ secret_redaction_audit (source=scan), and writes one admin_audit row naming the
 operator + scope. Re-running --apply is safe: already-redacted rows no longer
 match, so a second pass is a no-op (though it writes a fresh admin_audit row —
 run dry-run first). Postgres-only.
+
+HOW LONG IT TAKES AND STOPPING IT. The run has no time limit. It writes its
+progress per table to stderr. Ctrl-C (or TERM, or a lost terminal) stops it
+between two rows; a second Ctrl-C ends it at once, without a record. A run that
+stops early exits non-zero, prints what it did marked INCOMPLETE, and names the
+tables it did not scan. With --apply or --sample it still writes its
+admin_audit row.
+Rows it redacted stay redacted. Run the command again to do the rest: it reads
+from the start and leaves redacted rows alone. A table's rows are rewritten
+after the whole table is read, so stopping it earlier changes nothing there.
 
 WHICH RULES GET REDACTED. --rules defaults to "strong": the typed,
 prefix-anchored credential patterns and the secret_field key-name rule. The
@@ -112,7 +124,7 @@ Examples:
 
 func init() {
 	secretsListPatternsCmd.Flags().BoolVar(&secretsPatternJSON, "json", false, "emit machine-readable JSON")
-	secretsScanHistoryCmd.Flags().StringVar(&secretsScanProject, "project", "", "operate on a single project (default: all)")
+	secretsScanHistoryCmd.Flags().StringVar(&secretsScanProject, "project", "", "operate on a single project (default: all); the two prompt tables hold one copy for all projects and are always scanned whole")
 	secretsScanHistoryCmd.Flags().StringVar(&secretsScanSince, "since", "", "only scan rows newer than this (e.g. 30d, 720h); default: all history")
 	secretsScanHistoryCmd.Flags().BoolVar(&secretsScanApply, "apply", false, "redact matching rows in place (default: dry-run)")
 	secretsScanHistoryCmd.Flags().BoolVar(&secretsScanJSON, "json", false, "emit machine-readable JSON")
@@ -137,7 +149,7 @@ func effectivePatternsFromConfig(cfg config.SecretsConfig) []secrets.Pattern {
 }
 
 func runSecretsListPatterns(_ *cobra.Command, _ []string) error {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -173,6 +185,7 @@ func runSecretsListPatterns(_ *cobra.Command, _ []string) error {
 type scanHistoryResult struct {
 	RowsScanned    int            `json:"rows_scanned"`
 	RowsMatched    int            `json:"rows_matched"`
+	RowsRedacted   int            `json:"rows_redacted"` // rows rewritten; 0 in a dry run
 	Applied        bool           `json:"applied"`
 	Rules          string         `json:"rules"`
 	CountsByType   map[string]int `json:"counts_by_type"`
@@ -189,7 +202,7 @@ type scanHistoryResult struct {
 }
 
 func runSecretsScanHistory(_ *cobra.Command, _ []string) error {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -229,10 +242,10 @@ func runSecretsScanHistory(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("build detector: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	ctx, stop := untilStopped()
+	defer stop()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -241,125 +254,13 @@ func runSecretsScanHistory(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-
-	// One pass per target. tool_audit_log first because it is the oldest and
-	// largest; the two content-addressed prompt stores last, since re-keying a
-	// body is the only operation here that moves rows rather than rewriting
-	// them (chat-audit design §5).
-	result, err := scanToolAuditHistory(ctx, db, detector, secretsScanProject, since, secretsScanApply, selection, secretsScanSample)
-	if err != nil {
-		return err
-	}
-	targets := []scanTargetResult{{table: "tool_audit_log", result: result}}
-
 	env := postgresScanEnv(db)
-	chatRes, err := scanChatAuditHistory(ctx, env, detector, secretsScanProject, since, secretsScanApply, selection, secretsScanSample)
-	if err != nil {
-		return err
-	}
-	targets = append(targets, scanTargetResult{table: "chat_audit_log", result: chatRes})
-	msgRes, err := scanTaskMessagesHistory(ctx, env, detector, secretsScanProject, since, secretsScanApply, selection, secretsScanSample)
-	if err != nil {
-		return err
-	}
-	targets = append(targets, scanTargetResult{table: "task_messages", result: msgRes})
-	outRes, err := scanStepOutcomesHistory(ctx, env, detector, secretsScanProject, since, secretsScanApply, selection, secretsScanSample)
-	if err != nil {
-		return err
-	}
-	targets = append(targets, scanTargetResult{table: "execution_step_outcomes", result: outRes})
-
-	for _, store := range contentStores {
-		storeRes, serr := scanContentStore(ctx, db, store, detector, since, secretsScanApply, selection, secretsScanSample)
-		if serr != nil {
-			return serr
-		}
-		targets = append(targets, scanTargetResult{table: store.table, result: storeRes})
-	}
-	// The admin-audit rows and the JSON envelope below report the whole run,
-	// so the totals are the sum over targets rather than tool_audit_log's
-	// counts standing in for everything (which is what they used to do).
-	for _, t := range targets[1:] {
-		result.RowsScanned += t.result.RowsScanned
-		result.RowsMatched += t.result.RowsMatched
-	}
-
-	if secretsScanSample > 0 {
-		// Sampling READS raw historical secrets. The Phase-3 design rested its
-		// accountability on --apply being the only path that does; adding a
-		// look-but-do-not-touch surface without extending the record would give
-		// the control a hole while leaving it looking unchanged.
-		audit := postgres.NewAdminAuditRepository(db)
-		_ = audit.Insert(ctx, &persistence.AdminAuditEntry{
-			Principal: cliPrincipal(),
-			Source:    "cli",
-			Action:    "secrets.scan-history.sample",
-			Target:    secretsScanProject,
-			After: fmt.Sprintf(`{"rules":%q,"sample":%d,"rows_scanned":%d,"rows_matched":%d}`,
-				selection.spec, secretsScanSample, result.RowsScanned, result.RowsMatched),
-		})
-	}
-
-	if secretsScanApply && result.RowsMatched > 0 {
-		// Accountability: who ran a privileged retro-scan that read raw
-		// historical secrets, and over what scope (design §M3 / the
-		// secret_view_audit reinterpretation).
-		audit := postgres.NewAdminAuditRepository(db)
-		_ = audit.Insert(ctx, &persistence.AdminAuditEntry{
-			Principal: cliPrincipal(),
-			Source:    "cli",
-			Action:    "secrets.scan-history.apply",
-			Target:    secretsScanProject,
-			// The rule scope belongs in the record: without it a later reader
-			// cannot tell a scoped purge from a full one, and that difference
-			// is exactly what --rules introduces.
-			After: fmt.Sprintf(`{"rows_scanned":%d,"rows_matched":%d,"rules":%q}`,
-				result.RowsScanned, result.RowsMatched, selection.spec),
-		})
-	}
-
-	if secretsScanJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		out := struct {
-			scanHistoryResult
-			Targets map[string]scanHistoryResult `json:"targets"`
-		}{scanHistoryResult: result, Targets: map[string]scanHistoryResult{}}
-		for _, t := range targets {
-			out.Targets[t.table] = t.result
-		}
-		return enc.Encode(out)
-	}
-	mode := fmt.Sprintf("DRY-RUN (nothing changed; re-run with --apply to redact the %s rules)", selection.spec)
-	if result.Applied {
-		mode = fmt.Sprintf("APPLIED (rows redacted under --rules %s)", selection.spec)
-	}
-	for _, t := range targets {
-		// Every target is printed, INCLUDING the ones with nothing in them: a
-		// store that is silently absent from the report is indistinguishable
-		// from a store that is clean, which is the confusion this whole seam
-		// exists to remove.
-		_, _ = fmt.Fprintf(os.Stdout, "%s: scanned %d row(s), %d contained secret-shaped value(s)\n",
-			t.table, t.result.RowsScanned, t.result.RowsMatched)
-		printColumns(t.result)
-		if t.result.RowsMatched == 0 {
-			continue
-		}
-		_, _ = fmt.Fprintf(os.Stdout, "  selected (--rules %s):\n", selection.spec)
-		printCounts(t.result.SelectedByType, "    none\n")
-		if len(t.result.ExcludedByType) > 0 {
-			_, _ = fmt.Fprintf(os.Stdout, "  NOT selected (add --rules all to include):\n")
-			printCounts(t.result.ExcludedByType, "")
-		}
-		if len(t.result.Samples) > 0 {
-			_, _ = fmt.Fprintf(os.Stdout, "\n  samples (matched values are never printed; tok= is salted per run):\n")
-			for _, line := range t.result.Samples {
-				_, _ = fmt.Fprintln(os.Stdout, line)
-			}
-		}
-	}
-	_, _ = fmt.Fprintf(os.Stdout, "%s\n", mode)
-	return nil
+	env.progress = &scanProgress{out: os.Stderr}
+	return scanHistoryRun{
+		env: env, admin: postgres.NewAdminAuditRepository(db), detector: detector, sel: selection,
+		project: secretsScanProject, since: since, apply: secretsScanApply,
+		sampleN: secretsScanSample, asJSON: secretsScanJSON, out: os.Stdout,
+	}.run(ctx)
 }
 
 // scanTargetResult pairs a store with what the scan found in it, so the report
@@ -370,7 +271,7 @@ type scanTargetResult struct {
 }
 
 // printColumns renders the per-column denominator, every column included.
-func printColumns(r scanHistoryResult) {
+func printColumns(w io.Writer, r scanHistoryResult) {
 	if len(r.columns) == 0 {
 		return
 	}
@@ -378,16 +279,16 @@ func printColumns(r scanHistoryResult) {
 	for _, c := range r.columns {
 		parts = append(parts, fmt.Sprintf("%s %d/%d", c, r.ExaminedByColumn[c], r.MatchedByColumn[c]))
 	}
-	_, _ = fmt.Fprintf(os.Stdout, "  per column (rows holding a value / rows matching): %s\n", strings.Join(parts, ", "))
+	_, _ = fmt.Fprintf(w, "  per column (rows holding a value / rows matching): %s\n", strings.Join(parts, ", "))
 }
 
 // printCounts renders a finding-type histogram in a stable order. emptyNote is
 // printed when there is nothing — never silence, so an empty selection cannot
 // read like a clean table.
-func printCounts(counts map[string]int, emptyNote string) {
+func printCounts(w io.Writer, counts map[string]int, emptyNote string) {
 	if len(counts) == 0 {
 		if emptyNote != "" {
-			_, _ = fmt.Fprint(os.Stdout, emptyNote)
+			_, _ = fmt.Fprint(w, emptyNote)
 		}
 		return
 	}
@@ -397,14 +298,14 @@ func printCounts(counts map[string]int, emptyNote string) {
 	}
 	sort.Strings(types)
 	for _, ft := range types {
-		_, _ = fmt.Fprintf(os.Stdout, "    %-18s %d\n", ft, counts[ft])
+		_, _ = fmt.Fprintf(w, "    %-18s %d\n", ft, counts[ft])
 	}
 }
 
 // scanToolAuditHistory scans (and with apply=true redacts) tool_input +
 // tool_output on tool_audit_log. Each redacted row records its per-type
 // counts to secret_redaction_audit with source="scan".
-func scanToolAuditHistory(ctx context.Context, db *sql.DB, detector secrets.Detector, project string, since time.Time, apply bool, sel ruleSelection, sampleN int) (scanHistoryResult, error) {
+func scanToolAuditHistory(ctx context.Context, env scanEnv, detector secrets.Detector, project string, since time.Time, apply bool, sel ruleSelection, sampleN int) (scanHistoryResult, error) {
 	res := scanHistoryResult{
 		Applied: apply, Rules: sel.spec,
 		CountsByType: map[string]int{}, SelectedByType: map[string]int{}, ExcludedByType: map[string]int{},
@@ -421,12 +322,12 @@ func scanToolAuditHistory(ctx context.Context, db *sql.DB, detector secrets.Dete
 		q += fmt.Sprintf(" AND project_id = $%d", len(args))
 	}
 	if !since.IsZero() {
-		args = append(args, since)
+		args = append(args, env.bindTime(since))
 		q += fmt.Sprintf(" AND created_at >= $%d", len(args))
 	}
 	q += " ORDER BY created_at ASC"
 
-	rows, err := db.QueryContext(ctx, q, args...)
+	rows, err := env.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return res, fmt.Errorf("query tool_audit_log: %w", err)
 	}
@@ -439,6 +340,7 @@ func scanToolAuditHistory(ctx context.Context, db *sql.DB, detector secrets.Dete
 			return res, fmt.Errorf("scan row: %w", err)
 		}
 		res.RowsScanned++
+		env.progress.scanned("tool_audit_log", res.RowsScanned)
 		inF := detector.Scan([]byte(in))
 		outF := detector.Scan([]byte(out))
 		if len(inF) == 0 && len(outF) == 0 {
@@ -460,10 +362,8 @@ func scanToolAuditHistory(ctx context.Context, db *sql.DB, detector secrets.Dete
 	if !apply {
 		return res, nil
 	}
-	if err := applyToolAuditRedactions(ctx, db, hits); err != nil {
-		return res, err
-	}
-	return res, nil
+	err = redactRows(ctx, env, "tool_audit_log", &res, hits, env.redactToolAuditRow)
+	return res, err
 }
 
 // countBySelection records every finding, split by whether the --rules
@@ -525,35 +425,31 @@ type toolAuditHit struct {
 	counts                        map[string]int
 }
 
-// applyToolAuditRedactions rewrites each matched row in place and records
-// its per-type counts to secret_redaction_audit (source="scan").
-func applyToolAuditRedactions(ctx context.Context, db *sql.DB, hits []toolAuditHit) error {
-	auditRepo := postgres.NewSecretRedactionAuditRepository(db)
-	for _, h := range hits {
-		var err error
-		switch {
-		case h.rewriteInput && h.rewriteOutput:
-			_, err = db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_input=$1, tool_output=$2 WHERE id=$3`, h.newInput, h.newOutput, h.id)
-		case h.rewriteInput:
-			_, err = db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_input=$1 WHERE id=$2`, h.newInput, h.id)
-		case h.rewriteOutput:
-			_, err = db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_output=$1 WHERE id=$2`, h.newOutput, h.id)
-		}
-		if err != nil {
-			return fmt.Errorf("redact row %s: %w", h.id, err)
-		}
-		events := make([]persistence.SecretRedactionEvent, 0, len(h.counts))
-		for ft, n := range h.counts {
-			events = append(events, persistence.SecretRedactionEvent{
-				ProjectID: h.projectID, TaskID: h.taskID, ExecutionID: h.execID,
-				Checkpoint: secrets.CheckpointToolAudit, FindingType: ft, Count: n, Source: "scan",
-			})
-		}
-		if err := auditRepo.Record(ctx, events); err != nil {
-			return fmt.Errorf("record audit for row %s: %w", h.id, err)
-		}
+// redactToolAuditRow rewrites one matched row in place and records its per-type
+// counts to secret_redaction_audit (source="scan").
+func (e scanEnv) redactToolAuditRow(ctx context.Context, h toolAuditHit) (rewritten bool, err error) {
+	switch {
+	case h.rewriteInput && h.rewriteOutput:
+		_, err = e.db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_input=$1, tool_output=$2 WHERE id=$3`, h.newInput, h.newOutput, h.id)
+	case h.rewriteInput:
+		_, err = e.db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_input=$1 WHERE id=$2`, h.newInput, h.id)
+	case h.rewriteOutput:
+		_, err = e.db.ExecContext(ctx, `UPDATE tool_audit_log SET tool_output=$1 WHERE id=$2`, h.newOutput, h.id)
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("redact row %s: %w", h.id, err)
+	}
+	events := make([]persistence.SecretRedactionEvent, 0, len(h.counts))
+	for ft, n := range h.counts {
+		events = append(events, persistence.SecretRedactionEvent{
+			ProjectID: h.projectID, TaskID: h.taskID, ExecutionID: h.execID,
+			Checkpoint: secrets.CheckpointToolAudit, FindingType: ft, Count: n, Source: "scan",
+		})
+	}
+	if err := e.audit.Record(ctx, events); err != nil {
+		return true, fmt.Errorf("record audit for row %s: %w", h.id, err)
+	}
+	return true, nil
 }
 
 // normalizeDuration lets operators write "30d" as a shorthand for 720h;

@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"vornik.io/vornik/internal/safepath"
 )
@@ -35,69 +37,252 @@ type ExtractLimits struct {
 	MaxBytes   int64
 }
 
-// CopyFile copies src to dst preserving mode bits. Parent
-// directories of dst are created as needed.
+// CopyFile copies the one file src to dst preserving mode bits. The caller
+// chose both paths, so links in them are followed. Parent directories of dst
+// are created as needed. An existing file at dst is replaced, not written
+// into: git keeps its objects without the right to write, and a link at dst
+// must not carry the write elsewhere.
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	out, err := os.Create(dst)
+	info, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.Close() }()
-	if _, err := io.Copy(out, in); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	info, err := os.Stat(src)
-	if err == nil {
-		_ = os.Chmod(dst, info.Mode())
+	dir, err := os.OpenRoot(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return writeFile(dir, filepath.Base(dst), in, info.Mode())
+}
+
+// writeFile puts in's content into a new file name of dir, in place of what
+// was there.
+func writeFile(dir *os.Root, name string, in io.Reader, mode os.FileMode) error {
+	if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	_ = out.Chmod(mode)
+	return out.Close()
+}
+
+// beforeCopy is a test's seam: CopyDir calls it between the look at an entry
+// and its opening.
+var beforeCopy = func(string) {}
+
+// Written is called for each file that CopyDir wrote, with its open folder and
+// its name, and for each directory after its content, with the name ".".
+type Written func(dir *os.Root, name string) error
+
+// CopyDir recursively copies src to dst. Only regular files and directories
+// are copied: symlinks are skipped, and so are sockets, pipes and devices,
+// which have no content. Something below src that goes away meanwhile is
+// skipped too, because a backup copies the folders of a running daemon. A
+// copied directory is always writable for its owner, or its files could not be
+// copied into it. written may be nil.
+//
+// An agent can write below both folders, also during the copy (#1405). So src
+// and dst themselves may be links, but none below them is followed: each
+// folder is entered from the open folder above it, and what was opened must be
+// what the look before saw. A link where a folder belongs in dst is replaced;
+// its target stays as it is.
+func CopyDir(src, dst string, written Written) error {
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = from.Close() }()
+	info, err := from.Stat(".")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, info.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = to.Close() }()
+	return CopyRoot(from, to, written)
+}
+
+// CopyRoot is CopyDir for two folders that the caller has open.
+func CopyRoot(from, to *os.Root, written Written) error {
+	if written == nil {
+		written = func(*os.Root, string) error { return nil }
+	}
+	return copyTree(from, to, written)
+}
+
+func copyTree(from, to *os.Root, written Written) error {
+	entries, err := fs.ReadDir(from.FS(), ".")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) { // the open folder was removed
+		return fmt.Errorf("read %s: %w", from.Name(), err)
+	}
+	for _, e := range entries {
+		if err := copyEntry(from, to, e.Name(), written); err != nil {
+			return err
+		}
+	}
+	return written(to, ".")
+}
+
+func copyEntry(from, to *os.Root, name string, written Written) error {
+	file, dir, info, err := openEntry(from, name)
+	switch {
+	case err != nil:
+		return fmt.Errorf("open %s: %w", filepath.Join(from.Name(), name), err)
+	case dir != nil:
+		defer func() { _ = dir.Close() }()
+		target, err := makeDir(to, name, info.Mode().Perm()|0o700)
+		if err != nil {
+			return fmt.Errorf("make %s: %w", filepath.Join(to.Name(), name), err)
+		}
+		defer func() { _ = target.Close() }()
+		return copyTree(dir, target, written)
+	case file != nil:
+		defer func() { _ = file.Close() }()
+		if err := writeFile(to, name, file, info.Mode()); err != nil {
+			return fmt.Errorf("write %s: %w", filepath.Join(to.Name(), name), err)
+		}
+		return written(to, name)
 	}
 	return nil
 }
 
-// CopyDir recursively copies src to dst. Symlinks are skipped (we
-// never follow or materialize them — the same posture the safe
-// extractor takes on link entries).
-func CopyDir(src, dst string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+// openAttempts bounds how often openEntry looks again at a name whose entry
+// was replaced between the look and the opening, as a program that saves a
+// file does by renaming a new one over it.
+const openAttempts = 100
+
+// openEntry opens the regular file or the directory name of dir. It returns
+// neither when name is gone or is something else.
+func openEntry(dir *os.Root, name string) (*os.File, *os.Root, os.FileInfo, error) {
+	var last error
+	for range openAttempts {
+		seen, err := dir.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil, nil
+		}
 		if err != nil {
-			return err
+			return nil, nil, nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil
+		beforeCopy(filepath.Join(dir.Name(), name))
+		switch {
+		case seen.IsDir():
+			var sub *os.Root
+			if sub, last = openSeenDir(dir, name, seen); last == nil {
+				return nil, sub, seen, nil
+			}
+		case seen.Mode().IsRegular():
+			var f *os.File
+			if f, last = openSeenFile(dir, name, seen); last == nil {
+				return f, nil, seen, nil
+			}
+		default:
+			return nil, nil, nil, nil
 		}
-		rel, relErr := filepath.Rel(src, path)
-		if relErr != nil {
-			return relErr
-		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, info.Mode())
-		}
-		return CopyFile(path, target)
-	})
+	}
+	return nil, nil, nil, last
 }
 
-// TarGzDir packages dir's contents (not dir itself) into the gzip
-// tarball at out. Only regular files and directories are emitted;
-// symlinks and other special entries are skipped so the archive can't
-// carry a link that a later extraction would follow.
+var errReplaced = errors.New("it was replaced while it was opened")
+
+func openSeenDir(dir *os.Root, name string, seen os.FileInfo) (*os.Root, error) {
+	sub, err := dir.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := sub.Stat("."); err != nil || !os.SameFile(seen, info) {
+		_ = sub.Close()
+		return nil, errors.Join(errReplaced, err)
+	}
+	return sub, nil
+}
+
+func openSeenFile(dir *os.Root, name string, seen os.FileInfo) (*os.File, error) {
+	// Without O_NONBLOCK a pipe put in the file's place would hold the open.
+	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !os.SameFile(seen, info) {
+		_ = f.Close()
+		return nil, errors.Join(errReplaced, err)
+	}
+	return f, nil
+}
+
+// makeDir opens the directory name of dir. It makes the directory when there
+// is none, also in the place of a link or a file.
+func makeDir(dir *os.Root, name string, mode os.FileMode) (*os.Root, error) {
+	seen, err := dir.Lstat(name)
+	if err == nil && !seen.IsDir() {
+		if err := dir.Remove(name); err != nil {
+			return nil, err
+		}
+		err = fs.ErrNotExist
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := dir.Mkdir(name, mode); err != nil {
+			return nil, err
+		}
+		seen, err = dir.Lstat(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return openSeenDir(dir, name, seen)
+}
+
+// CreatePrivate creates path as a new file that only this process's user can
+// read. What stands at path is replaced, never opened: a file there keeps its
+// owner, who could read what is written to it, and a link leads elsewhere
+// (GitHub #1726). A folder or a device there is an error.
+func CreatePrivate(path string) (*os.File, error) {
+	if info, err := os.Lstat(path); err == nil && (info.Mode().IsRegular() || info.Mode()&fs.ModeSymlink != 0) {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- the caller names its own output
+}
+
+// TarGzDir packages dir's contents (not dir itself) into a gzip tarball at
+// out, a new file made by CreatePrivate. Only regular files and directories are
+// emitted; symlinks and other special entries are skipped so the archive can't
+// carry a link that a later extraction would follow. The archive's last bytes
+// are written when it is closed, so nil means that they are on the disk too;
+// after an error the file at out is not an archive.
 func TarGzDir(dir, out string) error {
-	f, err := os.Create(out)
+	f, err := CreatePrivate(out)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	return writeTarGz(dir, f)
+}
+
+// writeTarGz writes dir's archive to f and closes it.
+func writeTarGz(dir string, f *os.File) (err error) {
 	gz := gzip.NewWriter(f)
-	defer func() { _ = gz.Close() }()
 	tw := tar.NewWriter(gz)
-	defer func() { _ = tw.Close() }()
+	defer func() { err = errors.Join(err, tw.Close(), gz.Close(), f.Close()) }()
 
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

@@ -95,12 +95,12 @@ func TestIssuePaginationCapsAndErrors(t *testing.T) {
 	defer srv.Close()
 	p := testProvider(srv.URL)
 	list, err := p.ListLabels(ctx, "o/r")
-	if err != nil || !list.Truncated || list.Scanned != 10 || calls != 10 {
+	if err != nil || !list.Truncated || list.Scanned != forge.MaxIssuePages || calls != forge.MaxIssuePages {
 		t.Fatal(list, err, calls)
 	}
 	mode = "issue_last"
-	issues, err := p.ListIssues(ctx, "o/r", forge.IssueFilter{Page: 10})
-	if err != nil || !issues.Truncated || issues.NextPage != 0 {
+	issues, err := p.ListIssues(ctx, "o/r", forge.IssueFilter{Page: forge.MaxIssuePages})
+	if err != nil || !issues.Truncated || !issues.PageLimitReached || issues.NextPage != 0 {
 		t.Fatal(issues, err)
 	}
 	mode = "too_many"

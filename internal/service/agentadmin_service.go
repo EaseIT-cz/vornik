@@ -612,10 +612,11 @@ func (c *Container) settleConfigTransition(ctx context.Context, p *configAccount
 // preWriteApplyErrors are the ApplyEngine.Apply sentinels whose every return
 // site precedes the first file write (audit 2026-10-12 finding A). An
 // ALLOWLIST: ErrStaleBase and ErrWriterFenced are absent because both also
-// return after a write.
+// return after a write; ErrNothingWritten marks the ErrStaleBase that does not.
 var preWriteApplyErrors = []error{
 	controlplane.ErrApplyInProgress, controlplane.ErrBusy, controlplane.ErrDaemonAckRequired,
 	controlplane.ErrReviewOnly, controlplane.ErrTooManyOps, controlplane.ErrContentTooLarge, controlplane.ErrScaffoldConflict,
+	controlplane.ErrNothingWritten,
 }
 
 // applyOutcome is why an apply did not take, or Why "" when it did.
@@ -1336,7 +1337,7 @@ func (s *agentAdminService) loadStateExcluding(ctx context.Context, ns, homeProj
 		// The operator's intranet hosts, for the approval sentence (§6.10, #403).
 		PrivateHosts: s.c.agentPrivateAPIHosts(),
 		Projects:     map[string]*agentadmin.ProjectState{}, Workflows: map[string]*agentadmin.WorkflowState{},
-		FileHashes: map[string]string{}, ProjectYAML: map[string][]byte{}, Locked: map[string]bool{},
+		FileHashes: map[string]string{}, Sources: map[string][]byte{}, Locked: map[string]bool{},
 		Approvals: map[string]map[string]agentadmin.IntegrationApproval{}, Advertised: map[string][]string{},
 		AdvertisedReads: map[string][]string{},
 	}
@@ -1398,7 +1399,37 @@ func (s *agentAdminService) loadStateExcluding(ctx context.Context, ns, homeProj
 	if st.ApprovedDestinations, err = s.c.liveModelDestinations(ctx, ns); err != nil {
 		return nil, err
 	}
+	if err := s.addLiveSubscription(ctx, st, ns, homeProject); err != nil {
+		return nil, err
+	}
 	return st, s.lockPending(ctx, st, ns, excludeRequest)
+}
+
+// addLiveSubscription adds the target of the namespace's subscription row
+// (one live agent admin key per namespace, one row per key); lockPending adds
+// a target still waiting for approval (GitHub #1154).
+func (s *agentAdminService) addLiveSubscription(ctx context.Context, st *agentadmin.State, ns, homeProject string) error {
+	if !s.c.subscriptionsWired() || s.c.repos.APIKeys == nil || homeProject == "" {
+		return nil
+	}
+	keys, err := s.c.repos.APIKeys.ListByProject(ctx, homeProject)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if !k.AgentAdmin || k.AgentNamespace != ns || k.RevokedAt != nil {
+			continue
+		}
+		row, err := s.c.repos.CompanionSubscriptions.GetByKey(ctx, k.ID)
+		if errors.Is(err, persistence.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		st.SubscriptionTargets = append(st.SubscriptionTargets, agentadmin.SubscriptionTarget{URL: row.URL, TokenFrom: row.TokenFrom})
+	}
+	return nil
 }
 
 // hashFiles records the current bytes of every file of the namespace, loaded
@@ -1421,9 +1452,7 @@ func (s *agentAdminService) hashFiles(st *agentadmin.State, ns string) error {
 				return err
 			}
 			st.FileHashes[dir+"/"+e.Name()] = agentadmin.HashContent(b)
-			if dir == "projects" {
-				st.ProjectYAML[dir+"/"+e.Name()] = b
-			}
+			st.Sources[dir+"/"+e.Name()] = b
 		}
 	}
 	return nil
@@ -1448,6 +1477,9 @@ func (s *agentAdminService) lockPending(ctx context.Context, st *agentadmin.Stat
 		var pl approvalPayload
 		if json.Unmarshal(r.Rendered, &pl) != nil {
 			continue
+		}
+		if pl.Subscription != nil {
+			st.SubscriptionTargets = append(st.SubscriptionTargets, agentadmin.SubscriptionTarget{URL: pl.Subscription.URL, TokenFrom: pl.Subscription.TokenFrom})
 		}
 		for _, l := range pl.Locks {
 			st.Locked[l] = true

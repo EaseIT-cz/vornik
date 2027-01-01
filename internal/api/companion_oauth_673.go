@@ -16,10 +16,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
+	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
@@ -45,6 +47,10 @@ const (
 	oauthRegisterRPS, oauthRegisterBurst = 1, 5
 	oauthTokenRPS, oauthTokenBurst       = 5, 20
 	oauthRegisterGlobalPerHour           = 200
+	// One address may take a quarter of it (GitHub #1744): enough for the
+	// shared address a hosted assistant registers from, and one caller cannot
+	// lock every new app out.
+	oauthRegisterAddressPerHour = 50
 )
 
 // isOAuthPublicPath reports whether path is one of the OAuth surface's exact
@@ -141,6 +147,9 @@ type oauthLimiters struct {
 	mu          sync.Mutex
 	windowStart time.Time
 	windowCount int
+	// windowByAddress is windowCount by caller. It holds only counted
+	// registrations, so at most oauthRegisterGlobalPerHour entries.
+	windowByAddress map[string]int
 }
 
 func (s *Server) oauthLimit(w http.ResponseWriter, r *http.Request, which string) bool {
@@ -160,29 +169,50 @@ func (s *Server) oauthLimit(w http.ResponseWriter, r *http.Request, which string
 	return enforcePerIPRateLimit(w, r, l.token, nil, oauthTokenRPS, oauthTokenBurst)
 }
 
-// registrationAllowed counts a registration against the global hourly cap.
-func (l *oauthLimiters) registrationAllowed(now time.Time) bool {
+// registrationAllowed counts a registration from address against that
+// address's hourly limit and the global one. window is the hour it was counted
+// in, for registrationReleased.
+func (l *oauthLimiters) registrationAllowed(address string, now time.Time) (window time.Time, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.windowStart) >= time.Hour {
-		l.windowStart, l.windowCount = now, 0
+	if l.windowByAddress == nil || now.Sub(l.windowStart) >= time.Hour {
+		l.windowStart, l.windowCount, l.windowByAddress = now, 0, map[string]int{}
 	}
-	if l.windowCount >= oauthRegisterGlobalPerHour {
-		return false
+	if l.windowCount >= oauthRegisterGlobalPerHour || l.windowByAddress[address] >= oauthRegisterAddressPerHour {
+		return time.Time{}, false
 	}
 	l.windowCount++
-	return true
+	l.windowByAddress[address]++
+	return l.windowStart, true
 }
 
 // registrationReleased gives back a slot reserved by registrationAllowed when
 // the client could not be stored, so store failures do not use up the cap
 // (GitHub #1021).
-func (l *oauthLimiters) registrationReleased() {
+func (l *oauthLimiters) registrationReleased(address string, window time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.windowCount > 0 {
-		l.windowCount--
+	if !l.windowStart.Equal(window) {
+		return // the hour turned since: this place is not in the count
 	}
+	l.windowCount--
+	if l.windowByAddress[address]--; l.windowByAddress[address] == 0 {
+		delete(l.windowByAddress, address)
+	}
+}
+
+// registrationAddress is the caller a registration counts against: the address
+// realip resolved, and for IPv6 its /64, which one host has to itself.
+func registrationAddress(r *http.Request) string {
+	raw := clientIPFromRequest(r)
+	ip, err := netip.ParseAddr(raw)
+	if err != nil {
+		return raw
+	}
+	if ip = ip.Unmap(); ip.Is6() {
+		return netip.PrefixFrom(ip.WithZone(""), 64).Masked().String()
+	}
+	return ip.String()
 }
 
 // oauthCORS: the metadata, register, token and revoke endpoints take no
@@ -204,9 +234,17 @@ func oauthCORS(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // oauthRefuse answers invalid_grant and audits the refusal (F2.9) with the
-// client and the reason, never the code, token or verifier.
+// client and the reason, never the code, token or verifier. The caller held a
+// code or token of clientID.
 func (s *Server) oauthRefuse(w http.ResponseWriter, r *http.Request, clientID, desc string) {
-	s.oauthAudit(r, "companion.oauth.refused", clientID, "invalid_grant: "+desc)
+	s.oauthAuditProven(r, "companion.oauth.refused", clientID, "invalid_grant: "+desc)
+	oauthError(w, http.StatusBadRequest, "invalid_grant", desc)
+}
+
+// oauthRefuseStranger is oauthRefuse for a code or token this server does not
+// know; the client is only the one the caller names.
+func (s *Server) oauthRefuseStranger(w http.ResponseWriter, r *http.Request, desc string) {
+	s.oauthAuditStranger(r, "companion.oauth.refused", r.PostForm.Get("client_id"), "invalid_grant: "+desc)
 	oauthError(w, http.StatusBadRequest, "invalid_grant", desc)
 }
 
@@ -284,24 +322,26 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 	deviceOnly := len(req.GrantTypes) == 2 && containsString(req.GrantTypes, oauthDeviceGrantType) && containsString(req.GrantTypes, "refresh_token")
 	allowed := len(req.RedirectURIs) > 0 || deviceOnly
 	if len(req.RedirectURIs) == 0 && len(req.GrantTypes) > 0 && !deviceOnly {
-		s.oauthAudit(r, "companion.oauth.refused", "", "grant_types without redirect_uris other than the device grant")
+		s.oauthAuditStranger(r, "companion.oauth.refused", "", "grant_types without redirect_uris other than the device grant")
 	}
 	for _, u := range req.RedirectURIs {
 		allowed = allowed && redirectAllowed(u, o)
 	}
 	if !allowed {
-		s.oauthAudit(r, "companion.oauth.refused", "", "invalid_redirect_uri at registration")
+		s.oauthAuditStranger(r, "companion.oauth.refused", "", "invalid_redirect_uri at registration")
 		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "every redirect_uri must be one this server allows")
 		return
 	}
-	if !s.oauthLimits.registrationAllowed(time.Now()) {
+	address := registrationAddress(r)
+	window, ok := s.oauthLimits.registrationAllowed(address, time.Now())
+	if !ok {
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many registrations; try again later")
 		return
 	}
 	name := capRunes(strings.TrimSpace(req.ClientName), oauthClientNameMax)
 	c := persistence.OAuthClient{ID: "oac_" + randomToken(16), Name: name, RedirectURIs: req.RedirectURIs, CreatedAt: time.Now().UTC()}
 	if err := s.companionOAuth.CreateOAuthClient(r.Context(), c); err != nil {
-		s.oauthLimits.registrationReleased()
+		s.oauthLimits.registrationReleased(address, window)
 		oauthError(w, http.StatusInternalServerError, "server_error", "the client could not be stored")
 		return
 	}
@@ -356,13 +396,12 @@ func (s *Server) oauthExchangeCode(w http.ResponseWriter, r *http.Request, o *co
 	code, err := s.companionOAuth.ConsumeOAuthCode(r.Context(), auth.HashOAuthToken(f.Get("code")), now)
 	if errors.Is(err, persistence.ErrOAuthConsumed) {
 		// A second use of a code revokes every token issued from it (F2.6).
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), code.FamilyID, now)
-		s.oauthAudit(r, "companion.oauth.code_reuse", code.ClientID, "family "+code.FamilyID+" revoked")
+		s.oauthAuditProven(r, "companion.oauth.code_reuse", code.ClientID, revokedText(code.FamilyID, s.endOAuthFamily(r, code.FamilyID, now)))
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the code was already used")
 		return
 	}
 	if errors.Is(err, persistence.ErrNotFound) {
-		s.oauthRefuse(w, r, f.Get("client_id"), "unknown code")
+		s.oauthRefuseStranger(w, r, "unknown code")
 		return
 	}
 	if err != nil {
@@ -395,13 +434,12 @@ func (s *Server) oauthRefresh(w http.ResponseWriter, r *http.Request, o *config.
 	if errors.Is(err, persistence.ErrOAuthConsumed) {
 		// Used twice: it leaked. The whole family ends, the newest tokens
 		// included (LLD 25 F2.6, single use is atomic).
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), old.FamilyID, now)
-		s.oauthAudit(r, "companion.oauth.refresh_reuse", old.ClientID, "family "+old.FamilyID+" revoked")
+		s.oauthAuditProven(r, "companion.oauth.refresh_reuse", old.ClientID, revokedText(old.FamilyID, s.endOAuthFamily(r, old.FamilyID, now)))
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was already used")
 		return
 	}
 	if errors.Is(err, persistence.ErrNotFound) {
-		s.oauthRefuse(w, r, f.Get("client_id"), "unknown refresh token")
+		s.oauthRefuseStranger(w, r, "unknown refresh token")
 		return
 	}
 	if err != nil {
@@ -412,7 +450,7 @@ func (s *Server) oauthRefresh(w http.ResponseWriter, r *http.Request, o *config.
 	case old.RevokedAt != nil, !now.Before(old.ExpiresAt):
 		s.oauthRefuse(w, r, old.ClientID, "the refresh token is no longer valid")
 	case now.Sub(old.FamilyStartedAt) > oauthFamilyMaxAge:
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), old.FamilyID, now)
+		_ = s.endOAuthFamily(r, old.FamilyID, now)
 		s.oauthRefuse(w, r, old.ClientID, "this sign-in is older than 90 days; sign in again")
 	case old.ClientID != f.Get("client_id"):
 		s.oauthRefuse(w, r, old.ClientID, "the refresh token was issued to another client")
@@ -436,7 +474,7 @@ func (s *Server) oauthRefresh(w http.ResponseWriter, r *http.Request, o *config.
 func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig,
 	clientID, keyID, userID, resource, family string, familyStarted, now time.Time, action string) {
 	if !s.oauthKeyLive(r.Context(), keyID, now) {
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		_ = s.endOAuthFamily(r, family, now)
 		s.oauthRefuse(w, r, clientID, "the key behind this sign-in is no longer valid")
 		return
 	}
@@ -449,7 +487,7 @@ func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.Co
 		t.ID, t.ClientID, t.KeyID, t.UserID, t.Resource, t.FamilyID = "oat_"+randomToken(12), clientID, keyID, userID, resource, family
 		t.FamilyStartedAt, t.CreatedAt = familyStarted, now
 		if err := s.companionOAuth.CreateOAuthToken(r.Context(), t); err != nil {
-			_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+			_ = s.endOAuthFamily(r, family, now)
 			oauthError(w, http.StatusInternalServerError, "server_error", "the token could not be stored")
 			return
 		}
@@ -459,12 +497,12 @@ func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.Co
 	// visible now. Revoking again catches the new rows (GitHub #1026).
 	revoked, err := s.companionOAuth.OAuthFamilyRevoked(r.Context(), family)
 	if err != nil {
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		_ = s.endOAuthFamily(r, family, now)
 		oauthError(w, http.StatusInternalServerError, "server_error", "the token could not be checked")
 		return
 	}
 	if revoked {
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		_ = s.endOAuthFamily(r, family, now)
 		s.oauthRefuse(w, r, clientID, "this sign-in was revoked while it was renewed")
 		return
 	}
@@ -499,12 +537,45 @@ func (s *Server) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "the body is not a form")
 		return
 	}
-	if tok, err := s.companionOAuth.OAuthTokenByHash(r.Context(), auth.HashOAuthToken(r.PostForm.Get("token"))); err == nil {
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), tok.FamilyID, time.Now().UTC())
-		s.oauthAudit(r, "companion.oauth.revoke", tok.ClientID, "family "+tok.FamilyID)
+	tok, err := s.companionOAuth.OAuthTokenByHash(r.Context(), auth.HashOAuthToken(r.PostForm.Get("token")))
+	if err == nil {
+		err = s.endOAuthFamily(r, tok.FamilyID, time.Now().UTC())
+		s.oauthAuditProven(r, "companion.oauth.revoke", tok.ClientID, revokedText(tok.FamilyID, err))
+	}
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		// RFC 7009 2.2.1: the token may still be live, so the client asks again.
+		w.Header().Set("Retry-After", "5")
+		oauthError(w, http.StatusServiceUnavailable, "server_error", "the token could not be revoked; try again")
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+}
+
+// endOAuthFamily revokes every token of a sign-in. It outlives the request and
+// tries three times: a caller that hung up, or a busy database, left a leaked
+// token working while the audit row said "revoked" (GitHub #1542).
+func (s *Server) endOAuthFamily(r *http.Request, family string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	var err error
+	for range 3 {
+		if err = s.companionOAuth.RevokeOAuthFamily(ctx, family, now); err == nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	s.logger.Error().Err(err).Str("family", family).
+		Msg("companion OAuth: a sign-in could not be revoked; its tokens work until they expire. Revoke its key or the client's grant")
+	return err
+}
+
+// revokedText is the audit row's account of endOAuthFamily.
+func revokedText(family string, err error) string {
+	if err != nil {
+		return "family " + family + " NOT revoked: " + err.Error()
+	}
+	return "family " + family + " revoked"
 }
 
 // pkceS256Matches checks an RFC 7636 verifier against an S256 challenge.
@@ -543,24 +614,21 @@ func randomToken(n int) string {
 
 // oauthAudit writes one admin-audit row (F2.9): never a token, a code or a
 // verifier. The detail goes in as a JSON object, which Postgres JSONB
-// accepts; a failed write is logged, never the detail (GitHub #1029, F5.1).
+// accepts. What a caller can cause without an approval goes through
+// oauthAuditStranger or oauthAuditProven, which bound the rows.
 func (s *Server) oauthAudit(r *http.Request, action, target, detail string) {
 	if s.adminAuditRepo == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
+	s.writeOAuthAudit(&persistence.AdminAuditEntry{
 		Principal: "oauth-client:" + target,
 		Source:    "api",
 		Action:    action,
 		Target:    target,
 		After:     persistence.AuditDetail(detail),
 		IP:        clientIPFromRequest(r),
-		UserAgent: r.UserAgent(),
-	}); err != nil {
-		s.logger.Warn().Err(err).Str("action", action).Msg("companion OAuth: audit row not written")
-	}
+		UserAgent: auditredact.BoundIdentity(r.UserAgent()),
+	})
 }
 
 // oauthKeyLive reports whether the companion key a token would stand for

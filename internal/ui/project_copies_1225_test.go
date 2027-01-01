@@ -16,6 +16,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/registry"
 )
@@ -46,6 +47,7 @@ func userRequest(method, target string, projects []string, form url.Values) *htt
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	var captured *http.Request
 	api.AuthMiddleware(api.AuthConfig{Enabled: true, SessionBackend: copiesUserBackend{projects: projects}})(
@@ -178,11 +180,11 @@ func (s *outcomeReloader) TryReload(time.Duration) (config.ReloadOutcome, error)
 	return s.outcome, s.err
 }
 
-func copiesServerWith(t *testing.T, root string, rl ConfigReloader) http.Handler {
+func copiesServerWith(t *testing.T, root string, rl ConfigReloader, opts ...ServerOption) http.Handler {
 	t.Helper()
 	reg := registry.New()
 	require.NoError(t, reg.Load(root))
-	return NewServer(WithProjectRegistry(reg), WithConfigReloader(rl)).Handler()
+	return NewServer(append(opts, WithProjectRegistry(reg), WithConfigReloader(rl))...).Handler()
 }
 
 func TestProjectCopies1225_FailedOrHeldBackReloadIsUndone(t *testing.T) {

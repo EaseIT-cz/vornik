@@ -63,12 +63,9 @@ func (s *Server) EnableConfigAssistant(deps ConfigAssistDeps) {
 	}
 	e := &configassist.Engine{
 		TreeRoot: deps.TreeRoot, ApplyPrefix: deps.ApplyPrefix, ConfigPath: deps.ConfigPath, WorkspaceRoot: deps.WorkspaceRoot, SecretSnapshot: deps.SecretSnapshot,
-		Config: func() config.AssistantConfig {
-			if s.config == nil {
-				return config.AssistantConfig{}
-			}
-			return s.config.ConfigAssistant
-		},
+		// Asked for at each use, so a reload applies every key, the kill
+		// switch first of all (GitHub #1486).
+		Config:   s.assistantConfig,
 		Registry: s.projectRegistry, Evidence: assistEvidence{s: s}, Assistant: s.chatProvider, Judge: s.chatProvider,
 		Proposals: store, Slots: deps.Slots, Usage: deps.Usage, Logger: s.logger,
 	}
@@ -90,6 +87,16 @@ func (s *Server) EnableConfigAssistant(deps ConfigAssistDeps) {
 	s.configAssist = e
 }
 
+// assistantConfig is config_assistant as the last reload left it. s.config is
+// the configuration of the start.
+func (s *Server) assistantConfig() config.AssistantConfig {
+	cfg, _ := s.effectiveConfig()
+	if cfg == nil {
+		return config.AssistantConfig{}
+	}
+	return cfg.ConfigAssistant
+}
+
 // a2aPeer adapts the configured architect peer (a2a.peers[<consult.peer>])
 // to configassist.Peer over the shared outbound A2A client.
 type a2aPeer struct {
@@ -98,19 +105,15 @@ type a2aPeer struct {
 	once   sync.Once
 }
 
-func (p *a2aPeer) Name() string {
-	if p.s.config == nil {
-		return ""
-	}
-	return p.s.config.ConfigAssistant.Consult.Peer
-}
+func (p *a2aPeer) Name() string { return p.s.assistantConfig().Consult.Peer }
 
 func (p *a2aPeer) Ask(ctx context.Context, question string) (string, error) {
-	if p.s.config == nil {
+	cfg, _ := p.s.effectiveConfig() // once: the name, the address and the key of one configuration
+	if cfg == nil {
 		return "", errors.New("no config")
 	}
-	name := p.s.config.ConfigAssistant.Consult.Peer
-	peer, ok := p.s.config.A2A.Peers[name]
+	name := cfg.ConfigAssistant.Consult.Peer
+	peer, ok := cfg.A2A.Peers[name]
 	if !ok {
 		return "", fmt.Errorf("a2a.peers has no entry %q", name)
 	}
@@ -118,7 +121,7 @@ func (p *a2aPeer) Ask(ctx context.Context, question string) (string, error) {
 	res, err := p.client.Call(ctx, a2aclient.CallRequest{
 		AgentURL: peer.URL, APIKey: peer.APIKey, Text: question,
 		Metadata: map[string]any{config.ConsultHopHeader: 1},
-		Timeout:  p.s.config.ConfigAssistant.Consult.EffectiveTimeout(),
+		Timeout:  cfg.ConfigAssistant.Consult.EffectiveTimeout(),
 	})
 	if err != nil {
 		return "", err
@@ -250,10 +253,11 @@ func (s *Server) OperatorAssist(w http.ResponseWriter, r *http.Request) {
 // stable ids only, never a bearer secret.
 func assistActor(r *http.Request) configassist.Actor {
 	ctx := r.Context()
-	if id := IdentityFromContext(ctx); id != nil && id.Extra != nil {
-		if uid, _ := id.Extra[auth.ExtraSessionUserID].(string); uid != "" {
-			return configassist.Actor{Kind: "human", AccountID: uid, CredentialID: "session:" + SessionIDFromContext(ctx), SourceID: "session:" + uid, Principal: "session:" + uid}
-		}
+	if uid := SessionUserID(ctx); uid != "" {
+		// The credential is the login session, not the person: the daily limit
+		// and the request token are per credential.
+		p := ConsolePrincipal(uid)
+		return configassist.Actor{Kind: "human", AccountID: uid, CredentialID: "session:" + SessionIDFromContext(ctx), SourceID: p, Principal: p}
 	}
 	if p := apiKeyPrincipalFromContext(ctx); p != "" {
 		a := configassist.Actor{Kind: "credential", CredentialID: p, SourceID: p, Principal: p}

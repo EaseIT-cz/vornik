@@ -51,7 +51,10 @@ func (h *DoctorHandlers) checkApproverDevices(ctx context.Context, _ bool) Docto
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf(
 			"%d agent namespace(s) but no active approver device: nothing an agent asks for can be approved; pair one with vornikctl pair-device", agents)}
 	}
-	subs, failed := h.approverPushState(ctx)
+	subs, failed, pushErr := h.approverPushState(ctx)
+	if pushErr != nil {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: "could not read push subscriptions: " + pushErr.Error()}
+	}
 	switch {
 	case failed != "":
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf(
@@ -69,13 +72,13 @@ func (h *DoctorHandlers) checkApproverDevices(ctx context.Context, _ bool) Docto
 
 // approverPushState counts active Web Push subscriptions and names the
 // devices whose last push failed ("Pixel failed 403"), or "" for none.
-func (h *DoctorHandlers) approverPushState(ctx context.Context) (int, string) {
+func (h *DoctorHandlers) approverPushState(ctx context.Context) (int, string, error) {
 	if h.approverWebPush == nil {
-		return 0, ""
+		return 0, "", nil
 	}
 	subs, err := h.approverWebPush.ListActivePushSubscriptions(ctx)
 	if err != nil {
-		return 0, ""
+		return 0, "", err
 	}
 	var bad []string
 	labels := map[string]string{}
@@ -96,5 +99,5 @@ func (h *DoctorHandlers) approverPushState(ctx context.Context) (int, string) {
 		}
 		bad = append(bad, fmt.Sprintf("%q %s", label, s.LastStatus))
 	}
-	return len(subs), strings.Join(bad, ", ")
+	return len(subs), strings.Join(bad, ", "), nil
 }

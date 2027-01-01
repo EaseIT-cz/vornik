@@ -11,7 +11,6 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/dispatcher"
 	"vornik.io/vornik/internal/registry"
-	"vornik.io/vornik/internal/safepath"
 )
 
 // Command handlers map command names to their handlers.
@@ -34,10 +33,10 @@ func handleInbox(ctx context.Context, b *Bot, chatID, userID int64) string {
 	if b == nil {
 		return "Bot unavailable."
 	}
-	out, err := b.renderInbox(ctx, userID)
+	out, err := b.renderInbox(ctx, chatID, userID)
 	if err != nil {
 		b.logger.Error().Err(err).Msg("/inbox: renderInbox failed")
-		return "Failed to load inbox: " + err.Error()
+		return "Failed to load inbox. Try again in a moment." // never the error text (#916 item 3)
 	}
 	return out
 }
@@ -58,14 +57,22 @@ func handleInbox(ctx context.Context, b *Bot, chatID, userID int64) string {
 //
 // Returning "" suppresses the legacy text reply so it isn't posted
 // alongside the picker keyboard / structured welcome.
-func handleStart(ctx context.Context, b *Bot, chatID int64, _ int64) string {
+func handleStart(ctx context.Context, b *Bot, chatID int64, userID int64) string {
 	if b == nil {
 		return "Welcome to vornik!"
 	}
-	if active := b.getActiveProject(chatID); active != "" {
+	active, ok := b.mayUseActive(chatID, userID)
+	if !ok && chatID < 0 {
+		_ = b.sendMessageOnce(ctx, chatID, userID, GroupProjectText)
+		return ""
+	}
+	if ok && active != "" {
 		return fmt.Sprintf("Welcome back! Your active project is %s.\n\nAsk me anything in natural language, or send /help for the command list.", active)
 	}
-	projects := b.getProjectList()
+	projects := b.getProjectListForUser(userID)
+	if len(projects) == 0 && len(b.getProjectList()) > 0 {
+		return NoProjectText
+	}
 	if len(projects) == 0 {
 		// Empty-state. The web gallery is the canonical onboarding
 		// path; we don't try to recreate it in Telegram because the
@@ -94,6 +101,10 @@ func handleStart(ctx context.Context, b *Bot, chatID int64, _ int64) string {
 }
 
 func handleHelp(_ context.Context, b *Bot, chatID int64, _ int64) string {
+	mission := ""
+	if b.missions() != nil {
+		mission = "\n/mission - Talk to a mission, or see its status, pause, resume or stop it (administrators)"
+	}
 	return `Available commands:
 
 Session:
@@ -113,11 +124,12 @@ Behaviour:
 Projects:
 /project [id] - Show or switch active project
 /autopilot on|off - Enable/disable autonomous mode for active project
-/inbox - List tasks awaiting your input (across projects)
+/inbox - List tasks awaiting your input (across projects)` + mission + `
 
 Tasks:
 /tasks [project] - List recent tasks (active or named project)
 /status <id> - Show a task's status + last step
+/files [project or task id] - List the files as buttons; tap one to get it (private chat)
 /cancel <id> - Cancel a task
 /stop - Stop what I am doing in this chat (/stop tasks also cancels the tasks it started)
 /retry <id> - Retry a failed/terminal task
@@ -126,6 +138,7 @@ Identity:
 /link - Issue a code to consolidate this chat's profile with another channel
 /link <code> - Claim a code from another channel; merges the two profiles
 
+/health - What works and what needs a person (administrators)
 /help - Show this message
 
 Ask me naturally:
@@ -141,8 +154,15 @@ func handleNew(_ context.Context, b *Bot, chatID int64, _ int64) string {
 	return "New session started. How can I help you?"
 }
 
-func handleProject(ctx context.Context, b *Bot, chatID int64, _ int64) string {
-	current := b.getActiveProject(chatID)
+func handleProject(ctx context.Context, b *Bot, chatID int64, userID int64) string {
+	current, ok := b.mayUseActive(chatID, userID)
+	if !ok && chatID < 0 {
+		_ = b.sendMessageOnce(ctx, chatID, userID, GroupProjectText)
+		return ""
+	}
+	if !ok {
+		current = "" // lost: choose another
+	}
 	// 2026.6.0 — when the user has no active project AND the bot
 	// can list projects, send an inline-keyboard picker INSTEAD of
 	// the legacy "use /project <id>" prose. The picker is a much
@@ -150,7 +170,10 @@ func handleProject(ctx context.Context, b *Bot, chatID int64, _ int64) string {
 	// "" here suppresses the legacy text reply so the picker isn't
 	// followed by stale prose.
 	if current == "" {
-		projects := b.getProjectList()
+		projects := b.getProjectListForUser(userID)
+		if len(projects) == 0 && len(b.getProjectList()) > 0 {
+			return NoProjectText
+		}
 		if len(projects) == 0 {
 			return "No active project, and no projects are configured. Create one with `vornikctl init project <name>` or via /api/v1/projects/from-template."
 		}
@@ -238,8 +261,6 @@ func (b *Bot) effectiveDispatchTimeout() time.Duration {
 // channel. The reply-wait runs in a separate goroutine so the poll loop is never
 // blocked by a slow LLM call and can keep handling commands like /new.
 func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
-	userLabel := strconv.FormatInt(msg.UserID, 10)
-
 	b.logger.Info().
 		Int64("chat_id", msg.ChatID).
 		Int64("user_id", msg.UserID).
@@ -248,7 +269,7 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		Msg("telegram message received")
 
 	if b.metrics != nil {
-		b.metrics.MessagesReceived.WithLabelValues(userLabel).Inc()
+		b.metrics.MessagesReceived.Inc()
 	}
 
 	// The fence (art17 redact design §15.18.1): before any command or turn
@@ -294,7 +315,7 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		return b.handleLinkCommand(ctx, msg.ChatID, msg.UserID, parts)
 	}
 
-	if !b.IsAllowed(msg.UserID) {
+	if d := b.authorize(msg.UserID); !d.Allowed {
 		// §5.7: the refusal names the remedy. A dead-end "not authorized" is
 		// the control that stops the next person looking — and during the
 		// §5.3 migration window the population most likely to hit this is
@@ -304,7 +325,10 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		// The remedy is only mentioned when a link code could actually be
 		// redeemed here; on a deployment with no identity core it would name
 		// a command that answers "not configured".
-		return b.sendErrorMessage(ctx, msg.ChatID, b.unauthorizedMessage())
+		// Once in ten minutes: anybody can write to a bot. The log line above
+		// has every message with its user_id, which is how an administrator
+		// learns the id to admit.
+		return b.sendMessageOnce(ctx, msg.ChatID, msg.UserID, b.refusalMessage(d))
 	}
 	// Remember the chat→user mapping so the auto-resume path
 	// (NotifyTaskCompleted → triggerFollowup) can rebuild the
@@ -317,6 +341,7 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		}
 		return b.sendErrorMessage(ctx, msg.ChatID, "Rate limit exceeded. Please try again later.")
 	}
+	b.restoreChat(ctx, msg.ChatID)
 
 	// Voice MVP slice 3: when the inbound is a voice (or audio)
 	// attachment AND a voice.STTProvider is wired, transcribe before
@@ -326,6 +351,9 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 	// tracker is updated so the next outbound Channel.Send replies
 	// via TTS+sendVoice. See https://docs.vornik.io
 	if msg.IsVoice && b.voice.STT != nil {
+		if refused, err := b.refuseRecording(ctx, msg); refused {
+			return err
+		}
 		hint := voiceImportHint(msg.VoiceHint)
 		if humane, ok := b.handleVoiceAttachment(ctx, msg, hint); !ok {
 			if humane != "" {
@@ -357,37 +385,36 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 
 	// Phase 29: forum-topic reply routing. DB-backed
 	// (chat_id, thread_id) → task lookup. Takes precedence over
-	// the in-memory notifTracker because it's persistent (survives
-	// restart) and unambiguous (no reliance on the operator using
-	// the right swipe-to-reply gesture).
+	// the record of task messages because it does not rely on the
+	// operator using the right swipe-to-reply gesture.
 	if handled, _ := b.routeForumReplyIfApplicable(ctx, msg); handled {
 		return nil
 	}
 
-	// Phase 28: per-task reply routing. When the operator replied
-	// to a notification we tracked, the reply goes straight to
-	// task_messages instead of the dispatcher LLM. Skip when the
-	// text is a slash command (operators sometimes reply with
-	// /help to a task notification expecting the bot help, not a
-	// task directive).
-	if msg.ReplyToMessageID != 0 && b.notifTracker != nil && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/") {
-		if taskID, projectID, ok := b.notifTracker.lookup(msg.ChatID, msg.ReplyToMessageID); ok {
-			if handled, _ := b.routeReplyToTask(ctx, msg, taskID, projectID); handled {
-				return nil
-			}
-		}
+	// A reply to a message about a task (#1382). A command is a command, also
+	// as a reply.
+	if msg.ReplyToMessageID != 0 && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/") && b.takeTaskReply(ctx, msg) {
+		return nil
 	}
 
-	// Download file attachment if present. Two host destinations:
+	// A command, a reply or a chat that is for a mission (GitHub #1378). The
+	// bot's other commands go on working in such a chat.
+	word := normalizeCommandWord(strings.Fields(msg.Text)[0])
+	if (word == "/mission" || !strings.HasPrefix(msg.Text, "/")) && b.takeForMission(ctx, msg) {
+		return nil
+	}
+
+	// Before the file and the commands: they use the chat's active project
+	// (GitHub #1448).
+	if refused, err := b.refuseActiveProject(ctx, msg); refused {
+		return err
+	}
+
+	// Download file attachment if present, into a folder of its own
+	// (uploadFolder, GitHub #1749).
 	//
-	//   1. <projectWorkspacePath>/<project>/uploads/ when an active
-	//      project is set — keeps user-uploaded inputs near the
-	//      project so they survive across tasks and operators can
-	//      inspect what was sent.
-	//   2. os.TempDir() as a last resort.
-	//
-	// Both flow through the same dispatcher directive: pass the host
-	// path via input_files on create_task. The executor stages every
+	// The dispatcher directive below names the host path; the model passes
+	// it via input_files on create_task. The executor stages every
 	// input into the per-step workspace at /app/workspace/artifacts/in/
 	// (security-allowlisting both /tmp and the project uploads dir),
 	// rewrites the inputArtifacts path to the container-relative form,
@@ -397,18 +424,11 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 	// is the per-task git worktree, which doesn't include the
 	// project-root uploads/ dir.
 	if msg.FileID != "" {
-		destDir := os.TempDir()
-		if p := b.getActiveProject(msg.ChatID); p != "" && b.projectWorkspacePath != "" {
-			safeProjectID, err := safepath.CleanPathComponent(p)
-			if err != nil {
-				b.logger.Warn().Err(err).Str("project_id", p).Msg("invalid active project for upload path")
-			} else if joined, err := safepath.JoinUnder(b.projectWorkspacePath, safeProjectID, "uploads"); err != nil {
-				b.logger.Warn().Err(err).Str("project_id", p).Msg("failed to build project upload path")
-			} else {
-				destDir = joined
-			}
+		var path string
+		destDir, err := b.uploadFolder(msg)
+		if err == nil {
+			path, err = b.DownloadTelegramFile(ctx, msg.FileID, msg.FileName, destDir)
 		}
-		path, err := b.DownloadTelegramFile(ctx, msg.FileID, msg.FileName, destDir)
 		if err != nil {
 			b.logger.Warn().Err(err).Str("file_id", msg.FileID).Msg("failed to download telegram file")
 		} else {
@@ -453,7 +473,11 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 				return b.sendMessage(ctx, msg.ChatID, fmt.Sprintf(
 					"You are not authorized for project '%s'.", projectID))
 			}
-			b.setActiveProject(msg.ChatID, projectID)
+			if err := b.leaveMission(ctx, msg.ChatID); err != nil {
+				return b.sendMessage(ctx, msg.ChatID, stillOnMission)
+			}
+			b.chooseProject(msg.ChatID, projectID)
+			defer b.offerMission(ctx, msg.ChatID, msg.UserID, projectID)
 			// Per-project conversation lanes (2026-07-08): switching selects a
 			// SEPARATE (chat, project) lane, so the previous persona's messages
 			// stay in their own lane instead of leaking into the new project —
@@ -522,6 +546,10 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		if cmd == "/pin" {
 			if len(parts) < 2 {
 				return b.sendMessage(ctx, msg.ChatID, "Usage: /pin <message text>")
+			}
+			// A pinned text is a system message in everybody's turns (GitHub #1751).
+			if msg.ChatID < 0 && !b.mayAdminister(ctx, msg.UserID) {
+				return b.sendMessageOnce(ctx, msg.ChatID, msg.UserID, "In a group only an administrator can pin an instruction, because it applies to everybody. Write it as a message instead, or pin it in your private chat with me.")
 			}
 			text := strings.TrimPrefix(msg.Text, "/pin ")
 			conv := b.getConversation(msg.ChatID, b.getActiveProject(msg.ChatID))
@@ -644,7 +672,7 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 
 		// /autopilot [on|off] — toggle autonomous mode for the active project.
 		if cmd == "/autopilot" {
-			return b.handleAutopilot(ctx, msg.ChatID, parts)
+			return b.handleAutopilot(ctx, msg.ChatID, msg.UserID, parts)
 		}
 
 		// /link [code] — operator-profile cross-channel linking
@@ -670,10 +698,16 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		// Task-control cluster — deterministic, zero-LLM-spend ops commands.
 		// Each scopes to the user's allowed projects and wraps the task repo.
 		if cmd == "/tasks" {
-			return b.sendMessage(ctx, msg.ChatID, b.handleTasksCmd(ctx, msg.UserID, parts))
+			return b.sendMessage(ctx, msg.ChatID, b.handleTasksCmd(ctx, msg.ChatID, msg.UserID, parts))
 		}
 		if cmd == "/status" {
 			return b.sendMessage(ctx, msg.ChatID, b.handleStatusCmd(ctx, msg.ChatID, msg.UserID, parts))
+		}
+		if cmd == "/files" {
+			return b.handleFilesCmd(ctx, msg.ChatID, msg.UserID, parts)
+		}
+		if cmd == "/health" {
+			return b.handleHealthCmd(ctx, msg.ChatID, msg.UserID)
 		}
 		if cmd == "/cancel" {
 			return b.sendMessage(ctx, msg.ChatID, b.handleCancelCmd(ctx, msg.UserID, parts))
@@ -710,24 +744,15 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 		}
 	}
 
+	// No command of the bot: in a chat bound to a mission it is refused, not
+	// handed to the assistant.
+	if strings.HasPrefix(msg.Text, "/") && b.takeForMission(ctx, msg) {
+		return nil
+	}
+
 	receiver := b.Receiver()
 	if receiver == nil {
 		return b.sendErrorMessage(ctx, msg.ChatID, "Dispatcher is not configured.")
-	}
-
-	// Per-user project-scope enforcement on every turn: if the user
-	// lost access to their pinned project (config reloaded, allowlist
-	// narrowed, etc.), clear the pin and tell them. This stays inline
-	// (before the receiver hop) so the SessionStore can trust that
-	// any non-empty activeProjects[chatID] is still permitted; the
-	// dispatcher's tool layer would otherwise see a stale project_id.
-	activeProject := b.getActiveProject(msg.ChatID)
-	if activeProject != "" && !b.UserCanAccessProject(msg.UserID, activeProject) {
-		b.setActiveProject(msg.ChatID, "")
-		_ = b.sendMessage(ctx, msg.ChatID, fmt.Sprintf(
-			"Your access to project '%s' has been revoked. Returning to the default dispatcher.",
-			activeProject))
-		return nil
 	}
 
 	// Route inbound through the ConversationChannel receiver on a
@@ -741,11 +766,25 @@ func (b *Bot) HandleMessage(ctx context.Context, msg *Message) error {
 	if b.offerSteer(ctx, msg) {
 		return b.sendMessage(ctx, msg.ChatID, "Got it, I'll take that into account.")
 	}
+	b.tellNoProject(ctx, msg)
 	if !b.admitReceiverTurn(msg.ChatID) {
 		return b.sendMessage(ctx, msg.ChatID, "I'm still working on your earlier messages; send this again when I've answered.")
 	}
 	go b.runReceiverTurn(receiver, msg, true)
 	return nil
+}
+
+// tellNoProject says at the start of a conversation that the person has no
+// project: the assistant talks to them, and each of its tools refuses.
+func (b *Bot) tellNoProject(ctx context.Context, msg *Message) {
+	if len(b.AllowedProjectsForUser(msg.UserID)) > 0 || len(b.getConversation(msg.ChatID, "").GetMessages()) > 0 {
+		return
+	}
+	if msg.ChatID > 0 {
+		_ = b.sendMessage(ctx, msg.ChatID, NoProjectText)
+		return
+	}
+	_ = b.sendMessageOnce(ctx, msg.ChatID, msg.UserID, NoProjectText)
 }
 
 // sendErrorMessage sends an error message to the user.
@@ -755,8 +794,9 @@ func (b *Bot) sendErrorMessage(ctx context.Context, chatID int64, text string) e
 
 // handleAutopilot handles the /autopilot [on|off] command.
 // With no argument it reports the current state.
-// With on|off it enables or disables the autonomous loop for the active project.
-func (b *Bot) handleAutopilot(ctx context.Context, chatID int64, parts []string) error {
+// With on|off it enables or disables the autonomous loop for the active
+// project, which only an administrator may do, as in the console (GitHub #1719).
+func (b *Bot) handleAutopilot(ctx context.Context, chatID, userID int64, parts []string) error {
 	projectID := b.getActiveProject(chatID)
 	if projectID == "" {
 		return b.sendMessage(ctx, chatID, "No active project. Use /project <id> to select one first.")
@@ -777,6 +817,10 @@ func (b *Bot) handleAutopilot(ctx context.Context, chatID int64, parts []string)
 			status = "on"
 		}
 		return b.sendMessage(ctx, chatID, fmt.Sprintf("Autopilot for project '%s' is %s.\nUsage: /autopilot on|off", projectID, status))
+	}
+
+	if !b.mayAdminister(ctx, userID) {
+		return b.sendMessage(ctx, chatID, "Only an administrator may switch autopilot. An administrator's account is linked with /link, or their entry in telegram.allowed_users is true or *.")
 	}
 
 	switch strings.ToLower(parts[1]) {

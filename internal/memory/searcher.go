@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -35,10 +34,6 @@ type Searcher struct {
 	// Failures inside the reranker degrade to RRF too, so the
 	// surface is non-fatal end-to-end.
 	reranker Reranker
-	// mmrLambda controls the diversity/relevance trade-off of the
-	// post-rerank MMR pass. 0 disables MMR entirely (default).
-	// 0.7–0.8 is the sweet spot once enabled.
-	mmrLambda float64
 	// temporalBeta is the proximity coefficient for windowed searches
 	// (design §4.3). 0 disables — and disabled is byte-identical to the
 	// pre-slice ordering, which is why both this and spreadWindow ship
@@ -49,9 +44,6 @@ type Searcher struct {
 	// search returns, so it is an opt-in behaviour change rather than a
 	// silent one.
 	spreadWindow bool
-	// queryExpander (optional) widens the FTS query with terms drawn
-	// from the knowledge graph. Nil disables expansion (default).
-	queryExpander QueryExpander
 	// firewall (optional) installs the Policy-Aware Memory
 	// Firewall hooks. Nil = legacy behaviour. SetFirewall
 	// installs after construction so the container can wire
@@ -90,6 +82,10 @@ func NewSearcher(cfg Config, repo *Repository, embedder *Embedder) *Searcher {
 	}
 }
 
+// retrievalAuditWriteTimeout bounds one retrieval audit row: the caller waits
+// for it.
+const retrievalAuditWriteTimeout = 5 * time.Second
+
 // SetAuditRepo wires the per-search retrieval audit repo. Nil
 // disables the audit (preserving pre-feature behaviour for
 // deployments that haven't applied the schema migration).
@@ -115,28 +111,6 @@ func (s *Searcher) SetLogger(l zerolog.Logger) {
 func (s *Searcher) SetEpochSource(fn func(ctx context.Context, projectID string) ([]string, error)) {
 	if s != nil {
 		s.epochSource = fn
-	}
-}
-
-// SetQueryExpander wires an optional QueryExpander. When set, the
-// searcher widens the keyword side of search with entity aliases /
-// neighbour names from the knowledge graph before fetching. Embedding
-// side uses the original query so the semantic signal isn't diluted
-// by appended terms.
-func (s *Searcher) SetQueryExpander(qx QueryExpander) {
-	if s != nil {
-		s.queryExpander = qx
-	}
-}
-
-// SetMMRLambda enables MMR diversification over the post-rerank result
-// set. lambda <= 0 disables (default). 0.7–0.8 typically improves
-// top-K precision on prose-heavy corpora without hurting recall. The
-// MMR pass runs over the already-reranked slice, then the searcher
-// truncates to the caller's limit.
-func (s *Searcher) SetMMRLambda(lambda float64) {
-	if s != nil {
-		s.mmrLambda = lambda
 	}
 }
 
@@ -304,6 +278,12 @@ type SearchOptions struct {
 	// feature. Only RecallWithRouting acts on it — the plain Search /
 	// RecallWithContext paths ignore it entirely.
 	Routing bool
+
+	// reranked and widenRound belong to the two widening loops
+	// (rerank_rounds.go): the scores the earlier rounds paid for, and which
+	// round this is (0 = the first).
+	reranked   *rerankMemo
+	widenRound int
 }
 
 // SearchWithOptions is the parameterised form of Search.
@@ -434,20 +414,10 @@ func (s *Searcher) searchInternal(ctx context.Context, projectID, query string, 
 		limit = 10
 	}
 
-	// Attempt to embed the query for semantic search. The embedder
-	// always sees the user's original query — adding expansion terms
-	// would dilute the semantic signal. Bounded by queryEmbedTimeout
-	// so a slow/contended backend degrades to keyword fast, observably.
+	// Attempt to embed the query for semantic search. Bounded by
+	// queryEmbedTimeout so a slow/contended backend degrades to keyword
+	// fast, observably.
 	queryVec := s.embedQueryWithTimeout(ctx, projectID, query)
-
-	// Keyword-side expansion: walk the knowledge graph to add aliases
-	// + one-hop neighbour names to the FTS query. Embedding side is
-	// kept unchanged above so this never poisons semantic ranking.
-	keywordQuery := query
-	if s.queryExpander != nil {
-		expansion := s.queryExpander.Expand(ctx, projectID, query)
-		keywordQuery = mergeExpansionIntoQuery(query, expansion)
-	}
 
 	mode := "keyword"
 	if len(queryVec) > 0 {
@@ -463,9 +433,12 @@ func (s *Searcher) searchInternal(ctx context.Context, projectID, query string, 
 	if s.epochSource != nil {
 		ae, eerr := s.epochSource(ctx, projectID)
 		if eerr != nil {
+			// Leave them out rather than search without the filter: without the
+			// list a rolled-back epoch, whose notes an operator withdrew,
+			// cannot be told from an active one (GitHub #1318).
 			s.logger.Warn().Err(eerr).
 				Str("project_id", projectID).
-				Msg("memory: epoch source failed; degrading to no-filter search")
+				Msg("memory: epoch source failed; this search leaves out every note whose ingest epoch is on record")
 		} else {
 			activeEpochs = ae
 		}
@@ -488,7 +461,10 @@ func (s *Searcher) searchInternal(ctx context.Context, projectID, query string, 
 			fetchLimit = 60
 		}
 	}
-	results, err := s.repo.HybridSearchWithEpochsFiltered(ctx, projectID, queryVec, keywordQuery, fetchLimit, activeEpochs, s.epochSource != nil, opts.FromDate, opts.ToDate,
+	if obs := RetrievalObservationFromContext(ctx); obs != nil {
+		obs.Fused = false // the repository sets it when the hybrid statement answers
+	}
+	results, err := s.repo.HybridSearchWithEpochsFiltered(ctx, projectID, queryVec, query, fetchLimit, activeEpochs, s.epochSource != nil, opts.FromDate, opts.ToDate,
 		ScopeFilter{RepoScope: opts.RepoScope, Strict: opts.StrictScope, Authority: opts.Authority, SourcePrefixes: opts.SourcePrefixes,
 			MaxSensitivity: opts.MaxSensitivity, PublicPrefixes: s.cfg.PublicSourcePrefixes})
 	// GDPR Art 18: drop restricted chunks HERE, before the role boost, the LLM
@@ -509,56 +485,14 @@ func (s *Searcher) searchInternal(ctx context.Context, projectID, query string, 
 		}
 	}
 	if err == nil && rerankOn && len(results) > 1 {
-		rerankStart := time.Now()
-		// Observation is stamped from what HAPPENS here, never from rerankOn:
-		// a rerank that errors below leaves the caller holding RRF order, and
-		// the 2026-08-14 baseline lost 45 of 400 reranks to the 8s deadline.
-		obs := RetrievalObservationFromContext(ctx)
-		if obs != nil {
-			obs.RerankAttempted = true
-		}
-		reordered, rerr := s.reranker.Rerank(ctx, query, results)
-		if rerr != nil {
-			// A degrade was logged by the reranker with its cause; anything
-			// else is logged here. Either way RRF order is kept and the
-			// observation stays unreranked.
-			var degraded *RerankDegradedError
-			switch {
-			case errors.As(rerr, &degraded):
-				// Counted by cause (GitHub #369, §S8.11 7d); the
-				// optional-work switch is a state, not a failure.
-				if degraded.Cause != RerankCauseOptionalWorkDisabled {
-					s.metrics.RecordSkipped(skipSiteRerank, degraded.Cause)
-				}
-			case !errors.Is(rerr, ErrRerankDegraded):
-				s.logger.Warn().Err(rerr).
-					Str("project_id", projectID).
-					Msg("memory: reranker error — keeping RRF order")
-				s.metrics.RecordSkipped(skipSiteRerank, "error")
-			}
-		} else {
-			results = reordered
-			if obs != nil {
-				obs.Reranked = true
-			}
-		}
-		if s.metrics != nil {
-			s.metrics.SearchRerankDuration.Observe(time.Since(rerankStart).Seconds())
-		}
+		results = s.rerankResults(ctx, projectID, query, results, opts)
 	}
 	// Temporal proximity (design §4.3) — a small boost toward the centre of a
 	// bounded window. Runs after rerank so it nudges a calibrated ordering
-	// rather than raw RRF values, and before MMR so diversity has the final
-	// say. Inert unless the search is windowed AND beta is non-zero, and
+	// rather than raw RRF values. Inert unless the search is windowed AND beta is non-zero, and
 	// beta == 0 is byte-identical to skipping it.
 	if err == nil && s.temporalBeta != 0 && len(results) > 1 {
 		results = applyTemporalProximity(results, opts.FromDate, opts.ToDate, s.temporalBeta)
-	}
-	// MMR diversification — cheap pure-Go pass over whatever ordering
-	// we have (RRF or reranked). Disabled when lambda is 0 (default),
-	// or when there are fewer than 3 results (nothing to diversify).
-	if err == nil && s.mmrLambda > 0 && len(results) >= 3 {
-		results = applyMMR(results, s.mmrLambda)
 	}
 	// Window spreading (design §4.4) — stop a batch-ingested cluster from
 	// swamping a wide window. Applied last, at the caller's limit rather than
@@ -645,7 +579,12 @@ func (s *Searcher) searchInternal(ctx context.Context, projectID, query string, 
 			rs := opts.RepoScope
 			audit.RepoScope = &rs
 		}
-		if werr := s.auditRepo.Record(ctx, audit); werr != nil {
+		// The search has returned notes, so the record of who read them does
+		// not end with the caller's time (production, 2026-12-25: 31 searches
+		// that used their whole deadline left no record).
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retrievalAuditWriteTimeout)
+		defer cancel()
+		if werr := s.auditRepo.Record(wctx, audit); werr != nil {
 			s.logger.Warn().
 				Err(werr).
 				Str("project_id", projectID).

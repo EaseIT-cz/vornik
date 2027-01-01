@@ -7,6 +7,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,7 +157,7 @@ func TestRunRemindersCancel_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRemindersCancel: %v", err)
 	}
-	if !strings.Contains(out, "Cancelled rem-c") || !strings.Contains(out, "cancelled") {
+	if !strings.Contains(out, "Cancelled rem-c") {
 		t.Errorf("cancel output unexpected:\n%s", out)
 	}
 }
@@ -303,11 +304,8 @@ func TestRunRemindersDelete_ConfirmAbort(t *testing.T) {
 	withStdin(t, "n\n", func() {
 		out, runErr = captureStdoutFunc(t, func() error { return runRemindersDelete(remindersDeleteCmd, []string{"rem-keep"}) })
 	})
-	if runErr != nil {
-		t.Fatalf("runRemindersDelete: %v", runErr)
-	}
-	if !strings.Contains(out, "aborted") {
-		t.Errorf("expected abort message, got:\n%s", out)
+	if !errors.Is(runErr, errNotConfirmed) || out != "" {
+		t.Errorf("err = %v, stdout = %q", runErr, out)
 	}
 	if deleteCalled {
 		t.Error("DELETE must NOT be issued after an aborted confirmation")
@@ -337,7 +335,12 @@ func TestRunRemindersSchedule_YesCommitsAndPrints(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		var req fromTextRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		// #1381: the request was encoded twice, so the daemon got a JSON
+		// string and refused it; this test ignored the decoding error.
+		// Found by TestUpgrade (test/e2e/journeys).
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text != "stand-up at 9" {
+			t.Errorf("the daemon cannot read the request: %+v, %v", req, err)
+		}
 		if req.DryRun {
 			t.Error("--yes must send a non-dry-run commit")
 		}

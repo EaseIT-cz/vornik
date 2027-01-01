@@ -43,6 +43,7 @@ type SubjectResolveLinks interface {
 	ListLinks(ctx context.Context, subjectID string) ([]datasubject.Link, error)
 	AddLinkIfAbsent(ctx context.Context, subjectID string, l datasubject.Link) (bool, error)
 	DeleteOperatorLink(ctx context.Context, subjectID, table, rowID string) (bool, error)
+	SessionOwner(ctx context.Context, subjectID, rowID string) (datasubject.ChatOwner, error)
 }
 
 // WithSubjectResolution wires the resolution page. Any nil dependency leaves it
@@ -87,9 +88,9 @@ func (s *Server) resolveWired() bool {
 
 // resolveKGRow is one knowledge-graph candidate as rendered.
 type resolveKGRow struct {
-	EntityID, ProjectID, Name, Aliases, MatchedOn, State, BoundSubject string
-	Mentions                                                           int
-	Withheld, CanConfirm, Placeholder                                  bool
+	EntityID, ProjectID, Name, Aliases, MatchedOn, StoredState, State, BoundSubject string
+	Mentions                                                                        int
+	Withheld, CanConfirm, Placeholder                                               bool
 }
 
 // resolveTextRow is one free-text candidate as rendered. Kind is its
@@ -103,6 +104,8 @@ type resolveTextRow struct {
 	LinkedSource                   string
 	OtherSubjects                  int
 	CanConfirm, CanUnlink          bool
+	// Owner says whose web chat the row is and what confirming does (GitHub #1398).
+	Owner string
 }
 
 // OperatorSubjectResolveData backs operator_subject_resolve.html.
@@ -441,6 +444,7 @@ func (s *Server) resolveKGCandidates(ctx context.Context, svc *subjectresolve.Se
 			continue
 		}
 		row.Name, row.Aliases, row.MatchedOn, row.Mentions = c.Entity.CanonicalName, strings.Join(c.Entity.Aliases, ", "), c.MatchedOn, c.MentionCount
+		row.StoredState = c.Entity.StoredState
 		switch c.State {
 		case datasubject.KGBoundHere:
 			row.State, row.CanConfirm = "already bound to this subject (confirm tops up new mentions)", true
@@ -544,10 +548,26 @@ func (s *Server) searchTextTable(ctx context.Context, subjectID, kind string, te
 				continue
 			}
 			seen[kind+":"+m.RowID] = true
-			data.Text = append(data.Text, textRow(kind, m, terms))
+			row := textRow(kind, m, terms)
+			if kind == "session" {
+				s.explainSession(ctx, subjectID, data.RequestID, &row)
+			}
+			data.Text = append(data.Text, row)
 		}
 	}
 	return true
+}
+
+// explainSession says whose conversation a candidate is and what an erasure does
+// to it. When the owner cannot be read, the row cannot be confirmed.
+func (s *Server) explainSession(ctx context.Context, subjectID, requestID string, row *resolveTextRow) {
+	owner, err := s.resolveLinks.SessionOwner(ctx, subjectID, row.RowID)
+	if err != nil {
+		s.logger.Warn().Err(subjectresolve.RootCause(err)).Str("request_id", requestID).Msg("subject resolve: the owner of a conversation could not be read")
+		row.Owner, row.CanConfirm = "Whose conversation this is could not be read; the daemon log has the detail.", false
+		return
+	}
+	row.Owner = owner.ForOperator()
 }
 
 // scanTextDocuments adds the extracted-document candidates and the scan's
@@ -684,7 +704,7 @@ func newSearchLimiter(limit int, window time.Duration) *searchLimiter {
 	return &searchLimiter{max: limit, window: window, hits: map[string][]time.Time{}}
 }
 
-// allow records and admits one search for key, or refuses it.
+// allow records and admits one call for key, or refuses it.
 func (l *searchLimiter) allow(key string, now time.Time) bool {
 	if l == nil {
 		return false

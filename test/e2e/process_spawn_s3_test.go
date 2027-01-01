@@ -122,7 +122,12 @@ func TestS3_UIArtifactDeleteMakesNoCommit(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("artifact delete: HTTP %d, body=%s", resp.StatusCode, body)
 	}
-	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "ok=") {
+	// The link names the kind of notice and is signed (GitHub #1735).
+	loc, err := resp.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.Query().Get("kind") != "ok" {
 		t.Fatalf("artifact delete redirected to %q, want the success banner", loc)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {

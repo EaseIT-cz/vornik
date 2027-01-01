@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -117,7 +118,7 @@ func TestPropose_IdempotencyKeyIsBoundToItsRequest(t *testing.T) {
 func TestPropose_FailedLoopStillRecordsUsage(t *testing.T) {
 	f := newFixture(t)
 	var recorded []usageCall
-	f.engine.Usage = func(_ context.Context, project, component, model string, prompt, completion int) {
+	f.engine.Usage = func(_ context.Context, project, component, model string, prompt, completion, _, _ int, _ llmspend.Reported) {
 		recorded = append(recorded, usageCall{project, component, model, prompt, completion})
 	}
 	// Two tool turns that consume tokens, against a cap of one: the loop
@@ -240,7 +241,7 @@ func TestPropose_CancelledRequestStillGetsAUsableAccountingContext(t *testing.T)
 
 	var recordedErr error
 	var recorded int
-	f.engine.Usage = func(uctx context.Context, _, _, _ string, _, _ int) {
+	f.engine.Usage = func(uctx context.Context, _, _, _ string, _, _, _, _ int, _ llmspend.Reported) {
 		recorded++
 		recordedErr = uctx.Err()
 	}

@@ -16,13 +16,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/runtime"
 )
 
 const goodReview751 = `**Verdict: NOT GREEN.** The cache key can hand a wider token to a narrower caller.
@@ -48,16 +51,115 @@ func TestReviewActionsProblem751(t *testing.T) {
 		"the format quoted, not used (review 6eb1)": {"Verdict: NOT GREEN.\n\n## Findings\n\n- the contract accepts `No action: ship.` but this review has a bug\n", "no action list"},
 		"evidence and no action list":               {"Verdict: NOT GREEN.\n\n## Findings\n\n- HIGH: a bug.\n\n## Suggestions\n\n1. fix it\n", "no action list"},
 		"an Actions heading, no items":              {"Verdict: NOT GREEN.\n\n## Actions\n\nFix things.\n", "no numbered item"},
-		"actions after 150 words":                   {"Verdict: NOT GREEN. " + long + "\n\n## Actions\n\n1. Fix it.\n", "first 150 words"},
+		"actions after 150 words":                   {"Verdict: NOT GREEN. " + long + "\n\n## Actions\n\n1. Fix it.\n", "does not begin within the first 150 words"},
+		"a list that runs past 150 words":           {longActions1628(), "does not end within the first 150 words"},
 		"no verdict line":                           {"## Actions\n\n1. Fix it.\n", "no Verdict: line"},
 	} {
-		got := reviewActionsProblem(tc.text)
+		got, onlyLong := reviewActionsProblem(tc.text)
+		require.Equal(t, name == "a list that runs past 150 words", onlyLong, name)
 		if tc.wantIn == "" {
 			require.Empty(t, got, name)
 		} else {
 			require.Contains(t, got, tc.wantIn, name)
 		}
 	}
+}
+
+// GitHub #1628 (production, 2026-12-29, task_20261229104105_11e6877496cfb00b):
+// four complete reviews were thrown away because the action list ended at word
+// 229 to 290, and the second run was told to answer with JSON and no markdown.
+// A list that is only too long costs one retry with the right correction; then
+// the review is accepted. Evidence before the actions is still refused.
+//
+// Found at: production. Regression test at: executor-e2e (Execute through the
+// real retry ladder, with the container faked).
+func longActions1628() string {
+	return "Verdict: fix-then-ship. Two numbers are wrong.\n\n## Actions\n\n1. " + strings.Repeat("word ", 200) + "\n\n## Findings\n\n- one\n"
+}
+
+func runReview1628(t *testing.T, reviews ...string) (persistence.TaskStatus, *MockRuntime, []string) {
+	t.Helper()
+	rt := NewMockRuntime()
+	rt.outputJSON = `{"status":"COMPLETED","message":"Wrote the review."}`
+	var mu sync.Mutex
+	var prompts []string
+	rt.onStart = func(c *runtime.ContainerConfig) {
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := os.ReadFile(filepath.Join(c.InputDir, "task.json"))
+		body := reviews[min(len(prompts), len(reviews)-1)]
+		prompts = append(prompts, string(b))
+		out := filepath.Join(c.WorkspaceDir, "artifacts", "out")
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "review.md"), []byte(body), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	tr := NewMockTaskRepo()
+	e := NewWithOptions(rt, NewMockExecRepo(), NewMockArtifactRepo(), tr, nil)
+	e.config.RetryDelay = 0
+	e.SetWorkflowResolver(&MockWorkflowResolver{
+		projects: map[string]*registry.Project{"proj": {ID: "proj", SwarmID: "s1", DefaultWorkflowID: "review"}},
+		swarms: map[string]*registry.Swarm{"s1": {ID: "s1", Roles: []registry.SwarmRole{{
+			Name: "reviewer", Model: "first", ModelFallback: "second", Runtime: registry.SwarmRoleRuntime{Image: "test-image:latest"},
+		}}}},
+		workflows: map[string]*registry.Workflow{"review": {
+			ID: "review", Entrypoint: "review",
+			Steps: map[string]registry.WorkflowStep{"review": {Type: "agent", Role: "reviewer", OnSuccess: "done", OnFail: "failed",
+				RequireOutputGlob: "artifacts/out/review.md", RequireReviewActions: true}},
+			Terminals: map[string]registry.WorkflowTerminal{"done": {Status: "COMPLETED"}, "failed": {Status: "FAILED"}},
+		}},
+	})
+	tr.AddTask(&persistence.Task{ID: "t-1628", ProjectID: "proj", Status: persistence.TaskStatusLeased, Attempt: 1, MaxAttempts: 1,
+		Payload: []byte(`{"taskType":"review","context":{"prompt":"review it"}}`), CreatedAt: time.Now()})
+	require.NoError(t, e.Execute("t-1628"))
+	var status persistence.TaskStatus
+	require.Eventually(t, func() bool {
+		task, _ := tr.Get(context.Background(), "t-1628")
+		if task != nil {
+			status = task.Status
+		}
+		return status == persistence.TaskStatusCompleted || status == persistence.TaskStatusFailed
+	}, 5*time.Second, 10*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	return status, rt, prompts
+}
+
+func TestReviewActions1628_ALongListCostsOneRetryNotTheReview(t *testing.T) {
+	status, rt, prompts := runReview1628(t, longActions1628())
+	require.Equal(t, persistence.TaskStatusCompleted, status, "a complete review whose list is too long twice is still a review")
+	require.Equal(t, 2, rt.startCalls, "one corrective retry, and no run on the second model")
+	require.Contains(t, prompts[1], "Your review was written")
+	require.Contains(t, prompts[1], "Keep the opening short")
+	require.NotContains(t, prompts[1], "required JSON object")
+	require.NotContains(t, prompts[1], "No markdown")
+	require.NotContains(t, prompts[1], "JSON shape above")
+}
+
+func TestReviewActions1628_TheBackupModelsLongListIsKept(t *testing.T) {
+	bad := "Verdict: NOT GREEN.\n\n## Findings\n\n- a bug\n"
+	status, rt, _ := runReview1628(t, bad, bad, longActions1628())
+	require.Equal(t, persistence.TaskStatusCompleted, status)
+	require.Equal(t, 3, rt.startCalls, "the first model twice, the backup model once")
+}
+
+// A repeat after an outside failure has not been told to shorten the list yet.
+func TestReviewActions1628_AnInfraRetryIsStillCorrected(t *testing.T) {
+	for id, refused := range map[string]bool{"review": true, "review_infra_retry1": true, "review_shape_retry": false,
+		"review_shape_retry_infra_retry1": false, "review_model_fallback": false} {
+		in := outcome751(t, longActions1628(), true)
+		in.StepID = id
+		require.Equal(t, refused, (&Executor{}).reviewActionsParticipant(context.Background(), in).Refused, id)
+	}
+}
+
+func TestReviewActions1628_EvidenceFirstIsStillRefused(t *testing.T) {
+	status, rt, _ := runReview1628(t, "Verdict: NOT GREEN. "+strings.Repeat("evidence ", 200)+"\n\n## Actions\n\n1. Fix it.\n")
+	require.Equal(t, persistence.TaskStatusFailed, status)
+	require.Equal(t, 4, rt.startCalls, "both models, each with one corrective retry")
 }
 
 func outcome751(t *testing.T, body string, opted bool) *StepOutcome {

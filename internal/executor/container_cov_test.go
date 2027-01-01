@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 
@@ -13,8 +12,7 @@ import (
 	"vornik.io/vornik/internal/registry"
 )
 
-// NOTE (deliberately uncovered, container.go): executeAgentStep,
-// executeWarmAgentStep, startContainer, runVerifiers, and
+// NOTE (deliberately uncovered, container.go): executeAgentStep, startContainer, runVerifiers, and
 // runHallucinationDetector drive real podman / git / network and
 // have no fake seam reachable from a unit test, so they are not
 // exercised here. Only the PURE helpers below are covered.
@@ -38,73 +36,15 @@ func TestContainerCov_InjectBudgetEnv_MonthlyOverspentClamps(t *testing.T) {
 	assert.False(t, hasD, "no daily cap → no daily env var")
 }
 
-// containerCov_emptyKeyMinter implements warmProjectKeyMinter but
-// returns ("", nil) — a mint that "succeeds" with no key. The helper
-// must treat that as a failure (return false) without logging an
-// error (err is nil).
-type containerCov_emptyKeyMinter struct{}
-
-func (containerCov_emptyKeyMinter) MintTaskKey(_ context.Context, _, _ string) (string, error) {
-	return "", nil
-}
-func (containerCov_emptyKeyMinter) RevokeTaskKey(_ context.Context, _ string) error { return nil }
-func (containerCov_emptyKeyMinter) MintProjectScopedKey(_ context.Context, _, _ string) (string, error) {
-	return "", nil
-}
-
-// TestContainerCov_InjectWarmProjectKey_EmptyKeyIsFailure covers the
-// "minted empty key, no error" branch. Audit 2026-10-12 (#352): it is a
-// refusal, and the static key is blanked rather than kept.
-func TestContainerCov_InjectWarmProjectKey_EmptyKeyIsFailure(t *testing.T) {
-	e := &Executor{apiKeyMinter: containerCov_emptyKeyMinter{}, logger: zerolog.Nop()}
-	roleEnv := map[string]string{"VORNIK_API_KEY": "static"}
-	ok, err := e.injectWarmProjectKey(context.Background(), "proj", "coder", roleEnv)
+// A mint that "succeeds" with an empty key is a refusal, and the static key is
+// blanked rather than kept (audit 2026-10-12, #352).
+func TestContainerCov_InjectPerTaskKey_EmptyKeyIsFailure(t *testing.T) {
+	e := &Executor{apiKeyMinter: &stubAPIKeyMinter{}, logger: zerolog.Nop()}
+	env := map[string]string{"VORNIK_API_KEY": "static"}
+	ok, err := e.injectPerTaskKey(context.Background(), "proj", "t1", env)
 	assert.False(t, ok, "an empty minted key must be treated as a failure")
-	assert.Error(t, err, "an empty minted key refuses the warm start")
-	assert.Empty(t, roleEnv["VORNIK_API_KEY"], "the static key must not survive a refused mint")
-}
-
-// TestContainerCov_InjectWarmProjectKey_EmptyProjectIDGuard covers
-// the empty-projectID guard (refuses before any mint; audit 2026-10-12, #352).
-func TestContainerCov_InjectWarmProjectKey_EmptyProjectIDGuard(t *testing.T) {
-	minter := &stubAPIKeyMinter{projectKey: "sk-x"}
-	e := &Executor{apiKeyMinter: minter, logger: zerolog.Nop()}
-	roleEnv := map[string]string{}
-	if ok, err := e.injectWarmProjectKey(context.Background(), "", "coder", roleEnv); ok || err == nil {
-		t.Error("empty projectID must refuse with an error")
-	}
-	if len(minter.projectMintCalls) != 0 {
-		t.Error("no mint should be attempted with an empty projectID")
-	}
-}
-
-// TestContainerCov_InjectWarmProjectKey_NilMinterGuard covers the
-// nil-minter guard.
-func TestContainerCov_InjectWarmProjectKey_NilMinterGuard(t *testing.T) {
-	e := &Executor{apiKeyMinter: nil, logger: zerolog.Nop()}
-	if ok, err := e.injectWarmProjectKey(context.Background(), "proj", "coder", map[string]string{}); ok || err != nil {
-		t.Error("nil minter must short-circuit to false without an error")
-	}
-}
-
-// containerCov_errMinter logs an error on mint so the warn branch in
-// injectWarmProjectKey is exercised explicitly here as well.
-type containerCov_errMinter struct{}
-
-func (containerCov_errMinter) MintTaskKey(_ context.Context, _, _ string) (string, error) {
-	return "", nil
-}
-func (containerCov_errMinter) RevokeTaskKey(_ context.Context, _ string) error { return nil }
-func (containerCov_errMinter) MintProjectScopedKey(_ context.Context, _, _ string) (string, error) {
-	return "", errors.New("mint boom")
-}
-
-func TestContainerCov_InjectWarmProjectKey_MintErrorLogs(t *testing.T) {
-	e := &Executor{apiKeyMinter: containerCov_errMinter{}, logger: zerolog.Nop()}
-	roleEnv := map[string]string{"VORNIK_API_KEY": "static"}
-	if ok, err := e.injectWarmProjectKey(context.Background(), "proj", "coder", roleEnv); ok || err == nil {
-		t.Error("mint error must yield false and an error")
-	}
+	assert.Error(t, err, "an empty minted key refuses the start")
+	assert.Empty(t, env["VORNIK_API_KEY"], "the static key must not survive a refused mint")
 }
 
 // TestContainerCov_ResolveStagingSrc_EvalSymlinksFallbackAccept

@@ -52,13 +52,16 @@ func SameHostRedirects(req *http.Request, via []*http.Request) error {
 		return nil
 	}
 	from, to := via[0].URL, req.URL
-	if sameOrigin(from, to) || httpsUpgrade(from, to) {
+	if SameOrigin(from, to) || httpsUpgrade(from, to) {
 		return nil
 	}
 	return fmt.Errorf("%w: %s to %s", ErrCrossHostRedirect, from.Host, to.Host)
 }
 
-func sameOrigin(from, to *url.URL) bool {
+// SameOrigin reports whether two URLs share a scheme, host and port, the
+// scheme's default port filled in. The setup page's key reuse (GitHub #1182)
+// rests on it: a saved key goes only to the origin it was given for.
+func SameOrigin(from, to *url.URL) bool {
 	return strings.EqualFold(from.Scheme, to.Scheme) && strings.EqualFold(from.Hostname(), to.Hostname()) &&
 		portOf(from.Scheme, from.Port()) == portOf(to.Scheme, to.Port())
 }

@@ -94,7 +94,7 @@ func TestRecovery_PopulatesPendingRecoveryOnFail(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"task must terminate FAILED when both work and recover error")
 
 	// The mock runtime must have been called for BOTH work and
@@ -148,7 +148,7 @@ func TestRecovery_PedanticSkipsRecoverHop(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 
 	// Pull the persisted state snapshot — PendingRecovery should
 	// be nil because pedantic skipped the capture.

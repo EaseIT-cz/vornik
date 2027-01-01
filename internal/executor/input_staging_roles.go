@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/agenttools"
-	"vornik.io/vornik/internal/registry"
 )
 
 // Staging follows what the role can read (media routing LLD §4.2a,
@@ -27,6 +26,20 @@ const (
 	causeUnresolvedRole     = "unresolved_role"
 )
 
+// roleTools is what roleName may use in the plan's project: the role's list
+// and the project's (GitHub #1275). ok is false when the swarm has no such
+// role.
+func roleTools(plan *executionPlan, roleName string) (lists agenttools.Allowlist, ok bool) {
+	if plan == nil {
+		return lists, false
+	}
+	role, err := findSwarmRole(plan.swarm, roleName)
+	if err != nil {
+		return lists, false
+	}
+	return plan.project.ToolAllowlist(*role), true
+}
+
 // fileReaderTools are the ways a role can read a staged file. A role whose
 // allowlist admits none of them cannot read ANY attached file; that gap is out
 // of §4.2a's scope and is counted, not fixed.
@@ -37,20 +50,19 @@ var fileReaderTools = []string{"file_read", "read_many_files", "grep", "run_shel
 // document_read_section (to page it). memory_search does not count: every role
 // has it, and it returns passages, not the document.
 //
-// It uses agenttools.AllowlistAdmits, the predicate /mcp/call applies, so the
+// It uses agenttools.Allowlist.Admits, the predicate /mcp/call applies, so the
 // two agree for every role that resolves (an empty allowlist is able). The one
 // deliberate disagreement is a role that does NOT resolve: /mcp/call fails
 // open there, and this fails CLOSED, because concluding "can read" for a role
 // that cannot is exactly T-8f69, while the closed direction costs one staged
 // file within the cap.
-func extractionAccess(swarm *registry.Swarm, roleName string) (able bool, cause string) {
-	role, err := findSwarmRole(swarm, roleName)
-	if err != nil {
+func extractionAccess(plan *executionPlan, roleName string) (able bool, cause string) {
+	lists, ok := roleTools(plan, roleName)
+	if !ok {
 		return false, causeUnresolvedRole
 	}
-	allowed := role.Permissions.AllowedTools
-	outline := agenttools.AllowlistAdmits(allowed, docToolOutline)
-	read := agenttools.AllowlistAdmits(allowed, docToolRead)
+	outline := lists.Admits(docToolOutline)
+	read := lists.Admits(docToolRead)
 	switch {
 	case outline && read:
 		return true, ""
@@ -64,13 +76,13 @@ func extractionAccess(swarm *registry.Swarm, roleName string) (able bool, cause 
 }
 
 // hasFileReader reports whether roleName can read a staged file at all.
-func hasFileReader(swarm *registry.Swarm, roleName string) bool {
-	role, err := findSwarmRole(swarm, roleName)
-	if err != nil {
+func hasFileReader(plan *executionPlan, roleName string) bool {
+	lists, ok := roleTools(plan, roleName)
+	if !ok {
 		return false
 	}
 	for _, tool := range fileReaderTools {
-		if agenttools.AllowlistAdmits(role.Permissions.AllowedTools, tool) {
+		if lists.Admits(tool) {
 			return true
 		}
 	}
@@ -102,14 +114,14 @@ func decideInputStaging(plan *executionPlan) inputStagingDecision {
 			continue
 		}
 		seen[role] = true
-		if able, cause := extractionAccess(plan.swarm, role); !able {
+		if able, cause := extractionAccess(plan, role); !able {
 			if d.unable == nil {
 				d.unable = map[string]string{}
 			}
 			d.unable[role] = cause
 			d.force = true
 		}
-		if !hasFileReader(plan.swarm, role) {
+		if !hasFileReader(plan, role) {
 			d.noReader = append(d.noReader, role)
 		}
 	}

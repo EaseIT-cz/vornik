@@ -32,7 +32,7 @@ func TestWriteRestoreDump_DropsOnlyTheTwoStatements_864(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "db.restore.sql")
-	if err := writeRestoreDump(in, out); err != nil {
+	if _, err := writeRestoreDump(in, out); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(out)
@@ -59,7 +59,7 @@ func TestWriteRestoreDump_DropsAMultiLineExtensionComment_864(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "out.sql")
-	if err := writeRestoreDump(in, out); err != nil {
+	if _, err := writeRestoreDump(in, out); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(out); string(got) != "CREATE TABLE kept (id int);\n" {
@@ -73,8 +73,41 @@ func TestWriteRestoreDump_RefusesADumpEndingInsideAnExtensionComment_864(t *test
 	if err := os.WriteFile(in, []byte("SELECT 1;\nCOMMENT ON EXTENSION vector IS 'never\nclosed;\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := writeRestoreDump(in, filepath.Join(dir, "out.sql"))
+	_, err := writeRestoreDump(in, filepath.Join(dir, "out.sql"))
 	if err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("want a refusal naming line 2, got %v", err)
+	}
+}
+
+// GitHub #1410: the restore runs in psql's restricted mode under its own key,
+// so the pair that pg_dump writes itself has to go, and nothing else that looks
+// like it: any other psql command must reach psql and be refused there.
+// Found at: review (an operator would observe it at e2e-lane: the journey
+// TestBackupAndRestoreRefused).
+func TestWriteRestoreDump_DropsOnlyPgDumpsOwnRestrictPair_1410(t *testing.T) {
+	const header = "--\n-- PostgreSQL database dump\n--\n\n"
+	for name, c := range map[string]struct{ dump, want string }{
+		"the pair of pg_dump": {
+			header + "\\restrict k1\n\nSELECT 1;\n\\unrestrict k1\n\n",
+			header + "\nSELECT 1;\n\n",
+		},
+		"none":                          {header + "SELECT 1;\n", header + "SELECT 1;\n"},
+		"another key":                   {"\\restrict k1\nSELECT 1;\n\\unrestrict k2\n", "SELECT 1;\n\\unrestrict k2\n"},
+		"a second restrict":             {"\\restrict k1\n\\restrict k2\n", "\\restrict k2\n"},
+		"restrict after a statement":    {"SELECT 1;\n\\restrict k1\n", "SELECT 1;\n\\restrict k1\n"},
+		"unrestrict without a restrict": {"\\unrestrict k1\nSELECT 1;\n", "\\unrestrict k1\nSELECT 1;\n"},
+		"a shell command":               {"\\restrict k1\n\\! true\n", "\\! true\n"},
+	} {
+		dir := t.TempDir()
+		in, out := filepath.Join(dir, "db.sql"), filepath.Join(dir, "out.sql")
+		if err := os.WriteFile(in, []byte(c.dump), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeRestoreDump(in, out); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(out); string(got) != c.want {
+			t.Errorf("%s: replay copy = %q, want %q", name, got, c.want)
+		}
 	}
 }

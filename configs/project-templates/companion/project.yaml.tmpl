@@ -46,15 +46,8 @@ autonomy:
 # accidental over-grant here is bounded by the key contract.
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "file_edit"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "memory_search"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # Policy-Aware Memory Firewall (2026.5.9+). Companion projects
 # store memory deposited by host-LLM remember() calls (operator

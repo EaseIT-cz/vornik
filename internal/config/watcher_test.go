@@ -363,6 +363,21 @@ func TestConfigReloader_PostReloadHook_FiresOnSuccess(t *testing.T) {
 	assert.Equal(t, 2, hookCalls, "hook should fire on every successful reload")
 }
 
+// GitHub #1539: each of two nodes answered the other's broadcast with a reload
+// and a broadcast of its own, so one change reloaded both for ever.
+func TestConfigReloader1539_AReloadForAPeerIsNotToldOn(t *testing.T) {
+	r := NewConfigReloader(NewWatcher([]string{}, WithWatchLogger(zerolog.Nop())), zerolog.Nop())
+	loads, told, others := 0, 0, 0
+	r.SetLoader(func() error { loads++; return nil })
+	r.SetPostReloadHook(func() { told++ })
+	r.AddPostReloadHook(func() { others++ })
+
+	require.NoError(t, r.ReloadFromPeer())
+	assert.Equal(t, []int{1, 0, 1}, []int{loads, told, others}, "loads, broadcasts, other hooks")
+	require.NoError(t, r.Reload())
+	assert.Equal(t, []int{2, 1, 2}, []int{loads, told, others}, "a reload of its own is broadcast again")
+}
+
 func TestConfigReloader_PostReloadHook_SuppressedOnError(t *testing.T) {
 	// Validation failure must NOT fire the hook — otherwise
 	// peers would reload from a half-baked / failing state.

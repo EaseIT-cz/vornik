@@ -149,11 +149,24 @@ func (p *Provider) FetchDiff(ctx context.Context, repo string, number int) ([]by
 			return nil, err
 		}
 		all = append(all, files...)
-		if next := h.Get("X-Next-Page"); next == "" || len(files) == 0 {
+		if !hasNextPage(h, len(files)) {
 			break
 		}
 	}
 	return unified(all)
+}
+
+// hasNextPage reports whether to ask for the page after one of n items.
+// GitLab names the next page in X-Next-Page, empty on the last. When a proxy
+// strips the header, "no header" is not "last page": read on until a page
+// comes back empty, so a long list is never taken for a whole one (GitHub
+// #1174).
+func hasNextPage(h http.Header, n int) bool {
+	if n == 0 {
+		return false
+	}
+	next, sent := h["X-Next-Page"]
+	return !sent || (len(next) > 0 && next[0] != "")
 }
 
 // CompareDiff returns the diff between base and head. Its contract: an error
@@ -202,22 +215,36 @@ func gitPush(ctx context.Context, gitDir, branch, sha, token string) error {
 }
 
 type mergeRequest struct {
-	IID    int    `json:"iid"`
-	State  string `json:"state"`
-	WebURL string `json:"web_url"`
+	IID          int    `json:"iid"`
+	State        string `json:"state"`
+	WebURL       string `json:"web_url"`
+	TargetBranch string `json:"target_branch"`
+	SHA          string `json:"sha"`
+}
+
+// HeadSHA returns the merge request's current head commit
+// (forge.HeadReader, GitHub #1161).
+func (p *Provider) HeadSHA(ctx context.Context, repo string, number int) (string, error) {
+	var mr mergeRequest
+	path := fmt.Sprintf("%s/merge_requests/%d", projectPath(repo), number)
+	if _, err := p.getJSON(ctx, "read merge request", path, nil, &mr); err != nil {
+		return "", err
+	}
+	return mr.SHA, nil
 }
 
 // OpenChangeRequest opens a merge request, or returns the open one for the
-// same source branch (idempotent, §10.2). A draft is the "Draft: " title
-// prefix.
+// same source and target branch (idempotent, §10.2; one from the same source
+// into another branch is a different request, GitHub #1174). A draft is the
+// "Draft: " title prefix.
 func (p *Provider) OpenChangeRequest(ctx context.Context, s forge.ChangeRequestSpec) (string, error) {
 	var open []mergeRequest
-	q := url.Values{"state": {"opened"}, "source_branch": {s.Head}}
+	q := url.Values{"state": {"opened"}, "source_branch": {s.Head}, "target_branch": {s.Base}}
 	if _, err := p.getJSON(ctx, "list merge requests", projectPath(s.Repo)+"/merge_requests", q, &open); err != nil {
 		return "", err
 	}
 	for _, mr := range open {
-		if mr.State == "opened" && mr.WebURL != "" {
+		if mr.State == "opened" && mr.TargetBranch == s.Base && mr.WebURL != "" {
 			return mr.WebURL, nil
 		}
 	}
@@ -229,7 +256,7 @@ func (p *Provider) OpenChangeRequest(ctx context.Context, s forge.ChangeRequestS
 		"source_branch": s.Head,
 		"target_branch": s.Base,
 		"title":         title,
-		"description":   p.WithMark(ctx, s.Body, forge.ProviderGitLab),
+		"description":   p.publish(ctx, s.Body),
 	}
 	if len(s.Labels) > 0 {
 		payload["labels"] = strings.Join(s.Labels, ",")
@@ -252,7 +279,7 @@ func (p *Provider) OpenChangeRequest(ctx context.Context, s forge.ChangeRequestS
 // gate, which is what a report needs.
 func (p *Provider) PostComment(ctx context.Context, repo string, number int, body string) error {
 	path := fmt.Sprintf("%s/merge_requests/%d/notes", projectPath(repo), number)
-	resp, rb, err := p.call(ctx, http.MethodPost, path, nil, map[string]string{"body": p.WithMark(ctx, body, forge.ProviderGitLab)})
+	resp, rb, err := p.call(ctx, http.MethodPost, path, nil, map[string]string{"body": p.publish(ctx, body)})
 	if err != nil {
 		return err
 	}
@@ -354,7 +381,7 @@ func (p *Provider) placeDiscussions(ctx context.Context, repo string, number int
 			old = c.Path
 		}
 		payload := map[string]any{
-			"body": p.WithMark(ctx, c.Body, forge.ProviderGitLab),
+			"body": p.publish(ctx, c.Body),
 			"position": map[string]any{
 				"position_type": "text",
 				"base_sha":      v.BaseSHA,
@@ -391,8 +418,23 @@ func (p *Provider) recordVerdict(ctx context.Context, repo string, number int, r
 		switch {
 		case err != nil:
 			return "The approval was not recorded: GitLab could not be reached."
-		case resp.StatusCode == http.StatusCreated, resp.StatusCode == http.StatusUnauthorized:
+		case resp.StatusCode == http.StatusCreated:
 			return ""
+		case resp.StatusCode == http.StatusUnauthorized:
+			// GitLab answers 401 both for "you already approved" and for a
+			// token it does not accept, with the same body; only the
+			// approval state tells them apart (GitHub #1174).
+			var st struct {
+				UserHasApproved bool `json:"user_has_approved"`
+			}
+			_, err := p.getJSON(ctx, "read approvals", base+"/approvals", nil, &st)
+			if err != nil {
+				return "The approval may not be recorded: GitLab refused it (401), and its approval state could not be read."
+			}
+			if st.UserHasApproved {
+				return ""
+			}
+			return "The approval was not recorded: GitLab refused it (401), and Vornik's approval is not on the merge request."
 		case resp.StatusCode == http.StatusConflict:
 			return "The approval was not recorded: the merge request has new commits since the reviewed one."
 		default:
@@ -416,36 +458,15 @@ func (p *Provider) recordVerdict(ctx context.Context, repo string, number int, r
 var requiredScopes = []string{"api", "write_repository"}
 
 // VerifyPushAccess checks the token: it must be valid and carry the api and
-// write_repository scopes. GET /personal_access_tokens/self answers for a
-// personal, project or group access token (measured on GitLab 19.7.0); an
-// instance that answers 404 leaves the scopes unknown, which is not a
-// failure. The project's access level needs the repository, so the doctor
-// checks it (#1138).
+// write_repository scopes. The project's access level needs the repository, so
+// the doctor checks it (#1138).
 func (p *Provider) VerifyPushAccess(ctx context.Context) error {
-	resp, body, err := p.call(ctx, http.MethodGet, "/personal_access_tokens/self", nil, nil)
-	if err != nil {
+	scopes, known, err := p.tokenScopes(ctx)
+	if err != nil || !known {
 		return err
 	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return nil
-	default:
-		return forge.NewStatusError(who+": verify token", resp.StatusCode, resp.Header, excerpt(body))
-	}
-	var tok struct {
-		Active  *bool    `json:"active"`
-		Revoked bool     `json:"revoked"`
-		Scopes  []string `json:"scopes"`
-	}
-	if err := json.Unmarshal(body, &tok); err != nil {
-		return fmt.Errorf("%s: parse token: %w", who, err)
-	}
-	if tok.Revoked || (tok.Active != nil && !*tok.Active) {
-		return fmt.Errorf("%s: the access token is revoked or inactive", who)
-	}
 	have := map[string]bool{}
-	for _, s := range tok.Scopes {
+	for _, s := range scopes {
 		have[s] = true
 	}
 	var missing []string
@@ -458,6 +479,36 @@ func (p *Provider) VerifyPushAccess(ctx context.Context) error {
 		return fmt.Errorf("%s: the access token lacks the scope(s) %s", who, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// tokenScopes are the scopes of a valid token. GET /personal_access_tokens/self
+// answers for a personal, project or group access token (measured on GitLab
+// 19.7.0); an instance that answers 404 leaves the scopes unknown, which is
+// not a failure.
+func (p *Provider) tokenScopes(ctx context.Context) (scopes []string, known bool, err error) {
+	resp, body, err := p.call(ctx, http.MethodGet, "/personal_access_tokens/self", nil, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, false, nil
+	default:
+		return nil, false, forge.NewStatusError(who+": verify token", resp.StatusCode, resp.Header, excerpt(body))
+	}
+	var tok struct {
+		Active  *bool    `json:"active"`
+		Revoked bool     `json:"revoked"`
+		Scopes  []string `json:"scopes"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil {
+		return nil, false, fmt.Errorf("%s: parse token: %w", who, err)
+	}
+	if tok.Revoked || (tok.Active != nil && !*tok.Active) {
+		return nil, false, fmt.Errorf("%s: the access token is revoked or inactive", who)
+	}
+	return tok.Scopes, true, nil
 }
 
 // ReplyInThread posts body as a note in the discussion threadID of merge
@@ -474,7 +525,7 @@ func (p *Provider) ReplyInThread(ctx context.Context, repo string, number int, i
 		kind = "merge_requests"
 	}
 	path := fmt.Sprintf("%s/%s/%d/discussions/%s/notes", projectPath(repo), kind, number, url.PathEscape(threadID))
-	text := p.WithMark(ctx, forgereview.DefuseHandle(body, p.mentionHandle()), forge.ProviderGitLab)
+	text := p.publish(ctx, forgereview.DefuseHandle(body, p.mentionHandle()))
 	resp, rb, err := p.call(ctx, http.MethodPost, path, nil, map[string]string{"body": text})
 	if err != nil {
 		return err

@@ -171,6 +171,10 @@ func (c *Container) initAutonomy() {
 	if n := c.budgetNotifier(); n != nil {
 		autonomyOpts = append(autonomyOpts, autonomy.WithBudgetNotifier(n))
 	}
+	// A service a pre-check needs is down: one alert per outage (#1166).
+	if n := c.operatorAlertNotifier(); n != nil {
+		autonomyOpts = append(autonomyOpts, autonomy.WithOutageAlerter(n))
+	}
 	if workspacePath != "" {
 		autonomyOpts = append(autonomyOpts, autonomy.WithWorkspacePath(workspacePath))
 		// Refresh each project's workspace to origin/main before every backlog
@@ -224,7 +228,9 @@ func (c *Container) startAutonomy(ctx context.Context) {
 		go c.autonomyElector.Run(ctx)
 	}
 	if active := c.autonomyManager.ActiveLoops(); active > 0 {
-		c.Logger.Info().Int("active_loops", active).Msg("autonomous task manager started")
+		c.Logger.Info().Int("active_loops", active).
+			Bool("outage_alerts", c.autonomyManager.OutageAlertsWired()).
+			Msg("autonomous task manager started")
 	}
 }
 
@@ -246,7 +252,7 @@ func (c *Container) initRetention() {
 	if err != nil || interval <= 0 {
 		interval = 6 * time.Hour
 	}
-	sweeper := retention.New(c.DB, c.Logger.With().Str("component", "retention").Logger())
+	sweeper := retention.New(c.DB, c.Logger.With().Str("component", "retention").Logger(), c.retentionFiles()...)
 
 	// tool_audit_log six-month floor (AI Act Art 26(6)); a configuration that
 	// asks for less is reported once here, not on every tick.
@@ -255,7 +261,7 @@ func (c *Container) initRetention() {
 		c.Logger.Warn().Int("tool_audit_floor_days", toolAuditFloor).Msg(floorWarning)
 	}
 
-	defaults := retention.DefaultsFromConfig(cfg, toolAuditFloor, c.Config.Storage.ArtifactsPath)
+	defaults := retention.DefaultsFromConfig(cfg, toolAuditFloor)
 
 	// retentionDone exists from construction: the retention_sweeper
 	// readiness check captures it when the HTTP server is built. The loop
@@ -270,6 +276,15 @@ func (c *Container) initRetention() {
 	// Slice 1.
 	c.retentionElector = c.initWorkerElector("retention_sweeper")
 	c.retentionPlan = &retentionPlan{sweeper: sweeper, defaults: defaults, interval: interval, housekeepingOnly: !cfg.Enabled}
+}
+
+// retentionFiles gives a sweeper the artifact store, which deletes the files
+// (GitHub #1423).
+func (c *Container) retentionFiles() []retention.Option {
+	if c.artifactStore == nil {
+		return nil
+	}
+	return []retention.Option{retention.WithFiles(c.artifactStore)}
 }
 
 // retentionPlan is the sweeper initRetention constructs and startRetention
@@ -338,13 +353,8 @@ func (c *Container) runHousekeepingOnce(ctx context.Context, sweeper *retention.
 	if err != nil {
 		c.Logger.Warn().Err(err).Msg("retention housekeeping sweep partially failed")
 	}
-	if n := g.UISessions + g.APIKeys + g.LinkCodes + g.OAuthCodes + g.OAuthDeviceCodes + g.OAuthTokens + g.OAuthClients + g.OAuthRevokedFamilies + g.A2APushConfigs + g.CompanionEvents; n > 0 {
-		c.Logger.Info().
-			Int("ui_sessions", g.UISessions).Int("api_keys", g.APIKeys).Int("link_codes", g.LinkCodes).
-			Int("oauth", g.OAuthCodes+g.OAuthDeviceCodes+g.OAuthTokens+g.OAuthClients+g.OAuthRevokedFamilies).
-			Int("a2a_push_configs", g.A2APushConfigs).Int("companion_events", g.CompanionEvents).
-			Msg("retention housekeeping sweep pruned rows")
-	}
+	logSwept(c.Logger.Info(), "retention housekeeping sweep pruned rows", housekeepingRows(g))
+	logRestricted(c.Logger.Info(), restrictedGlobal(g))
 }
 
 func (c *Container) runRetentionOnce(ctx context.Context, sweeper *retention.Sweeper, defaults retention.Policy) {
@@ -361,13 +371,9 @@ func (c *Container) runRetentionOnce(ctx context.Context, sweeper *retention.Swe
 	g, err := sweeper.SweepGlobal(ctx, globalPolicy)
 	if err != nil {
 		c.Logger.Warn().Err(err).Msg("retention global sweep partially failed")
-	} else if g.ResponseCache > 0 || g.EmbeddingCache > 0 || g.ExecutionRatings > 0 {
-		c.Logger.Info().
-			Int("response_cache", g.ResponseCache).
-			Int("execution_ratings", g.ExecutionRatings).
-			Int("embedding_cache", g.EmbeddingCache).
-			Msg("retention global sweep pruned rows")
 	}
+	logSwept(c.Logger.Info(), "retention global sweep pruned rows", globalRows(g))
+	logRestricted(c.Logger.Info(), restrictedGlobal(g))
 	c.logDerivedCopySweep(g, dumpPolicy)
 
 	if c.Registry == nil {
@@ -385,23 +391,7 @@ func (c *Container) runRetentionOnce(ctx context.Context, sweeper *retention.Swe
 		if err != nil {
 			c.Logger.Warn().Err(err).Str("project", p.ID).Msg("retention sweep partially failed")
 		}
-		if counts.TaskLLMUsage+counts.ToolAudit+counts.AgentAdminRefusals+counts.Tasks+counts.Executions+counts.Artifacts+counts.TaskMessages+counts.MemoryChunks+counts.MemoryExpired+counts.MemoryIngestAudit+counts.MemoryPolicyEvalAllow+counts.MemoryPolicyEvalBlock > 0 {
-			c.Logger.Info().
-				Str("project", p.ID).
-				Int("llm_usage", counts.TaskLLMUsage).
-				Int("tool_audit", counts.ToolAudit).
-				Int("agent_admin_refusals", counts.AgentAdminRefusals).
-				Int("tasks", counts.Tasks).
-				Int("executions", counts.Executions).
-				Int("artifacts", counts.Artifacts).
-				Int("artifact_files", counts.ArtifactFiles).
-				Int("task_messages", counts.TaskMessages).
-				Int("memory_chunks", counts.MemoryChunks).
-				Int("memory_expired", counts.MemoryExpired).
-				Int("memory_ingest_audit", counts.MemoryIngestAudit).
-				Int("memory_policy_eval_allow", counts.MemoryPolicyEvalAllow).
-				Int("memory_policy_eval_block", counts.MemoryPolicyEvalBlock).
-				Msg("retention sweep pruned rows")
-		}
+		logSwept(c.Logger.Info().Str("project", p.ID), "retention sweep pruned rows", projectRows(counts))
+		logRestricted(c.Logger.Info().Str("project", p.ID), counts.Restricted)
 	}
 }

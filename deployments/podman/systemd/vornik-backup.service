@@ -1,6 +1,6 @@
 # Vornik scheduled backup (GitHub #1203; scheduled backups design §4).
 #
-# Installed with vornik-backup.timer by install-backup-timer.sh (the
+# Installed with vornik-backup.timer by install-timer.sh (the
 # quickstart and the updater), only when neither unit exists. It runs
 # `vornikctl backup --scheduled`: a restorable archive in retention.backup_dir
 # (default ~/vornik-backups), checked, then the oldest scheduled archives

@@ -206,7 +206,7 @@ func TestSendArtifactsToForum_FiltersOutputClass(t *testing.T) {
 	repo := &stubArtifactRepo{rows: []*persistence.Artifact{
 		{ID: "a1", Name: "report.txt", StoragePath: outputFile, ArtifactClass: persistence.ArtifactClassOutput},
 		{ID: "a2", Name: "scratch.txt", StoragePath: intermFile, ArtifactClass: persistence.ArtifactClassIntermediate},
-		{ID: "a3", Name: "agent-response.md", StoragePath: rawDump, ArtifactClass: persistence.ArtifactClassOutput},
+		{ID: "a3", Name: "agent-response-20261225-ab12.md", StoragePath: rawDump, ArtifactClass: persistence.ArtifactClassOutput},
 	}}
 
 	bot := newTestBotWithForum(t, server,

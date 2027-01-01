@@ -1,9 +1,9 @@
 ---
 sources:
     - path: README.md
-      sha256: f769a0af4cdf5e5eb334c6ed363400d31b6435853339cc1cab31149f0e604352
+      sha256: 3016e60feaee0369eaa2115f1412b306df8dc56311d871df3f146fc8a7a3ad34
     - path: deployments/macos/install.sh
-      sha256: 26da6a51986229d914b85d9395e8afc036bbcd3c4fc26eceae31f7198b566ff1
+      sha256: 2c94f002f5e1695e44d90a3c834ac37adf0266fcc8ee2b79810b9266b2e4e8c0
 ---
 # Getting Started
 
@@ -57,7 +57,7 @@ defaults are safe and local-first.
 
     > Set up Vornik for me. Follow the runbook at https://agents.vornik.io
 
-    [AGENTS.md](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS.md) is a
+    [AGENTS-SETUP.md](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS-SETUP.md) is a
     runbook written for agents. It installs (with the same `get.vornik.io`
     script as below), sets up your LLM key, runs a first task, and gives the
     agent its own companion project, with persistent RAG memory and a

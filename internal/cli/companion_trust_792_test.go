@@ -52,3 +52,39 @@ func TestCompanionTrust792_Verbs(t *testing.T) {
 		"DELETE /api/v1/companion/trusts?projectId=ci-proj&id=ktrust_1",
 	}, seen)
 }
+
+// Found at: review (the #792 acceptance audit, 2026-12-23). The command that
+// grant --oidc-only prints had no --audience, so on the daemon's own host it
+// asked for http://localhost and was refused as printed.
+func TestCompanionTrust792_TheGrantPrintsACommandWithAnAudience(t *testing.T) {
+	t.Cleanup(resetCompanionFlags)
+	t.Cleanup(func() { companionGrantOIDCOnly = false })
+	srv, _ := captureGrantRequest(t, `{"id":"akey-ci","projectId":"ci-proj","clientKind":"ci","secret":"sk-vornik-ci.xxx","createdAt":"2026-12-23T10:00:00Z"}`)
+	defer srv.Close()
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	t.Setenv("VORNIK_API_KEY", "test-admin-key")
+	companionGrantProject, companionGrantClient, companionGrantOIDCOnly = "ci-proj", "ci", true
+
+	out, err := captureStdoutFunc(t, func() error { return runCompanionGrant(nil, nil) })
+	require.NoError(t, err)
+	assert.Contains(t, out, "--audience https://<this Vornik's public address>")
+	assert.NotContains(t, out, "sk-vornik-ci.xxx")
+}
+
+// Found at: review (re-reading design 24, 2026-12-23). For a hermes key the
+// grant returned before the --oidc-only branch: it printed an empty token line
+// for the .env file and never the command to run next.
+func TestCompanionTrust792_AHermesGrantWithoutASecretPrintsTheNextCommand(t *testing.T) {
+	t.Cleanup(resetCompanionFlags)
+	t.Cleanup(func() { companionGrantOIDCOnly = false })
+	srv, _ := captureGrantRequest(t, `{"id":"akey-h","projectId":"ci-proj","clientKind":"hermes","secret":"sk-vornik-h.xxx","createdAt":"2026-12-23T10:00:00Z"}`)
+	defer srv.Close()
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	t.Setenv("VORNIK_API_KEY", "test-admin-key")
+	companionGrantProject, companionGrantClient, companionGrantOIDCOnly = "ci-proj", "hermes", true
+
+	out, err := captureStdoutFunc(t, func() error { return runCompanionGrant(nil, nil) })
+	require.NoError(t, err)
+	assert.Contains(t, out, "companion trust-github --key akey-h")
+	assert.NotContains(t, out, "_TOKEN=")
+}

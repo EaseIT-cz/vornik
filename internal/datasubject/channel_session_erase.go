@@ -106,7 +106,7 @@ func (e *Executor) applySessionErase(ctx context.Context, a Action, ids []string
 		}
 	}
 	if chatID, ok := telegramChatID(ctx, e.Sessions, a.RowID); ok {
-		defer e.eraseTelegramSaves(a, chatID, res)
+		defer e.eraseTelegramSaves(a, chatID, ids, res)
 	}
 	for attempt := 0; attempt < sessionWriteAttempts; attempt++ {
 		s, found, err := e.Sessions.LoadSession(ctx, a.RowID)
@@ -131,7 +131,7 @@ func (e *Executor) applySessionErase(ctx context.Context, a Action, ids []string
 // eraseSessionOnce makes one guarded attempt. done reports a recorded
 // outcome; retry reports that the row moved and may be re-loaded.
 func (e *Executor) eraseSessionOnce(ctx context.Context, a Action, s ChannelSession, ids []string, res *ErasureResult) (done, retry bool) {
-	if a.Disposition != DispositionRedact || !ChannelSessionAttributed(s.Kind) {
+	if a.Disposition != DispositionRedact || !a.masksSession(s.Kind) {
 		applied, err := e.Sessions.DeleteSession(ctx, s)
 		if err != nil {
 			res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID,
@@ -148,7 +148,7 @@ func (e *Executor) eraseSessionOnce(ctx context.Context, a Action, s ChannelSess
 		}
 		return applied, !applied
 	}
-	masked, own, err := maskSessionHistory(s.Kind, s.History, ids, tombstone(e.now()))
+	masked, own, err := maskSessionHistory(s.Kind, a.ownWebChat(s.Kind), s.History, ids, tombstone(e.now()))
 	if err == nil {
 		err = verifyJSONStrings(string(masked), ids)
 	}
@@ -156,10 +156,7 @@ func (e *Executor) eraseSessionOnce(ctx context.Context, a Action, s ChannelSess
 		e.deferRedaction(a, res, reasonSessionMasking)
 		return true, false
 	}
-	kind := TranscriptMasked
-	if own > 0 || ChannelSessionSingleSpeaker(s.Kind) {
-		kind = SessionTombstoned
-	}
+	kind := a.sessionRedactionKind(s.Kind, own)
 	before, after := string(s.History), string(masked)
 	changed := before != after
 	if changed && !e.reviewApproved(a, before, after, ids, TranscriptMaskModel, res) {
@@ -185,10 +182,10 @@ func (e *Executor) eraseSessionOnce(ctx context.Context, a Action, s ChannelSess
 }
 
 // maskSessionHistory builds the masked history: the subject's own user
-// entries (by an exact From: match, or every user entry of a single-speaker
-// kind) have their content replaced by the tombstone; every other string,
-// in every entry, is masked. own counts the tombstoned entries.
-func maskSessionHistory(kind string, history []byte, ids []string, mark string) ([]byte, int, error) {
+// entries (by an exact From: match, or every user entry when the session is the
+// subject's own web chat) have their content replaced by the tombstone; every
+// other string, in every entry, is masked. own counts the tombstoned entries.
+func maskSessionHistory(kind string, ownChat bool, history []byte, ids []string, mark string) ([]byte, int, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(history, &entries); err != nil {
 		return nil, 0, fmt.Errorf("history is not a JSON array: %w", err)
@@ -201,7 +198,7 @@ func maskSessionHistory(kind string, history []byte, ids []string, mark string) 
 			return nil, 0, err
 		}
 		obj, isObj := entry.(map[string]any)
-		if isObj && obj["role"] == "user" && (ChannelSessionSingleSpeaker(kind) || fromMatches(obj["content"], ids)) {
+		if isObj && obj["role"] == "user" && (ownChat || kind == "email" && fromMatches(obj["content"], ids)) {
 			obj["content"] = mark
 			own++
 		}
@@ -226,12 +223,18 @@ func maskSessionHistory(kind string, history []byte, ids []string, mark string) 
 // maskSessionString masks one string. A tool call's arguments are JSON
 // inside a string: masked as JSON where they parse, as text where not.
 func maskSessionString(s string, ids []string) string {
-	if t := strings.TrimSpace(s); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+	if holdsJSON(s) {
 		if m, err := maskJSON(s, ids); err == nil {
 			return m
 		}
 	}
 	return maskText(s, ids)
+}
+
+// holdsJSON reports whether s is a JSON object or array.
+func holdsJSON(s string) bool {
+	t := strings.TrimSpace(s)
+	return (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(s))
 }
 
 func decodeJSON(raw []byte) (any, error) {

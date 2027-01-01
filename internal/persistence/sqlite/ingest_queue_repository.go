@@ -94,6 +94,10 @@ func (r *IngestQueueRepository) ClaimBatch(ctx context.Context, projectID string
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
 	_ = rows.Close()
 
 	if len(ids) == 0 {

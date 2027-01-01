@@ -55,9 +55,9 @@ func TestOllama117_StreamMarksOnlyTheFinalLine(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
 		if path == "/api/chat" {
-			s.OllamaChat(rr, req)
+			s.OllamaChat(rr, asModelCaller(req))
 		} else {
-			s.OllamaGenerate(rr, req)
+			s.OllamaGenerate(rr, asModelCaller(req))
 		}
 		lines := ollamaLines(t, rr.Body)
 		if len(lines) < 2 {
@@ -93,9 +93,9 @@ func TestOllama117_NonStreamMarksBodyAndHeader(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
 		if path == "/api/chat" {
-			s.OllamaChat(rr, req)
+			s.OllamaChat(rr, asModelCaller(req))
 		} else {
-			s.OllamaGenerate(rr, req)
+			s.OllamaGenerate(rr, asModelCaller(req))
 		}
 		var out map[string]any
 		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
@@ -116,7 +116,7 @@ func TestOllama117_ErrorStreamIsNotMarked(t *testing.T) {
 	marker, _, ledger := testMarker()
 	s := NewServer(WithChatProvider(&streamingStub{model: "m", err: errorString("upstream down")}), WithAIMarker(marker))
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)))
+	s.OllamaChat(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`))))
 	for _, l := range ollamaLines(t, rr.Body) {
 		if _, ok := l["ai_generated"]; ok {
 			t.Errorf("an error line carries a mark: %v", l)

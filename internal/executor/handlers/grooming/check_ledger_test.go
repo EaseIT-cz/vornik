@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ import (
 type fakeRun struct {
 	files map[string]string // stored (disambiguated) name -> body
 	order []string
+
+	storeErr error
 }
 
 func (f *fakeRun) add(logical, body string) {
@@ -47,6 +50,15 @@ func (f *fakeRun) Open(_ context.Context, id string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(f.files[id])), nil
 }
 
+func (f *fakeRun) Store(_ context.Context, _, _, _, name, path string) (*persistence.Artifact, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	f.add(name, string(b))
+	return &persistence.Artifact{Name: name}, f.storeErr
+}
+
 func run(t *testing.T, f *fakeRun) error {
 	t.Helper()
 	h := NewCheckLedgerHandler(f, f)
@@ -55,12 +67,13 @@ func run(t *testing.T, f *fakeRun) error {
 }
 
 const (
-	header  = `{"_ledger": {"pages_done": 1}}` + "\n"
-	plain   = `{"n": 7, "flag": "none", "propose_move": null, "propose_add": ["P3"]}` + "\n"
-	flagged = `{"n": 8, "flag": "shipped?", "propose_move": null}` + "\n"
-	moving  = `{"n": 9, "flag": "none", "propose_move": {"from": "release:next", "to": "release:current"}}` + "\n"
-	moveOff = `{"n": 11, "flag": "none", "propose_move": {"from": "release:current", "to": "release:next"}}` + "\n"
-	p1      = `{"n": 10, "flag": "none", "propose_add": ["P1"]}` + "\n"
+	header         = `{"_ledger": {"pages_done": 1}}` + "\n"
+	plain          = `{"n": 7, "flag": "none", "propose_move": null, "propose_add": ["P3"]}` + "\n"
+	flagged        = `{"n": 8, "flag": "shipped?", "propose_move": null}` + "\n"
+	moving         = `{"n": 9, "flag": "none", "propose_move": {"from": "release:next", "to": "release:current"}}` + "\n"
+	moveOff        = `{"n": 11, "flag": "none", "propose_move": {"from": "release:current", "to": "release:next"}}` + "\n"
+	checkedFlagged = `{"n": 8, "flag": "shipped?", "propose_move": null, "verdict": "refuted"}` + "\n"
+	p1             = `{"n": 10, "flag": "none", "propose_add": ["P1"]}` + "\n"
 )
 
 func TestCheckLedger_The20261213RunFails_1113(t *testing.T) {
@@ -87,7 +100,7 @@ func TestCheckLedger_Cases_1113(t *testing.T) {
 		"complete, flagged page checked": {func(f *fakeRun) {
 			f.add("triage-ledger-p1.jsonl", header+plain+flagged)
 			f.add("triage-ledger-p2.jsonl", header+plain)
-			f.add("triage-checked-p1.jsonl", flagged)
+			f.add("triage-checked-p1.jsonl", checkedFlagged)
 			f.add("triage-meta.json", `{"pages": 2}`)
 		}, ""},
 		"nothing flagged needs no checked file": {func(f *fakeRun) {
@@ -100,6 +113,10 @@ func TestCheckLedger_Cases_1113(t *testing.T) {
 		}, "no checked file"},
 		"a release move counts as needing a check": {func(f *fakeRun) {
 			f.add("triage-ledger-p1.jsonl", header+moving)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "no checked file"},
+		"a move onto GitLab's scoped release::current counts as needing a check (GitHub #1137)": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+strings.ReplaceAll(moving, "release:", "release::"))
 			f.add("triage-meta.json", `{"pages": 1}`)
 		}, "no checked file"},
 		"a move off release:current needs no check (the critic does not check it)": {func(f *fakeRun) {
@@ -124,9 +141,45 @@ func TestCheckLedger_Cases_1113(t *testing.T) {
 			f.add("triage-meta.json", `{"pages": 1}`)
 		}, "no checked file"},
 		"a checked page stands in for a missing ledger page": {func(f *fakeRun) {
-			f.add("triage-checked-p1.jsonl", flagged)
+			f.add("triage-checked-p1.jsonl", checkedFlagged)
 			f.add("triage-meta.json", `{"pages": 1}`)
 		}, ""},
+		// GitHub #1185 (found at review): the checked file existed, so a page
+		// passed whatever was in it.
+		"a checked page without the flagged line's verdict": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+plain+flagged)
+			f.add("triage-checked-p1.jsonl", plain+flagged)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "no verdict for #8"},
+		"a checked page that leaves the flagged line out": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+plain+flagged)
+			f.add("triage-checked-p1.jsonl", plain)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "no verdict for #8"},
+		"a verdict outside the three answers": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+flagged)
+			f.add("triage-checked-p1.jsonl", `{"n": 8, "flag": "shipped?", "verdict": "maybe"}`)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "no verdict for #8"},
+		"unchecked is an answer": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+flagged)
+			f.add("triage-checked-p1.jsonl", `{"n": 8, "flag": "shipped?", "verdict": "unchecked"}`)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, ""},
+		"a customer line needs its own verdict": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+`{"n": 12, "flag": "none", "customer_line": "You get X."}`)
+			f.add("triage-checked-p1.jsonl", `{"n": 12, "flag": "none", "customer_line": "You get X.", "verdict": "confirmed"}`)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "no verdict for #12"},
+		"a customer line with its verdict": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+`{"n": 12, "flag": "none", "customer_line": "You get X."}`)
+			f.add("triage-checked-p1.jsonl", `{"n": 12, "flag": "none", "customer_line": "You get X.", "customer_line_verdict": "confirmed"}`)
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, ""},
+		"a line without an issue number is not a header": {func(f *fakeRun) {
+			f.add("triage-ledger-p1.jsonl", header+`{"flag": "shipped?"}`+"\n")
+			f.add("triage-meta.json", `{"pages": 1}`)
+		}, "names no issue"},
 		"no meta": {func(f *fakeRun) {
 			f.add("triage-ledger-p1.jsonl", header+plain)
 		}, "no triage-meta.json"},
@@ -138,7 +191,7 @@ func TestCheckLedger_Cases_1113(t *testing.T) {
 		}, "names no pages"},
 		"the newest write of a page wins": {func(f *fakeRun) {
 			f.add("triage-ledger-p1.jsonl", header+flagged)
-			f.add("triage-checked-p1.jsonl", flagged)
+			f.add("triage-checked-p1.jsonl", checkedFlagged)
 			f.add("triage-meta.json", `{"pages": 1, "status": "failed"}`)
 			f.order = append(f.order, "triage-meta-20261213-9666.json")
 			f.files["triage-meta-20261213-9666.json"] = `{"pages": 1}`

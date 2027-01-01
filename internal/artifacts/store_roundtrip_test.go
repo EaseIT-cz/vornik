@@ -135,7 +135,7 @@ func TestStore_OpenRejectsEscapingStoragePath(t *testing.T) {
 
 	_, err := store.Open(context.Background(), id)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes root")
+	assert.ErrorIs(t, err, ErrOutsideStore)
 }
 
 // TestStore_DeleteRoundTrip — Delete removes both the on-disk blob and
@@ -263,7 +263,7 @@ func TestStore_RetrieveRejectsEscapingStoragePath(t *testing.T) {
 
 	_, err := store.Retrieve(context.Background(), id)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes root")
+	assert.ErrorIs(t, err, ErrOutsideStore)
 }
 
 // TestStore_RetrieveRejectsCleanedEscapingPath covers the case the old
@@ -279,7 +279,7 @@ func TestStore_RetrieveRejectsCleanedEscapingPath(t *testing.T) {
 
 	_, err := store.Retrieve(context.Background(), id)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "escapes root")
+	assert.ErrorIs(t, err, ErrOutsideStore)
 }
 
 // TestAssertUnderBase exercises the containment primitive directly:

@@ -555,7 +555,9 @@ func (r *ExecutionStepOutcomeRepository) CountByRoleModelOutcome(ctx context.Con
 // task IDs in ONE query (taint-lineage-tracking §4.3, I7). Uses the
 // idx_step_outcomes_task_taint partial index (WHERE untrusted_content_used =
 // true), so Unknown-only rows (requires_review=false) are returned too — the
-// gate's HasUnknown rollup depends on it (F3). Empty input → nil.
+// gate's HasUnknown rollup depends on it (F3). What a task inherited
+// comes with them, as rows of that task: from its mission (GitHub #1230,
+// missions design 10.16) or from the tasks below it (#1311). Empty input → nil.
 func (r *ExecutionStepOutcomeRepository) TaintedStepsForTasks(ctx context.Context, taskIDs []string) ([]persistence.TaintedStepRow, error) {
 	if len(taskIDs) == 0 {
 		return nil, nil
@@ -566,11 +568,16 @@ func (r *ExecutionStepOutcomeRepository) TaintedStepsForTasks(ctx context.Contex
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		args[i] = id
 	}
+	in := strings.Join(placeholders, ", ")
 	query := `
 		SELECT task_id, requires_review, untrusted_sources
 		FROM execution_step_outcomes
 		WHERE untrusted_content_used = true
-		  AND task_id IN (` + strings.Join(placeholders, ", ") + `)`
+		  AND task_id IN (` + in + `)
+		UNION ALL
+		SELECT task_id, requires_review, sources
+		FROM task_inherited_sources
+		WHERE task_id IN (` + in + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapDBError(err)

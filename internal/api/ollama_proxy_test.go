@@ -309,7 +309,7 @@ func TestOllamaChat_NonStreamingHappyPath(t *testing.T) {
 	body := bytes.NewBufferString(`{"model":"any-model","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -342,7 +342,7 @@ func TestOllamaChat_StreamingEmitsNDJSON(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
@@ -395,7 +395,7 @@ func TestOllamaChat_StreamErrorEmitsErrorFrame(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 
 	// Status was already 200 by the time the error hit (headers
 	// flushed at stream start). The error must come through as
@@ -416,7 +416,7 @@ func TestOllamaChat_EmptyMessages400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{"messages":[]}`))
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -434,7 +434,7 @@ func TestOllamaGenerate_NonStreamingHappyPath(t *testing.T) {
 	body := bytes.NewBufferString(`{"model":"any","stream":false,"system":"sys","prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -453,7 +453,7 @@ func TestOllamaGenerate_EmptyPrompt400(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", bytes.NewBufferString(`{"prompt":""}`))
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rr.Code)
 	}
@@ -464,7 +464,7 @@ func TestOllamaChat_RejectsNonPost(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "x"}))
 	req := httptest.NewRequest(http.MethodGet, "/api/chat", nil)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rr.Code)
 	}
@@ -775,7 +775,7 @@ func TestOllamaChat_EmitsCorrectToolCallShape(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
@@ -841,7 +841,7 @@ func TestOllamaChat_RoundTripsToolResultFromClient(t *testing.T) {
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}

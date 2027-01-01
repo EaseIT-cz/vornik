@@ -50,6 +50,13 @@ type OperatorProfileRepository interface {
 	// this method.
 	Upsert(ctx context.Context, profile *OperatorProfile) error
 
+	// SetKey changes one entry in one statement, so two callers that change
+	// different entries at the same moment both keep theirs (GitHub #1548).
+	// key is "notes" or a structured key; an empty value removes a structured
+	// key. A missing profile is created. A stored profile that is not a JSON
+	// object is an error and stays as it is.
+	SetKey(ctx context.Context, operatorID, key, value string) error
+
 	// Delete removes the profile (privacy revocation via
 	// `vornikctl operator forget <id>`). Idempotent — no error
 	// when the row doesn't exist.

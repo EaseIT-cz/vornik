@@ -52,8 +52,8 @@ func TestReceiver_HumanAcknowledgementStampsPendingConfirmation(t *testing.T) {
 	}
 }
 
-// A SYNTHETIC turn (empty SpeakerID — the sentinel two model-authored paths carry:
-// email/followup.go:157 and telegram/bot.go:1344) must NEVER acknowledge, even carrying the
+// A SYNTHETIC turn (empty SpeakerID — the sentinel of a model-authored turn, such as
+// telegram/bot.go:1344) must NEVER acknowledge, even carrying the
 // phrase as its entire text. The boundary is SpeakerID != "", which fails CLOSED on the zero
 // value — a Synthetic bool was declined precisely because its false zero value means "human"
 // and would fail OPEN (§5.6.4). A NEW SYNTHETIC PATH MUST BE ADDED TO THIS TEST.
@@ -63,7 +63,7 @@ func TestReceiver_SyntheticTurnDoesNotAcknowledge(t *testing.T) {
 		msg  conversation.ChannelMessage
 	}{
 		{
-			name: "email auto-resume shape (email/followup.go:157, empty SpeakerID)",
+			name: "a synthetic e-mail turn (empty SpeakerID)",
 			msg:  conversation.ChannelMessage{Source: "email", SessionID: "sess", Text: "share it"},
 		},
 		{

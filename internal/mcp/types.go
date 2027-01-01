@@ -39,6 +39,10 @@ type ServerConfig struct {
 	// register integrations that work today. Strictness is declared where it is
 	// wanted rather than imposed where it is not.
 	RequireDeclaredTools bool `yaml:"require_declared_tools" json:"require_declared_tools,omitempty"`
+	// GuardedWrites is the operator's statement that this server approves or
+	// limits each write itself, or has none: the taint gate leaves it alone
+	// (GitHub #1289; taint-lineage design 17.3).
+	GuardedWrites bool `yaml:"guarded_writes" json:"guarded_writes,omitempty"`
 	// TimeoutSeconds bounds every request to the server, on every
 	// transport (initialize, tools/list, tools/call). 0 = the default:
 	// 30s for SSE / streamable-http, 120s for stdio (defaultStdioTimeout).

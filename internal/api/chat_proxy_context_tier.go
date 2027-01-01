@@ -47,7 +47,7 @@ const HeaderContextTier = "X-Vornik-Context-Tier"
 // so consumers can pick the granularity that suits them.
 const HeaderContextHeadroomPct = "X-Vornik-Context-Headroom-Pct"
 
-// attachContextTier computes the tier from resp.Usage.PromptTokens
+// attachContextTier computes the tier from resp.InputTokens()
 // against s.chatContextBudget, stamps the X-Vornik-Context-Tier and
 // X-Vornik-Context-Headroom-Pct headers, and bumps the dispatcher
 // metrics counter when one is wired. No-op when the budget is unset
@@ -76,7 +76,7 @@ func (s *Server) observeContextTier(metricsProject string, resp *chat.ChatRespon
 	if s == nil || resp == nil || s.chatContextBudget <= 0 {
 		return 0, 0, false
 	}
-	used := resp.Usage.PromptTokens
+	used := resp.InputTokens()
 	if used <= 0 {
 		// Some providers (claude-cli historically) don't report usage.
 		// Skip rather than stamp a bogus "peak" against zero used.

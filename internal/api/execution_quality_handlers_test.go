@@ -98,4 +98,18 @@ func TestExecutionQualityList_RequiresProject(t *testing.T) {
 	}
 }
 
+func TestExecutionQualityList_RejectsNaNMaxScore(t *testing.T) {
+	// GitHub #1651: ParseFloat("NaN") succeeds and every comparison
+	// with NaN is false, so NaN passed the [0,1] check.
+	repo := &fakeAPIExecutionQualityRepo{}
+	srv := NewServer(WithExecutionQualityScoreRepository(repo))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/quality/executions?project_id=p1&max_score=NaN", nil)
+	req = req.WithContext(ContextWithProjectScope(req.Context(), "p1"))
+	rec := httptest.NewRecorder()
+	srv.ExecutionQualityList(rec, req)
+	if rec.Code != http.StatusBadRequest || repo.listCalls != 0 {
+		t.Fatalf("NaN max_score status=%d listCalls=%d body=%s", rec.Code, repo.listCalls, rec.Body.String())
+	}
+}
+
 func apiFloatPtr(v float64) *float64 { return &v }

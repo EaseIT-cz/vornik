@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,52 +122,41 @@ func TestPauseTask_FallsBackToDBForNonRunningTask(t *testing.T) {
 	}
 }
 
-// TestResumeTask_StaysOnDBPath — Resume relies on the scheduler
-// re-leasing and dispatching, so the API just clears the lease +
-// flips status QUEUED. We don't currently call executor.Resume
-// from the API (that would bypass the scheduler). This test
-// documents that contract so a future "wire executor.Resume"
-// change comes with a deliberate decision rather than silently
-// breaking the dispatch path.
-func TestResumeTask_StaysOnDBPath(t *testing.T) {
-	const projectID = "test-proj"
-	const taskID = "task-paused-1"
-
-	transitionCalled := false
-	taskRepo := &mocks.MockTaskRepository{
-		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
-			return &persistence.Task{
-				ID:        id,
-				ProjectID: projectID,
-				Status:    persistence.TaskStatusPaused,
-			}, nil
-		},
-		TransitionConditionalFunc: func(_ context.Context, _ string, _ []persistence.TaskStatus, to persistence.TaskStatus, opts persistence.TransitionOpts) (bool, error) {
-			transitionCalled = true
-			if to != persistence.TaskStatusQueued {
-				t.Fatalf("resume should target QUEUED, got %s", to)
+// Until GitHub #1439 this test pinned the opposite: that the route moves the
+// task to QUEUED itself. That started a new run at the first step and dropped
+// the paused one. The executor decides now, and the route never moves the task.
+// The real loop is in executor/resume_1439_e2e_test.go.
+func TestResumeTask_TheExecutorDecides(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		code int
+		body string
+	}{
+		"queued":         {nil, http.StatusOK, `"status":"QUEUED"`},
+		"refused":        {fmt.Errorf("%w: still stopping", executor.ErrResumeRefused), http.StatusConflict, "INVALID_STATE"},
+		"database error": {errors.New("database is locked"), http.StatusInternalServerError, "INTERNAL_ERROR"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			taskRepo := &mocks.MockTaskRepository{
+				GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
+					return &persistence.Task{ID: id, ProjectID: "p1", Status: persistence.TaskStatusPaused}, nil
+				},
+				TransitionConditionalFunc: func(context.Context, string, []persistence.TaskStatus, persistence.TaskStatus, persistence.TransitionOpts) (bool, error) {
+					t.Error("the route moved the task itself")
+					return true, nil
+				},
 			}
-			if !opts.ClearLease {
-				t.Error("resume must set ClearLease=true so scheduler can re-lease")
+			s := buildPauseResumeServer(taskRepo, &stubTaskMessageRepo{}, &mockPauseResumeExecutor{resumeErr: c.err})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/resume", nil)
+			rec := httptest.NewRecorder()
+			s.ResumeTask(rec, withProjectAndTaskRouteVars(req, "p1", "t1"))
+			if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.body) {
+				t.Errorf("answered %d %s, want %d with %s", rec.Code, rec.Body, c.code, c.body)
 			}
-			return true, nil
-		},
-	}
-	msgRepo := &stubTaskMessageRepo{}
-	executor := &mockPauseResumeExecutor{}
-
-	s := buildPauseResumeServer(taskRepo, msgRepo, executor)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/tasks/"+taskID+"/resume", nil)
-	req = withProjectAndTaskRouteVars(req, projectID, taskID)
-	rec := httptest.NewRecorder()
-	s.ResumeTask(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d (body=%s)", rec.Code, rec.Body.String())
-	}
-	if !transitionCalled {
-		t.Error("resume must run the DB transition + clear lease so scheduler re-dispatches")
+			if strings.Contains(rec.Body.String(), "locked") {
+				t.Errorf("the database's words reached the caller: %s", rec.Body)
+			}
+		})
 	}
 }
 

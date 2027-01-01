@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func (s *Server) ExecutionQualityList(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("max_score")); raw != "" {
 		value, err := strconv.ParseFloat(raw, 64)
-		if err != nil || value < 0 || value > 1 {
+		if err != nil || math.IsNaN(value) || value < 0 || value > 1 {
 			respondError(w, http.StatusBadRequest, "BAD_REQUEST", "max_score must be within [0,1]")
 			return
 		}

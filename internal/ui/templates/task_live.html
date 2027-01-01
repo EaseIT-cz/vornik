@@ -346,7 +346,7 @@
          deleted in refactor #3; killing it lets us delete the
          modal-Cmd/Ctrl+Enter handler too. */}}
 
-    <script type="application/json" id="task-live-data">{"executionID": {{if .Execution}}{{.Execution.ID}}{{else}}""{{end}}, "taskID": {{if .Task}}{{.Task.ID}}{{else}}""{{end}}, "projectID": {{if .Task}}{{.Task.ProjectID}}{{else}}""{{end}}, "initialStatus": {{if .Execution}}{{.Execution.Status}}{{else}}""{{end}}, "initialStartedAtMs": {{if and .Execution .Execution.StartedAt}}{{.Execution.StartedAt.UnixMilli}}{{else}}0{{end}}, "initialCurrentStep": {{.CurrentStep}}, "seededSteps": [{{- range $i, $s := .CompletedSteps -}}{{- if $i -}},{{- end -}}{{$s}}{{- end -}}], "seededNarration": [{{- range $i, $l := .StoryLines -}}{{- if $i -}},{{- end -}}{"seq": {{$l.Seq}}, "kind": {{$l.Kind}}, "text": {{$l.Text}}, "degraded": {{$l.Degraded}}}{{- end -}}], "pauseKindTexts": {{.PauseKindTexts}}}</script>
+    <script type="application/json" id="task-live-data">{"executionID": {{if .Execution}}{{.Execution.ID}}{{else}}""{{end}}, "taskID": {{if .Task}}{{.Task.ID}}{{else}}""{{end}}, "projectID": {{if .Task}}{{.Task.ProjectID}}{{else}}""{{end}}, "initialStatus": {{if .Execution}}{{.Execution.Status}}{{else}}""{{end}}, "initialStartedAtMs": {{if and .Execution .Execution.StartedAt}}{{.Execution.StartedAt.UnixMilli}}{{else}}0{{end}}, "initialCurrentStep": {{.CurrentStep}}, "initialApprovalStep": {{.ApprovalStep}}, "initialWaitingSince": {{.WaitingSince}}, "seededSteps": [{{- range $i, $s := .CompletedSteps -}}{{- if $i -}},{{- end -}}{{$s}}{{- end -}}], "seededNarration": [{{- range $i, $l := .StoryLines -}}{{- if $i -}},{{- end -}}{"seq": {{$l.Seq}}, "kind": {{$l.Kind}}, "text": {{$l.Text}}, "degraded": {{$l.Degraded}}}{{- end -}}], "pauseKindTexts": {{.PauseKindTexts}}}</script>
     <script>
     (function () {
         // Page state captured once. The JS layer drives the rest
@@ -383,6 +383,10 @@
         let lastSeq = 0;
         let status = initialStatus;
         let currentStep = initialCurrentStep;
+        // The approval step this page shows, '' for none; Resume names it.
+        let resumeFrom = 0; // Resume takes no click before this time
+        let approvalStep = __tl.initialApprovalStep || '';
+        let waitingSince = __tl.initialWaitingSince || '';
         let socket = null;
         let backoffIdx = 0;
         let reconnectTimer = null;
@@ -658,7 +662,7 @@
             const isPaused = status === 'PAUSED';
             btnPause.disabled = !isRunning;
             btnPause.classList.toggle('hidden', isPaused);
-            btnResume.disabled = !isPaused;
+            btnResume.disabled = !isPaused || Date.now() < resumeFrom;
             btnResume.classList.toggle('hidden', !isPaused);
         }
 
@@ -1398,11 +1402,24 @@
             status = 'PAUSED';
             updateHeaderStatus(status);
             showPauseReason(p && p.pause_kind);
+            const step = (p && p.step_id) || '';
+            const since = (p && p.waiting_since) || '';
+            if (step && (step !== approvalStep || since !== waitingSince)) {
+                // The second click of a double click is not an approval of
+                // the step that has just appeared.
+                resumeFrom = Date.now() + 1000;
+                setTimeout(refreshSteeringButtons, 1050);
+            }
+            // An operator's pause of a waiting run names no step: it still
+            // waits at the one shown.
+            if (step) { approvalStep = step; waitingSince = since; }
             refreshSteeringButtons();
         }
 
         function onResumed(p) {
             status = 'RUNNING';
+            approvalStep = '';
+            waitingSince = '';
             updateHeaderStatus(status);
             const el = document.getElementById('pause-reason');
             if (el) { el.textContent = ''; el.classList.add('hidden'); }
@@ -1464,11 +1481,13 @@
             errBox.classList.add('hidden');
             const target = action === 'pause' ? btnPause : btnResume;
             target.disabled = true;
+            const seen = { step_id: approvalStep };
+            if (waitingSince) seen.waiting_since = waitingSince;
             try {
                 const resp = await fetch('/api/v1/executions/' + encodeURIComponent(executionID) + '/' + action, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: '{}',
+                    body: action === 'resume' ? JSON.stringify(seen) : '{}',
                 });
                 if (!resp.ok) {
                     let detail = '';

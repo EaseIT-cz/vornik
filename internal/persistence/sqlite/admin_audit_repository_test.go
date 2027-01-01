@@ -140,6 +140,64 @@ func TestAdminAuditRepository_NilEntry(t *testing.T) {
 	}
 }
 
+// TestAdminAuditRepository_List_OrdersByTimeThenIDWithOffset — #1599 guard.
+// Rows sharing a timestamp must come back in id DESC order, and Offset
+// must page past the first PageSize rows. Without the id tie-break the
+// order of equal-timestamp rows is undefined and pages can repeat or
+// skip rows.
+func TestAdminAuditRepository_List_OrdersByTimeThenIDWithOffset(t *testing.T) {
+	db := newTestDB(t)
+	repo := sqlite.NewAdminAuditRepository(db.DB)
+	ctx := context.Background()
+
+	ts := time.Date(2026, 5, 18, 14, 0, 0, 0, time.UTC)
+	mustInsert := func(id string, when time.Time) {
+		t.Helper()
+		if err := repo.Insert(ctx, &persistence.AdminAuditEntry{
+			ID: id, Principal: "sk-admin", Source: "ui", Action: "a", Target: "proj-a", Timestamp: when,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+	// Same timestamp, inserted in ascending id order.
+	mustInsert("admaud-a", ts)
+	mustInsert("admaud-b", ts)
+	mustInsert("admaud-c", ts)
+	// Older row with a larger id: time must dominate id.
+	mustInsert("admaud-z", ts.Add(-time.Hour))
+
+	ids := func(rows []*persistence.AdminAuditEntry) []string {
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = r.ID
+		}
+		return out
+	}
+	assertIDs := func(name string, got []string, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: want %v, got %v", name, want, got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: want %v, got %v", name, want, got)
+			}
+		}
+	}
+
+	rows, err := repo.List(ctx, persistence.AdminAuditFilter{PageSize: 2})
+	if err != nil {
+		t.Fatalf("List page 1: %v", err)
+	}
+	assertIDs("page 1", ids(rows), "admaud-c", "admaud-b")
+
+	rows, err = repo.List(ctx, persistence.AdminAuditFilter{PageSize: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("List page 2: %v", err)
+	}
+	assertIDs("page 2", ids(rows), "admaud-a", "admaud-z")
+}
+
 // TestAdminAuditRepository_TargetWildcardEscaped — operator-supplied
 // target prefix with a literal `%` shouldn't widen the filter.
 func TestAdminAuditRepository_TargetWildcardEscaped(t *testing.T) {

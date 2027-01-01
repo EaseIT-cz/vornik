@@ -8,7 +8,9 @@ import (
 // checkStartHeld is doctor's start_held (GitHub #586, deploy idle gate
 // design §13.3): WARNING while held before the deadline, ERROR when
 // overdue, OK otherwise. The message carries the reason, the time held, a
-// malformed marker's error and a refused release's last error.
+// malformed marker's error and a refused release's last error. On a daemon
+// that is not held it is WARNING while the task drain (GitHub #1340) keeps
+// queued tasks from starting.
 func (h *DoctorHandlers) checkStartHeld() DoctorCheck {
 	const name = "start_held"
 	if h.server == nil {
@@ -19,6 +21,11 @@ func (h *DoctorHandlers) checkStartHeld() DoctorCheck {
 		msg := "not held"
 		if st.LastError != "" {
 			msg += "; last release error: " + st.LastError
+		}
+		if td := h.server.taskDrain.leaseSnapshot(); td.Draining {
+			return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf(
+				"queued tasks do not start until %s, unless the task drain is renewed: an upgrade waits for the running ones. `vornikctl daemon undrain --tasks` ends it",
+				td.ExpiresAt.UTC().Format(time.RFC3339))}
 		}
 		return DoctorCheck{Name: name, Status: "OK", Message: msg}
 	}

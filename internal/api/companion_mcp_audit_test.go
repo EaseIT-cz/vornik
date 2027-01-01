@@ -225,3 +225,35 @@ func TestCompanionMCP_ToolAudit_SetsTheOutcomeColumnOnError(t *testing.T) {
 	assert.Equal(t, "error", entries[0].Outcome)
 	assert.Contains(t, entries[0].ToolOutput, "status=error")
 }
+
+// leavingClientAudit is a client that goes away while the row is written.
+type leavingClientAudit struct {
+	fakeToolAuditRepo
+	leave context.CancelFunc
+}
+
+func (f *leavingClientAudit) Log(ctx context.Context, e *persistence.ToolAuditEntry) error {
+	f.leave()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return f.fakeToolAuditRepo.Log(ctx, e)
+}
+
+// Production, 2026-12-25/26: 11 calls that had succeeded, 7 of them
+// delegations, left no audit row because their client had gone.
+func TestCompanionMCP_ToolAudit_TheRowOutlivesTheClient(t *testing.T) {
+	srv, keyRepo, _ := newCompanionMCPServer(t)
+	raw, _ := seedCompanionKey(t, keyRepo, "alpha", []string{"wf-alpha"})
+	req := withCompanionBearer(mcpRequest(t, "tools/call", map[string]any{
+		"name": "catalog", "arguments": map[string]any{},
+	}), raw)
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	audit := &leavingClientAudit{leave: cancel}
+	srv.toolAuditRepo = audit
+
+	srv.CompanionMCPHandler(httptest.NewRecorder(), req.WithContext(ctx))
+
+	require.Len(t, audit.snapshot(), 1)
+}

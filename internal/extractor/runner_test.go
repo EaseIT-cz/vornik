@@ -17,6 +17,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -184,6 +185,149 @@ func TestRunner_ZeroSections_RejectedBeforePersist(t *testing.T) {
 	if len(repo.upserts) != 0 {
 		t.Errorf("Upsert should NOT fire on empty extraction; got %d calls", len(repo.upserts))
 	}
+}
+
+// GitHub #1435 (found at review, 2026-12-26): an extraction that runs again
+// writes a new folder and the row moves to it. The old folder, with the same
+// person's text, stayed with no row naming it, so no erasure could find it.
+func TestRunner1435_ASecondExtractionLeavesOneFolder(t *testing.T) {
+	base := t.TempDir()
+	repo := &rowRepo{fakeRepo: &fakeRepo{}}
+	n := 0
+	r := &Runner{Repo: repo, BasePath: base, IDMint: func() string { n++; return "doc" + strconv.Itoa(n) }}
+	ext := &canned{name: "pdf", version: "1", res: Result{Sections: []Section{{SectionID: "s1", Content: "Anna"}}}}
+	folders := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(base, "p1", "extracted"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	run := func() error {
+		_, err := r.Run(context.Background(), "p1", "art1", ext, Source{})
+		return err
+	}
+	for range 2 {
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := folders(); len(got) != 1 || got[0] != "doc2" {
+		t.Errorf("folders = %v, want doc2 alone", got)
+	}
+	// A row that cannot be written leaves the folder the old row names, and not its own.
+	repo.err = errors.New("db down")
+	if run() == nil {
+		t.Fatal("the failed upsert was not reported")
+	}
+	repo.err = nil
+	if got := folders(); len(got) != 1 || got[0] != "doc2" {
+		t.Errorf("after a failed upsert: folders = %v, want doc2 alone", got)
+	}
+	// Another version is another document: its folder stays.
+	ext.version = "2"
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := folders(); len(got) != 2 {
+		t.Errorf("after a new version: folders = %v, want two", got)
+	}
+	// The path comes from the database: a folder elsewhere is never removed.
+	outside := t.TempDir()
+	repo.upserts[len(repo.upserts)-1].StoragePath = outside
+	// The extraction itself succeeded, so it is not failed for the leftover; the
+	// log names it (review of 85d79ec99, 2026-12-26).
+	var logged strings.Builder
+	logger := zerolog.New(&logged)
+	r.Logger = &logger
+	if err := run(); err != nil {
+		t.Errorf("a leftover folder failed the extraction: %v", err)
+	}
+	if !strings.Contains(logged.String(), outside) || !strings.Contains(logged.String(), `"level":"warn"`) {
+		t.Errorf("no warning names %s: %q", outside, logged.String())
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("the folder outside was removed: %v", err)
+	}
+}
+
+// Review of 85d79ec99 (2026-12-26): the connection can end after the row is
+// written and before the answer arrives. The clean-up of a failed run then
+// removed the folder that the live row names.
+func TestRunner1435_ALostAnswerKeepsTheFolderTheRowNames(t *testing.T) {
+	base := t.TempDir()
+	repo := &rowRepo{fakeRepo: &fakeRepo{}}
+	n := 0
+	r := &Runner{Repo: repo, BasePath: base, IDMint: func() string { n++; return "doc" + strconv.Itoa(n) }}
+	ext := &canned{name: "pdf", version: "1", res: Result{Sections: []Section{{SectionID: "s1", Content: "Anna"}}}}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(base, "p1", "extracted", name, "sections", "s1.md"))
+		return err == nil
+	}
+	if _, err := r.Run(context.Background(), "p1", "art1", ext, Source{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The caller's context ends with the connection: the row is still read.
+	ctx, cancel := context.WithCancel(context.Background())
+	repo.lost = func() { cancel() }
+	row, err := r.Run(ctx, "p1", "art1", ext, Source{})
+	if err != nil {
+		t.Fatalf("the row was written, and the run failed: %v", err)
+	}
+	if row.ID != "stored" || filepath.Base(row.StoragePath) != "doc2" {
+		t.Errorf("row = %s at %s, want the stored row at doc2", row.ID, row.StoragePath)
+	}
+	if !exists("doc2") || exists("doc1") {
+		t.Errorf("doc2 there: %v, doc1 there: %v; want the folder of the row alone", exists("doc2"), exists("doc1"))
+	}
+
+	// Nothing says whether the row was written: the folder stays, and the log names it.
+	var logged strings.Builder
+	logger := zerolog.New(&logged)
+	r.Logger = &logger
+	repo.lost = func() { repo.readErr = errors.New("db down") }
+	if _, err := r.Run(context.Background(), "p1", "art1", ext, Source{}); err == nil {
+		t.Error("an unknown result was reported as success")
+	}
+	if !exists("doc3") || !exists("doc2") {
+		t.Error("a folder was removed although a row may name it")
+	}
+	if !strings.Contains(logged.String(), "doc3") {
+		t.Errorf("no warning names the folder: %q", logged.String())
+	}
+}
+
+// rowRepo also answers with the row written last, as the database does. With
+// lost set, Upsert writes the row, calls it, and loses the answer.
+type rowRepo struct {
+	*fakeRepo
+	lost    func()
+	readErr error
+}
+
+func (r *rowRepo) Upsert(ctx context.Context, d *persistence.ExtractedDocument) error {
+	if err := r.fakeRepo.Upsert(ctx, d); err != nil || r.lost == nil {
+		return err
+	}
+	r.upserts[len(r.upserts)-1].ID = "stored"
+	r.lost()
+	return errors.New("connection reset by peer")
+}
+
+func (r *rowRepo) GetByArtifact(ctx context.Context, _ string) (*persistence.ExtractedDocument, error) {
+	if err := errors.Join(ctx.Err(), r.readErr); err != nil {
+		return nil, err
+	}
+	if len(r.upserts) == 0 {
+		return nil, persistence.ErrNotFound
+	}
+	return r.upserts[len(r.upserts)-1], nil
 }
 
 func TestRunner_UpsertError_Propagates(t *testing.T) {

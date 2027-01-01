@@ -7,6 +7,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -41,6 +42,43 @@ func TestSubjectResolve990_ProposesAndLinksProfilesAndSessions(t *testing.T) {
 	}
 	if got["op_1"] != datasubject.TableOperatorProfile || got["telegram/s1"] != datasubject.TableChannelSessions {
 		t.Fatalf("links %+v", got)
+	}
+}
+
+// GitHub #1398: confirming a web chat that named the subject removed what
+// another person wrote in it. The page says whose chat it is and what a confirm
+// does, and offers none when that cannot be read.
+func TestSubjectResolve1398_SaysWhoseConversationItIs(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		owner   datasubject.ChatOwner
+		err     error
+		want    string
+		confirm bool
+	}{
+		{"somebody else", datasubject.ChatOwner{Kind: "webchat", Ownership: datasubject.ChatOwnedByOther, AccountID: "u_bob", Name: "Bob Example"}, nil,
+			"The web chat of Bob Example (account u_bob): an erasure masks this person in it and removes no message.", true},
+		{"her own", datasubject.ChatOwner{Kind: "webchat", Ownership: datasubject.ChatOwnedBySubject}, nil, "This person&#39;s own web chat", true},
+		{"not recorded", datasubject.ChatOwner{Kind: "webchat", Ownership: datasubject.ChatOwnerUnknown}, nil, "was not recorded", true},
+		{"somebody else, on Telegram", datasubject.ChatOwner{Kind: "telegram", Ownership: datasubject.ChatOwnedByOther, AccountID: "u_bob", Name: "Bob Example"}, nil,
+			"The private chat of Bob Example (account u_bob): an erasure masks this person in it and removes no message.", true},
+		{"a number no account has, on Telegram", datasubject.ChatOwner{Kind: "telegram", Ownership: datasubject.ChatOwnedByOther}, nil,
+			"This private chat belongs to a Telegram number that no account has and that is not the one recorded for this person.", true},
+		{"a user id no account has, on Slack", datasubject.ChatOwner{Kind: "slack", Ownership: datasubject.ChatOwnedByOther}, nil,
+			"vornikctl subject identify &lt;subject-id&gt; --kind channel --value slack:&lt;user id&gt;", true},
+		{"no proven owner, on Telegram", datasubject.ChatOwner{Kind: "telegram"}, nil, "an erasure deletes all of it, with what other people wrote", true},
+		{"not readable", datasubject.ChatOwner{}, errors.New("no database"), "could not be read", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, s := fixture477(t)
+			f.links.owner, f.links.ownerErr = c.owner, c.err
+			f.text.rows = append(f.text.rows, persistence.SubjectTextMention{Table: persistence.LinkedTableChannelSessions,
+				RowID: "webchat/member:s1", Content: `[{"content":"call Jane Doe"}]`})
+			body := resolveDo(s, http.MethodPost, resolvePath(resolveReq), searchForm(), withAuthOff).Body.String()
+			if !strings.Contains(body, c.want) || strings.Contains(body, `name="session:webchat/member:s1" value="confirm"`) != c.confirm {
+				t.Errorf("want %q and confirm=%v on the page", c.want, c.confirm)
+			}
+		})
 	}
 }
 

@@ -48,6 +48,10 @@ type gh368Harness struct {
 	srv     *api.Server
 	raw     string
 	project string
+
+	pipeline *memory.Pipeline
+	searcher *memory.Searcher
+	repo     *memory.Repository
 }
 
 func newGH368Harness(t *testing.T) *gh368Harness {
@@ -74,14 +78,16 @@ func newGH368Harness(t *testing.T) *gh368Harness {
 	det, err := secrets.NewMultiDetector(secrets.Config{})
 	require.NoError(t, err)
 	indexer.SetSecrets(det, nil)
+	createArtifact := func(ctx context.Context, projectID, artifactID, sourceName string, _ int64) error {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO artifacts (id, project_id, name, artifact_class, storage_path, size_bytes)
+			VALUES ($1, $2, $3, 'METADATA', 'companion://inline', 0)`, artifactID, projectID, sourceName)
+		return err
+	}
 	pipeline := memory.NewPipeline(indexer, memory.PipelineConfig{
-		Logger: zerolog.Nop(),
-		CreateCompanionArtifact: func(ctx context.Context, projectID, artifactID, sourceName string, _ int64) error {
-			_, err := db.ExecContext(ctx, `
-				INSERT INTO artifacts (id, project_id, name, artifact_class, storage_path, size_bytes)
-				VALUES ($1, $2, $3, 'METADATA', 'companion://inline', 0)`, artifactID, projectID, sourceName)
-			return err
-		},
+		Logger:                   zerolog.Nop(),
+		CreateCompanionArtifact:  createArtifact,
+		CreateChatMemoryArtifact: createArtifact,
 	})
 	adapter := service.NewMemoryCompanionAdapterForTesting(searcher, pipeline, repo, 0)
 	require.NotNil(t, adapter)
@@ -102,7 +108,7 @@ func newGH368Harness(t *testing.T) *gh368Harness {
 		CreatedAt:    time.Now().UTC(),
 	}))
 	srv := api.NewServer(api.WithAPIKeyRepository(keys), api.WithMemoryCompanionAdapter(adapter))
-	return &gh368Harness{db: db, srv: srv, raw: raw, project: project}
+	return &gh368Harness{db: db, srv: srv, raw: raw, project: project, pipeline: pipeline, searcher: searcher, repo: repo}
 }
 
 func (h *gh368Harness) chunk(t *testing.T, id, scope, content string) string {

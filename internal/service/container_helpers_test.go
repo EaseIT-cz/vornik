@@ -198,23 +198,6 @@ func mkdirRegistry(t *testing.T, dir string) {
 	}
 }
 
-// ---------- toSet ----------
-
-func TestToSet(t *testing.T) {
-	got := toSet([]string{"a", "b", "a", "c"})
-	if len(got) != 3 {
-		t.Errorf("len=%d, want 3", len(got))
-	}
-	for _, k := range []string{"a", "b", "c"} {
-		if _, ok := got[k]; !ok {
-			t.Errorf("missing key %q", k)
-		}
-	}
-	if got2 := toSet(nil); len(got2) != 0 {
-		t.Errorf("toSet(nil) = %v, want empty", got2)
-	}
-}
-
 // ---------- registryProjectIDsAdapter ----------
 
 func TestRegistryProjectIDsAdapter_NilSafe(t *testing.T) {

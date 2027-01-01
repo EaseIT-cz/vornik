@@ -114,9 +114,10 @@ func TestDecideJoin_RunsTheDeciderOnResume_606(t *testing.T) {
 		// name (disambiguateArtifactName), beside an unrelated output.
 		execID := fmt.Sprintf("exec_attempt_%d", i)
 		require.NoError(t, er.Create(context.Background(), completedExec(execID, c.ID, time.Now())))
-		patch := filepath.Join(storeBase, fmt.Sprintf("cand%d.patch", i))
+		require.NoError(t, os.MkdirAll(filepath.Join(storeBase, "p1"), 0o755)) // the project's own store folder
+		patch := filepath.Join(storeBase, "p1", fmt.Sprintf("cand%d.patch", i))
 		require.NoError(t, os.WriteFile(patch, []byte("diff of "+p.BranchID), 0o600))
-		other := filepath.Join(storeBase, fmt.Sprintf("other%d.patch", i))
+		other := filepath.Join(storeBase, "p1", fmt.Sprintf("other%d.patch", i))
 		require.NoError(t, os.WriteFile(other, []byte("not the candidate"), 0o600))
 		ar.add(artifactFor(execID, c.ID, disambiguateArtifactName("candidate.patch", execID+"ab1"+fmt.Sprint(i), time.Now()), patch))
 		ar.add(artifactFor(execID, c.ID, disambiguateArtifactName("fix.patch", execID+"ab1"+fmt.Sprint(i), time.Now()), other))

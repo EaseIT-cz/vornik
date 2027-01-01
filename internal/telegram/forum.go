@@ -16,9 +16,12 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chatview"
+	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/scheduler"
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/taskstatus"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Phase 29 — Telegram Forum Topics. Each task gets its own topic in
@@ -80,13 +83,13 @@ func (b *Bot) createForumTopic(ctx context.Context, name string) (int64, error) 
 	}
 
 	url := fmt.Sprintf("%s/createForumTopic", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := newRequest(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, fmt.Errorf("forum: createForumTopic request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return 0, fmt.Errorf("forum: createForumTopic do: %w", err)
 	}
@@ -144,37 +147,14 @@ func (b *Bot) sendForumMessage(ctx context.Context, threadID int64, text string)
 		}
 	}
 
-	payload := map[string]any{
-		"chat_id":           b.forumChatID,
-		"message_thread_id": threadID,
-		"text":              text,
-	}
-	body, _ := json.Marshal(payload)
-	url := fmt.Sprintf("%s/sendMessage", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	text, entities := renderText(text, false)
+	id, err := b.doSendMessage(ctx, b.forumChatID, SendMessageRequest{
+		ChatID: b.forumChatID, MessageThreadID: threadID, Text: text, Entities: entities,
+	})
 	if err != nil {
-		return 0, fmt.Errorf("forum: sendMessage request: %w", err)
+		return 0, fmt.Errorf("forum: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := b.httpClient.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("forum: sendMessage do: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
-		return 0, fmt.Errorf("forum: sendMessage read: %w", err)
-	}
-	var parsed SendMessageResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return 0, fmt.Errorf("forum: sendMessage parse: %w", err)
-	}
-	if !parsed.OK {
-		return 0, fmt.Errorf("forum: sendMessage failed: %s", parsed.Description)
-	}
-	b.recordAIText(ctx, text) // Art 50(2): the ledger row is the mark
-	return parsed.Result.MessageID, nil
+	return id, nil
 }
 
 // sendDocumentToForum mirrors sendDocument but targets a specific
@@ -306,13 +286,13 @@ func (b *Bot) sendDocumentToForumOnce(ctx context.Context, threadID int64, body 
 	}()
 
 	url := fmt.Sprintf("%s/sendDocument", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, pr)
+	req, err := newRequest(ctx, http.MethodPost, url, pr)
 	if err != nil {
 		_ = pr.Close()
 		return 0, err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return 0, fmt.Errorf("forum: sendDocument do: %w", err)
 	}
@@ -383,9 +363,8 @@ func (b *Bot) sendArtifactsToForum(ctx context.Context, taskID string, threadID 
 	if b.artifactRepo == nil {
 		return
 	}
-	filter := persistence.ArtifactFilter{TaskID: &taskID, PageSize: 20}
-	artifacts, err := b.artifactRepo.List(ctx, filter)
-	if err != nil || len(artifacts) == 0 {
+	files, err := b.taskFiles(ctx, taskID, 20)
+	if err != nil || len(files.Files) == 0 {
 		return
 	}
 	// Art 50 (GitHub #342): AI-generated files; a no-op when the forum chat
@@ -408,14 +387,15 @@ func (b *Bot) sendArtifactsToForum(ctx context.Context, taskID string, threadID 
 		suffix = suffix[len(suffix)-8:]
 	}
 	sent := 0
-	for _, a := range artifacts {
+	var unsent []string
+	for _, a := range files.Files {
 		if a == nil {
 			continue
 		}
 		if a.ArtifactClass != persistence.ArtifactClassOutput {
 			continue
 		}
-		if strings.HasSuffix(a.Name, "-response.md") {
+		if executor.IsTranscriptArtifact(a.Name) {
 			continue
 		}
 		if b.forumArtifactAlreadySent(threadID, a.ID) {
@@ -434,6 +414,7 @@ func (b *Bot) sendArtifactsToForum(ctx context.Context, taskID string, threadID 
 			body, rerr := b.artifactStore.Retrieve(uploadCtx, a.ID)
 			if rerr != nil {
 				b.logger.Warn().Err(rerr).Str("artifact", a.Name).Int64("thread_id", threadID).Msg("forum: failed to read artifact via backend")
+				unsent = append(unsent, a.Name)
 				continue
 			}
 			sendErr = b.sendDocumentBytesToForum(uploadCtx, threadID, body, a.Name, caption)
@@ -442,10 +423,16 @@ func (b *Bot) sendArtifactsToForum(ctx context.Context, taskID string, threadID 
 		}
 		if sendErr != nil {
 			b.logger.Warn().Err(sendErr).Str("artifact", a.Name).Int64("thread_id", threadID).Msg("forum: failed to send artifact")
+			unsent = append(unsent, a.Name)
 			continue
 		}
 		b.markForumArtifactSent(threadID, a.ID)
 		sent++
+	}
+	if len(unsent) > 0 {
+		if _, err := b.sendForumMessage(uploadCtx, threadID, unsentFilesNote(unsent)); err != nil {
+			b.logger.Warn().Err(err).Int64("thread_id", threadID).Msg("forum: could not name the files that were not sent")
+		}
 	}
 	if sent > 0 {
 		b.logger.Info().Str("task_id", taskID).Int("artifacts", sent).Int64("thread_id", threadID).Msg("forum: sent output artifacts to thread")
@@ -504,12 +491,12 @@ func (b *Bot) closeForumTopic(ctx context.Context, threadID int64) error {
 		"message_thread_id": threadID,
 	})
 	url := fmt.Sprintf("%s/closeForumTopic", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := newRequest(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("forum: closeForumTopic request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return fmt.Errorf("forum: closeForumTopic do: %w", err)
 	}
@@ -562,28 +549,9 @@ func (b *Bot) resolveRootTask(ctx context.Context, task *persistence.Task) *pers
 	return cur
 }
 
-// ensureTaskThread gets or creates the forum topic for a task and
-// returns its thread_id. Idempotent across concurrent callers via
-// a per-task lock; the DB UNIQUE(chat_id, thread_id) is the
-// durable guard for cross-process races (multiple bot instances,
-// process restart between create and insert).
-//
-// Subtask consolidation (Phase 2 / T1): a task with a ParentTaskID
-// resolves to its ROOT ancestor's topic, so a whole task tree
-// shares one Telegram thread. Existing rows keyed by the subtask's
-// own ID are honoured (grandfather migration) — only NEW
-// hierarchies resolve to root, so an in-flight tree's open topic
-// isn't orphaned mid-conversation. Returns (threadID, rootTask)
-// so callers can prefix messages with the subtask label and decide
-// when to close the topic (only on root terminal status).
-func (b *Bot) ensureTaskThread(ctx context.Context, task *persistence.Task) (int64, *persistence.Task, error) {
-	if !b.forumEnabled() {
-		return 0, task, errors.New("forum: not enabled")
-	}
-	if task == nil || task.ID == "" {
-		return 0, task, errors.New("forum: nil task")
-	}
-
+// findTaskThread returns the topic a task's events go to, its own or its
+// root's, or thread 0 when there is none yet.
+func (b *Bot) findTaskThread(ctx context.Context, task *persistence.Task) (int64, *persistence.Task, error) {
 	// Grandfather: if this exact task already owns a topic, use it.
 	// Covers two cases: (1) the root path on subsequent events for
 	// the root task itself, (2) legacy subtasks that got their own
@@ -606,6 +574,35 @@ func (b *Bot) ensureTaskThread(ctx context.Context, task *persistence.Task) (int
 			return 0, root, fmt.Errorf("forum: GetByTask(root): %w", err)
 		}
 	}
+	return 0, root, nil
+}
+
+// ensureTaskThread gets or creates the forum topic for a task and
+// returns its thread_id. Idempotent across concurrent callers via
+// a per-task lock; the DB UNIQUE(chat_id, thread_id) is the
+// durable guard for cross-process races (multiple bot instances,
+// process restart between create and insert).
+//
+// Subtask consolidation (Phase 2 / T1): a task with a ParentTaskID
+// resolves to its ROOT ancestor's topic, so a whole task tree
+// shares one Telegram thread. Existing rows keyed by the subtask's
+// own ID are honoured (grandfather migration) — only NEW
+// hierarchies resolve to root, so an in-flight tree's open topic
+// isn't orphaned mid-conversation. Returns (threadID, rootTask)
+// so callers can prefix messages with the subtask label and decide
+// when to close the topic (only on root terminal status).
+func (b *Bot) ensureTaskThread(ctx context.Context, task *persistence.Task) (int64, *persistence.Task, error) {
+	if !b.forumEnabled() {
+		return 0, task, errors.New("forum: not enabled")
+	}
+	if task == nil || task.ID == "" {
+		return 0, task, errors.New("forum: nil task")
+	}
+
+	threadID, root, err := b.findTaskThread(ctx, task)
+	if err != nil || threadID != 0 {
+		return threadID, root, err
+	}
 
 	// Lock on the root's ID so concurrent first-events for any node
 	// in the same tree all serialise on the same key.
@@ -619,7 +616,7 @@ func (b *Bot) ensureTaskThread(ctx context.Context, task *persistence.Task) (int
 	}
 
 	name := buildForumTopicName(root)
-	threadID, err := b.createForumTopic(ctx, name)
+	threadID, err = b.createForumTopic(ctx, name)
 	if err != nil {
 		return 0, root, fmt.Errorf("forum: create: %w", err)
 	}
@@ -651,7 +648,7 @@ func (b *Bot) ensureTaskThread(ctx context.Context, task *persistence.Task) (int
 	// freshly-created topic. Subtasks reuse this topic without a
 	// fresh brief — their lifecycle events arrive prefixed with the
 	// subtask label so the operator can tell them apart.
-	if brief := formatTaskBrief(root); brief != "" {
+	if brief := formatTaskBrief(root, b.taskTextView(ctx, b.forumChatID)); brief != "" {
 		// Art 50 (GitHub #342): the brief may be the first thing a forum member
 		// reads from the system, and its prompt is often agent-composed.
 		if err := b.discloseForumThread(ctx, threadID); err != nil {
@@ -733,14 +730,15 @@ func buildForumTopicName(task *persistence.Task) string {
 
 // formatTaskBrief builds the first message posted into a new forum
 // topic: a one-line metadata header (task id, project, type,
-// priority) followed by the full payload.context.prompt verbatim.
+// priority) followed by the full payload.context.prompt, read through
+// view: a forum is a group, so its members get the scrubbed text (#1747).
 // Anyone arriving cold to the topic sees the task's intent as
 // message #1; subsequent lifecycle events (AWAITING_INPUT,
 // COMPLETED, FAILED) accumulate below.
 //
 // Falls back to a minimal "Task <id> created" line when the payload
 // carries no prompt — better than posting an empty brief.
-func formatTaskBrief(task *persistence.Task) string {
+func formatTaskBrief(task *persistence.Task, view func(string) string) string {
 	var sb strings.Builder
 	sb.WriteString("📝 Task ")
 	sb.WriteString(task.ID)
@@ -760,7 +758,7 @@ func formatTaskBrief(task *persistence.Task) string {
 	// ceiling so the operator sees the whole brief. Telegram caps
 	// sendMessage at 4096 chars; trim with an ellipsis when we get
 	// close so the brief never tanks the create-and-post flow.
-	prompt := promptFromPayload(task.Payload)
+	prompt := view(promptFromPayload(task.Payload))
 	if prompt != "" {
 		sb.WriteString("\n\n")
 		const maxPromptInBrief = 3800
@@ -825,7 +823,7 @@ func taskTypeFromPayload(payload []byte) string {
 // humanising and before every cut.
 func (b *Bot) formatTaskEvent(ctx context.Context, task *persistence.Task, success bool, message string, isSubtask bool) string {
 	view := chatview.View(false, b.taskTextScrub)
-	humanized := strings.TrimSpace(view(humanizeTaskMessage(message)))
+	humanized := strings.TrimSpace(view(textutil.HumanizeTaskMessage(message)))
 
 	// Subtask events ride into the root task's topic — prefix the
 	// header so the operator can tell who emitted what without
@@ -843,12 +841,13 @@ func (b *Bot) formatTaskEvent(ctx context.Context, task *persistence.Task, succe
 	switch {
 	case task.Status == persistence.TaskStatusAwaitingInput:
 		sb.WriteString(subPrefix)
-		sb.WriteString("⏸ Task awaiting input")
+		sb.WriteString("⏸ " + taskstatus.Label(task.Status))
 		if humanized != "" {
 			sb.WriteString("\n\n")
-			sb.WriteString(humanized)
+			sb.WriteString(chatview.Cut(humanized, 500))
 		}
 		b.appendCheckpointDetail(ctx, &sb, task)
+		sb.WriteString(b.forumFilesNote(ctx, task.ID, true))
 		sb.WriteString("\n\nReply in this thread to answer.")
 
 	case success:
@@ -858,6 +857,7 @@ func (b *Bot) formatTaskEvent(ctx context.Context, task *persistence.Task, succe
 			sb.WriteString("\n\n")
 			sb.WriteString(chatview.Cut(humanized, 800))
 		}
+		sb.WriteString(b.forumFilesNote(ctx, task.ID, false))
 
 	default:
 		sb.WriteString(subPrefix)
@@ -882,22 +882,27 @@ func (b *Bot) formatTaskEvent(ctx context.Context, task *persistence.Task, succe
 // to "no detail available" silence so the parent event still
 // posts.
 func (b *Bot) appendCheckpointDetail(ctx context.Context, sb *strings.Builder, task *persistence.Task) {
-	if b.taskMessageRepo == nil || task.OpenCheckpointID == nil || *task.OpenCheckpointID == "" {
+	// The repository decides whether a checkpoint is open: the executor's
+	// in-memory task never carries OpenCheckpointID, so asking it dropped
+	// every question from the topic (GitHub #1250).
+	if b.taskMessageRepo == nil {
 		return
 	}
 	cp, err := b.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID)
 	if err != nil || cp == nil {
 		return
 	}
-	question := strings.TrimSpace(cp.Content)
+	// A topic is a group's: scrub before the cut (#497 L3).
+	view := chatview.View(false, b.taskTextScrub)
+	message, question := persistence.CheckpointQuestion(cp)
 	if question == "" {
 		return
 	}
 	sb.WriteString("\n\n📋 Checkpoint:\n")
-	if len(question) > 800 {
-		question = question[:800] + "…"
+	if message != "" {
+		sb.WriteString(chatview.Cut(view(message), 800) + "\n\n")
 	}
-	sb.WriteString(question)
+	sb.WriteString(chatview.Cut(view(question), 800))
 
 	if len(cp.Metadata) == 0 {
 		return
@@ -912,8 +917,32 @@ func (b *Bot) appendCheckpointDetail(ctx context.Context, sb *strings.Builder, t
 		return
 	}
 	sb.WriteString("\n\nOptions (reply with the ID or label):\n")
-	for _, o := range meta.Options {
-		fmt.Fprintf(sb, "  • %s — %s\n", o.ID, o.Label)
+	lines := make([]string, len(meta.Options))
+	for i, o := range meta.Options {
+		lines[i] = fmt.Sprintf("  • %s — %s", chatview.Cut(view(o.ID), 64), chatview.Cut(view(o.Label), 200))
+	}
+	sb.WriteString(chatview.OptionList(lines))
+}
+
+// NotifySteeringRequired posts a task's question to its forum topic
+// (executor.SteeringNotifier, GitHub #1250). The originating chat has its own
+// notice from internal/steering, so only the topic is served here, and only
+// for AWAITING_INPUT.
+//
+// The text goes out before this returns, as the chat's notice does, so it is
+// the question the task just parked on and it precedes any later event. The
+// task's files follow in the background: an upload can wait a minute on
+// Telegram's rate limit, and the caller still has to finish parking the task.
+// A file that does not make it comes with the completion.
+func (b *Bot) NotifySteeringRequired(ctx context.Context, task *persistence.Task, state string) {
+	if b == nil || task == nil || state != string(persistence.TaskStatusAwaitingInput) {
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	threadID, _, ok := b.postForumEvent(sendCtx, task, true, "")
+	if ok {
+		go b.sendArtifactsToForum(context.WithoutCancel(ctx), task.ID, threadID)
 	}
 }
 
@@ -934,24 +963,8 @@ func (b *Bot) appendCheckpointDetail(ctx context.Context, sb *strings.Builder, t
 // forum notifications are best-effort, the watcher-based push
 // path remains available as a fallback when forum delivery fails.
 func (b *Bot) notifyForumThread(ctx context.Context, task *persistence.Task, success bool, message string) bool {
-	if !b.forumEnabled() || task == nil {
-		return false
-	}
-	threadID, root, err := b.ensureTaskThread(ctx, task)
-	if err != nil {
-		b.logger.Warn().Err(err).Str("task_id", task.ID).Msg("forum: ensureTaskThread failed; skipping notification")
-		return false
-	}
-	isSubtask := root.ID != task.ID
-	text := b.formatTaskEvent(ctx, task, success, message, isSubtask)
-	// Art 50 (GitHub #342): task result pushed outside ChannelReceiver.
-	if err := b.discloseForumThread(ctx, threadID); err != nil {
-		b.logger.Warn().Err(err).Str("task_id", task.ID).Int64("thread_id", threadID).
-			Msg("forum: AI notice could not be delivered; task event withheld")
-		return false
-	}
-	if _, err := b.sendForumMessage(ctx, threadID, text); err != nil {
-		b.logger.Warn().Err(err).Str("task_id", task.ID).Int64("thread_id", threadID).Msg("forum: sendForumMessage failed")
+	threadID, isSubtask, ok := b.postForumEvent(ctx, task, success, message)
+	if !ok {
 		return false
 	}
 
@@ -980,4 +993,39 @@ func (b *Bot) notifyForumThread(ctx context.Context, task *persistence.Task, suc
 		}
 	}
 	return true
+}
+
+// postForumEvent posts one formatted lifecycle event to the task's topic,
+// creating the topic on the first event, unless that event is the task's
+// cancellation or closing. isSubtask says that the topic belongs
+// to the task's root.
+func (b *Bot) postForumEvent(ctx context.Context, task *persistence.Task, success bool, message string) (threadID int64, isSubtask, ok bool) {
+	if !b.forumEnabled() || task == nil {
+		return 0, false, false
+	}
+	thread := b.ensureTaskThread
+	if task.Status == persistence.TaskStatusCancelled || task.Status == persistence.TaskStatusClosed {
+		thread = b.findTaskThread // no topic is opened only to say that the task ended (#1250)
+	}
+	threadID, root, err := thread(ctx, task)
+	if err == nil && threadID == 0 {
+		return 0, false, false
+	}
+	if err != nil {
+		b.logger.Warn().Err(err).Str("task_id", task.ID).Msg("forum: no topic for the task; skipping notification")
+		return 0, false, false
+	}
+	isSubtask = root.ID != task.ID
+	text := b.formatTaskEvent(ctx, task, success, message, isSubtask)
+	// Art 50 (GitHub #342): task result pushed outside ChannelReceiver.
+	if err := b.discloseForumThread(ctx, threadID); err != nil {
+		b.logger.Warn().Err(err).Str("task_id", task.ID).Int64("thread_id", threadID).
+			Msg("forum: AI notice could not be delivered; task event withheld")
+		return 0, false, false
+	}
+	if _, err := b.sendForumMessage(ctx, threadID, text); err != nil {
+		b.logger.Warn().Err(err).Str("task_id", task.ID).Int64("thread_id", threadID).Msg("forum: sendForumMessage failed")
+		return 0, false, false
+	}
+	return threadID, isSubtask, true
 }

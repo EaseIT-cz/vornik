@@ -34,6 +34,9 @@ type Accounts struct {
 	// Nil on a deployment that never links chat channels; the link methods
 	// answer ErrLinkCodesUnavailable rather than panicking.
 	linkCodes persistence.LinkCodeRepository
+	// linkCodeTTL is the operator's identity.link_code_ttl, asked for each
+	// code so that a reload applies. Nil is DefaultLinkCodeTTL.
+	linkCodeTTL func() time.Duration
 	// profiles folds a redeemed speaker's operator profile onto the
 	// account (§5.2). Nil on a deployment with no profile store.
 	profiles ProfileLinker
@@ -134,6 +137,9 @@ func (a *Accounts) Revoke(ctx context.Context, userID string, actor Actor) error
 	if err := a.ready(); err != nil {
 		return err
 	}
+	if _, err := a.Get(ctx, userID); err != nil { // the removal answers nothing for no row, and the audit would name it
+		return fmt.Errorf("authz: revoke: %w", err)
+	}
 	if err := a.repo.RemoveUserAccess(ctx, userID); err != nil {
 		return fmt.Errorf("authz: revoke: %w", err)
 	}
@@ -215,10 +221,19 @@ func (a *Accounts) ready() error {
 	return nil
 }
 
+// afterChange is for the work that follows a committed change. The change waits
+// for the disk past the caller's deadline (sqlite.flushCommits), so what
+// follows must not be cut by that deadline: it gets a limit of its own.
+func afterChange(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
 // record writes the audit row. A failed write is returned as an error so
 // the caller can say "changed, but the audit write failed" rather than
 // pretend the trail is complete.
 func (a *Accounts) record(ctx context.Context, actor Actor, action, target string, after any) error {
+	ctx, cancel := afterChange(ctx)
+	defer cancel()
 	var afterJSON string
 	if after != nil {
 		if b, err := json.Marshal(after); err == nil {

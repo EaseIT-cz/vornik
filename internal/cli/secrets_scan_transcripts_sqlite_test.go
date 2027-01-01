@@ -27,6 +27,16 @@ func TestRuleSelection414_NonPatternRules(t *testing.T) {
 	}
 }
 
+func TestScanOldPrivateKeyRow1426_SQLite(t *testing.T) {
+	db := sqlitetest.Memory(t)
+	runOldPrivateKeyRowSuite(t, transcriptRig{env: sqliteScanEnv(db.DB)}, "scan1426-lite")
+}
+
+func TestScanVornikKeyRow1433_SQLite(t *testing.T) {
+	db := sqlitetest.Memory(t)
+	runVornikKeyRowSuite(t, transcriptRig{env: sqliteScanEnv(db.DB)}, "scan1433-lite")
+}
+
 func TestScanTranscripts414_SQLite(t *testing.T) {
 	db := sqlitetest.Memory(t)
 	tasks := sqlite.NewTaskRepository(db.DB)

@@ -1,0 +1,15 @@
+{{define "schedules.html"}}{{template "head" (page "Scheduled runs" 0)}}
+{{template "nav" ""}}
+<h1>Scheduled runs</h1>
+{{with .Flash}}<p class="flash">Done: {{.}}.</p>{{end}}
+<p class="mut">Your assistants asked for these and you approved them. Each runs without asking you again. Stop takes effect on the next run; a run already started goes on.</p>
+{{range .Schedules}}<div class="card">
+<p><strong>{{.Workflow}}</strong> {{.When}} <span class="mut">({{.Key}}, project {{.Project}})</span></p>
+{{with .Blocked}}<p class="err">Not running now: {{.}}.</p>{{end}}
+<p class="mut">{{with .NextRun}}Next run {{whenp .}}. {{end}}{{if .Until}}Ends {{whenp .Until}}.{{else}}No end date.{{end}}</p>
+<p class="mut">Inputs: <code>{{.Inputs}}</code></p>
+{{with .NotifyURL}}<p class="mut">Tells {{.}} when a run ends.</p>{{end}}
+<form method="post" action="/ui/approve/schedules/{{.ID}}/stop"><button class="no" type="submit">Stop</button></form>
+</div>
+{{else}}<div class="card"><p class="mut">No scheduled runs.</p></div>{{end}}
+{{template "foot"}}{{end}}

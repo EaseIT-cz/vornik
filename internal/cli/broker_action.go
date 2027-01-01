@@ -12,9 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/storage"
 )
 
 // `vornikctl broker-action list|resolve` — the operator surface for broker
@@ -103,11 +101,11 @@ func init() {
 }
 
 func openBrokerActionRepo(ctx context.Context) (persistence.BrokerActionRepository, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}

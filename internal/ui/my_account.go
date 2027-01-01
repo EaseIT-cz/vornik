@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -102,7 +101,7 @@ type MyAccountData struct {
 	// naming only the FIRST tells everyone running a second app the same.
 	SlackLinkCommands []string
 	// LinkCodeTTLMinutes is the code lifetime the page quotes, derived from
-	// authz.LinkCodeTTL rather than written again — a second literal is a
+	// Accounts.LinkCodeTTL rather than written again — a second literal is a
 	// number that drifts from the one the service enforces, and the drift
 	// shows as a page promising ten minutes for a code expired in five.
 	LinkCodeTTLMinutes int
@@ -246,7 +245,7 @@ func (s *Server) MyAccountAction(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	actor := authz.Actor{Principal: "session:" + userID, Source: "ui", UserAgent: r.UserAgent()}
+	actor := authz.Actor{Principal: api.ConsolePrincipal(userID), Source: "ui", UserAgent: r.UserAgent()}
 
 	var notice string
 	switch {
@@ -303,15 +302,14 @@ func (s *Server) MyAccountAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown account action", http.StatusNotFound)
 		return
 	}
-	http.Redirect(w, r, "/ui/account?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+	s.redirectNotice(w, r, "/ui/account", notice)
 }
 
 // renderIssuedLinkCode issues a code and renders the page with it, without a
 // redirect, so the code never reaches a URL.
 //
 // The cost is that a browser refresh re-POSTs and issues a second code. That
-// is acceptable and arguably correct: codes are single-use and expire in ten
-// minutes, so a spare one is harmless, whereas the post-redirect-get that
+// is acceptable and arguably correct: codes are single-use and expire soon, so a spare one is harmless, whereas the post-redirect-get that
 // would avoid it is precisely what leaked the first one.
 func (s *Server) renderIssuedLinkCode(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, actor authz.Actor) {
 	code, err := s.accounts.IssueLinkCode(ctx, userID, actor)
@@ -321,7 +319,7 @@ func (s *Server) renderIssuedLinkCode(ctx context.Context, w http.ResponseWriter
 	} else {
 		data.IssuedCode = code
 		data.IssuedCodeID = authz.LinkCodeID(code)
-		data.IssuedCodeExpiresAt = time.Now().UTC().Add(authz.LinkCodeTTL).Format(time.RFC3339)
+		data.IssuedCodeExpiresAt = time.Now().UTC().Add(s.accounts.LinkCodeTTL()).Format(time.RFC3339)
 	}
 	// A page displaying a one-time secret must not be cached, and must not
 	// hand the code's page URL to anything it loads.
@@ -335,11 +333,11 @@ func (s *Server) renderIssuedLinkCode(ctx context.Context, w http.ResponseWriter
 func (s *Server) myAccountData(ctx context.Context, r *http.Request, userID string) MyAccountData {
 	data := MyAccountData{
 		SlackLinkCommands:  s.slackLinkCommands,
-		LinkCodeTTLMinutes: int(authz.LinkCodeTTL / time.Minute),
+		LinkCodeTTLMinutes: int(s.accounts.LinkCodeTTL() / time.Minute),
 		adminCommonData:    adminCommonData{Title: "My account", CurrentPage: "my-account"},
 		Available:          s.accounts != nil,
 		UserID:             userID,
-		Notice:             r.URL.Query().Get("notice"),
+		Notice:             s.signedNotice(r),
 	}
 	if !data.Available {
 		return data
@@ -418,10 +416,10 @@ func (s *Server) setMyConnectorRepoScope(ctx context.Context, w http.ResponseWri
 		return
 	}
 	notice := "Saved the repo scope."
-	if _, err := api.SetCompanionKeyRepoScope(ctx, s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), "session:"+userID, "ui", r); err != nil {
+	if _, err := api.SetCompanionKeyRepoScope(ctx, s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), api.ConsolePrincipal(userID), "ui", r); err != nil {
 		notice = "Could not save the repo scope: " + err.Error()
 	}
-	http.Redirect(w, r, "/ui/account?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+	s.redirectNotice(w, r, "/ui/account", notice)
 }
 
 // revokeMyConnectedApp revokes one app's access through one of the user's
@@ -432,7 +430,7 @@ func (s *Server) revokeMyConnectedApp(ctx context.Context, w http.ResponseWriter
 	key := s.myConnectorKey(ctx, userID, keyID)
 	if key == nil {
 		if s.adminAuditRepo != nil {
-			if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: "session:" + userID,
+			if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: api.ConsolePrincipal(userID),
 				Source: "ui", Action: "companion.oauth.revoke_refused", Target: clientID, After: persistence.AuditDetail("key " + keyID), IP: clientIP(r), UserAgent: r.UserAgent()}); err != nil {
 				s.logger.Warn().Err(err).Str("user", userID).Msg("account: a refused Connected apps revoke could not be audited")
 			}
@@ -441,7 +439,7 @@ func (s *Server) revokeMyConnectedApp(ctx context.Context, w http.ResponseWriter
 		return
 	}
 	notice := "Nothing to revoke: that app held no live access."
-	revoked, err := api.RevokeCompanionOAuthGrant(ctx, s.companionOAuth, s.adminAuditRepo, key, clientID, "session:"+userID, "ui", r, time.Now().UTC())
+	revoked, err := api.RevokeCompanionOAuthGrant(ctx, s.companionOAuth, s.adminAuditRepo, key, clientID, api.ConsolePrincipal(userID), "ui", r, time.Now().UTC())
 	switch {
 	case err != nil:
 		s.logger.Warn().Err(err).Str("user", userID).Msg("account: Connected apps revoke failed")
@@ -449,7 +447,7 @@ func (s *Server) revokeMyConnectedApp(ctx context.Context, w http.ResponseWriter
 	case revoked:
 		notice = "Revoked the app's access."
 	}
-	http.Redirect(w, r, "/ui/account?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+	s.redirectNotice(w, r, "/ui/account", notice)
 }
 
 // requestCarriesAPIKey reports whether the auth middleware authenticated

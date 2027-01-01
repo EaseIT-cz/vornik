@@ -266,23 +266,8 @@ func (s *Server) respondMCPOAuthError(w http.ResponseWriter, err error) {
 // mcpOAuthActor identifies who is consenting, for the grant record. Best-effort by design: the
 // value is evidence, not authorization — the gate above already decided that.
 func mcpOAuthActor(r *http.Request) string {
-	if id := SessionIDFromContext(r.Context()); id != "" {
-		// The browser session id, not a user handle: it is the strongest
-		// stable identifier this layer has, and the identity behind it is
-		// resolvable from ui_sessions.
-		return "session:" + id
-	}
-	if key := APIKeyFromContext(r.Context()); key != "" {
-		// Never the key itself: this string lands in an audit row.
-		return "api-key:" + redactedKeyLabel(key)
+	if p := RequestPrincipal(r.Context()); p != "" {
+		return p // no part of a key itself: this string is stored
 	}
 	return "operator"
-}
-
-// redactedKeyLabel renders a stable, non-reversible label for an API key.
-func redactedKeyLabel(key string) string {
-	if len(key) <= 6 {
-		return "…"
-	}
-	return "…" + key[len(key)-4:]
 }

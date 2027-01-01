@@ -8,6 +8,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/fixitdoctor"
 	"vornik.io/vornik/internal/persistence"
@@ -166,7 +167,7 @@ func TestFixItDoctorAdapter_Apply_PropagatesResult(t *testing.T) {
 	}
 	adapter := newFixItDoctorAdapter(svc).(*fixItDoctorAdapter)
 
-	res, err := adapter.Apply(context.Background(), "fix-1", "op1", 0, "")
+	res, err := adapter.Apply(context.Background(), "fix-1", "op1", 0, "", api.FixItAuthority{Configuration: true, Credentials: true})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -174,7 +175,7 @@ func TestFixItDoctorAdapter_Apply_PropagatesResult(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
-	if _, err := adapter.Apply(context.Background(), "ghost", "op1", 0, ""); err == nil {
+	if _, err := adapter.Apply(context.Background(), "ghost", "op1", 0, "", api.FixItAuthority{Configuration: true, Credentials: true}); err == nil {
 		t.Fatal("expected an error for an unknown session")
 	}
 }
@@ -195,7 +196,7 @@ func TestFixItDoctorAdapter_Rollback_PropagatesResult(t *testing.T) {
 	}
 	adapter := newFixItDoctorAdapter(svc).(*fixItDoctorAdapter)
 
-	res, err := adapter.Rollback(context.Background(), "fix-1", "op1", "cpp_1")
+	res, err := adapter.Rollback(context.Background(), "fix-1", "op1", "cpp_1", api.FixItAuthority{Configuration: true, Credentials: true})
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -217,11 +218,14 @@ func (f fakeTaskRetrierAdapter) Retry(context.Context, string, string) (string, 
 
 type fakeConfigProposalPipelineAdapter struct{}
 
-func (fakeConfigProposalPipelineAdapter) File(context.Context, string, string, string) (string, string, error) {
+func (fakeConfigProposalPipelineAdapter) Check(context.Context, string, fixitdoctor.ProposedAction) error {
+	return nil
+}
+
+func (fakeConfigProposalPipelineAdapter) File(context.Context, string, fixitdoctor.ProposedAction) (string, string, error) {
 	return "cpp_1", "diff", nil
 }
-func (fakeConfigProposalPipelineAdapter) Apply(context.Context, string, string) error { return nil }
-func (fakeConfigProposalPipelineAdapter) Rollback(context.Context, string) error      { return nil }
+func (fakeConfigProposalPipelineAdapter) Rollback(context.Context, string) error { return nil }
 
 func TestToAPIFixItResult(t *testing.T) {
 	if got := toAPIFixItResult(nil); got != nil {

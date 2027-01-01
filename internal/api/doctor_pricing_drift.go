@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"vornik.io/vornik/internal/pricing"
 	"vornik.io/vornik/internal/pricing/upstream"
+	"vornik.io/vornik/internal/registry"
 )
 
 // checkPricingDrift reports prices that disagree with the PINNED upstream
@@ -20,7 +24,7 @@ import (
 //
 // Design https://docs.vornik.io,
 // amendment 2026-09-17.
-func (h *DoctorHandlers) checkPricingDrift() DoctorCheck {
+func (h *DoctorHandlers) checkPricingDrift(ctx context.Context) DoctorCheck {
 	snap, err := upstream.Load()
 	if err != nil {
 		return DoctorCheck{
@@ -29,12 +33,12 @@ func (h *DoctorHandlers) checkPricingDrift() DoctorCheck {
 			Message: fmt.Sprintf("pinned upstream price snapshot unreadable: %v", err),
 		}
 	}
-	return h.checkPricingDriftAgainst(snap)
+	return h.checkPricingDriftAgainst(ctx, snap)
 }
 
 // checkPricingDriftAgainst is the check against an explicit snapshot, so the
 // comparison is testable without rebuilding the embedded artifact.
-func (h *DoctorHandlers) checkPricingDriftAgainst(snap upstream.Snapshot) DoctorCheck {
+func (h *DoctorHandlers) checkPricingDriftAgainst(ctx context.Context, snap upstream.Snapshot) DoctorCheck {
 	name := "pricing_drift"
 	if h.pricingPath == "" {
 		// Examined nothing. Reporting OK here is the exact failure the parent
@@ -61,11 +65,17 @@ func (h *DoctorHandlers) checkPricingDriftAgainst(snap upstream.Snapshot) Doctor
 		rep.Compared, total, snap.Provenance.Repo, shortCommit(snap.Provenance.Commit), rep.Unmatched)
 
 	var items []string
+	used, usedErr := h.usedModels(ctx)
+	inUse := 0
 	for _, d := range rep.Drifted {
+		note := "not used here"
+		if usedErr != nil || used[d.ID] {
+			inUse++
+			note = "check the provider's price page; if ours is wrong, correct it in " + h.pricingPath
+		}
 		items = append(items, fmt.Sprintf(
-			"%s — ours in/out %.4f/%.4f, upstream %.4f/%.4f (%.0f%% apart). "+
-				"Decide which is right; nothing is applied automatically",
-			d.ID, d.OurInput, d.OurOutput, d.UpstreamInput, d.UpstreamOutput, d.Ratio*100))
+			"%s — ours in/out %.4f/%.4f, upstream %.4f/%.4f (%.0f%% apart): %s",
+			d.ID, d.OurInput, d.OurOutput, d.UpstreamInput, d.UpstreamOutput, d.Ratio*100, note))
 	}
 	// D8: an available field is a different action from a disagreement, so it
 	// is listed separately and never counted as drift.
@@ -84,12 +94,53 @@ func (h *DoctorHandlers) checkPricingDriftAgainst(snap upstream.Snapshot) Doctor
 		// Enrichment alone is not a wrong price, so the check still reads OK.
 		return DoctorCheck{Name: name, Status: "OK", Message: msg, Items: items}
 	}
-	return DoctorCheck{
-		Name:    name,
-		Status:  "WARNING",
-		Message: fmt.Sprintf("%d price(s) disagree with the pinned upstream snapshot — %s", len(rep.Drifted), scope),
-		Items:   items,
+	if inUse == 0 {
+		// A wrong price for a model nobody calls bills nothing. It is still
+		// listed, and warns with the first use or reference.
+		return DoctorCheck{Name: name, Status: "OK", Items: items,
+			Message: fmt.Sprintf("no model this install names in its configuration or called in the last %d days has a disputed price; "+
+				"%d other price(s) disagree with the pinned snapshot — %s", usedModelsDays, len(rep.Drifted), scope)}
 	}
+	msg := fmt.Sprintf("%d price(s) of models in use disagree with the pinned upstream snapshot, so costs and budgets may be wrong (%d disagree in all) — %s",
+		inUse, len(rep.Drifted), scope)
+	if usedErr != nil {
+		msg = fmt.Sprintf("%d price(s) disagree with the pinned upstream snapshot; which of these models are in use is unknown (%v) — %s",
+			len(rep.Drifted), usedErr, scope)
+	}
+	return DoctorCheck{Name: name, Status: "WARNING", Message: msg, Items: items}
+}
+
+// usedModelsDays is how far back a call makes a model "in use".
+const usedModelsDays = 30
+
+// usedModels are the models the configuration names, and those the cost ledger
+// holds: a client of the chat proxy can call a model no configuration names.
+func (h *DoctorHandlers) usedModels(ctx context.Context) (map[string]bool, error) {
+	if h.configDir == "" || h.db == nil {
+		return nil, errors.New("no config dir or no database")
+	}
+	reg := registry.New()
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
+		return nil, fmt.Errorf("load the configuration: %w", err)
+	}
+	used := map[string]bool{}
+	for model := range h.referencedModels(reg) {
+		used[model] = true
+	}
+	rows, err := h.db.QueryContext(ctx, `SELECT DISTINCT model FROM task_llm_usage WHERE recorded_at >= $1`,
+		time.Now().UTC().AddDate(0, 0, -usedModelsDays))
+	if err != nil {
+		return nil, fmt.Errorf("read the cost ledger: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var model string
+		if err := rows.Scan(&model); err != nil {
+			return nil, fmt.Errorf("read the cost ledger: %w", err)
+		}
+		used[model] = true
+	}
+	return used, rows.Err()
 }
 
 func shortCommit(c string) string {

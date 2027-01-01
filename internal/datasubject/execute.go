@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Art 17 erasure — execution (design §4.6 steps 2-3), increment 5 slice 5b.
@@ -38,6 +39,22 @@ type RowDeleter interface {
 // containment and filesystem-before-rows properties already tested.
 type ArtifactEraser interface {
 	EraseArtifact(ctx context.Context, artifactID string) (ArtifactErasureCounts, error)
+	// EraseDocument removes the text taken from an upload: its folder, its chunks
+	// with what they derived, and its row (GitHub #1435). sourceKept names the
+	// source artifact when it still exists.
+	EraseDocument(ctx context.Context, documentID string) (counts ArtifactErasureCounts, sourceKept string, err error)
+}
+
+// DerivedRowDeleter is a RowDeleter that says what a memory chunk took along.
+type DerivedRowDeleter interface {
+	DeleteRowDerived(ctx context.Context, table LinkableTable, rowID string) (ArtifactErasureCounts, error)
+}
+
+// SourceFileKept is an upload whose extracted text was erased while the file
+// itself stays, because it is not linked to the subject.
+type SourceFileKept struct {
+	DocumentID string `json:"document_id"`
+	ArtifactID string `json:"artifact_id"`
 }
 
 // TraceCacheEvictor evicts the assembled black-box traces (blackbox_trace_cache)
@@ -107,6 +124,12 @@ type Executor struct {
 	// §15.18). Nil (SQLite, where sessions live only in the daemon's memory)
 	// defers every channel_sessions action with reasonLiveSession.
 	Sessions ChannelSessionStore
+	// Person reaches the records found by the person's accounts, keys and chats
+	// (GitHub #1397). PostgreSQL only.
+	Person PersonRecords
+	// Access takes the access of an account away whose name was replaced
+	// (GitHub #1397).
+	Access AccessRemover
 	// TelegramSaves reaches the bot's named saves (§15.18.1). Nil: none.
 	TelegramSaves *TelegramSaves
 }
@@ -161,6 +184,11 @@ type ErasureResult struct {
 	Deleted []DeletedRecord `json:"deleted,omitempty"`
 	// ArtifactsErased counts source artifacts put through the cascade.
 	ArtifactsErased int `json:"artifacts_erased"`
+	// DocumentsErased counts extracted documents put through their cascade.
+	DocumentsErased int `json:"documents_erased"`
+	// SourceFilesKept lists the uploads behind them that still exist. Not a
+	// failure, but the subject must be told (GitHub #1435).
+	SourceFilesKept []SourceFileKept `json:"source_files_kept,omitempty"`
 	// DerivedChunksDeleted counts memory chunks the cascade removed.
 	DerivedChunksDeleted int `json:"derived_chunks_deleted"`
 	// DerivedGraphRowsDeleted counts what those chunks had DERIVED: knowledge
@@ -187,6 +215,23 @@ type ErasureResult struct {
 	// existing row. Separate from RowsDeleted because the subject is told a
 	// different thing about them.
 	CollisionDeleted []CollisionDeletion `json:"collision_deleted,omitempty"`
+
+	// AccountNames is what happened to the name on each of the subject's
+	// accounts, a name that was kept included (GitHub #1346).
+	AccountNames []AccountNameOutcome `json:"account_names,omitempty"`
+
+	// PersonRows counts what was deleted or masked without a link, because it
+	// belongs to the person's accounts, keys or chats (GitHub #1397).
+	PersonRows []PersonRowsOutcome `json:"person_rows,omitempty"`
+
+	// NotSearched counts the identifiers too short to search texts by, and
+	// LongerForms the texts where an identifier is left inside a longer word: an
+	// inflected form of the person's name, or somebody else's (GitHub #1521).
+	NotSearched int `json:"identifiers_not_searched,omitempty"`
+	LongerForms int `json:"texts_with_longer_forms,omitempty"`
+	// SmallLetters counts the texts that nothing ties to the person and that hold
+	// a one-word name in small letters only ("will"): they are left as they are.
+	SmallLetters int `json:"texts_with_name_in_small_letters,omitempty"`
 
 	// Deferred are rows that could not be actioned — a failed verification, a
 	// declined review, a fired version guard, or a missing capability.
@@ -247,6 +292,15 @@ func (e *Executor) Execute(ctx context.Context, plan *ErasurePlan) (*ErasureResu
 		idErr = errors.New("no identifier source is wired")
 	}
 
+	// Before the actions: they delete the sign-ins that say what is whose.
+	var scope PersonScope
+	if e.Person != nil {
+		var err error
+		if scope, err = e.Person.PersonScope(ctx, plan.SubjectID); err != nil {
+			return nil, fmt.Errorf("datasubject: read what belongs to the person: %w", err)
+		}
+	}
+
 	for _, a := range plan.Actions {
 		// Store-level deferrals come first, before any store is touched and
 		// whatever the disposition (design §15.10).
@@ -279,7 +333,7 @@ func (e *Executor) Execute(ctx context.Context, plan *ErasurePlan) (*ErasureResu
 						"masking could be verified; this row has NOT been changed", idErr))
 					break
 				}
-				e.applyTranscriptRedact(ctx, a, ids, plan, res)
+				e.applyTranscriptRedact(ctx, a, ids, slices.Concat(scope.Authors(), scope.TurnSpeakers(), scope.Handles), plan, res)
 				break
 			}
 			if e.Redact == nil || e.Redact.Redactor == nil || e.Redact.Rewriter == nil {
@@ -306,6 +360,8 @@ func (e *Executor) Execute(ctx context.Context, plan *ErasurePlan) (*ErasureResu
 			if retry := e.applyRedact(ctx, a, ids, plan, res); retry != nil {
 				retries = append(retries, *retry)
 			}
+		case DispositionAnonymise:
+			e.applyAnonymise(ctx, a, res)
 		default:
 			// An unknown disposition is a programming error, and treating it as
 			// a no-op would silently drop a row from the erasure.
@@ -330,6 +386,12 @@ func (e *Executor) Execute(ctx context.Context, plan *ErasurePlan) (*ErasureResu
 				next.survivorID))
 		}
 	}
+
+	if e.Person != nil {
+		e.erasePersonRecords(ctx, scope, ids, idErr, res)
+	}
+
+	res.dropErasedSources()
 
 	// After every action, whatever its outcome: a partial erasure still changed
 	// rows a cached trace may hold (design §15.12, GitHub #415 item 3).
@@ -429,19 +491,56 @@ func (e *Executor) applyDelete(ctx context.Context, a Action, res *ErasureResult
 			return
 		}
 		res.ArtifactsErased++
-		res.DerivedChunksDeleted += counts.ChunksDeleted
-		res.DerivedGraphEntitiesDeleted += counts.GraphEntitiesDeleted
-		res.DerivedGraphEdgesDeleted += counts.GraphEdgesDeleted
-		res.QuarantinedCopiesDeleted += counts.QuarantinedCopiesDeleted
+		res.addDerived(counts)
 		res.Deleted = append(res.Deleted, DeletedRecord{Table: a.Table, RowID: a.RowID})
 		return
 	}
-	if err := e.Rows.DeleteRow(ctx, a.Table, a.RowID); err != nil {
+	if a.Table == TableExtractedDocuments {
+		counts, source, err := e.Artifacts.EraseDocument(ctx, a.RowID)
+		res.addDerived(counts) // what went before a failure is gone too
+		if err != nil {
+			res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID, Err: err.Error()})
+			return
+		}
+		res.DocumentsErased++
+		if source != "" {
+			res.SourceFilesKept = append(res.SourceFilesKept, SourceFileKept{DocumentID: a.RowID, ArtifactID: source})
+		}
+		res.RowsDeleted++
+		res.Deleted = append(res.Deleted, DeletedRecord{Table: a.Table, RowID: a.RowID})
+		return
+	}
+	var counts ArtifactErasureCounts
+	var err error
+	if rows, ok := e.Rows.(DerivedRowDeleter); ok {
+		counts, err = rows.DeleteRowDerived(ctx, a.Table, a.RowID)
+	} else {
+		err = e.Rows.DeleteRow(ctx, a.Table, a.RowID)
+	}
+	if err != nil {
 		res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID, Err: err.Error()})
 		return
 	}
+	res.addDerived(counts)
 	res.RowsDeleted++
 	res.Deleted = append(res.Deleted, DeletedRecord{Table: a.Table, RowID: a.RowID})
+}
+
+func (r *ErasureResult) addDerived(c ArtifactErasureCounts) {
+	r.DerivedChunksDeleted += c.ChunksDeleted
+	r.DerivedGraphEntitiesDeleted += c.GraphEntitiesDeleted
+	r.DerivedGraphEdgesDeleted += c.GraphEdgesDeleted
+	r.QuarantinedCopiesDeleted += c.QuarantinedCopiesDeleted
+}
+
+// dropErasedSources takes off the list the source files that a later action of
+// the same erasure removed.
+func (r *ErasureResult) dropErasedSources() {
+	r.SourceFilesKept = slices.DeleteFunc(r.SourceFilesKept, func(k SourceFileKept) bool {
+		return slices.ContainsFunc(r.Deleted, func(d DeletedRecord) bool {
+			return d.Table == TableArtifacts && d.RowID == k.ArtifactID
+		})
+	})
 }
 
 // UnlinkableResidual is one audit row that mentions the subject but cannot be

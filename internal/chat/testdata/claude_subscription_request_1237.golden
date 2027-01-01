@@ -1,0 +1,63 @@
+POST /v1/messages?beta=true
+Accept: text/event-stream
+Accept-Encoding: gzip
+Anthropic-Beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,effort-2025-11-24
+Anthropic-Dangerous-Direct-Browser-Access: true
+Anthropic-Version: 2023-06-01
+Authorization: Bearer tok
+Content-Length: 945
+Content-Type: application/json
+User-Agent: claude-cli/2.1.114 (external, sdk-cli)
+X-App: cli
+X-Claude-Code-Session-Id: session
+X-Stainless-Arch: x64
+X-Stainless-Lang: js
+X-Stainless-Os: Linux
+X-Stainless-Package-Version: 0.81.0
+X-Stainless-Retry-Count: 0
+X-Stainless-Runtime: node
+X-Stainless-Runtime-Version: v24.3.0
+
+{"max_tokens":16000,"messages":[{"role":"user","content":[{"cache_control":{"type":"ephemeral"},"text":"task","type":"text"}]},{"role":"assistant","content":[{"text":"looking","type":"text"},{"id":"a0","input":{},"name":"file_read","type":"tool_use"},{"id":"b0","input":{},"name":"file_read","type":"tool_use"}]},{"role":"user","content":[{"content":"one","tool_use_id":"a0","type":"tool_result"},{"cache_control":{"type":"ephemeral"},"content":"two","tool_use_id":"b0","type":"tool_result"}]}],"metadata":{"user_id":"{\"device_id\":\"device\",\"account_uuid\":\"account\",\"session_id\":\"session\"}"},"model":"claude-sonnet-4-6","stream":true,"system":[{"text":"You are Claude Code, Anthropic's official CLI for Claude.","type":"text"},{"cache_control":{"type":"ephemeral"},"text":"role","type":"text"}],"thinking":{"budget_tokens":2048,"type":"enabled"},"tools":[{"description":"","input_schema":{"type":"object","properties":{}},"name":""}]}
+POST /v1/messages?beta=true
+Accept: text/event-stream
+Accept-Encoding: gzip
+Anthropic-Beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,effort-2025-11-24
+Anthropic-Dangerous-Direct-Browser-Access: true
+Anthropic-Version: 2023-06-01
+Authorization: Bearer tok
+Content-Length: 783
+Content-Type: application/json
+User-Agent: claude-cli/2.1.114 (external, sdk-cli)
+X-App: cli
+X-Claude-Code-Session-Id: session
+X-Stainless-Arch: x64
+X-Stainless-Lang: js
+X-Stainless-Os: Linux
+X-Stainless-Package-Version: 0.81.0
+X-Stainless-Retry-Count: 0
+X-Stainless-Runtime: node
+X-Stainless-Runtime-Version: v24.3.0
+
+{"max_tokens":16000,"messages":[{"role":"user","content":[{"text":"task","type":"text"}]},{"role":"assistant","content":[{"text":"looking","type":"text"},{"id":"a0","input":{},"name":"file_read","type":"tool_use"},{"id":"b0","input":{},"name":"file_read","type":"tool_use"}]},{"role":"user","content":[{"content":"one","tool_use_id":"a0","type":"tool_result"},{"content":"two","tool_use_id":"b0","type":"tool_result"}]}],"metadata":{"user_id":"{\"device_id\":\"device\",\"account_uuid\":\"account\",\"session_id\":\"session\"}"},"model":"claude-sonnet-4-6","stream":true,"system":[{"text":"You are Claude Code, Anthropic's official CLI for Claude.","type":"text"},{"cache_control":{"type":"ephemeral"},"text":"role","type":"text"}],"thinking":{"budget_tokens":8000,"type":"enabled"}}
+POST /v1/messages?beta=true
+Accept: text/event-stream
+Accept-Encoding: gzip
+Anthropic-Beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,effort-2025-11-24
+Anthropic-Dangerous-Direct-Browser-Access: true
+Anthropic-Version: 2023-06-01
+Authorization: Bearer tok
+Content-Length: 980
+Content-Type: application/json
+User-Agent: claude-cli/2.1.114 (external, sdk-cli)
+X-App: cli
+X-Claude-Code-Session-Id: session
+X-Stainless-Arch: x64
+X-Stainless-Lang: js
+X-Stainless-Os: Linux
+X-Stainless-Package-Version: 0.81.0
+X-Stainless-Retry-Count: 0
+X-Stainless-Runtime: node
+X-Stainless-Runtime-Version: v24.3.0
+
+{"max_tokens":16000,"messages":[{"role":"user","content":[{"text":"task","type":"text"}]},{"role":"assistant","content":[{"text":"looking","type":"text"},{"id":"a0","input":{},"name":"file_read","type":"tool_use"},{"id":"b0","input":{},"name":"file_read","type":"tool_use"}]},{"role":"user","content":[{"content":"one","tool_use_id":"a0","type":"tool_result"},{"content":"two","tool_use_id":"b0","type":"tool_result"}]}],"metadata":{"user_id":"{\"device_id\":\"device\",\"account_uuid\":\"account\",\"session_id\":\"session\"}"},"model":"claude-sonnet-4-6","stream":true,"system":[{"text":"You are Claude Code, Anthropic's official CLI for Claude.","type":"text"},{"cache_control":{"type":"ephemeral"},"text":"role","type":"text"}],"thinking":{"budget_tokens":2048,"type":"enabled"},"tools":[{"description":"Emit your final answer by calling this tool. The arguments object IS your response and is validated against the schema.","input_schema":{"type":"object"},"name":"answer"}]}

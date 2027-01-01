@@ -9,6 +9,7 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +17,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"vornik.io/vornik/internal/codespan"
 )
 
 // NotifyScraperBlock delivers a scraper-block alert to every operator
-// (config.AllowedUsers). Satisfies mcp.OperatorNotifier structurally (primitive
+// who gets the project's notices (mayGetNotices). Satisfies mcp.OperatorNotifier structurally (primitive
 // params → the mcp package need not import telegram). When screenshotJPEG is
 // non-empty it sends a photo with the alert as caption, falling back to a text
 // message if the photo upload fails; otherwise text only. Best-effort per
@@ -29,6 +32,9 @@ func (b *Bot) NotifyScraperBlock(ctx context.Context, project, host, reason, det
 	caption := buildBlockCaption(project, host, reason, detail, loginCmd)
 	var errs []error
 	for chatID := range b.config.AllowedUsers {
+		if !b.mayGetNotices(chatID, project) {
+			continue
+		}
 		var err error
 		if len(screenshotJPEG) > 0 {
 			if err = b.sendPhotoBytes(ctx, chatID, screenshotJPEG, caption); err != nil {
@@ -47,9 +53,8 @@ func (b *Bot) NotifyScraperBlock(ctx context.Context, project, host, reason, det
 	return errors.Join(errs...)
 }
 
-// buildBlockCaption composes the plain-text alert. Kept < Telegram's 1024-char
-// caption limit; no markup (all fields are system/operator-controlled, so no
-// HTML parse mode and no injection surface).
+// buildBlockCaption composes the alert. Kept < Telegram's 1024-char caption
+// limit. The command is marked as code, to copy (#1383).
 func buildBlockCaption(project, host, reason, detail, loginCmd string) string {
 	var sb strings.Builder
 	sb.WriteString("🔐 Scraper blocked — action needed\n")
@@ -65,7 +70,7 @@ func buildBlockCaption(project, host, reason, detail, loginCmd string) string {
 		sb.WriteString(")")
 	}
 	sb.WriteString("\n\nSolve it, then the next scan gets through:\n")
-	sb.WriteString(loginCmd)
+	sb.WriteString(codespan.Quote(loginCmd))
 	return sb.String()
 }
 
@@ -83,6 +88,17 @@ func (b *Bot) sendPhotoBytes(ctx context.Context, chatID int64, jpeg []byte, cap
 			return
 		}
 		if caption != "" {
+			caption, entities := renderText(caption, false)
+			if len(entities) > 0 {
+				raw, err := json.Marshal(entities)
+				if err == nil {
+					err = writer.WriteField("caption_entities", string(raw))
+				}
+				if err != nil {
+					_ = pw.CloseWithError(fmt.Errorf("multipart caption_entities: %w", err))
+					return
+				}
+			}
 			if err := writer.WriteField("caption", caption); err != nil {
 				_ = pw.CloseWithError(fmt.Errorf("multipart caption: %w", err))
 				return
@@ -99,13 +115,13 @@ func (b *Bot) sendPhotoBytes(ctx context.Context, chatID int64, jpeg []byte, cap
 		}
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/sendPhoto", b.baseURL), pr)
+	req, err := newRequest(ctx, http.MethodPost, fmt.Sprintf("%s/sendPhoto", b.baseURL), pr)
 	if err != nil {
 		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return fmt.Errorf("sendPhoto do: %w", err)
 	}

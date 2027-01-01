@@ -34,6 +34,20 @@ type doctorReport struct {
 	// DaemonRevision is the daemon's build revision, for the host
 	// image-freshness check.
 	DaemonRevision string `json:"daemon_revision,omitempty"`
+	// DaemonVersion and DaemonUID are for --fix of the agent image (#1291).
+	DaemonVersion string `json:"daemon_version,omitempty"`
+	DaemonUID     *int   `json:"daemon_uid,omitempty"`
+}
+
+// doctorDaemon is what the daemon says about itself for the host checks.
+type doctorDaemon struct {
+	Revision string
+	Version  string
+	UID      *int
+}
+
+func (r doctorReport) daemon() doctorDaemon {
+	return doctorDaemon{Revision: r.DaemonRevision, Version: r.DaemonVersion, UID: r.DaemonUID}
 }
 
 var (
@@ -55,12 +69,17 @@ Operational state:
 
 Schema & storage:
   config_validation     Validate all project/swarm/workflow YAML configs
-  workflow_swarm_compat Flag (project, workflow) pairs whose swarm can't satisfy the workflow's roles
+  workflow_swarm_compat Flag (project, workflow) pairs whose swarm can't satisfy the workflow's roles, and roles asked for subtasks they may not create
   role_prompt_sanity    Lint swarm role prompts: tool refs vs allowedTools, output shape, untrusted_content awareness
+  project_tool_list
+                        Projects whose permissions.allowedTools takes tools from their
+                        roles: names the project, the roles and the tools
+  forge_features        Forge features a project has switched on that its forge (GitHub
+                        or GitLab) does not have: names the project, the key and the feature
   eval_suite_lint       Parse configs/evals/*.json; flag suites with missing/incompatible project/workflow/swarm
   database_schema       Verify expected tables and indexes exist (incl. 2026.4.11+ additions)
   orphan_fk_rows        Detect orphan audit / watcher rows referencing missing tasks (cost-ledger rows are kept, reported)
-  orphan_worktrees      .worktrees/ subdirs with no matching live task
+  orphan_worktrees      .worktrees/ subdirs of finished tasks (--fix removes them) and of unknown tasks (reported, never removed)
   preserved_work        Work a failed merge-back pinned to refs/vornik/preserved/ (recover or let expire)
   config_crlf           Config files with CRLF line endings (UI YAML-writer drift); --fix normalizes to LF
   config_template_drift Deployed configs that lack what this version's templates ship (preserve-existing
@@ -71,11 +90,16 @@ skopeo or systemctl, and no daemon request may run a program):
   podman_config         Check podman availability and rootless configuration
   agent_images          Verify agent images referenced in swarm configs are available
   agent_image_uid       Compare the agent image's baked uid with the keep-id mapping
-  image_freshness       Deployment images vs the daemon's build (release record)
+  image_freshness       Deployment images vs the daemon's build (release record); --fix installs the release's agent image
+  agent_image_release   What the daemon's own check of the agent image found and did (packaged installs)
 
 Runtime:
+  project_folders_shared  Several live worker nodes, and nobody said that they share the project folders
+                        (runtime.project_workspace_shared)
   agent_daemon_reach    Agent containers can reach the daemon: a loopback server.address
-                        refuses every role that is not daemon-only
+                        refuses every role that is not daemon-only. Warns when
+                        runtime.default_network shares this host's network with the agents,
+                        or is not set, which gives them the internet
   env_file_freshness    Flag EnvironmentFile= entries modified after daemon
                         start (systemd reads them only at ExecStart, so
                         post-edit secrets are invisible until restart)
@@ -89,15 +113,17 @@ Security:
   credential_reuse      One secret serving two purposes (database, operator API, LLM provider, ...); states how many it examined, never prints a value
   secrets_permissions   Secrets files/dirs with world-readable permissions
   config_secret_hygiene Config.yaml plaintext secrets or loose permissions (recommends ${ENV_VAR})
+  chat_senders_without_access Telegram and Slack allowlist entries whose linked account is disabled or has no access, while the allowlist still admits them (identity.channel_compat: legacy); states how many it examined, names nobody
   redaction_seams       Secret scanning of chat_audit_log, chat_system_prompts, step_prompts, task_messages, execution_step_outcomes signals and memory_retrieval_audit queries before persist; warns when off, with rows written and unscanned since boot
   synthetic_voice_replies Voice replies with synthesised speech (AI Act Art 50(2)): off by default; warns when on (accepted single-layer marking, with its basis) or when asked for without the acknowledgement
-  secret_store_key      Agent credential store: a missing or wrong key while credentials exist is an error
+  secret_store_key      The key of the stored credentials and MCP sign-ins: missing or wrong while any exist is an error
   credentials_in_env_files Secrets the config uses still in a plaintext env file (move them with vornikctl credential import-env), in both a file and the store, or shadowed; states how many it examined, never a value
   approver_devices      Agent approvals: a warning when an agent namespace exists with no paired device or no push
   agent_namespace_budget Agent namespaces whose project budgets sum above the approved ceiling, naming the waiting cover request
   agent_model_catalogue Agent role models: agent_admin.models entries not offered to agent roles (no route, a command-line provider, or remote without an exact price)
   agent_connections_cgnat Approved agent API and MCP servers resolving to CGNAT 100.64.0.0/10 (a Tailscale peer); ERROR for each not on private_api_hosts, which the dial refuses; states how many it examined
   agent_private_hosts_unused agent_admin.private_api_hosts entries no approved agent connection uses (reach an agent could still ask for); states how many it examined
+  push_credential_not_sent Approved schedules and event subscriptions that push without their stored credential, because the address is http; names the host and the project or namespace; states how many it examined
   memory_provenance_clone Daemon-only provenance clones (memory.provenance_clone): usable or refused, and the sweep's last fetch of the trusted branch
   agent_refusal_burst   Agent namespaces with 20 or more refused agent-admin calls in the last hour (a loop or a probe); states how many it examined
   memory_sensitivity_cap Roles with memorySearch.maxSensitivity: how many of their project's chunks carry each tier and how many the cap admits; warns when a cap admits none
@@ -125,7 +151,15 @@ Models:
                         on the setup model is never a warning
   role_output_cap       A role model with a declared reasoning level, or a
                         fallback with no model_limits entry of its own, whose
-                        output cap (after the route's cap) is under 32768
+                        output cap (after the route's cap) is under 32768; or a
+                        size set for the model or role that the route's cap
+                        lowers to under 32768
+  role_thinking_cap     A role model's thinking cap that is not below its reply
+                        limit, or that has no reasoning level beside it
+  write_judge           Projects in taint-lineage mode judge whose judge is not
+                        of another model family than the models that work
+  independent_checkers  Workflow steps with independent_of whose model is not of
+                        another family than that of the steps they check
 
 Cost & budget:
   pricing_coverage      Models in swarm configs missing from pricing.yaml
@@ -139,7 +173,10 @@ Cost & budget:
 
 Use --fix to automatically repair stale_leases, orphaned_watchers,
 stuck_executions, task_state_audit, orphan_fk_rows, orphan_worktrees,
-secrets_permissions, and dispatcher_role findings. Schema, runtime,
+secrets_permissions, and dispatcher_role findings. It also replaces an agent
+image that is not the one of the daemon's release (image_freshness): it
+downloads the release's image by its signed digest and keeps the old one as
+vornik-agent:previous. Run it as the user that runs the daemon. Schema, runtime,
 security posture, pricing, and budget checks are diagnostic only
 because they require operator config changes or external runtime actions.
 
@@ -206,7 +243,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	// instead of being forwarded. The host checks are spliced into the raw body
 	// in place of the daemon's host_checks pointer.
 	if doctorJSON {
-		body, err = mergeHostChecksJSON(doctorContext(cmd), body, report.DaemonRevision)
+		body, err = mergeHostChecksJSON(doctorContext(cmd), body, report.daemon())
 		if err != nil {
 			return fmt.Errorf("failed to merge host checks: %w", err)
 		}

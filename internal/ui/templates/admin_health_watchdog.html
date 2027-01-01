@@ -29,7 +29,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Failures}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.UpdatedAt.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.UpdatedAt.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs"><a class="text-brand-400 font-mono" href="/ui/executions/{{.ExecutionID}}">{{shortID .ExecutionID}}</a></td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs"><a class="text-brand-400 font-mono" href="/ui/tasks/{{.TaskID}}">{{shortID .TaskID}}</a></td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.ProjectID}}</td>

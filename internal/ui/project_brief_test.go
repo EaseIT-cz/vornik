@@ -27,7 +27,7 @@ func briefServer(t *testing.T, root string) (*Server, *reloadingReloader) {
 }
 
 func postBriefForm(values url.Values) *http.Request {
-	req := httptest.NewRequest(http.MethodPost, "/projects/form-demo/brief", strings.NewReader(values.Encode()))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/form-demo/brief", strings.NewReader(values.Encode())))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return req
 }

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
@@ -18,7 +17,7 @@ type OrphanTask struct {
 	// another daemon's container (the bench daemon shares the podman user on
 	// the reference host), or a task deleted by hand. Such a container is kept.
 	Found bool
-	// Terminal is completed, failed or cancelled.
+	// Terminal is completed, failed, cancelled or closed.
 	Terminal bool
 	// UpdatedAt is written at the terminal transition and only later after
 	// it, so an age measured from it is a lower bound.
@@ -32,21 +31,18 @@ type OrphanTaskLookup func(ctx context.Context, taskID string) (OrphanTask, erro
 
 // The sweep's outcomes, the label of vornik_runtime_orphan_sweep_total.
 const (
-	SweepRemovedExited    = "removed_exited"
-	SweepRemovedRunaway   = "removed_runaway"
-	SweepKeptLive         = "kept_live"
-	SweepKeptUnknown      = "kept_unknown"
-	SweepKeptLookupFailed = "kept_lookup_failed"
+	SweepRemovedExited       = "removed_exited"
+	SweepRemovedRunaway      = "removed_runaway"
+	SweepRemovedNeverStarted = "removed_never_started"
+	SweepKeptLive            = "kept_live"
+	SweepKeptUnknown         = "kept_unknown"
+	SweepKeptLookupFailed    = "kept_lookup_failed"
 )
 
-// runawayGrace is how long a running container may outlive its task's
-// terminal transition before the sweep removes it.
+// runawayGrace is how long a container that has not ended (running, paused or
+// never started) may outlive its task's terminal transition before the sweep
+// removes it. It leaves alone a start that is still under way (#1468).
 const runawayGrace = 10 * time.Minute
-
-// warmTaskPrefix marks the pool's warm containers (pool.go labels them
-// vornik.taskId=warm-<nanoseconds>); the pool owns them, so they are skipped
-// before any lookup.
-const warmTaskPrefix = "warm-"
 
 // SweepOrphans runs one pass over this host's vornik-managed containers and
 // returns how many fell under each outcome.
@@ -62,14 +58,14 @@ func (m *Manager) SweepOrphans(ctx context.Context, lookup OrphanTaskLookup, now
 	seen := make(map[string]bool, len(containers))
 	for _, c := range containers {
 		seen[c.ID] = true
-		if c.TaskID == "" || strings.HasPrefix(c.TaskID, warmTaskPrefix) {
+		if c.TaskID == "" {
 			continue
 		}
 		rule := m.sweepRule(ctx, c, lookup, now)
 		counts[rule]++
 		m.metrics.RecordOrphanSweep(rule)
 		switch rule {
-		case SweepRemovedExited, SweepRemovedRunaway:
+		case SweepRemovedExited, SweepRemovedRunaway, SweepRemovedNeverStarted:
 			if err := m.RemoveContainer(ctx, c.ID, true); err != nil {
 				m.logger.Warn().Err(err).Str("container_id", c.ID).Str("task_id", c.TaskID).Str("rule", rule).
 					Msg("orphan sweep: removal failed; the next pass retries")
@@ -98,8 +94,12 @@ func (m *Manager) sweepRule(ctx context.Context, c *Container, lookup OrphanTask
 		return SweepKeptLive
 	case c.Status == StatusExited || c.Status == StatusStopped:
 		return SweepRemovedExited
-	case c.Status == StatusRunning && now.Sub(task.UpdatedAt) > runawayGrace:
+	case now.Sub(task.UpdatedAt) <= runawayGrace:
+		return SweepKeptLive
+	case c.Status == StatusRunning || c.Status == StatusPaused:
 		return SweepRemovedRunaway
+	case c.Status == StatusCreated:
+		return SweepRemovedNeverStarted
 	default:
 		return SweepKeptLive
 	}

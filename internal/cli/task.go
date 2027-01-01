@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/startedby"
 )
 
 // Task responses from the API
@@ -28,9 +29,15 @@ type taskResponse struct {
 	Priority  int    `json:"priority"`
 	CreatedAt string `json:"createdAt"`
 	LastError string `json:"lastError,omitempty"`
+	// EndMessage is what the workflow says about the completed end the task
+	// reached; `task list` does not carry it (GitHub #1268).
+	EndMessage string `json:"endMessage,omitempty"`
 	// ParentTaskID is the delegating parent; empty for a top-level task or
 	// from a daemon older than GitHub #408.
 	ParentTaskID string `json:"parentTaskId,omitempty"`
+	// StartedBy says who started the task; nil from a daemon older than GitHub
+	// #1224.
+	StartedBy *startedby.Starter `json:"startedBy,omitempty"`
 }
 
 type listTasksResponse struct {
@@ -142,11 +149,12 @@ Examples:
 }
 
 var taskGetCmd = &cobra.Command{
-	Use:   "get <taskId>",
-	Short: "Get a single task's details",
-	Long:  "Fetch one task by ID. Prints the task envelope (status, workflow, timestamps) and, with --json, the full API response including payload.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runTaskGet,
+	Use:     "get <taskId>",
+	Aliases: []string{"show"},
+	Short:   "Get a single task's details",
+	Long:    "Fetch one task by ID. Prints the task envelope (status, type, priority, creation time, who started it) and, with --json, the full API response including payload.",
+	Args:    cobra.ExactArgs(1),
+	RunE:    runTaskGet,
 }
 
 // tailCmd is a top-level alias for `vornikctl task tail`. Both share the
@@ -352,8 +360,23 @@ func runTaskGet(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Type:       %s\n", t.TaskType)
 	fmt.Printf("Priority:   %d\n", t.Priority)
 	fmt.Printf("Created:    %s\n", t.CreatedAt)
+	if t.StartedBy != nil {
+		fmt.Printf("Started by: %s\n", t.StartedBy.Text)
+		if t.StartedBy.Note != "" {
+			fmt.Printf("            %s\n", t.StartedBy.Note)
+		}
+		if t.StartedBy.TaskID != "" {
+			fmt.Printf("            task %s\n", t.StartedBy.TaskID)
+		}
+		if t.StartedBy.MissionID != "" {
+			fmt.Printf("            mission %s\n", t.StartedBy.MissionID)
+		}
+	}
 	if t.LastError != "" {
 		fmt.Printf("Last error: %s\n", t.LastError)
+	}
+	if t.EndMessage != "" {
+		fmt.Printf("Ended:      %s\n", t.EndMessage)
 	}
 	return nil
 }
@@ -505,14 +528,18 @@ func taskPageIsLast(page listTasksResponse, offset, want int) bool {
 // printTaskList renders the table and the footer that states the cut.
 func printTaskList(out taskListOutput) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tTYPE\tPRIORITY\tPARENT\tCREATED AT")
+	_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tTYPE\tPRIORITY\tPARENT\tCREATED AT\tSTARTED BY")
 	for _, task := range out.Tasks {
 		parent := task.ParentTaskID
 		if parent == "" {
 			parent = "-"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
-			task.TaskID, task.Status, task.TaskType, task.Priority, parent, task.CreatedAt)
+		startedBy := "-"
+		if task.StartedBy != nil {
+			startedBy = task.StartedBy.Short()
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+			task.TaskID, task.Status, task.TaskType, task.Priority, parent, task.CreatedAt, startedBy)
 	}
 	_ = w.Flush()
 

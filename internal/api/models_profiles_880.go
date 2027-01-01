@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -226,10 +225,7 @@ func (h *DoctorHandlers) auditModelProfile(ctx context.Context, r *http.Request,
 	if h.server == nil || h.server.adminAuditRepo == nil {
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	after, _ := json.Marshal(map[string]any{"profile": name, "ok": ok, "model_check_skipped": forced})
 	_ = h.server.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
 		Principal: principal, Source: "api", Action: "models.profile.apply", Target: name,
@@ -257,12 +253,9 @@ func (h *DoctorHandlers) ModelTiers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
-		var ve *registry.ValidationError
-		if !errors.As(err, &ve) {
-			respondError(w, http.StatusInternalServerError, "REGISTRY_LOAD", err.Error())
-			return
-		}
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
+		respondError(w, http.StatusInternalServerError, "REGISTRY_LOAD", err.Error())
+		return
 	}
 	var out []roleTierDTO
 	for _, sw := range reg.ListSwarms() {

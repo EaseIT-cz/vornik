@@ -25,7 +25,7 @@ func (r *Repository) Reach(ctx context.Context, subjectID string) (datasubject.R
 // of an execution that retrieved a linked memory chunk; and every call made
 // outside a task in a linked row's project.
 func (r *Repository) ReachCalls(ctx context.Context, subjectID string) ([]datasubject.ReachCall, error) {
-	links, err := r.ListLinks(ctx, subjectID)
+	links, err := r.LinksWithAuthored(ctx, subjectID, datasubject.SharedRow)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (r *Repository) reachRows(ctx context.Context, via, q string, args []any) (
 
 // strings reads one non-empty text column.
 func (r *Repository) strings(ctx context.Context, q string, args []any) ([]string, error) {
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.q().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, r.d.mapErr(err)
 	}

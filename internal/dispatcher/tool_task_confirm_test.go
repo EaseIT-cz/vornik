@@ -46,10 +46,10 @@ type taskToolCase struct {
 
 var taskToolCases = []taskToolCase{
 	{"cancel", scopeCancelTask, persistence.TaskStatusRunning, func(te *ToolExecutor, ctx context.Context, a string) ToolResult {
-		return te.cancelTask(ctx, a, nil)
+		return te.cancelTask(ctx, a, []string{"*"})
 	}},
 	{"retry", scopeRetryTask, persistence.TaskStatusFailed, func(te *ToolExecutor, ctx context.Context, a string) ToolResult {
-		return te.retryTask(ctx, a, nil)
+		return te.retryTask(ctx, a, []string{"*"})
 	}},
 }
 
@@ -234,13 +234,13 @@ func TestTaskTools_AuthorizationConsumedEvenWhenTheActionFails(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedTaskAck(confirms, scopeCancelTask, "t1", testMemOperator, time.Now().Add(time.Hour))
 	te := taskExecutor(confirms, repo)
-	if res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil); !strings.Contains(res.Content, "Error") {
+	if res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"}); !strings.Contains(res.Content, "Error") {
 		t.Fatalf("the failing action must surface its error: %q", res.Content)
 	}
 	if _, ok := confirms.get(testMemChannel); ok {
 		t.Fatal("a failed action left its authorization in place")
 	}
-	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	if calls != 1 {
 		t.Fatalf("the retried call acted again without a new acknowledgement (calls=%d)", calls)
 	}
@@ -255,7 +255,7 @@ func TestTaskTools_ProposalReplacesAPendingProposalOfAnotherKind(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedPendingScope(confirms, string(memoryScopeShared))
 	te := taskExecutor(confirms, mutationRepo(persistence.TaskStatusRunning, &mutated))
-	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	row, ok := confirms.get(testMemChannel)
 	if !ok || row.Scope != scopeCancelTask {
 		t.Fatalf("the cancel proposal must replace the pending shared proposal: %+v", row)

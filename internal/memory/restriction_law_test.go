@@ -40,14 +40,14 @@ var restrictionExempt = map[string]string{
 	"internal/memory/project_cache_eviction.go:EvictProjectEmbeddingCache": "project deletion: derives cache keys of rows being deleted",
 	"internal/persistence/postgres/chunk_redactor.go:LoadChunk":            "Art 16/17 rewrite of a linked row",
 	"internal/persistence/postgres/chunk_redactor.go:RedactChunk":          "Art 16/17 rewrite of a linked row",
-	"internal/persistence/subjectstore/repository.go:DeleteRow":            "Art 17 row deletion",
+	"internal/persistence/subjectstore/repository.go:chunkCacheKeys":       "Art 17 row deletion: derives the cache keys of the row being deleted",
 	"internal/memory/repository_correct.go:evictionCacheKeys":              "eviction (hard delete) derives cache keys of rows being deleted",
 	"internal/memory/repository.go:CountChunksMissingTitle":                "a COUNT of rows with no title; returns a number, not content",
 	"internal/memory/repository.go:DocumentVersionIsWhole":                 "ingest integrity check; compares stored text, sends nothing onward",
 	"internal/memory/repository_correct.go:ChunkPreviewByID":               "operator correction/forget flow shows the row it is about to act on",
 	"internal/memory/repository_correct.go:ListUnverifiedChunks":           "operator administration (vornikctl memory audit)",
 	"internal/retention/memory_approval.go:MemoryApprovalRequests":         "operator approval of a deletion; the approver must see what is deleted",
-	"internal/api/doctor_memory_text_damage.go:checkMemoryTextDamage":      "integrity sweep (GitHub #389): scans text in-process, returns only counts and chunk ids, sends no content onward",
+	"internal/memory/text_damage_sweep.go:SweepTextDamage":                 "integrity sweep (GitHub #389): scans text in-process, returns only counts and chunk ids, sends no content onward",
 }
 
 // contentRead matches a SELECT whose text names the chunk's content or its

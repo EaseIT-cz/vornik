@@ -178,7 +178,31 @@ func gitConfigPins() []string {
 	if global == "" {
 		global = os.DevNull
 	}
-	return []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + global}
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + global, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(nestedRepoPins))}
+	for i, kv := range nestedRepoPins {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
+	}
+	return env
+}
+
+// nestedRepoPins keep daemon git out of a repository nested in a working tree
+// (GitHub #1698). Git starts a child in a gitlink's folder to see whether it
+// changed, and that child reads the nested repository's own config, which an
+// agent can write; the pins of the outer command do not reach it.
+//   - diff.ignoreSubmodules=dirty: status, diff and commit do not start it.
+//     Not "all": that would also hide a changed gitlink between two commits,
+//     which the held-change check must see.
+//   - submodule.recurse=false: no command enters a gitlink by configuration.
+//   - core.fsmonitor=false: git hands these variables on to a child, so this
+//     program stays off there too. It is the second line only: a clean filter
+//     has a name the agent chooses, and cannot be pinned.
+//
+// `git add -A`, `git add -u` and `git stash create` look inside whatever these
+// say; the executor's stageAll excludes nested repositories by path.
+var nestedRepoPins = [][2]string{
+	{"diff.ignoreSubmodules", "dirty"},
+	{"submodule.recurse", "false"},
+	{"core.fsmonitor", "false"},
 }
 
 // --- S6-D4 composition ---

@@ -69,6 +69,9 @@ type ModelHealthSnapshot struct {
 	Model     string
 	State     string
 	OpenSince time.Time
+	// RetryAt is when an open circuit next lets a call through; zero in any
+	// other state.
+	RetryAt time.Time
 	// TripReason is why the circuit last opened (TripReasonRate,
 	// TripReasonConsecutive, TripReasonProbeFailed) while it is not closed;
 	// empty when closed (outcome-quality LLD §S5 #16).
@@ -112,7 +115,8 @@ func (h *HealthGatedProvider) ModelHealthSnapshot() []ModelHealthSnapshot {
 			route, model = key[:i], key[i+1:]
 		}
 		state, openedAt := b.Snapshot()
-		out = append(out, ModelHealthSnapshot{Route: route, Model: model, State: state, OpenSince: openedAt, TripReason: openTripReason(state, b)})
+		retryAt, _ := b.HalfOpenAt()
+		out = append(out, ModelHealthSnapshot{Route: route, Model: model, State: state, OpenSince: openedAt, RetryAt: retryAt, TripReason: openTripReason(state, b)})
 		return true
 	})
 	return out
@@ -154,7 +158,8 @@ func (h *HealthGatedProvider) gate(ctx context.Context, call func() (*ChatRespon
 	}
 	if !permitted {
 		h.setStateGauge(model, state)
-		return nil, &ModelUnhealthyError{Route: h.routeName, Model: model, State: state.Label(), OpenSince: b.OpenSince()}
+		retryAt, _ := b.HalfOpenAt()
+		return nil, &ModelUnhealthyError{Route: h.routeName, Model: model, State: state.Label(), OpenSince: b.OpenSince(), RetryAt: retryAt}
 	}
 	resp, err := call()
 	if IsTemplateRejection(err) {
@@ -170,8 +175,7 @@ func (h *HealthGatedProvider) gate(ctx context.Context, call func() (*ChatRespon
 	// shape/plausibility errors, nil, and caller-cancellation all count as
 	// success (the model is reachable). IsUpstreamInfraError already excludes
 	// context.Canceled and includes DeadlineExceeded (§5.3).
-	ok := !IsUpstreamInfraError(err)
-	newState, tripped, changed := b.Record(ok, probe)
+	newState, tripped, changed := b.RecordErr(err, probe)
 	h.setStateGauge(model, newState)
 	if tripped {
 		h.incTrips(model, b.TripReason())

@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,9 +28,14 @@ type apiPipeline struct {
 }
 
 type apiJob struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	Status        string `json:"status"`
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	Stage         string     `json:"stage"`
+	Status        string     `json:"status"`
+	AllowFailure  bool       `json:"allow_failure"`
+	FailureReason string     `json:"failure_reason"`
+	StartedAt     *time.Time `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
 	ArtifactsFile *struct {
 		Filename string `json:"filename"`
 		Size     int64  `json:"size"`
@@ -129,7 +135,7 @@ func (p *Provider) pipelineJobs(ctx context.Context, repo string, runID int64) (
 			return nil, err
 		}
 		all = append(all, jobs...)
-		if h.Get("X-Next-Page") == "" || len(jobs) == 0 {
+		if !hasNextPage(h, len(jobs)) {
 			break
 		}
 	}
@@ -163,7 +169,7 @@ func (p *Provider) mergeRequestAtHead(ctx context.Context, repo, sha string) int
 				found = append(found, m.IID)
 			}
 		}
-		if h.Get("X-Next-Page") == "" || len(mrs) == 0 {
+		if !hasNextPage(h, len(mrs)) {
 			break
 		}
 	}
@@ -196,29 +202,11 @@ func (p *Provider) ListCIArtifacts(ctx context.Context, repo string, runID int64
 }
 
 // FetchCIArtifact downloads a job's archive (a ZIP), refusing anything over
-// maxBytes before and while reading, as GitHub's reader does. An instance
-// with object storage answers with a redirect; PRIVATE-TOKEN is a custom
-// header Go would carry to the storage host, so the redirect is followed by
-// hand, once, over https, as a new request without it.
+// maxBytes before and while reading, as GitHub's reader does.
 func (p *Provider) FetchCIArtifact(ctx context.Context, repo string, artifactID int64, maxBytes int64) ([]byte, error) {
-	tok := p.token()
-	if tok == "" {
-		return nil, errNoToken
-	}
-	u := fmt.Sprintf("%s%s/jobs/%d/artifacts", p.apiBase, projectPath(repo), artifactID)
-	resp, err := p.getRaw(ctx, u, tok)
+	resp, err := p.openDownload(ctx, fmt.Sprintf("%s/jobs/%d/artifacts", projectPath(repo), artifactID))
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect {
-		_ = resp.Body.Close()
-		loc, perr := url.Parse(resp.Header.Get("Location"))
-		if perr != nil || loc.Scheme != "https" || loc.Host == "" {
-			return nil, fmt.Errorf("%s: artifact redirect to %q refused: https only", who, resp.Header.Get("Location"))
-		}
-		if resp, err = p.getRaw(ctx, loc.String(), ""); err != nil {
-			return nil, err
-		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -242,6 +230,31 @@ func (p *Provider) FetchCIArtifact(ctx context.Context, repo string, artifactID 
 	return data, nil
 }
 
+// openDownload opens a job's artifact or log. An instance with object storage
+// answers with a redirect; PRIVATE-TOKEN is a custom header Go would carry to
+// the storage host, so the redirect is followed by hand, once, over https, as
+// a new request without it. The caller closes the body.
+func (p *Provider) openDownload(ctx context.Context, path string) (*http.Response, error) {
+	tok := p.token()
+	if tok == "" {
+		return nil, errNoToken
+	}
+	resp, err := p.getRaw(ctx, p.apiBase+path, tok)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusTemporaryRedirect {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	// The address may carry a signature, so no error quotes it.
+	if err != nil || loc.Scheme != "https" || loc.Host == "" {
+		return nil, fmt.Errorf("%s: a download redirect was refused: https only", who)
+	}
+	return p.getRaw(ctx, loc.String(), "")
+}
+
 // getRaw sends one GET through the guarded client, with the token only when
 // tok is set. The caller closes the body.
 func (p *Provider) getRaw(ctx context.Context, u, tok string) (*http.Response, error) {
@@ -254,6 +267,9 @@ func (p *Provider) getRaw(ctx context.Context, u, tok string) (*http.Response, e
 	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
+		if ue := (*url.Error)(nil); errors.As(err, &ue) {
+			err = ue.Err // without the address and its query
+		}
 		return nil, fmt.Errorf("%s: GET %s: %w", who, req.URL.Path, err)
 	}
 	return resp, nil

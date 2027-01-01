@@ -110,9 +110,9 @@ func (r *IdentityRepository) SetUserDisabled(ctx context.Context, userID string,
 		}
 		return nil
 	}
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		return r.disableUserWithExec(ctx, exec, userID)
-	})
+	}))
 }
 
 func (r *IdentityRepository) disableUserWithExec(ctx context.Context, exec DBTX, userID string) error {
@@ -133,7 +133,7 @@ func (r *IdentityRepository) disableUserWithExec(ctx context.Context, exec DBTX,
 // RevokeSessionsForUser revokes every active ui_sessions row for userID.
 // Zero active sessions is not an error.
 func (r *IdentityRepository) RevokeSessionsForUser(ctx context.Context, userID string) error {
-	return revokeSessionsForUserWithExec(ctx, r.db, userID)
+	return flushed(ctx, r.db, revokeSessionsForUserWithExec(ctx, r.db, userID))
 }
 
 func revokeSessionsForUserWithExec(ctx context.Context, exec DBTX, userID string) error {
@@ -154,7 +154,7 @@ func revokeSessionsForUserWithExec(ctx context.Context, exec DBTX, userID string
 // the per-request capping rule kills on their next use; the reverse order
 // would leave a live key, which nothing else catches.
 func (r *IdentityRepository) RevokeSessionsForCredential(ctx context.Context, keyID string) error {
-	return revokeSessionsForCredentialWithExec(ctx, r.db, keyID)
+	return flushed(ctx, r.db, revokeSessionsForCredentialWithExec(ctx, r.db, keyID))
 }
 
 func revokeSessionsForCredentialWithExec(ctx context.Context, exec DBTX, keyID string) error {
@@ -215,12 +215,12 @@ func (r *IdentityRepository) GetGroupByName(ctx context.Context, name string) (*
 // SetGroupProjects replaces the group's project set WHOLESALE inside one
 // transaction and revokes the members' sessions in the same transaction.
 func (r *IdentityRepository) SetGroupProjects(ctx context.Context, groupID string, projects []string) error {
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		if err := replaceGroupProjectsWithExec(ctx, exec, groupID, projects); err != nil {
 			return err
 		}
 		return revokeSessionsForGroupWithExec(ctx, exec, groupID)
-	})
+	}))
 }
 
 // replaceGroupProjectsWithExec is the DELETE + INSERTs both
@@ -244,7 +244,7 @@ func replaceGroupProjectsWithExec(ctx context.Context, exec DBTX, groupID string
 func (r *IdentityRepository) SetGroupRole(ctx context.Context, groupID, role string) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE groups SET role = ? WHERE id = ?`, role, groupID)
-	return mapIdentityDBError(err)
+	return flushed(ctx, r.db, mapIdentityDBError(err))
 }
 
 // AddGroupMember inserts a membership; idempotent.
@@ -259,7 +259,7 @@ func (r *IdentityRepository) AddGroupMember(ctx context.Context, groupID, userID
 func (r *IdentityRepository) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
 	_, err := r.db.ExecContext(ctx,
 		`DELETE FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID)
-	return mapIdentityDBError(err)
+	return flushed(ctx, r.db, mapIdentityDBError(err))
 }
 
 // BindIdentity inserts a channel binding or reactivates a REVOKED one. An
@@ -275,7 +275,8 @@ func (r *IdentityRepository) BindIdentity(ctx context.Context, id *persistence.U
 		`INSERT INTO user_identities (id, user_id, channel, external_id, display, created_at)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (channel, external_id)
-DO UPDATE SET user_id = excluded.user_id, display = excluded.display, revoked_at = NULL
+DO UPDATE SET user_id = excluded.user_id, display = excluded.display, revoked_at = NULL,
+    email = NULL, email_verified = FALSE
 WHERE user_identities.revoked_at IS NOT NULL
    OR user_identities.user_id = excluded.user_id`,
 		id.ID, id.UserID, id.Channel, id.ExternalID, nullStr(id.Display), sqliteTime(id.CreatedAt))
@@ -296,9 +297,10 @@ func (r *IdentityRepository) RebindIdentity(ctx context.Context, id *persistence
 		`INSERT INTO user_identities (id, user_id, channel, external_id, display, created_at)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (channel, external_id)
-DO UPDATE SET user_id = excluded.user_id, display = excluded.display, revoked_at = NULL`,
+DO UPDATE SET user_id = excluded.user_id, display = excluded.display, revoked_at = NULL,
+    email = NULL, email_verified = FALSE`,
 		id.ID, id.UserID, id.Channel, id.ExternalID, nullStr(id.Display), sqliteTime(id.CreatedAt))
-	return mapIdentityDBError(err)
+	return flushed(ctx, r.db, mapIdentityDBError(err))
 }
 
 // MigrateIdentityExternalID repoints an ACTIVE binding from a legacy
@@ -333,7 +335,7 @@ WHERE channel = ? AND external_id = ? AND revoked_at IS NULL`,
 // UPDATE's WHERE clause, making the ownership test and the write atomic
 // (audit 2026-09-15 CA-10).
 func (r *IdentityRepository) RevokeIdentityOwnedBy(ctx context.Context, channel, externalID, expectedUserID string) error {
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		var userID string
 		err := exec.QueryRowContext(ctx,
 			`UPDATE user_identities SET revoked_at = ?
@@ -347,14 +349,14 @@ func (r *IdentityRepository) RevokeIdentityOwnedBy(ctx context.Context, channel,
 			return mapIdentityDBError(err)
 		}
 		return revokeSessionsForUserWithExec(ctx, exec, userID)
-	})
+	}))
 }
 
 // RevokeIdentity soft-deletes an ACTIVE binding and revokes the owning
 // user's sessions in the same transaction; ErrIdentityNotFound when no
 // active binding matches.
 func (r *IdentityRepository) RevokeIdentity(ctx context.Context, channel, externalID string) error {
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		var userID string
 		err := exec.QueryRowContext(ctx,
 			`UPDATE user_identities SET revoked_at = ?
@@ -368,6 +370,35 @@ func (r *IdentityRepository) RevokeIdentity(ctx context.Context, channel, extern
 			return mapIdentityDBError(err)
 		}
 		return revokeSessionsForUserWithExec(ctx, exec, userID)
+	}))
+}
+
+// RefreshIdentityLabel follows the interface contract. The first statement is a
+// write, so the transaction holds SQLite's write lock before it reads the
+// previous label.
+func (r *IdentityRepository) RefreshIdentityLabel(ctx context.Context, channel, externalID string, label persistence.IdentityLabel) error {
+	return r.withTx(ctx, func(exec DBTX) error {
+		if _, err := exec.ExecContext(ctx,
+			`UPDATE users SET display_name = ?1 WHERE EXISTS (
+  SELECT 1 FROM user_identities ui
+  WHERE ui.user_id = users.id AND ui.channel = ?2 AND ui.external_id = ?3
+    AND ui.revoked_at IS NULL AND ui.display = users.display_name)`,
+			label.Display, channel, externalID); err != nil {
+			return mapIdentityDBError(err)
+		}
+		res, err := exec.ExecContext(ctx,
+			`UPDATE user_identities SET display = ?1, email = ?2, email_verified = ?3
+WHERE channel = ?4 AND external_id = ?5 AND revoked_at IS NULL`,
+			label.Display, nullStr(label.Email), label.EmailVerified, channel, externalID)
+		if err != nil {
+			return mapIdentityDBError(err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return mapIdentityDBError(err)
+		} else if n == 0 {
+			return persistence.ErrIdentityNotFound
+		}
+		return nil
 	})
 }
 
@@ -558,20 +589,22 @@ ORDER BY u.created_at`)
 // mergeListUsersIdentities runs query B: active channel bindings.
 func (r *IdentityRepository) mergeListUsersIdentities(ctx context.Context, st *listUsersState) error {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT user_id, channel, external_id, display FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`)
+		`SELECT user_id, channel, external_id, display, email, email_verified FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`)
 	if err != nil {
 		return mapIdentityDBError(err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var uid, ch, ext string
-		var disp sql.NullString
-		if err := rows.Scan(&uid, &ch, &ext, &disp); err != nil {
+		var disp, email sql.NullString
+		var verified bool
+		if err := rows.Scan(&uid, &ch, &ext, &disp, &email, &verified); err != nil {
 			return mapIdentityDBError(err)
 		}
 		if v := st.views[uid]; v != nil {
 			v.Identities = append(v.Identities, persistence.UserIdentityRef{
 				Channel: ch, ExternalID: ext, Display: disp.String,
+				Email: email.String, EmailVerified: verified,
 			})
 		}
 	}
@@ -612,9 +645,9 @@ func (r *IdentityRepository) SetUserAccess(ctx context.Context, userID, role str
 	if role == "user" && len(projectIDs) == 0 {
 		return persistence.ErrNoProjects
 	}
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		return setUserAccessWithExec(ctx, exec, userID, role, projectIDs)
-	})
+	}))
 }
 
 func setUserAccessWithExec(ctx context.Context, exec DBTX, userID, role string, projectIDs []string) error {
@@ -714,7 +747,7 @@ var _ persistence.AccessRevocationReader = (*IdentityRepository)(nil)
 // access), stamps the R3 marker and revokes their sessions,
 // transactionally. Without a backing group only the marker is written.
 func (r *IdentityRepository) RemoveUserAccess(ctx context.Context, userID string) error {
-	return r.withTx(ctx, func(exec DBTX) error {
+	return flushed(ctx, r.db, r.withTx(ctx, func(exec DBTX) error {
 		if err := guardLastAdmin(ctx, exec, userID); err != nil {
 			return err
 		}
@@ -735,5 +768,5 @@ func (r *IdentityRepository) RemoveUserAccess(ctx context.Context, userID string
 			return mapIdentityDBError(err)
 		}
 		return revokeSessionsForUserWithExec(ctx, exec, userID)
-	})
+	}))
 }

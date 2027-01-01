@@ -107,13 +107,6 @@ func (s *Server) SessionExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	csrf, err := newCSRFToken()
-	if err != nil {
-		s.logger.Error().Err(err).Msg("session exchange: csrf entropy failed")
-		respondError(w, http.StatusInternalServerError, "INTERNAL", "failed to mint session")
-		return
-	}
-
 	secure := requestIsSecure(r)
 	maxAge := int(s.sessionLifetime.Seconds())
 	if maxAge <= 0 {
@@ -128,10 +121,9 @@ func (s *Server) SessionExchange(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
 	})
 	http.SetCookie(w, &http.Cookie{
-		Name: authsession.CSRFCookieName, Value: csrf, Path: "/", MaxAge: maxAge,
-		// READABLE by design: the defence is that an attacker's page
-		// cannot read it to echo back in a header, not that it is
-		// secret from the page that owns it.
+		Name: authsession.CSRFCookieName, Value: authsession.CSRFToken(raw), Path: "/", MaxAge: maxAge,
+		// READABLE by design: the console's scripts send it back, and
+		// the server compares it with the session, not with this cookie.
 		HttpOnly: false, Secure: secure, SameSite: http.SameSiteLaxMode,
 	})
 	http.SetCookie(w, &http.Cookie{
@@ -208,7 +200,8 @@ func originAllowed(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
-// newCSRFToken mints a 256-bit double-submit token.
+// newCSRFToken mints a 256-bit token for an OAuth page whose visitor has no
+// session to derive one from.
 func newCSRFToken() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {

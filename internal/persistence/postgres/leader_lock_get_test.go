@@ -130,7 +130,7 @@ func TestLeaderLock_Renew_NotHolder(t *testing.T) {
 
 	now := time.Now()
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE daemon_leader_locks")).
-		WithArgs("w", "us", now.UTC(), now.Add(60*time.Second).UTC()).
+		WithArgs("w", "us", 60.0).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	ok, err := repo.Renew(context.Background(), "w", "us", now, 60*time.Second)

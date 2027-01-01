@@ -16,6 +16,9 @@ import (
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/report"
+	"vornik.io/vornik/internal/taskcred"
+	"vornik.io/vornik/internal/taskstatus"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/webchat"
 )
 
@@ -24,7 +27,7 @@ import (
 // anything about it."
 //
 // The promise was real — the task was created — but nothing ever reported back. Only
-// telegram (its own followup map) and email (internal/email/followup.go) implement
+// telegram and, then, email (each with its own followup map) implemented
 // executor.CompletionNotifier. A task created from Slack registered nowhere, so no
 // channel was told it finished, on any code path.
 //
@@ -52,7 +55,7 @@ type chatCompletionNotifier struct {
 	enabled  bool
 
 	// channels bounds which resolved channel names this notifier speaks for.
-	// Telegram and email announce completion through their own auto-resume path, so
+	// Telegram announces completion through its own auto-resume path, so
 	// firing here as well would report every task twice. Responsibility is therefore an
 	// explicit allowlist, not "whatever resolves" — a channel that grows its own
 	// notifier must be removed from here in the same change.
@@ -69,6 +72,11 @@ type chatCompletionNotifier struct {
 
 	logger zerolog.Logger
 
+	// credentials and children read the values a task issued for the person;
+	// a direct message carries them (GitHub #1383). Nil: no notice has them.
+	credentials persistence.TaskCredentialRepository
+	children    taskcred.Children
+
 	// webChat returns the UI's web chat notice sink, nil until the UI server
 	// exists (web-chat-design.md §5, GitHub #771). Web chat registers no
 	// channel with the resolver, so its notices go here instead.
@@ -79,6 +87,9 @@ type chatCompletionNotifier struct {
 	// hazard), so dedup is required rather than defensive.
 	mu   sync.Mutex
 	sent map[string]time.Time
+	// ends says whether a task was retried since its end was told: the end of
+	// the retry is told too, however soon it comes (#1520). Nil: never.
+	ends persistence.TaskEndNoticeRepository
 }
 
 // completionDedupWindow bounds the dedup map's memory. Far longer than the gap between
@@ -120,7 +131,7 @@ func (n *chatCompletionNotifier) NotifyTaskCompleted(
 	if n == nil || !n.enabled || task == nil || task.ID == "" {
 		return
 	}
-	if n.alreadySent(task.ID) {
+	if n.alreadySent(task.ID) && !n.retriedSinceTold(ctx, task.ID) {
 		return
 	}
 
@@ -142,18 +153,37 @@ func (n *chatCompletionNotifier) NotifyTaskCompleted(
 	}
 
 	n.markSent(task.ID)
+	if !conversation.MayStillRead(origin.Channel, origin.SessionID, origin.AuditRow.UserID, task.ProjectID) {
+		n.logger.Info().Str("task_id", task.ID).Str("channel", origin.ChannelName).
+			Msg("chat completion notice: the person may not read the task's project now; nothing is sent")
+		return
+	}
 	// The session's view (#497 L3): raw only when the channel says the
 	// session's audience is one admin-linked principal.
 	view := chatview.ForSession(ctx, origin.Channel, origin.SessionID, n.taskTextScrub)
 	text := n.composeText(origin.ChannelName, task, success, message, view)
+	credentials := ""
+	if success {
+		credentials = n.credentialsText(ctx, origin, task)
+	}
 	// Art 50: a push outside ChannelReceiver takes the shared disclosure path —
 	// footer on email, notice-first on Slack (design §11.4, GitHub #342).
-	if _, err := conversation.SendDisclosed(ctx, n.disclosure, origin.Channel, conversation.ChannelMessage{
+	msg := conversation.ChannelMessage{
 		Source:    origin.ChannelName,
 		SessionID: origin.SessionID,
-		Text:      text,
+		Text:      text + credentials,
 		// SpeakerID empty: this is the daemon speaking, not a person.
-	}, true); err != nil {
+	}
+	// The person who asked, not any participant of the thread.
+	if to := chatorigin.EmailAddrFromUserID(origin.AuditRow.UserID); origin.ChannelName == "email" && to != "" {
+		msg.ChannelSpecific = map[string]string{"to": to}
+	}
+	if credentials != "" {
+		// A value to copy is no use when it is read aloud.
+		msg.ChannelSpecific = map[string]string{conversation.ChannelSpecificTextOnly: "true"}
+	}
+	msg.NameTask(task.ID)
+	if _, err := conversation.SendDisclosed(ctx, n.disclosure, origin.Channel, msg, true); err != nil {
 		n.logger.Warn().
 			Err(err).
 			Str("task_id", task.ID).
@@ -168,6 +198,34 @@ func (n *chatCompletionNotifier) NotifyTaskCompleted(
 		Str("session_id", origin.SessionID).
 		Bool("success", success).
 		Msg("chat completion notice delivered to the originating session")
+}
+
+// directMessages is a channel that knows which of its sessions one person
+// reads (GitHub #518).
+type directMessages interface {
+	PrivateSession(sessionID string) bool
+}
+
+// credentialsText is the notice's part about the values the task issued. A
+// Slack direct message gets the values. Any other Slack conversation is told
+// that there are some and that the task page has them (GitHub #518). Other
+// channels get nothing.
+func (n *chatCompletionNotifier) credentialsText(ctx context.Context, origin chatorigin.Result, task *persistence.Task) string {
+	ch, ok := origin.Channel.(directMessages)
+	if !ok || n.credentials == nil {
+		return ""
+	}
+	creds, err := taskcred.ForTask(ctx, n.credentials, n.children, task)
+	if err != nil {
+		n.logger.Warn().Err(err).Str("task_id", task.ID).Msg("chat completion notice: failed to load task credentials")
+	}
+	if len(creds) == 0 {
+		return ""
+	}
+	if !ch.PrivateSession(origin.SessionID) {
+		return "\n\n🔑 An access credential was issued for this task. It is not shown in a channel: open the task page."
+	}
+	return taskcred.Section(creds)
 }
 
 // webChatNoticeSink is what *ui.Server implements for web chat notices: it
@@ -188,7 +246,7 @@ func (n *chatCompletionNotifier) notifyWebChat(ctx context.Context, task *persis
 	if sink == nil {
 		return
 	}
-	view := chatview.View(strings.HasPrefix(historyKey, "operator:"), n.taskTextScrub)
+	view := chatview.View(webchat.OperatorHistory(historyKey), n.taskTextScrub)
 	err := sink.DeliverWebChatNotice(ctx, historyKey, n.composeText(webchat.ChannelName, task, success, message, view))
 	// Marked sent after the write, so a transient store failure is retried
 	// by the executor's second call (code review 2756 F1); an unknown history
@@ -220,7 +278,7 @@ func (n *chatCompletionNotifier) composeText(channelName string, task *persisten
 	if success {
 		fmt.Fprintf(&sb, ":white_check_mark: *Finished* the job you asked for — task `%s`", task.ID)
 	} else {
-		fmt.Fprintf(&sb, ":x: *That job did not finish* — task `%s` (status %s)", task.ID, task.Status)
+		fmt.Fprintf(&sb, ":x: *That job did not finish* — task `%s`%s", task.ID, taskstatus.EndedNote(" (%s)", task.Status))
 	}
 	if task.ProjectID != "" {
 		fmt.Fprintf(&sb, " in project `%s`", task.ProjectID)
@@ -254,7 +312,7 @@ func composeWebChatText(task *persistence.Task, success bool, message string, vi
 	if success {
 		fmt.Fprintf(&sb, "✅ **Finished** the job you asked for: task `%s`", task.ID)
 	} else {
-		fmt.Fprintf(&sb, "❌ **That job did not finish**: task `%s` (status %s)", task.ID, task.Status)
+		fmt.Fprintf(&sb, "❌ **That job did not finish**: task `%s`%s", task.ID, taskstatus.EndedNote(" (%s)", task.Status))
 	}
 	if task.ProjectID != "" {
 		fmt.Fprintf(&sb, " in project `%s`", task.ProjectID)
@@ -276,7 +334,7 @@ func truncateForChat(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "…"
+	return textutil.TruncateBytes(s, limit) + "…"
 }
 
 func (n *chatCompletionNotifier) alreadySent(taskID string) bool {
@@ -284,6 +342,17 @@ func (n *chatCompletionNotifier) alreadySent(taskID string) bool {
 	defer n.mu.Unlock()
 	_, seen := n.sent[taskID]
 	return seen
+}
+
+func (n *chatCompletionNotifier) retriedSinceTold(ctx context.Context, taskID string) bool {
+	if n.ends == nil {
+		return false
+	}
+	again, err := n.ends.RetriedSinceTold(ctx, taskID)
+	if err != nil {
+		n.logger.Warn().Err(err).Str("task_id", taskID).Msg("chat completion notice: whether the task was retried could not be read; its end is not told again")
+	}
+	return again
 }
 
 func (n *chatCompletionNotifier) markSent(taskID string) {
@@ -354,7 +423,12 @@ func (c *Container) chatCompletionSink() executor.CompletionNotifier {
 		c.Logger.With().Str("component", "chat-completion").Logger(),
 	)
 	n.disclosure = c.AIDisclosure
+	n.ends = c.repos.TaskEndNotices
 	n.taskTextScrub = c.taskTextScrubber()
+	n.credentials = c.sealedTaskCredentials()
+	if c.repos.Tasks != nil {
+		n.children = c.repos.Tasks
+	}
 	// Web chat's notices go to the UI server once it exists (§5 N1).
 	n.webChat = func() webChatNoticeSink {
 		if s := c.uiServer.Load(); s != nil {

@@ -4,6 +4,9 @@ displayName: {{q .DisplayName}}
 description: {{q .Description}}
 version: {{if .Version}}{{q .Version}}{{else}}1.0.0{{end}}
 entrypoint: {{q .Entrypoint}}
+{{- range .Kept}}
+{{.}}
+{{- end}}
 broker:
   input_schema: {{.InputSchema}}
   egress:
@@ -42,6 +45,9 @@ steps:
     on_success: {{.Next}}
 {{- if .RequireOutputGlob}}
     require_output_glob: {{q .RequireOutputGlob}}
+{{- end}}
+{{- range index $.StepKept .Name}}
+    {{.}}
 {{- end}}
 {{- end}}
 terminals:

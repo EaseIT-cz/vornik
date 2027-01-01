@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -72,17 +73,20 @@ func isOwnTurn(author string, ids []string) bool {
 		return false
 	}
 	for _, id := range ids {
-		if author == id {
+		if author == id || author == "user:"+id { // an account, as a web chat turn records it (GitHub #1398)
 			return true
 		}
 	}
 	return false
 }
 
-// applyTranscriptRedact performs one transcript REDACT and records it.
-func (e *Executor) applyTranscriptRedact(ctx context.Context, a Action, ids []string, plan *ErasurePlan, res *ErasureResult) {
+// applyTranscriptRedact performs one transcript REDACT and records it. authors
+// are the forms, besides the identifiers, in which a turn names the subject as
+// its author (GitHub #1456).
+func (e *Executor) applyTranscriptRedact(ctx context.Context, a Action, ids, authors []string, plan *ErasurePlan, res *ErasureResult) {
 	d := e.Redact
 	store := d.Transcripts
+	authors = slices.Concat(ids, authors) // also an id too short to search texts by
 	ids = liveIdentifiers(ids)
 	if len(ids) == 0 {
 		e.deferRedaction(a, res, "the subject has no usable identifiers recorded, so no masking "+
@@ -96,10 +100,10 @@ func (e *Executor) applyTranscriptRedact(ctx context.Context, a Action, ids []st
 		return
 	}
 
-	own := isOwnTurn(turn.Author, ids) || strings.HasPrefix(turn.Author, pseudonymStem) && e.isTombstoned(turn)
+	own := isOwnTurn(turn.Author, authors) || strings.HasPrefix(turn.Author, pseudonymStem) && e.isTombstoned(turn)
 	var pseudonym string
 	if own || isOwnTurn(turn.ChatID, ids) {
-		pseudonym, err = e.pseudonymFor(ctx, turn, ids, plan)
+		pseudonym, err = e.pseudonymFor(ctx, turn, authors, plan)
 		if err != nil {
 			res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID,
 				Err: fmt.Sprintf("compute the thread pseudonym: %v", err)})
@@ -166,7 +170,7 @@ func (e *Executor) buildTurnWrite(turn TranscriptTurn, own bool, pseudonym strin
 			w.Fields[col] = &masked
 		}
 	}
-	if own && isOwnTurn(turn.Author, ids) {
+	if own && !strings.HasPrefix(turn.Author, pseudonymStem) {
 		w.Author = pseudonym
 	}
 	// A DM's chat id is the subject's identifier wherever it appears, own turn
@@ -189,6 +193,12 @@ func (e *Executor) commitTurn(ctx context.Context, a Action, turn TranscriptTurn
 	if err != nil {
 		res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID,
 			Err: fmt.Sprintf("write transcript row: %v", err)})
+		if out.Outcome == TranscriptApplied && w.Prompt != nil {
+			// The turn is written and names the new prompt, so only this leads the
+			// next run to the old one, which other turns still use (GitHub #1494).
+			res.Failed = append(res.Failed, FailedAction{Table: TableChatSystemPrompts, RowID: w.Prompt.OldHash,
+				Err: fmt.Sprintf("move the other turns off this prompt: %v", err)})
+		}
 		return false
 	}
 	switch out.Outcome {
@@ -229,7 +239,7 @@ func (e *Executor) isTombstoned(t TranscriptTurn) bool {
 // (a re-run after a partial erasure) supplies it instead, because the
 // subject's tombstoned turns no longer carry their identifiers and the
 // position would move.
-func (e *Executor) pseudonymFor(ctx context.Context, turn TranscriptTurn, ids []string, plan *ErasurePlan) (string, error) {
+func (e *Executor) pseudonymFor(ctx context.Context, turn TranscriptTurn, authorForms []string, plan *ErasurePlan) (string, error) {
 	store := e.Redact.Transcripts
 	if turn.ThreadKey == "" {
 		return pseudonymStem + "1", nil
@@ -253,7 +263,7 @@ func (e *Executor) pseudonymFor(ctx context.Context, turn TranscriptTurn, ids []
 	var entries []ThreadAuthor
 	var subject *ThreadAuthor
 	for _, au := range authors {
-		if !isOwnTurn(au.Author, ids) {
+		if !isOwnTurn(au.Author, authorForms) {
 			entries = append(entries, au)
 			continue
 		}
@@ -388,7 +398,7 @@ func maskJSON(v string, ids []string) (string, error) {
 	}
 	changed := false
 	doc, err := walkJSONKeysChecked(doc, func(s string) string {
-		m := maskText(s, ids)
+		m := maskSessionString(s, ids)
 		if m != s {
 			changed = true
 		}
@@ -470,7 +480,7 @@ func maskText(s string, ids []string) string {
 	sorted := append([]string(nil), ids...)
 	sort.SliceStable(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
 	for _, id := range sorted {
-		if strings.TrimSpace(id) == "" {
+		if !Searchable(id) {
 			continue
 		}
 		re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(id))
@@ -497,6 +507,9 @@ func maskText(s string, ids []string) string {
 func onWordBoundary(s string, start, end int) bool {
 	first, _ := utf8.DecodeRuneInString(s[start:end])
 	lastR, _ := utf8.DecodeLastRuneInString(s[start:end])
+	if strings.Contains(s[start:end], "@") && partOfAddress(s, start, end) {
+		return false
+	}
 	if isWordRune(first) && start > 0 {
 		if r, _ := utf8.DecodeLastRuneInString(s[:start]); isWordRune(r) {
 			return false
@@ -507,7 +520,40 @@ func onWordBoundary(s string, start, end int) bool {
 			return false
 		}
 	}
-	return true
+	return !partOfDoubleName(s, start, end)
+}
+
+// partOfDoubleName reports that a name of one word is joined by a hyphen to
+// another: Ann in Ann-Marie is somebody else.
+func partOfDoubleName(s string, start, end int) bool {
+	if strings.ContainsFunc(s[start:end], func(r rune) bool { return !unicode.IsLetter(r) }) {
+		return false
+	}
+	if before, ok := strings.CutSuffix(s[:start], "-"); ok {
+		if r, _ := utf8.DecodeLastRuneInString(before); unicode.IsLetter(r) {
+			return true
+		}
+	}
+	after, ok := strings.CutPrefix(s[end:], "-")
+	r, _ := utf8.DecodeRuneInString(after)
+	return ok && unicode.IsLetter(r)
+}
+
+// partOfAddress reports that the address s[start:end] is a part of a longer one,
+// which is somebody else's: ann@example.com in mary.ann@example.com.
+func partOfAddress(s string, start, end int) bool {
+	joins := func(r rune) bool { return strings.ContainsRune("._+-", r) }
+	if r, size := utf8.DecodeLastRuneInString(s[:start]); joins(r) {
+		if r, _ := utf8.DecodeLastRuneInString(s[:start-size]); isWordRune(r) {
+			return true
+		}
+	}
+	if r, size := utf8.DecodeRuneInString(s[end:]); r == '.' || r == '-' {
+		if r, _ := utf8.DecodeRuneInString(s[end+size:]); isWordRune(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -566,6 +612,10 @@ func verifyJSONStrings(v string, ids []string) error {
 	walkJSON(doc, func(s string) string {
 		if firstErr == nil && strings.TrimSpace(s) != "" {
 			firstErr = VerifyRedaction(ids, s)
+		}
+		// JSON inside a string: a tool call's arguments may escape letters.
+		if firstErr == nil && holdsJSON(s) {
+			firstErr = verifyJSONStrings(s, ids)
 		}
 		return s
 	})

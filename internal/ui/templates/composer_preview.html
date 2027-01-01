@@ -26,11 +26,10 @@
             <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="8"
                   class="g-node{{if eq .Kind "terminal"}}{{if .Recovery}} g-node--recovery{{else}} g-node--terminal{{end}}{{end}}{{if .IsEntry}} g-node--entry{{else if .Unreachable}} g-node--unreachable{{end}}"
                                     stroke-width="{{if .IsEntry}}2{{else}}1{{end}}" />
-            <text x="{{add .X 10}}" y="{{add .Y 22}}" class="g-label">{{.ID}}</text>
-            <text x="{{add .X 10}}" y="{{add .Y 38}}" class="c-text">{{.Type}}</text>
-            {{if .IsEntry}}<text x="{{add .X 10}}" y="{{add .Y 50}}" class="c-s1" font-size="13">▶ entry</text>{{end}}
-            {{if .Unreachable}}<text x="{{add .X 70}}" y="{{add .Y 50}}" class="c-warn" font-size="13">unreachable</text>{{end}}
-            {{if .NoOutgoing}}<text x="{{add .X 70}}" y="{{add .Y 38}}" class="c-warn" font-size="13">dead-end</text>{{end}}
+            <text x="{{add .X 10}}" y="{{add .Y 20}}" class="g-label">{{.ID}}</text>
+            {{/* The marks share a line of their own: they lay over the type (#1581). */}}
+            <text x="{{add .X 10}}" y="{{add .Y 37}}" class="c-text">{{.Type}}</text>
+            <text x="{{add .X 10}}" y="{{add .Y 53}}" class="c-text">{{if .IsEntry}}<tspan class="c-s1">▶ entry</tspan>{{end}}{{if .Unreachable}}<tspan class="c-warn">unreachable</tspan>{{end}}{{if .NoOutgoing}}<tspan dx="8" class="c-warn">dead-end</tspan>{{end}}</text>
         </g>
         {{end}}
     </svg>

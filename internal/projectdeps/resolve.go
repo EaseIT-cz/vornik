@@ -3,9 +3,11 @@ package projectdeps
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Plan is what one manifest entry resolves to before anything is fetched: the
@@ -20,11 +22,19 @@ type Plan struct {
 	Entry        Entry
 	Key          string
 	LockfilePath string
+	// Lockfile and GoMod are the bytes Key was computed over; GoMod is set for
+	// go only. The installer uses these, not the files, so a tree always
+	// matches its key even if the checkout changes meanwhile.
+	Lockfile     []byte
+	GoMod        []byte
 	Materialised bool
 	// Problem is non-nil when the entry cannot produce a mount at all —
 	// an unreadable or un-keyable lockfile. It is NOT "the fetch has not
 	// happened yet", which is Materialised=false with a nil Problem.
 	Problem error
+	// From says where the lock file was read: "the checkout", or
+	// "origin/main at 8aee7fc02".
+	From string
 }
 
 // Mount returns the mount this plan produces. Only meaningful once the key is
@@ -56,9 +66,15 @@ func (r *Resolver) Store() *Store { return r.store }
 // resolves to. It never fetches and never writes, so it is safe to call from a
 // doctor check on a live deployment.
 func (r *Resolver) Plan(projectRoot string, entries []Entry) []Plan {
+	return r.plan(projectRoot, entries, "the checkout", func(path string) ([]byte, error) {
+		return readProjectFile(projectRoot, path)
+	})
+}
+
+func (r *Resolver) plan(projectRoot string, entries []Entry, from string, read func(path string) ([]byte, error)) []Plan {
 	plans := make([]Plan, 0, len(entries))
 	for _, e := range entries {
-		p := Plan{Entry: e}
+		p := Plan{Entry: e, From: from}
 
 		lockPath, err := resolveLockfilePath(projectRoot, e.Lockfile)
 		if err != nil {
@@ -68,7 +84,7 @@ func (r *Resolver) Plan(projectRoot string, entries []Entry) []Plan {
 		}
 		p.LockfilePath = lockPath
 
-		content, err := os.ReadFile(p.LockfilePath)
+		content, err := read(p.LockfilePath)
 		if err != nil {
 			// A manifest naming a lockfile the project does not have is
 			// a config error, and it must read as one rather than as an
@@ -77,7 +93,17 @@ func (r *Resolver) Plan(projectRoot string, entries []Entry) []Plan {
 			plans = append(plans, p)
 			continue
 		}
-		if err := RequireHashPinned(p.LockfilePath, content); err != nil {
+		p.Lockfile = content
+		switch e.Ecosystem {
+		case EcosystemPip:
+			err = RequireHashPinned(p.LockfilePath, content)
+		case EcosystemGo:
+			if p.GoMod, err = read(filepath.Join(filepath.Dir(p.LockfilePath), "go.mod")); err != nil {
+				err = fmt.Errorf("read go.mod: %w", err)
+			}
+			content = goKeyContent(p.GoMod, content)
+		}
+		if err != nil {
 			p.Problem = err
 			plans = append(plans, p)
 			continue
@@ -94,6 +120,55 @@ func (r *Resolver) Plan(projectRoot string, entries []Entry) []Plan {
 		plans = append(plans, p)
 	}
 	return plans
+}
+
+// goKeyContent is what a Go module's cache key covers: go.mod, which selects
+// the versions, and go.sum, which pins their content (design §8.7). go.mod's
+// length in front keeps bytes from moving between the two unnoticed.
+func goKeyContent(goMod, goSum []byte) []byte {
+	return append(fmt.Appendf(nil, "go.mod %d\n%s", len(goMod), goMod), goSum...)
+}
+
+// maxProjectFileBytes caps a lockfile or a go.mod. This repository's go.sum is
+// under 1 MiB.
+const maxProjectFileBytes = 16 << 20
+
+// readProjectFile reads a regular file of the project. Agents can write the
+// checkout, and the daemon reads these files before every step, so the open
+// itself refuses a symbolic link that leaves the root (a host file would reach
+// an install container that has a network), it does not wait on a pipe, and the
+// read is capped (design §8.7.2 item 9). Every check is on the opened file:
+// nothing can be swapped in between.
+func readProjectFile(projectRoot, path string) ([]byte, error) {
+	rel, err := filepath.Rel(projectRoot, path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	content, err := io.ReadAll(io.LimitReader(f, maxProjectFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(content) > maxProjectFileBytes {
+		return nil, fmt.Errorf("%s is larger than %d MiB", path, maxProjectFileBytes>>20)
+	}
+	return content, nil
 }
 
 // ErrNotInstalled means a declared dependency set has no complete tree in the
@@ -116,11 +191,11 @@ func (r *Resolver) Mounts(project string, plans []Plan, image string) ([]Mount, 
 		if p.Problem != nil {
 			return nil, fmt.Errorf("dependency %s: %w", p.Entry.Ecosystem, p.Problem)
 		}
-		if p.Entry.Ecosystem != EcosystemPip {
-			return nil, fmt.Errorf("dependency %s: not yet materialisable — slice 1 provisions pip only", p.Entry.Ecosystem)
+		if p.Entry.Ecosystem == EcosystemNPM {
+			return nil, fmt.Errorf("dependency %s: not yet materialisable — pip and go are", p.Entry.Ecosystem)
 		}
 		if !p.Materialised {
-			return nil, fmt.Errorf("%w: %s (%s) — run `vornikctl deps install %s` on this host", ErrNotInstalled, p.Entry.Lockfile, p.Key, project)
+			return nil, fmt.Errorf("%w: %s (%s) — run `vornikctl deps install %s` on this host (if it reports only other keys, this task's own work changed the lock file, and that change must land first)", ErrNotInstalled, p.Entry.Lockfile, p.Key, project)
 		}
 		meta, err := r.store.ReadMarker(p.Key)
 		if err != nil {
@@ -130,7 +205,11 @@ func (r *Resolver) Mounts(project string, plans []Plan, image string) ([]Mount, 
 			return nil, fmt.Errorf("%w: %s was installed for %v, this step runs %s — run `vornikctl deps install %s`",
 				ErrInstalledForOtherImage, p.Key, meta.Images, image, project)
 		}
-		mounts = append(mounts, p.Mount(r.store))
+		m := p.Mount(r.store)
+		if p.Entry.Ecosystem == EcosystemPip {
+			m.ImageID = meta.ImageIDs[image]
+		}
+		mounts = append(mounts, m)
 	}
 	if len(mounts) == 0 {
 		// No manifest, no mounts, and therefore no env injection. Nil

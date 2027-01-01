@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
@@ -88,7 +89,7 @@ type UsageRecorder interface {
 // cost. Mirrors *pricing.Table.CostUSD so production wires
 // directly with no adapter, and tests can supply their own.
 type PricingTable interface {
-	CostUSD(model string, promptTokens, completionTokens int) float64
+	CostUSDWithCache(model string, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens int) float64
 }
 
 // PipelineMetrics aggregates per-stage telemetry for one chunk
@@ -151,6 +152,15 @@ func (p *Pipeline) RunChunk(ctx context.Context, chunk ChunkInput) (*PipelineMet
 		return nil, fmt.Errorf("Pipeline.RunChunk: chunk id + project id required")
 	}
 	metrics := &PipelineMetrics{}
+	// On every way out: a run that fails or finds nothing was paid too, and
+	// only whole runs were in the ledger (GitHub #1459). Not on the run's own
+	// context, which has ended when the chunk ran out of time.
+	defer func() {
+		billCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageWriteTimeout)
+		defer cancel()
+		p.recordStageUsage(billCtx, chunk, metrics)
+		p.emitStageTokens(metrics) // GitHub #1466: the same runs as the ledger
+	}()
 
 	// Stage 1 — entity extraction.
 	cands, em, err := p.Extractor.Extract(ctx, chunk.Content)
@@ -167,12 +177,8 @@ func (p *Pipeline) RunChunk(ctx context.Context, chunk ChunkInput) (*PipelineMet
 		return metrics, fmt.Errorf("extractor: %w", err)
 	}
 	// Emit the extractor metrics IMMEDIATELY — including the empty-
-	// extract short-circuit path below, which would otherwise skip
-	// emitStageTokens entirely and leave both the extractor token
-	// counter AND the outcome counter blank for the audit-dominant
-	// "67% empty extraction" case. The later emitStageTokens skips
-	// m.Extract on the produced path (see emitStageTokens) so no
-	// double-counting.
+	// extract path below, the audit-dominant "67% empty extraction"
+	// case. emitStageTokens skips m.Extract, so no double-counting.
 	p.emitExtractorMetrics(metrics)
 	if len(cands) == 0 {
 		return metrics, nil
@@ -301,6 +307,9 @@ func (p *Pipeline) RunChunk(ctx context.Context, chunk ChunkInput) (*PipelineMet
 				mention.CharStart, mention.CharEnd, mention.Surface = c.CharStart, &ce, c.Surface
 			} else {
 				metrics.MentionsWithoutSpan++
+				if p.Metrics != nil {
+					p.Metrics.MentionsWithoutSpanTotal.Inc()
+				}
 			}
 			// The error is RETURNED, not discarded. It was swallowed with
 			// `if err == nil`, so a failed insert was indistinguishable from a
@@ -367,6 +376,9 @@ func (p *Pipeline) RunChunk(ctx context.Context, chunk ChunkInput) (*PipelineMet
 		props, ok := storableJSON(ve.Proposal.Properties)
 		if !ok {
 			metrics.EdgePropertiesDropped++
+			if p.Metrics != nil {
+				p.Metrics.SkippedTotal.WithLabelValues("edge_properties_invalid").Inc()
+			}
 		}
 		edge := &persistence.KnowledgeEdge{
 			ProjectID:    chunk.ProjectID,
@@ -385,22 +397,24 @@ func (p *Pipeline) RunChunk(ctx context.Context, chunk ChunkInput) (*PipelineMet
 		}
 		metrics.EdgesUpserted++
 	}
-	p.emitStageTokens(metrics)
-	p.recordStageUsage(ctx, chunk, metrics)
 	return metrics, nil
 }
 
+// usageWriteTimeout bounds the usage write of one run, so that a database
+// that does not answer cannot hold the worker.
+const usageWriteTimeout = 10 * time.Second
+
 // recordStageUsage writes one task_llm_usage row per stage that
-// actually called the LLM. Mirrors the judge runner's pattern:
+// actually called the LLM, whatever became of the run. Mirrors the judge runner's pattern:
 // project_id + step_id (= chunk_id) are the load-bearing labels;
 // task_id stays NULL because the KG worker is a background drain
 // loop, not a per-task surface. Source = "kg_extraction" so the
 // spend dashboard can isolate KG cost from agent / judge cost.
 //
 // Errors land in the worker's logger (via the LLMUsage
-// implementation's own logging) but never abort the pipeline —
-// the chunk is already extracted; failing to bill it is a
-// dashboard-fidelity issue, not a correctness issue.
+// implementation's own logging) but never abort the pipeline:
+// failing to bill a run is a dashboard-fidelity issue, not a
+// correctness issue.
 func (p *Pipeline) recordStageUsage(ctx context.Context, chunk ChunkInput, m *PipelineMetrics) {
 	if m == nil {
 		return
@@ -437,13 +451,17 @@ func (p *Pipeline) recordStageUsage(ctx context.Context, chunk ChunkInput, m *Pi
 		// Recorder's fixed role cannot express. The seam handles the cache-hit
 		// zero-token row rather than dropping it.
 		p.spend.Record(ctx, llmspend.Input{
-			ProjectID:        chunk.ProjectID,
-			Model:            s.stage.model,
-			PromptTokens:     promptTok,
-			CompletionTokens: completionTok,
-			StepID:           stepID,
-			RoleOverride:     s.role,
-			CacheHit:         s.stage.cacheHit,
+			ProjectID:           chunk.ProjectID,
+			Model:               s.stage.model,
+			PromptTokens:        promptTok,
+			CompletionTokens:    completionTok,
+			CacheCreationTokens: s.stage.cacheWrite,
+			CacheReadTokens:     s.stage.cacheRead,
+			ProviderCostUSD:     s.stage.providerCost,
+			Recipient:           s.stage.recipient,
+			StepID:              stepID,
+			RoleOverride:        s.role,
+			CacheHit:            s.stage.cacheHit,
 		})
 	}
 }
@@ -454,9 +472,12 @@ func (p *Pipeline) recordStageUsage(ctx context.Context, chunk ChunkInput, m *Pi
 // shapes; the .tokens() methods below normalise them so the
 // recorder doesn't care which stage produced the numbers.
 type stageMetrics struct {
-	model      string
-	prompt     int
-	completion int
+	model                 string
+	prompt                int
+	completion            int
+	cacheWrite, cacheRead int
+	providerCost          *float64
+	recipient             string
 	// cacheHit means the response cache served this stage. Only the extractor has a
 	// cache today; the field lives here so a second cached stage cannot be added
 	// without the recorder seeing it.
@@ -473,6 +494,8 @@ func (m *ExtractMetrics) tokens() stageMetrics {
 	}
 	return stageMetrics{
 		model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens,
+		cacheWrite: m.CacheCreationTokens, cacheRead: m.CacheReadTokens,
+		providerCost: m.ProviderCostUSD, recipient: m.Recipient,
 		cacheHit: m.CacheHit,
 	}
 }
@@ -481,35 +504,39 @@ func (m *ResolveMetrics) tokens() stageMetrics {
 	if m == nil {
 		return stageMetrics{}
 	}
-	return stageMetrics{model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens}
+	return stageMetrics{
+		model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens,
+		cacheWrite: m.CacheCreationTokens, cacheRead: m.CacheReadTokens,
+		providerCost: m.ProviderCostUSD, recipient: m.Recipient,
+	}
 }
 
 func (m *RelationshipMetrics) tokens() stageMetrics {
 	if m == nil {
 		return stageMetrics{}
 	}
-	return stageMetrics{model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens}
+	return stageMetrics{
+		model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens,
+		cacheWrite: m.CacheCreationTokens, cacheRead: m.CacheReadTokens,
+		providerCost: m.ProviderCostUSD, recipient: m.Recipient,
+	}
 }
 
 func (m *ValidateMetrics) tokens() stageMetrics {
 	if m == nil {
 		return stageMetrics{}
 	}
-	return stageMetrics{model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens}
+	return stageMetrics{
+		model: m.Model, prompt: m.PromptTokens, completion: m.CompletionTokens,
+		cacheWrite: m.CacheCreationTokens, cacheRead: m.CacheReadTokens,
+		providerCost: m.ProviderCostUSD, recipient: m.Recipient,
+	}
 }
 
 // emitExtractorMetrics forwards the extractor stage's tokens +
-// per-chunk outcome to Prometheus IMMEDIATELY after Extract
-// returns — regardless of whether the chunk produced candidates
-// or short-circuited downstream. The audit-dominant case
-// (empty extraction) bypasses emitStageTokens entirely, so a
-// stage-specific emit at the call site is the only way to keep
-// the extractor counters truthful.
-//
-// Idempotent guards in the rest of the pipeline rely on this
-// helper NOT being called twice per chunk; emitStageTokens
-// skips Extract when called later (see comment in that
-// function).
+// per-chunk outcome to Prometheus right after Extract returns,
+// whatever came of it. Call it once per chunk; emitStageTokens
+// covers the other stages.
 func (p *Pipeline) emitExtractorMetrics(m *PipelineMetrics) {
 	if p.Metrics == nil || m == nil || m.Extract == nil {
 		return
@@ -522,17 +549,14 @@ func (p *Pipeline) emitExtractorMetrics(m *PipelineMetrics) {
 }
 
 // emitStageTokens forwards the per-stage token usage from the
-// pipeline run into the Prometheus counter. Called once at the
-// end of a successful run so partial-failure runs don't double-
-// count tokens against stages that didn't fully complete.
+// pipeline run into the Prometheus counter. Called once per run,
+// on every way out: a stage that did not run has nil metrics, and
+// one that failed was paid for what it counted (GitHub #1466).
 func (p *Pipeline) emitStageTokens(m *PipelineMetrics) {
 	if p.Metrics == nil || m == nil {
 		return
 	}
-	// Extractor metrics are emitted inline by emitExtractorMetrics
-	// right after Extract returns, so the empty-extract short-
-	// circuit doesn't bypass them. Skipping here prevents double-
-	// counting on the produced path.
+	// Not the extractor: emitExtractorMetrics counted it.
 	if m.Resolve != nil {
 		p.Metrics.StageTokensTotal.WithLabelValues("resolver", "input").Add(float64(m.Resolve.PromptTokens))
 		p.Metrics.StageTokensTotal.WithLabelValues("resolver", "output").Add(float64(m.Resolve.CompletionTokens))

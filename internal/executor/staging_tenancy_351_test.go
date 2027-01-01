@@ -226,7 +226,8 @@ func TestStageInputArtifacts_CrossProjectEntryPerProducer(t *testing.T) {
 	for name, arts := range producers {
 		t.Run(name, func(t *testing.T) {
 			ws := t.TempDir()
-			require.NoError(t, e.stageInputArtifacts(ws, arts, roots))
+			_, _, err := e.stageInputArtifacts(context.Background(), "p", ws, arts, roots)
+			require.NoError(t, err)
 			for _, sub := range []string{"in", "out"} {
 				entries, _ := os.ReadDir(filepath.Join(ws, "artifacts", sub))
 				assert.Empty(t, entries, "nothing of another project may stage into artifacts/%s", sub)
@@ -236,7 +237,8 @@ func TestStageInputArtifacts_CrossProjectEntryPerProducer(t *testing.T) {
 
 	ws := t.TempDir()
 	own := []map[string]string{{"name": "report.md", "sourcePath": pathA, "class": "output"}}
-	require.NoError(t, e.stageInputArtifacts(ws, own, roots))
+	_, _, err := e.stageInputArtifacts(context.Background(), "p", ws, own, roots)
+	require.NoError(t, err)
 	b, err := os.ReadFile(filepath.Join(ws, "artifacts", "out", "report.md"))
 	require.NoError(t, err)
 	assert.Equal(t, "projA bytes", string(b))
@@ -274,4 +276,19 @@ func TestIngestInputArtifacts_SkipsAnotherProjectsArtifact(t *testing.T) {
 	e.artifactRepo = NewMockArtifactRepo() // cannot look rows up: fail closed
 	e.ingestInputArtifacts(context.Background(), task, &persistence.Execution{ID: "x", WorkflowID: "companion-rag-ingest"})
 	assert.Empty(t, q.items)
+}
+
+// GitHub #1594: projA's uploads/ as a link to projB's folder made that folder a
+// source of projA's task inputs.
+func TestStagingRoots_LinkToAnotherProjectIsNoRoot_1594(t *testing.T) {
+	ws := t.TempDir()
+	secret := filepath.Join(ws, "projB", "uploads", "secret.pdf")
+	require.NoError(t, os.MkdirAll(filepath.Dir(secret), 0o755))
+	require.NoError(t, os.WriteFile(secret, []byte("B's data"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "projA"), 0o755))
+	require.NoError(t, os.Symlink("../projB/uploads", filepath.Join(ws, "projA", "uploads")))
+	_, ok := resolveStagingSrc(secret, allowedStagingRoots(ws, "projA", ""))
+	assert.False(t, ok, "project A's staging accepted project B's upload")
+	_, ok = resolveStagingSrc(secret, allowedStagingRoots(ws, "projB", ""))
+	assert.True(t, ok, "project B's own upload")
 }

@@ -84,19 +84,8 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "run_shell"
-    - "file_edit"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "set_reminder"
-    - "cancel_reminder"
-    - "update_reminder"
-    - "update_operator_profile"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # ============================================================================
 # Budget — caps LLM spend for this project. All values USD, per project.
@@ -142,11 +131,11 @@ permissions:
 # ============================================================================
 #
 # Zero/unset inherits daemon defaults. Minimum floor 1 day regardless of
-# config. project_memory_chunks is NEVER pruned (it's the product).
+# config; tool_audit_days is never below 180. project_memory_chunks is NEVER pruned (it's the product).
 #
 # retention:
 #   task_llm_usage_days: 90
-#   tool_audit_days:     30
+#   tool_audit_days:     180   # lower is raised to 180
 #   tasks_days:          60
 #   executions_days:     60
 #   artifacts_days:      60

@@ -243,7 +243,7 @@ func hermesSkillModes() []hermesSkillMode {
 		adminVerbs[d.Name] = true
 	}
 	adminOffered := func(tool string) bool {
-		return adminVerbs[tool] || (brokerProjectTools[tool] && !companionMemoryTools[tool])
+		return adminVerbs[tool] || (brokerProjectTools[tool] && !companionMemoryTools[tool] && !companionScheduleTools[tool])
 	}
 	return []hermesSkillMode{
 		{file: "contrib/hermes-companion/skills/vornik-broker/SKILL.md",

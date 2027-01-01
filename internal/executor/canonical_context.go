@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"vornik.io/vornik/internal/safepath"
 )
@@ -182,7 +183,7 @@ func tryReadCanonical(workspacePath, dir, name string) (string, bool, bool) {
 	if !info.Mode().IsRegular() {
 		return "", false, false
 	}
-	data, err := os.ReadFile(target)
+	data, err := safepath.ReadFileIn(workspacePath, filepath.Join(dir, name), maxStepOutputFile, false)
 	if err != nil {
 		return "", false, false
 	}

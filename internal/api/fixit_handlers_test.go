@@ -46,11 +46,13 @@ func (s *stubFixItDoctor) SessionScope(_ context.Context, _, _ string) (string, 
 	return s.scopeProject, s.scopeKind, s.scopeOK, nil
 }
 
-func (s *stubFixItDoctor) Apply(_ context.Context, _, _ string, _ int, _ string) (*FixItApplyResult, error) {
+func (s *stubFixItDoctor) Apply(_ context.Context, _, _ string, _ int, _ string, _ FixItAuthority) (*FixItApplyResult, error) {
 	return &FixItApplyResult{Kind: "retry_task", Result: "applied", Detail: "ok"}, nil
 }
 
-func (s *stubFixItDoctor) Rollback(_ context.Context, _, _, _ string) (*FixItApplyResult, error) {
+func (s *stubFixItDoctor) ActionRefusal(string, FixItAuthority) string { return "" }
+
+func (s *stubFixItDoctor) Rollback(_ context.Context, _, _, _ string, _ FixItAuthority) (*FixItApplyResult, error) {
 	return &FixItApplyResult{Kind: "config_apply", Result: "applied", Detail: "rolled back"}, nil
 }
 

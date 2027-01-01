@@ -9,9 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/storage"
 )
 
 // vornikctl memory demote-self-certified (design 22, "Amendment 2026-11-15
@@ -76,11 +74,11 @@ func runMemoryDemoteSelfCertified(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 	defer cancel()
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

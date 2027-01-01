@@ -126,6 +126,7 @@ func runOperatorAudit(cmd *cobra.Command, args []string) error {
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "CREATED AT\tUSED KEYS\tNOTES\tTASK")
+	defer noteCut(len(out.Entries), operatorAuditLimit)
 	for _, e := range out.Entries {
 		notes := "no"
 		if e.UsedNotes {
@@ -144,6 +145,6 @@ func runOperatorAudit(cmd *cobra.Command, args []string) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTotal: %d row(s).\n", len(out.Entries))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nShown: %d row(s).\n", len(out.Entries))
 	return nil
 }

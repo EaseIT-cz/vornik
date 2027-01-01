@@ -109,7 +109,7 @@ func TestCallProject_DepthExceeded_RefusesAndAudits(t *testing.T) {
 	}
 	exec := &persistence.Execution{ID: "exec-depth"}
 
-	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "step-x", step, nil)
+	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "step-x", step, nil, nil)
 	if err == nil {
 		t.Fatal("expected DEPTH_EXCEEDED error")
 	}
@@ -141,7 +141,7 @@ func TestCallProject_DefaultDepthCap_Allows(t *testing.T) {
 		Type: "call_project", TargetProject: "beta", TargetWorkflow: "wf",
 	}
 	exec := &persistence.Execution{ID: "exec-default"}
-	if _, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil); err != nil {
+	if _, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil, nil); err != nil {
 		t.Fatalf("call should succeed under default cap: %v", err)
 	}
 	if len(cpc.rows) != 1 {
@@ -185,7 +185,7 @@ func TestCallProject_CycleDetected_RefusesAndAudits(t *testing.T) {
 		TargetWorkflow: "any",
 	}
 	exec := &persistence.Execution{ID: "exec-cycle"}
-	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil)
+	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil, nil)
 	if err == nil {
 		t.Fatal("expected CYCLE_DETECTED")
 	}
@@ -218,7 +218,7 @@ func TestCallProject_CalleePayloadCarriesDepth(t *testing.T) {
 		Type: "call_project", TargetProject: "beta", TargetWorkflow: "wf",
 	}
 	exec := &persistence.Execution{ID: "exec-depth-payload"}
-	res, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil)
+	res, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil, nil)
 	if err != nil {
 		t.Fatalf("happy path: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestReadCarriedCallDepth(t *testing.T) {
 		{"empty object", []byte(`{}`), 0},
 		{"no context block", []byte(`{"args":{}}`), 0},
 		{"context without callDepth", []byte(`{"context":{"prompt":"x"}}`), 0},
-		{"explicit depth", buildCalleePayload([]byte(`{}`), 5), 5},
+		{"explicit depth", buildCalleePayload("caller", nil, []byte(`{}`), nil, 5), 5},
 		{"malformed json", []byte(`not json`), 0},
 		{"non-numeric depth", []byte(`{"context":{"callDepth":"nope"}}`), 0},
 		{"negative depth clamped", []byte(`{"context":{"callDepth":-3}}`), 0},
@@ -297,7 +297,7 @@ func TestCallProject_CarriedDepthBackstopsTruncatedLineage(t *testing.T) {
 	caller := &persistence.Task{
 		ID: "t-caller", ProjectID: "alpha",
 		ParentTaskID: ptrStr("t-deleted-ancestor"),
-		Payload:      buildCalleePayload([]byte(`{}`), 8),
+		Payload:      buildCalleePayload("caller", nil, []byte(`{}`), nil, 8),
 	}
 	_ = tr.Create(context.Background(), caller)
 
@@ -305,7 +305,7 @@ func TestCallProject_CarriedDepthBackstopsTruncatedLineage(t *testing.T) {
 		Type: "call_project", TargetProject: "beta", TargetWorkflow: "wf",
 	}
 	exec := &persistence.Execution{ID: "exec-carry"}
-	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil)
+	_, err := e.handleCallProjectStep(context.Background(), caller, exec, "s", step, nil, nil)
 	if err == nil {
 		t.Fatal("expected DEPTH_EXCEEDED via carried-depth backstop")
 	}

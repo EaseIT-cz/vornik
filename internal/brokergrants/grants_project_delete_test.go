@@ -82,7 +82,7 @@ func TestCover_ReCreatedProjectInheritsNoStandingGrant_370(t *testing.T) {
 	// wait ends on the sweeper's outcome; only the test's own deadline may
 	// cut it short, which the recorder checks.
 	minDeadline := time.Now().Add(testwait.ForOutcome(t) - 5*time.Second)
-	res, err := lc.DeleteNowAndWait(e.ctx, "ns1--p", true, testwait.ForOutcome(t))
+	res, err := lc.DeleteNowAndWait(e.ctx, "ns1--p", true, testwait.ForOutcome(t), "")
 	if _, testBounded := t.Deadline(); testBounded && rec.bounded && rec.deadline.Before(minDeadline) {
 		t.Errorf("the wait for the wipe's outcome ends %s from now, before the test's own budget (%s): a fixed bound answers pending under load (#423)",
 			time.Until(rec.deadline).Round(time.Second), time.Until(minDeadline).Round(time.Second))

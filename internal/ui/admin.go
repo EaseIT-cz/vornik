@@ -178,6 +178,7 @@ type AdminLandingData struct {
 type AdminAuditData struct {
 	adminCommonData
 	Entries         []*persistence.AdminAuditEntry
+	Paginator       Paginator
 	Limit           int
 	LimitOptions    []int
 	FilterAction    string
@@ -394,20 +395,31 @@ func adminClampLimit(raw string) int {
 	return n
 }
 
-// buildAdminChatAuditURL composes the /ui/admin/chat-audit URL
-// carrying the optional chat / project filter params. Built in Go
-// rather than in the template because html/template's contextual
-// escaper rejects URL fragments whose query-vs-path context
-// depends on conditional output. url.Values.Encode handles RFC
-// 3986 escaping automatically.
-func buildAdminChatAuditURL(filterChat, filterProject string) string {
+// buildAdminChatAuditURL composes a /ui/admin/chat-audit URL with the
+// filters, the page size and the page, and optionally a row id. The row
+// link and the close link need the page: details are looked up among the
+// rows of the page shown. Built in Go because html/template's contextual
+// escaper rejects URLs whose query context depends on conditional output.
+func buildAdminChatAuditURL(chat, project, since string, limit, page int, rowID string) string {
 	const base = "/ui/admin/chat-audit"
 	q := url.Values{}
-	if filterChat != "" {
-		q.Set("chat", filterChat)
+	if rowID != "" {
+		q.Set("id", rowID)
 	}
-	if filterProject != "" {
-		q.Set("project", filterProject)
+	if chat != "" {
+		q.Set("chat", chat)
+	}
+	if project != "" {
+		q.Set("project", project)
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
 	}
 	if len(q) == 0 {
 		return base
@@ -487,6 +499,7 @@ func (s *Server) AdminLanding(w http.ResponseWriter, r *http.Request) {
 func (s *Server) AdminAudit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := adminClampLimit(q.Get("limit"))
+	page := parsePageParam(q)
 	data := AdminAuditData{
 		adminCommonData: adminCommonData{
 			Title:       "Admin Audit",
@@ -510,6 +523,7 @@ func (s *Server) AdminAudit(w http.ResponseWriter, r *http.Request) {
 		Principal:    data.FilterPrincipal,
 		TargetPrefix: data.FilterTarget,
 		PageSize:     limit,
+		Offset:       (page - 1) * limit,
 	}
 	if data.FilterSince != "" {
 		if t, err := time.Parse(time.RFC3339, data.FilterSince); err == nil {
@@ -526,6 +540,8 @@ func (s *Server) AdminAudit(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data.Entries = entries
 	}
+	data.Paginator = NewUnknownTotalPaginator(page, limit, len(data.Entries), uiPathPrefix+"/admin/audit", q)
+	data.Paginator.Label, data.Paginator.Noun = "Admin audit", "audit entries"
 	s.render(w, "admin_audit.html", data)
 }
 
@@ -549,6 +565,12 @@ type AdminChatAuditData struct {
 	// row had no signals OR the JSON didn't decode. Populated
 	// before render so the template stays declarative.
 	SelectedHallucinations []HallucinationSignalRow
+	// Paginator is the shared page control (unknown total).
+	Paginator Paginator
+	// RowURLs maps each row id to its drill-down link, preserving the
+	// current page/limit/since so the row is found on its own page.
+	// A map, not a func: the render path copies the struct by value.
+	RowURLs map[string]string
 	// CloseURL is the pre-built "close drill-down" link target.
 	// Built here instead of via nested {{if}} in the template
 	// because html/template's contextual escaper rejects URLs
@@ -565,6 +587,7 @@ type AdminChatAuditData struct {
 func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := adminClampLimit(q.Get("limit"))
+	page := parsePageParam(q)
 	data := AdminChatAuditData{
 		adminCommonData: adminCommonData{
 			Title:       "Chat Audit",
@@ -578,8 +601,13 @@ func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 		FilterSince:   q.Get("since"),
 		Available:     s.adminChatAudit != nil,
 	}
-	data.CloseURL = buildAdminChatAuditURL(data.FilterChat, data.FilterProject)
+	data.CloseURL = buildAdminChatAuditURL(data.FilterChat, data.FilterProject, data.FilterSince, limit, page, "")
+	data.RowURLs = map[string]string{}
+	rowID := q.Get("id")
+	q.Del("id") // one row's details do not follow to other pages
 	if s.adminChatAudit == nil {
+		data.Paginator = NewUnknownTotalPaginator(page, limit, 0, uiPathPrefix+"/admin/chat-audit", q)
+		data.Paginator.Label, data.Paginator.Noun = "Chat audit", "chat-audit entries"
 		s.render(w, "admin_chat_audit.html", data)
 		return
 	}
@@ -587,6 +615,7 @@ func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 		ChatID:    data.FilterChat,
 		ProjectID: data.FilterProject,
 		PageSize:  limit,
+		Offset:    (page - 1) * limit,
 	}
 	if data.FilterSince != "" {
 		if t, err := time.Parse(time.RFC3339, data.FilterSince); err == nil {
@@ -605,12 +634,13 @@ func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 		ids := make([]string, 0, len(entries))
 		for _, e := range entries {
 			ids = append(ids, e.ID)
+			data.RowURLs[e.ID] = buildAdminChatAuditURL(data.FilterChat, data.FilterProject, data.FilterSince, limit, page, e.ID)
 		}
 		data.Restricted = s.restrictionMarks(ctx, persistence.TextTableChatAuditLog, ids)
 	}
 	// Drill-down panel: when ?id=<row-id> is set, find the matching
 	// row in the page and resolve its system prompt body.
-	if rowID := q.Get("id"); rowID != "" {
+	if rowID != "" {
 		for _, e := range data.Entries {
 			if e.ID == rowID {
 				data.SelectedDetail = e
@@ -624,6 +654,8 @@ func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	data.Paginator = NewUnknownTotalPaginator(page, limit, len(data.Entries), uiPathPrefix+"/admin/chat-audit", q)
+	data.Paginator.Label, data.Paginator.Noun = "Chat audit", "chat-audit entries"
 	s.render(w, "admin_chat_audit.html", data)
 }
 
@@ -666,7 +698,7 @@ func parseHallucinationSignals(jsonBlob string) []HallucinationSignalRow {
 			Detail:           s.Detail,
 		}
 		if !s.RecordedAt.IsZero() {
-			row.RecordedAt = s.RecordedAt.UTC().Format("2006-01-02 15:04:05")
+			row.RecordedAt = s.RecordedAt.UTC().Format("2006-01-02 15:04:05 MST")
 		}
 		out = append(out, row)
 	}
@@ -1148,6 +1180,10 @@ func (s *Server) adminRouter(w http.ResponseWriter, r *http.Request) {
 // admin gate stashed it there. Falls back to "unknown" so the
 // audit row always has a value.
 func adminPrincipal(r *http.Request) string {
+	// The gate calls every signed-in administrator "session:admin" (#1442).
+	if api.SessionUserID(r.Context()) != "" {
+		return api.RequestPrincipal(r.Context())
+	}
 	if v := admin.PrincipalFromContext(r.Context()); v != "" {
 		return v
 	}

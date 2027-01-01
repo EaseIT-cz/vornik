@@ -73,5 +73,14 @@ printf 'jobs:\n  b:\n    steps:\n      - uses: %s\n      - uses: ./.github/actio
 out="$(run_lint)"; rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '2 uses: reference(s) examined in 1 file'; then pass "the OK line prints its denominator"; else fail "OK line must print the denominator (rc=$rc): $out"; fi
 
+# --- GitHub #1733 (audit #1697): the public repository's workflow templates
+# were never read, and one of them used tags. ---
+fresh; T="$TMP/templates"; mkdir -p "$T"
+printf 'jobs:\n  b:\n    steps:\n      - uses: %s\n' "$PIN" > "$GH/workflows/ci.yaml"
+printf 'steps:\n  - uses: github/codeql-action/init@v3\n' > "$T/codeql.yml"
+printf 'queries:\n  - uses: security-and-quality\n' > "$T/codeql-config.yml"
+out="$(VORNIK_CE_TEMPLATES_DIR="$T" run_lint)"; rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'codeql-action/init@v3' && ! printf '%s' "$out" | grep -q 'security-and-quality'; then pass "an unpinned action in the public templates fails"; else fail "templates must be checked (rc=$rc): $out"; fi
+
 if [ "$fails" -ne 0 ]; then echo "test-lint-action-pins: $fails FAILED"; exit 1; fi
 echo "test-lint-action-pins: all cases passed"

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,4 +131,21 @@ func TestTryReload_FastCycle_ReturnsApplied(t *testing.T) {
 	if outcome != ReloadApplied {
 		t.Fatalf("outcome = %v, want ReloadApplied", outcome)
 	}
+}
+
+// GitHub #1373: nobody asked for a reload the file watcher starts, so the log is
+// where the operator learns that an edit, perhaps a restriction, is not in force.
+func TestHandleWatchedChange_ABlockedEditIsAWarning_1373(t *testing.T) {
+	var log bytes.Buffer
+	r := NewConfigReloader(nil, zerolog.New(&log))
+	r.SetValidator(func() error {
+		return &ActivationBlockedError{Reason: "task t1 references changed project p (permissions)"}
+	})
+	r.handleWatchedChange([]string{"projects/p.yaml"})
+	for _, line := range strings.Split(log.String(), "\n") {
+		if strings.Contains(line, "changed project p (permissions)") && strings.Contains(line, `"level":"warn"`) {
+			return
+		}
+	}
+	t.Errorf("no warning names the change that waits; log:\n%s", log.String())
 }

@@ -14,7 +14,7 @@ import (
 // a step limit; permanent-failure design §10.2.
 func TestRecoveryActions_StepLimitClassesPointAtTheWorkflow(t *testing.T) {
 	for _, c := range []string{persistence.TaskFailureClassPromptTokenBudget, persistence.TaskFailureClassOutputCap} {
-		acts := RecoveryActionsFor(c, "task_x")
+		acts := RecoveryActionsFor(c, "task_x", "p1")
 		require.NotEmpty(t, acts, c)
 		assert.Equal(t, "/ui/workflows", acts[0].URL, c)
 		for _, a := range acts {

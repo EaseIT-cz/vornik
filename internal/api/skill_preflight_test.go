@@ -257,7 +257,7 @@ func TestSupersedesRejectsCrossProject(t *testing.T) {
 	_, err := s.companionToolSkillPropose(ctx, skillKey("proj-a", true, true), rawArgs(t, map[string]any{
 		"name": "mine", "description": "d", "body": "# m", "supersedes": foreign.ID,
 	}))
-	if err == nil || !strings.Contains(err.Error(), "another project") {
+	if err == nil || !strings.Contains(err.Error(), "not found in this project") {
 		t.Errorf("err = %v, want a cross-project refusal", err)
 	}
 }
@@ -430,11 +430,40 @@ func TestBackfill369_OneProjectsEmbedFailureDoesNotStopTheOthers(t *testing.T) {
 	}
 	a := &persistence.Skill{ID: "sk-a", ProjectID: "proj-a", Name: "a-skill", Description: "from a"}
 	b := &persistence.Skill{ID: "sk-b", ProjectID: "proj-b", Name: "b-skill", Description: "from b"}
-	s.backfillSkillEmbeddings(context.Background(), "stub-v1", []*persistence.Skill{a, b})
+	s.backfillSkillEmbeddings(context.Background(), "stub-v1", 3, []*persistence.Skill{a, b})
 	if len(a.Embedding) != 0 {
 		t.Errorf("proj-a failed but got an embedding: %v", a.Embedding)
 	}
 	if len(b.Embedding) == 0 || b.EmbeddingModel != "stub-v1" {
 		t.Errorf("proj-b was not backfilled after proj-a's failure: embedding=%v model=%q", b.Embedding, b.EmbeddingModel)
+	}
+}
+
+// GitHub #1191 (review 2026-12-24 B2): the same model at another length, after
+// memory.embedding_shorten changed, gave neither a cosine match nor a word
+// comparison, so a duplicate skill passed without a word. The old vector is
+// stale and is renewed.
+func TestPreflight1191_AVectorOfAnotherLengthIsStale(t *testing.T) {
+	s := newSkillTestServer(t)
+	ctx := context.Background()
+	old := &persistence.Skill{
+		ID: "sk-wide", ProjectID: "proj-a", Name: "alpha-trigger", Description: "completely unrelated wording", Body: "# Alpha",
+		Maturity: persistence.SkillMaturityActive, Version: 1, Embedding: []float32{1, 0, 0, 0, 0}, EmbeddingModel: "stub-v1",
+	}
+	if err := s.skillStore.Create(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	s.skillEmbedder = &stubSkillEmbedder{model: "stub-v1", vectors: map[string][]float32{
+		"alpha-trigger\ncompletely unrelated wording": {1, 0, 0},
+		"beta-trigger\nnothing lexically in common":   {0.99, 0.01, 0},
+	}}
+	out := mustPropose(t, s, skillKey("proj-a", true, true), map[string]any{
+		"name": "beta-trigger", "description": "nothing lexically in common", "body": "# Beta",
+	})
+	if blocked, matches := preflightBlocked(t, out); !blocked || matches[0].Reason != reasonSimilarEmbedding {
+		t.Errorf("the duplicate passed: %s", out)
+	}
+	if got, err := s.skillStore.GetByID(ctx, old.ID); err != nil || len(got.Embedding) != 3 {
+		t.Errorf("the old vector was not renewed: %v %v", got, err)
 	}
 }

@@ -764,11 +764,10 @@ func TestSupersedeBySameSource(t *testing.T) {
 	}
 
 	// New-style legacy name (no disambig suffix): the SQL passes
-	// `s` as both the exact match AND the LIKE pattern slot. The
-	// LIKE pattern is constructed as `{stem}-________-____{ext}`,
-	// so for stem="s", ext="", the pattern is "s-________-____".
+	// `s` as the exact match and, anchored and quoted, in the pattern of
+	// the suffixed form.
 	mock.ExpectExec("UPDATE project_memory_chunks").
-		WithArgs("p", "c", "t", "a", "s", "s-________-____", "epoch-1").
+		WithArgs("p", "c", "t", "a", "s", `^s-[0-9]{8}-[0-9a-f]{4}$`, "epoch-1").
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	n, err := r.SupersedeBySameSource(context.Background(), "p", "c", "s", "t", "a", "epoch-1")
 	if err != nil || n != 3 {
@@ -785,11 +784,11 @@ func TestSupersedeBySameSource(t *testing.T) {
 // TestSupersedeBySameSource_DisambigAwareStem covers the case
 // after 2026-05-16: the new chunk's source_name carries the
 // `-YYYYMMDD-XXXX` disambig suffix. Supersession must strip the
-// suffix to compute the stem, then issue a LIKE pattern that
+// suffix to compute the stem, then issue a pattern that
 // catches BOTH any prior disambig'd version (different suffix)
 // AND the legacy un-suffixed form (chunks from before the
 // disambig roll-out). The exact-match leg handles the legacy
-// path; the LIKE leg handles cross-execution disambig variants.
+// path; the pattern leg handles cross-execution disambig variants.
 func TestSupersedeBySameSource_DisambigAwareStem(t *testing.T) {
 	r, mock, cleanup := newRepo(t)
 	defer cleanup()
@@ -797,12 +796,12 @@ func TestSupersedeBySameSource_DisambigAwareStem(t *testing.T) {
 	// New chunk: research-20260516-c4d5.md (disambig'd).
 	// Stem = "research", ext = ".md".
 	// Legacy exact = "research.md"
-	// LIKE pattern = "research-________-____.md"
+	// Suffixed = ^research-[0-9]{8}-[0-9a-f]{4}\.md$
 	mock.ExpectExec("UPDATE project_memory_chunks").
 		WithArgs("p", "research", "task-1", "art-new",
-			"research.md",               // legacy exact match
-			"research-________-____.md", // disambig LIKE pattern
-			"epoch-1",                   // restore provenance (migration 89)
+			"research.md",                         // legacy exact match
+			`^research-[0-9]{8}-[0-9a-f]{4}\.md$`, // with a disambig suffix
+			"epoch-1",                             // restore provenance (migration 89)
 		).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	n, err := r.SupersedeBySameSource(context.Background(), "p", "research", "research-20260516-c4d5.md", "task-1", "art-new", "epoch-1")
@@ -813,7 +812,7 @@ func TestSupersedeBySameSource_DisambigAwareStem(t *testing.T) {
 
 // TestSupersedeBySameSource_NoExtArtifact covers extension-less
 // names (CHANGELOG, Makefile, .env). Stem == name when there's
-// no ext, so the LIKE pattern is just `{stem}-________-____`.
+// no ext.
 func TestSupersedeBySameSource_NoExtArtifact(t *testing.T) {
 	r, mock, cleanup := newRepo(t)
 	defer cleanup()
@@ -821,7 +820,7 @@ func TestSupersedeBySameSource_NoExtArtifact(t *testing.T) {
 	mock.ExpectExec("UPDATE project_memory_chunks").
 		WithArgs("p", "decision", "task-1", "art-new",
 			"CHANGELOG",
-			"CHANGELOG-________-____",
+			`^CHANGELOG-[0-9]{8}-[0-9a-f]{4}$`,
 			"epoch-1",
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1037,17 +1036,25 @@ func TestHybridSearch_NoVecFallsBackToKeyword(t *testing.T) {
 	}
 }
 
+// expectHybridSettings expects what every hybrid statement runs under: its own
+// transaction with PostgreSQL's compilation off (#1633).
+func expectHybridSettings(mock sqlmock.Sqlmock) {
+	mock.ExpectBegin()
+	mock.ExpectExec("^SET LOCAL jit = off$").WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
 func TestHybridSearch_Happy(t *testing.T) {
 	r, mock, cleanup := newRepo(t)
 	defer cleanup()
 	mock.ExpectQuery("SELECT EXISTS.*pg_extension").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	expectHybridSettings(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("WITH q AS")).
 		// Over-fetched (§5.5): the SQL LIMIT is no longer the caller's limit,
 		// because a LIMIT applied before the recency factors exist would choose
 		// the result set without them. Expressed as the rule rather than as the
 		// number so a change to the factor shows up as a deliberate edit here.
-		WithArgs("p", "q", overFetchLimit(5, DefaultRecencyConfig()), "[0.1,0.2]", "q").
+		WithArgs("p", "q", overFetchLimit(5, DefaultRecencyConfig(), perArmCandidateCap), "[0.1,0.2]", "q").
 		WillReturnRows(makeRR([]string{"c1", "c2"}, []float64{0.9, 0.5}))
 	got, err := r.HybridSearch(context.Background(), "p", []float32{0.1, 0.2}, "q", 5)
 	if err != nil || len(got) != 2 {
@@ -1062,6 +1069,7 @@ func TestHybridSearch_QueryErrorFallsBackToKeyword(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	var buf bytes.Buffer
 	r.SetLogger(zerolog.New(&buf))
+	expectHybridSettings(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("WITH q AS")).
 		WillReturnError(errors.New("pgvec gone"))
 	mock.ExpectQuery("ts_rank").
@@ -1147,8 +1155,9 @@ func TestHybridSearchWithEpochs_Happy(t *testing.T) {
 	defer cleanup()
 	mock.ExpectQuery("SELECT EXISTS.*pg_extension").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	expectHybridSettings(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("epoch_id = ANY($5")).
-		WithArgs("p", "q", overFetchLimit(5, DefaultRecencyConfig()), "[1]", sqlmock.AnyArg(), nil, nil, nil, "q").
+		WithArgs("p", "q", overFetchLimit(5, DefaultRecencyConfig(), perArmCandidateCap), "[1]", sqlmock.AnyArg(), nil, nil, nil, "q").
 		WillReturnRows(makeRR([]string{"c1"}, []float64{0.7}))
 	got, err := r.HybridSearchWithEpochs(context.Background(), "p", []float32{1}, "q", 5, []string{"e1"}, true, time.Time{}, time.Time{}, "", false)
 	if err != nil || len(got) != 1 {
@@ -1161,6 +1170,7 @@ func TestHybridSearchWithEpochs_VecQueryFails(t *testing.T) {
 	defer cleanup()
 	mock.ExpectQuery("SELECT EXISTS.*pg_extension").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	expectHybridSettings(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("epoch_id = ANY($5")).
 		WillReturnError(errors.New("x"))
 	mock.ExpectQuery(regexp.QuoteMeta("c.epoch_id IS NULL")).
@@ -1646,7 +1656,7 @@ func TestSupersedeBySameSource_RecordsRestoreProvenance(t *testing.T) {
 	defer cleanup()
 
 	mock.ExpectExec(`(?s)UPDATE project_memory_chunks.*SET validation_status\s+= 'superseded'.*pre_supersede_status = validation_status.*superseded_in_epoch\s+= NULLIF\(\$7, ''\)`).
-		WithArgs("p", "c", "t", "a", "s", "s-________-____", "epoch-9").
+		WithArgs("p", "c", "t", "a", "s", `^s-[0-9]{8}-[0-9a-f]{4}$`, "epoch-9").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	n, err := r.SupersedeBySameSource(context.Background(), "p", "c", "s", "t", "a", "epoch-9")

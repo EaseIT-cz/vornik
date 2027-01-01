@@ -2,8 +2,10 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -41,9 +43,8 @@ func (s *stubAdminAuditRepo) List(_ context.Context, filter persistence.AdminAud
 	if filter.PageSize <= 0 {
 		filter.PageSize = 50
 	}
-	out := make([]*persistence.AdminAuditEntry, 0, len(s.rows))
-	for i := len(s.rows) - 1; i >= 0; i-- {
-		e := s.rows[i]
+	matched := make([]*persistence.AdminAuditEntry, 0, len(s.rows))
+	for _, e := range s.rows {
 		if filter.Action != "" && e.Action != filter.Action {
 			continue
 		}
@@ -53,12 +54,26 @@ func (s *stubAdminAuditRepo) List(_ context.Context, filter persistence.AdminAud
 		if filter.TargetPrefix != "" && !strings.HasPrefix(e.Target, filter.TargetPrefix) {
 			continue
 		}
-		out = append(out, e)
-		if len(out) == filter.PageSize {
-			break
+		if !filter.Since.IsZero() && e.Timestamp.Before(filter.Since) {
+			continue
 		}
+		matched = append(matched, e)
 	}
-	return out, nil
+	// Mirror the drivers: timestamp DESC, then id DESC, then LIMIT/OFFSET.
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].Timestamp.Equal(matched[j].Timestamp) {
+			return matched[i].Timestamp.After(matched[j].Timestamp)
+		}
+		return matched[i].ID > matched[j].ID
+	})
+	if filter.Offset >= len(matched) {
+		return []*persistence.AdminAuditEntry{}, nil
+	}
+	matched = matched[filter.Offset:]
+	if len(matched) > filter.PageSize {
+		matched = matched[:filter.PageSize]
+	}
+	return matched, nil
 }
 
 // stubMCPRefresher counts invocations so the audit-write test can
@@ -601,16 +616,18 @@ func TestBuildAdminChatAuditURL(t *testing.T) {
 	cases := []struct {
 		name          string
 		chat, project string
+		page          int
+		rowID         string
 		want          string
 	}{
-		{"no filters", "", "", "/ui/admin/chat-audit"},
-		{"chat only", "559741208", "", "/ui/admin/chat-audit?chat=559741208"},
-		{"project only", "", "family", "/ui/admin/chat-audit?project=family"},
-		{"both filters", "559741208", "family", "/ui/admin/chat-audit?chat=559741208&project=family"},
-		{"escapes special chars", "a b&c", "p?q", "/ui/admin/chat-audit?chat=a+b%26c&project=p%3Fq"},
+		{"no filters", "", "", 1, "", "/ui/admin/chat-audit?limit=20"},
+		{"chat only", "559741208", "", 1, "", "/ui/admin/chat-audit?chat=559741208&limit=20"},
+		{"project only", "", "family", 1, "", "/ui/admin/chat-audit?limit=20&project=family"},
+		{"a row of page 2", "559741208", "family", 2, "r1", "/ui/admin/chat-audit?chat=559741208&id=r1&limit=20&page=2&project=family"},
+		{"escapes special chars", "a b&c", "p?q", 1, "", "/ui/admin/chat-audit?chat=a+b%26c&limit=20&project=p%3Fq"},
 	}
 	for _, tc := range cases {
-		got := buildAdminChatAuditURL(tc.chat, tc.project)
+		got := buildAdminChatAuditURL(tc.chat, tc.project, "", 20, tc.page, tc.rowID)
 		if got != tc.want {
 			t.Errorf("%s: buildAdminChatAuditURL(%q,%q) = %q, want %q",
 				tc.name, tc.chat, tc.project, got, tc.want)
@@ -636,5 +653,54 @@ func TestAdminClampLimit(t *testing.T) {
 		if got := adminClampLimit(tc.raw); got != tc.want {
 			t.Errorf("adminClampLimit(%q) = %d, want %d", tc.raw, got, tc.want)
 		}
+	}
+}
+
+// Regression test for #1599: /ui/admin/audit must reach rows past the
+// first page. Found at handler level: the handler never read ?page=.
+// With limit=20 and 21 rows, page 1 shows a Next link to page=2 with
+// filters preserved; page 2 shows only the oldest row and a Prev link.
+func TestAdminAudit_Pagination_1599(t *testing.T) {
+	audit := &stubAdminAuditRepo{}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 21; i++ {
+		// Newest first on insert order: i=0 is newest, i=20 oldest.
+		_ = audit.Insert(context.Background(), &persistence.AdminAuditEntry{
+			ID:        fmt.Sprintf("audit-%02d", 20-i),
+			Principal: "sk-admin", Source: "ui", Action: fmt.Sprintf("action-%02d", 20-i), Target: "proj-a",
+			Timestamp: base.Add(-time.Duration(i) * time.Minute),
+		})
+	}
+	s := NewServer(WithAdminAuditRepository(audit))
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit?since=2025-12-31&limit=20", nil)
+	rec := httptest.NewRecorder()
+	s.AdminAudit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 1 status: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "action-20") || strings.Contains(body, "action-00") {
+		t.Errorf("page 1 should show newest 20 (audit-20..audit-01) only")
+	}
+	if !strings.Contains(body, "page=2") || !strings.Contains(body, "since=2025-12-31") {
+		t.Errorf("page 1 Next link should point at page=2 preserving the since filter")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/admin/audit?since=2025-12-31&limit=20&page=2", nil)
+	rec = httptest.NewRecorder()
+	s.AdminAudit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 2 status: %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, "action-00") {
+		t.Errorf("page 2 should show the oldest row audit-00")
+	}
+	if strings.Contains(body, "action-20") {
+		t.Errorf("page 2 should not repeat page 1 rows")
+	}
+	if !strings.Contains(body, "page=1") || !strings.Contains(body, "since=2025-12-31") {
+		t.Errorf("page 2 Prev link should point at page=1 with filters preserved")
 	}
 }

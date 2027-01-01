@@ -34,7 +34,7 @@ func EnvelopeResponseFormat(edition string) *chat.ResponseFormat {
 			},
 			"actions": map[string]any{
 				"type":        "array",
-				"description": "Proposed remediation actions, if any.",
+				"description": "Proposed remediation actions. Words in message propose nothing: only an entry here does.",
 				"items": map[string]any{
 					"type":     "object",
 					"required": []string{"kind", "label"},
@@ -49,6 +49,7 @@ func EnvelopeResponseFormat(edition string) *chat.ResponseFormat {
 						},
 						"params": map[string]any{
 							"type":                 "object",
+							"description":          "The parameters this kind needs, each as a string.",
 							"additionalProperties": map[string]any{"type": "string"},
 						},
 					},

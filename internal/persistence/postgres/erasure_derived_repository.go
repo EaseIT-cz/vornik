@@ -227,6 +227,9 @@ type OrphanedEntityCount struct {
 // its composition before anything is deleted. Production 2026-08-21 measured
 // 3,795 — 456 PERSON and 254 VENDOR among them, all carrying embeddings.
 //
+// What a person under an Art 18 restriction asked to keep is no candidate
+// (graphsweep.EntityFree), here and in the delete.
+//
 // An empty projectID means every project.
 func (r *ErasureDerivedRepository) CountOrphanedEntities(
 	ctx context.Context, projectID string,
@@ -235,7 +238,7 @@ func (r *ErasureDerivedRepository) CountOrphanedEntities(
 		SELECT ke.type, count(*), count(ke.embedding)
 		FROM knowledge_entities ke
 		WHERE ($1 = '' OR ke.project_id = $1)
-		  AND NOT (`+graphsweep.StillEvidenced+`)
+		  AND NOT (`+graphsweep.StillEvidenced+`) AND `+graphsweep.EntityFree+`
 		GROUP BY ke.type
 		ORDER BY count(*) DESC`, strings.TrimSpace(projectID))
 	if err != nil {
@@ -335,7 +338,7 @@ func (r *ErasureDerivedRepository) pruneBatch(
 	rows, err := tx.QueryContext(ctx, `
 		SELECT ke.id FROM knowledge_entities ke
 		WHERE ($1 = '' OR ke.project_id = $1)
-		  AND NOT (`+graphsweep.StillEvidenced+`)
+		  AND NOT (`+graphsweep.StillEvidenced+`) AND `+graphsweep.EntityFree+`
 		ORDER BY ke.id
 		LIMIT $2
 		FOR UPDATE SKIP LOCKED`, project, pruneBatchSize)
@@ -375,7 +378,7 @@ func (r *ErasureDerivedRepository) pruneBatch(
 	entities, err = execCount(ctx, tx, `
 		DELETE FROM knowledge_entities ke
 		WHERE ke.id = ANY($1)
-		  AND NOT (`+graphsweep.StillEvidenced+`)`, locked)
+		  AND NOT (`+graphsweep.StillEvidenced+`) AND `+graphsweep.EntityFree, locked)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("PruneOrphanedEntities: delete: %w", err)
 	}

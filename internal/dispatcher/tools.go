@@ -12,6 +12,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/apigateway"
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
@@ -30,6 +32,7 @@ import (
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/sandboxtool"
 	"vornik.io/vornik/internal/taskcancel"
+	"vornik.io/vornik/internal/taskstatus"
 	"vornik.io/vornik/internal/textsim"
 	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/untrusted"
@@ -81,7 +84,7 @@ func (te *ToolExecutor) inputFileSourceRoots(projectID string) []string {
 		return roots
 	}
 	if te.projectWorkspacePath != "" {
-		if uploads, err := safepath.JoinUnder(te.projectWorkspacePath, safeID, "uploads"); err == nil {
+		if uploads, err := safepath.JoinProject(te.projectWorkspacePath, safeID, "uploads"); err == nil {
 			roots = append(roots, resolveRootForContainment(uploads))
 		}
 	}
@@ -274,16 +277,6 @@ type FollowupRegistrar interface {
 	RegisterFollowup(chatID int64, taskID, projectID string)
 }
 
-// ChannelFollowupRegistrar is the per-channel follow-up surface,
-// keyed by string sessionID. Lets non-Telegram channels (email
-// today; future Slack, GitHub) record their own auto-resume
-// targets without forcing every channel into the Telegram-shaped
-// int64 chatID model. create_task picks the right registrar by
-// Request.OriginatingChannel.
-type ChannelFollowupRegistrar interface {
-	RegisterFollowup(sessionID, taskID, projectID string)
-}
-
 // ToolExecutor executes individual tool calls on behalf of the dispatcher agent.
 type ToolExecutor struct {
 	// aiMark is the Art 50(2) marker for render_document (render_document_aimark.go).
@@ -365,6 +358,7 @@ type ToolExecutor struct {
 	// errorScrub scrubs a stored error text for a turn that is not an
 	// operator-view turn (errorTextView; #480).
 	errorScrub        report.LineScrubber
+	credentialNote    func(ctx context.Context, chatID int64, taskID string) string // WithCredentialNote
 	mcpManager        MCPExecutor
 	auditRepo         AuditRepository
 	memory            MemorySearcher                          // nil when memory subsystem is disabled
@@ -377,13 +371,6 @@ type ToolExecutor struct {
 	pricing           *pricing.Table                          // nil disables forecast cold-start pricing fallback
 	defaultModel      string                                  // VORNIK_LLM_MODEL fallback; empty disables forecast for unmodelled steps
 	followupRegistrar FollowupRegistrar                       // nil disables auto-resume after task completion
-	// channelFollowupRegistrars routes per-channel follow-up
-	// registrations. Keyed by channel name (matches
-	// conversation.Channel.Name()). Empty/nil means "no channel
-	// has a follow-up sink wired" — the legacy chatID-based
-	// followupRegistrar still works for Telegram. Email and any
-	// future non-int64-chatID channels register here.
-	channelFollowupRegistrars map[string]ChannelFollowupRegistrar
 	// expanded tracks per-chat-session "I uncovered these MCP
 	// tools via tool_search" sets. 2026.7.0 F12 deferred loading.
 	// nil disables — every MCP tool is always visible (legacy
@@ -440,14 +427,10 @@ type ToolExecutor struct {
 	// (supervised web write actions LLD). BOTH nil disables the tool
 	// (a nil-wiring HARD gate returns "not configured"). webWrites is
 	// the daemon-level tri-state toggle (off|on|insecure) consulted
-	// before dispatch; webApprovalHook is the seam that moves the
-	// owning task to AWAITING_APPROVAL + routes the approval capability
-	// (Task 10). nil hook → the pending row is stored but no task is
-	// auto-parked (TODO-logged).
+	// before dispatch.
 	scraperWriteClient ScraperWriteClient
 	webWriteRepo       persistence.WebWriteRepo
 	webWrites          config.WebDaemonConfig
-	webApprovalHook    WebWriteApprovalHook
 	// webPendingNotify alerts operators that a pending web-write awaits
 	// them in /inbox (notify-only). nil: nobody is told.
 	webPendingNotify WebWritePendingNotifier
@@ -469,10 +452,8 @@ type ReminderKicker interface {
 // Execute dispatches a single tool call and returns the result.
 // chatID and fs are forwarded to send_artifact only.
 //
-// allowedProjects is the session-scope whitelist. Empty/nil means
-// "no restriction" (dev mode or API-key callers with unrestricted
-// projects). Non-empty acts as an exact-match whitelist, with "*"
-// meaning wildcard. This is what prevents a Telegram user pinned to
+// allowedProjects is the session-scope whitelist: the projects by their id,
+// or "*" for every one. Empty/nil opens no project. This is what prevents a Telegram user pinned to
 // project A from calling memory_search(project_id="B") or
 // read_artifact on a task belonging to another operator's project.
 func (te *ToolExecutor) Execute(ctx context.Context, tc chat.ToolCall, activeProject string, allowedProjects []string, chatID int64, sessionKey string, fs FileSender) ToolResult {
@@ -500,7 +481,7 @@ func (te *ToolExecutor) logAudit(ctx context.Context, tool, input, output, proje
 		return
 	}
 	if len(output) > 2000 {
-		output = output[:2000] + "…"
+		output = textutil.TruncateBytes(output, 2000) + "…"
 	}
 	entry := &persistence.ToolAuditEntry{
 		ID:         persistence.GenerateID("ta"),
@@ -540,9 +521,9 @@ func (te *ToolExecutor) execute(ctx context.Context, tc chat.ToolCall, activePro
 	case "create_task":
 		return te.createTask(ctx, args, activeProject, allowedProjects, chatID)
 	case "get_task_status":
-		return te.getTaskStatus(ctx, args, allowedProjects)
+		return te.withCredentialNote(ctx, te.getTaskStatus(ctx, args, allowedProjects), args, chatID)
 	case "wait_for_task":
-		return te.waitForTask(ctx, args, allowedProjects)
+		return te.withCredentialNote(ctx, te.waitForTask(ctx, args, allowedProjects), args, chatID)
 	case "cancel_task":
 		return te.cancelTask(ctx, args, allowedProjects)
 	case "retry_task":
@@ -656,7 +637,7 @@ func (te *ToolExecutor) switchProject(argsJSON string, allowedProjects []string)
 		}
 	}
 	return ToolResult{
-		Content:       fmt.Sprintf("Switched active project to '%s'.", args.ProjectID),
+		Content:       switchedText(args.ProjectID),
 		ProjectSwitch: &ProjectSwitch{ProjectID: args.ProjectID},
 		Provenance:    outputguard.ProvenanceFirstParty,
 	}
@@ -913,7 +894,18 @@ func (te *ToolExecutor) createTask(ctx context.Context, argsJSON string, activeP
 			rewritten := make([]string, 0, len(paths))
 			for _, src := range paths {
 				name := filepathBase(src)
-				art, err := te.artifactStore.StoreInput(ctx, project, name, src)
+				// An artifact_id entry is a stored file: on S3 it is copied
+				// from there first (GitHub #1424).
+				local, done := src, func() {}
+				var err error
+				if source, ok := te.artifactStore.(artifacts.FileSource); ok {
+					local, done, err = artifacts.LocalFile(ctx, source, project, src)
+				}
+				var art *persistence.Artifact
+				if err == nil {
+					art, err = te.artifactStore.StoreInput(ctx, project, name, local)
+					done()
+				}
 				if err != nil {
 					// GitHub #351 (C5): the executor stages only paths that
 					// name an own-project artifact row, so passing the raw
@@ -1204,20 +1196,6 @@ func (te *ToolExecutor) createTask(ctx context.Context, argsJSON string, activeP
 			(args.AwaitCompletion == nil || *args.AwaitCompletion) {
 			te.followupRegistrar.RegisterFollowup(chatID, task.ID, task.ProjectID)
 		}
-		// Per-channel follow-up: when the inbound turn carries an
-		// OriginatingChannel (set by ChannelReceiver), look up the
-		// matching ChannelFollowupRegistrar and register the
-		// sessionID-keyed follow-up so the channel's own resume
-		// machinery fires when the task terminates. Telegram chat
-		// IDs route through the legacy chatID path above and skip
-		// this — chatID != 0 implies the bot already recorded it.
-		if chatID == 0 && (args.AwaitCompletion == nil || *args.AwaitCompletion) {
-			if channel, sessionID := originatingChannelFromContext(ctx); channel != "" && sessionID != "" {
-				if registrar, ok := te.channelFollowupRegistrars[channel]; ok && registrar != nil {
-					registrar.RegisterFollowup(sessionID, task.ID, task.ProjectID)
-				}
-			}
-		}
 		if len(snapshottedArtifactIDs) > 0 && te.artifactRepo != nil {
 			for _, id := range snapshottedArtifactIDs {
 				if err := te.artifactRepo.UpdateTaskID(ctx, id, task.ID); err != nil {
@@ -1265,9 +1243,20 @@ func (te *ToolExecutor) getTaskStatus(ctx context.Context, argsJSON string, allo
 	// prompt-time logical names (research.md) against an empty catalogue and
 	// falsely report that downstream steps wrote nothing. Surface the durable,
 	// harvested names here; harvesting intentionally adds date/execution suffixes.
-	if task, getErr := te.taskRepo.Get(ctx, args.TaskID); getErr == nil && task != nil &&
+	task, getErr := te.taskRepo.Get(ctx, args.TaskID)
+	if getErr == nil && task != nil &&
 		(task.Status == persistence.TaskStatusCompleted || task.Status == persistence.TaskStatusFailed || task.Status == persistence.TaskStatusCancelled) {
 		result.Message += te.taskArtifactInventory(ctx, task.ID, 50)
+	}
+	if te.execRepo != nil {
+		if run, runErr := te.execRepo.GetByTaskID(ctx, args.TaskID); runErr == nil {
+			if addr := registry.DraftAddress(run); addr != "" {
+				result.Message += "\nDraft pull request: " + addr + "\n"
+			}
+			if note := registry.UnpublishedNote(task, run); note != "" { // GitHub #1359
+				result.Message += "\n" + note + "\n"
+			}
+		}
 	}
 	// ThirdParty: result.Message can embed exec.ErrorMessage / agent-derived text (chat/parser.go:496) — must be injection-scanned.
 	return ToolResult{Content: result.Message, Provenance: outputguard.ProvenanceThirdParty, auditScrub: operatorViewFromContext(ctx)}
@@ -1318,13 +1307,14 @@ func (te *ToolExecutor) taskArtifactInventory(ctx context.Context, taskID string
 	if te.artifactRepo == nil {
 		return ""
 	}
-	rows, err := te.artifactRepo.List(ctx, persistence.ArtifactFilter{TaskID: &taskID, PageSize: pageSize})
+	selected, err := te.taskFiles(ctx, taskID, pageSize)
 	if err != nil {
 		return ""
 	}
-	rows = operatorDeliverableRows(rows)
+	rows := operatorDeliverableRows(selected.Files)
+	note := filesNote(selected, taskID)
 	if len(rows) == 0 {
-		return ""
+		return note
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "\nHarvested %d artifact(s) (stored names include date/execution suffixes):\n", len(rows))
@@ -1335,7 +1325,7 @@ func (te *ToolExecutor) taskArtifactInventory(ctx context.Context, taskID string
 		}
 		sb.WriteString(")\n")
 	}
-	return sb.String()
+	return sb.String() + note
 }
 
 // waitForTask polling cadence — exposed as package-level vars so
@@ -1423,8 +1413,7 @@ func (te *ToolExecutor) waitForTask(ctx context.Context, argsJSON string, allowe
 			return ToolResult{Content: fmt.Sprintf("Task %s not found", args.TaskID)}
 		}
 
-		switch task.Status {
-		case persistence.TaskStatusCompleted, persistence.TaskStatusFailed, persistence.TaskStatusCancelled:
+		if task.Status.IsTerminal() {
 			return te.formatWaitResult(ctx, task)
 		}
 
@@ -1432,12 +1421,12 @@ func (te *ToolExecutor) waitForTask(ctx context.Context, argsJSON string, allowe
 			return ToolResult{Content: fmt.Sprintf(
 				"wait_for_task stopped waiting to leave this chat turn time to answer; task %s is still %s. "+
 					"Do not wait for it again in this turn: tell the user it is still running, and check it later with get_task_status.",
-				args.TaskID, task.Status)}
+				args.TaskID, taskstatus.ForModel(task.Status))}
 		}
 		if time.Now().After(deadline) {
 			return ToolResult{Content: fmt.Sprintf(
 				"wait_for_task timed out after %s; task %s is still %s. Call get_task_status later or wait_for_task again with a longer timeout.",
-				timeout, args.TaskID, task.Status)}
+				timeout, args.TaskID, taskstatus.ForModel(task.Status))}
 		}
 		if time.Since(pollStart) > fastPollWindow {
 			pollInterval = waitForTaskSlowPoll
@@ -1476,14 +1465,14 @@ func waitForTaskEnded(ctx context.Context, taskID string) ToolResult {
 // execution ID for follow-up queries.
 func (te *ToolExecutor) formatWaitResult(ctx context.Context, task *persistence.Task) ToolResult {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Task %s reached status %s.\n", idfmt.Short(task.ID), task.Status)
+	fmt.Fprintf(&sb, "Task %s reached status %s.\n", idfmt.Short(task.ID), taskstatus.ForModel(task.Status))
 
 	if task.LastError != nil && *task.LastError != "" {
 		// Redact before truncate (#480): a secret straddling the cut would
 		// leave a fragment no net matches.
 		errMsg := te.errorTextView(ctx)(*task.LastError)
 		if len(errMsg) > 1500 {
-			errMsg = errMsg[:1500] + "…"
+			errMsg = textutil.TruncateBytes(errMsg, 1500) + "…"
 		}
 		fmt.Fprintf(&sb, "\nLast error: %s\n", errMsg)
 	}
@@ -1495,19 +1484,20 @@ func (te *ToolExecutor) formatWaitResult(ctx context.Context, task *persistence.
 	// user. Names + sizes only; the model can call read_artifact
 	// next if it wants the full content.
 	if te.artifactRepo != nil {
-		filter := persistence.ArtifactFilter{TaskID: &task.ID, PageSize: 25}
-		if arts, err := te.artifactRepo.List(ctx, filter); err == nil && len(arts) > 0 {
-			arts = operatorDeliverableRows(arts)
-			fmt.Fprintf(&sb, "\nProduced %d artifact(s):\n", len(arts))
-			for _, a := range arts {
-				line := fmt.Sprintf("  - %s (%s", a.Name, a.ArtifactClass)
-				if a.SizeBytes != nil {
-					line += fmt.Sprintf(", %d bytes", *a.SizeBytes)
+		if selected, err := te.taskFiles(ctx, task.ID, 25); err == nil {
+			if arts := operatorDeliverableRows(selected.Files); len(selected.Files) > 0 {
+				fmt.Fprintf(&sb, "\nProduced %d artifact(s):\n", len(arts))
+				for _, a := range arts {
+					line := fmt.Sprintf("  - %s (%s", a.Name, a.ArtifactClass)
+					if a.SizeBytes != nil {
+						line += fmt.Sprintf(", %d bytes", *a.SizeBytes)
+					}
+					line += ")"
+					sb.WriteString(line + "\n")
 				}
-				line += ")"
-				sb.WriteString(line + "\n")
+				sb.WriteString("\nCall read_artifact with the task_id and one of the names above to get the content.\n")
 			}
-			sb.WriteString("\nCall read_artifact with the task_id and one of the names above to get the content.\n")
+			sb.WriteString(filesNote(selected, task.ID))
 		}
 	}
 
@@ -1567,9 +1557,10 @@ func (te *ToolExecutor) retryTask(ctx context.Context, argsJSON string, allowedP
 	}
 
 	action := chat.Action{
-		Type:    chat.ActionRetryTask,
-		TaskID:  args.TaskID,
-		Confirm: true, // authorized above, and only there
+		Type:     chat.ActionRetryTask,
+		TaskID:   args.TaskID,
+		Confirm:  true, // authorized above, and only there
+		Teardown: te.taskTeardown,
 	}
 	result, err := chat.ExecuteAction(ctx, action, te.taskRepo, te.execRepo, nil)
 	if err != nil {
@@ -1678,49 +1669,96 @@ func (te *ToolExecutor) listArtifacts(ctx context.Context, argsJSON string, allo
 	return ToolResult{Content: sb.String(), Provenance: outputguard.ProvenanceFirstParty}
 }
 
-// resolveSendArtifactTarget lists a task's artifacts (walking children when the
-// parent has none — the adaptive-routing fallback: a create_task parent ID
-// often carries forward while the CHILD owns the artifacts) and selects the
-// named artifact, or the first when no name is given. Returns the chosen
-// artifact, or a non-empty user-facing error message when none matches.
+// resolveSendArtifactTarget selects the artifact send_artifact delivers: the
+// named one, or without a name the newest deliverable (GitHub #1276). It reads
+// the children's artifacts when the task has none of its own, or no deliverable
+// and no name was given: a create_task parent that only routed owns at most its
+// step transcript, and the child owns the file. Every row is read, because a
+// page full of transcripts would hide a deliverable. Returns the artifact, or a
+// non-empty user-facing message when there is none to send.
 func (te *ToolExecutor) resolveSendArtifactTarget(ctx context.Context, taskID, artifactName string) (*persistence.Artifact, string) {
-	filter := persistence.ArtifactFilter{TaskID: &taskID, PageSize: 10}
-	artifacts, err := te.artifactRepo.List(ctx, filter)
+	artifacts, err := te.artifactRepo.List(ctx, persistence.ArtifactFilter{TaskID: &taskID})
 	if err != nil {
 		return nil, fmt.Sprintf("Failed to list artifacts: %v", err)
 	}
-	if len(artifacts) == 0 && te.taskRepo != nil {
-		if children, cerr := te.taskRepo.GetChildren(ctx, taskID); cerr == nil {
-			for _, child := range children {
-				if child == nil {
-					continue
-				}
-				childID := child.ID
-				cfilter := persistence.ArtifactFilter{TaskID: &childID, PageSize: 10}
-				childArtifacts, lerr := te.artifactRepo.List(ctx, cfilter)
-				if lerr != nil || len(childArtifacts) == 0 {
-					continue
-				}
-				artifacts = append(artifacts, childArtifacts...)
+	if artifactName == "" {
+		if own := operatorDeliverableRows(te.selector().Select(ctx, taskID, artifacts).Files); len(own) > 0 {
+			return own[0], "" // newest first
+		}
+	}
+	if len(artifacts) == 0 || artifactName == "" {
+		children, deliverable := te.childArtifacts(ctx, taskID)
+		if artifactName == "" {
+			if target := newestArtifact(operatorDeliverableRows(deliverable)); target != nil {
+				return target, ""
 			}
+		}
+		if len(artifacts) == 0 {
+			artifacts = children
 		}
 	}
 	if len(artifacts) == 0 {
 		return nil, "No artifacts found for this task."
 	}
 	if artifactName == "" {
-		return artifacts[0], ""
+		return nil, "This task has no deliverable file, only step transcripts, inputs or working files. To send one of them anyway, give its name: " + artifactNames(artifacts)
 	}
 	for _, a := range artifacts {
 		if a.Name == artifactName {
 			return a, ""
 		}
 	}
-	names := make([]string, 0, len(artifacts))
-	for _, a := range artifacts {
+	return nil, fmt.Sprintf("Artifact '%s' not found. Available: %s", artifactName, artifactNames(artifacts))
+}
+
+// childArtifacts lists the artifacts of a task's direct children. A child whose
+// list fails is skipped. deliverable are those of them meant for a person.
+func (te *ToolExecutor) childArtifacts(ctx context.Context, taskID string) (all, deliverable []*persistence.Artifact) {
+	if te.taskRepo == nil {
+		return nil, nil
+	}
+	children, err := te.taskRepo.GetChildren(ctx, taskID)
+	if err != nil {
+		return nil, nil
+	}
+	for _, child := range children {
+		if child == nil {
+			continue
+		}
+		rows, err := te.artifactRepo.List(ctx, persistence.ArtifactFilter{TaskID: &child.ID})
+		if err != nil {
+			continue
+		}
+		all = append(all, rows...)
+		deliverable = append(deliverable, te.selector().Select(ctx, child.ID, rows).Files...)
+	}
+	return all, deliverable
+}
+
+// newestArtifact returns the row created last, the first of equals, or nil.
+func newestArtifact(rows []*persistence.Artifact) *persistence.Artifact {
+	var newest *persistence.Artifact
+	for _, a := range rows {
+		if newest == nil || a.CreatedAt.After(newest.CreatedAt) {
+			newest = a
+		}
+	}
+	return newest
+}
+
+// artifactNames joins at most 20 distinct names and counts the rest.
+func artifactNames(rows []*persistence.Artifact) string {
+	const limit = 20
+	rows = dedupeArtifactRows(rows)
+	names := make([]string, 0, limit)
+	for _, a := range rows[:min(limit, len(rows))] {
 		names = append(names, a.Name)
 	}
-	return nil, fmt.Sprintf("Artifact '%s' not found. Available: %s", artifactName, strings.Join(names, ", "))
+	list := strings.Join(names, ", ")
+	if more := len(rows) - limit; more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return list
 }
 
 func (te *ToolExecutor) sendArtifact(ctx context.Context, argsJSON string, allowedProjects []string, fs FileSender) ToolResult {
@@ -1932,7 +1970,7 @@ func (te *ToolExecutor) memorySearch(ctx context.Context, argsJSON, activeProjec
 		}
 		content := r.Content
 		if len(content) > 800 {
-			content = content[:800] + "…"
+			content = textutil.TruncateBytes(content, 800) + "…"
 		}
 		b.WriteString(untrusted.WrapLabeled("memory_hit", memoryChunkBody(r.SourceName, r.ContentClass, r.RepoScope, content)))
 		b.WriteString("\n\n")
@@ -1997,7 +2035,7 @@ func (te *ToolExecutor) graphContextBlock(ctx context.Context, projectID, query 
 		if e.Description != "" {
 			desc := e.Description
 			if len(desc) > 160 {
-				desc = desc[:160] + "…"
+				desc = textutil.TruncateBytes(desc, 160) + "…"
 			}
 			fmt.Fprintf(&inner, ": %s", desc)
 		}
@@ -2247,20 +2285,11 @@ func resolveProject(explicit, active string) string {
 }
 
 // projectAllowed reports whether the given project is within the
-// session's scope. Empty/nil allowed list means "no restriction"
-// (preserves backward compatibility for callers that haven't wired
-// the scope through yet, and the dev-mode single-operator path).
-// A "*" entry is an explicit wildcard.
+// session's scope. "*" is every project; an empty or missing list is none
+// (GitHub #1412): twice a caller had no list to give and its tools reached
+// every project.
 func projectAllowed(projectID string, allowed []string) bool {
-	if len(allowed) == 0 {
-		return true
-	}
-	for _, a := range allowed {
-		if a == "*" || a == projectID {
-			return true
-		}
-	}
-	return false
+	return authz.ScopeAllows(allowed, projectID)
 }
 
 // resolveProjectAllowed resolves the effective project for a tool
@@ -2334,7 +2363,7 @@ func DispatcherTools() []chat.Tool {
 					"say so plainly — never imply you kept something you did not.",
 				Parameters: json.RawMessage(`{"type":"object","properties":{` +
 					`"content":{"type":"string","description":"The fact to keep, in the user's own terms. Do not include anything they did not ask you to retain."},` +
-					`"scope":{"type":"string","description":"Omit for personal (default, only the speaker can read it). Pass \"for the team\" ONLY when the user explicitly said the fact should be shared with the project. Never infer sharing from the content."}` +
+					`"scope":{"type":"string","description":"Omit for personal (default): the note belongs to the speaker, but it is kept in the project's memory and others in the project can recall it. Never call it private. Pass \"for the team\" ONLY when the user explicitly said the fact should be shared with the project. Never infer sharing from the content."}` +
 					`},"required":["content"]}`),
 			},
 		},
@@ -2449,7 +2478,8 @@ func DispatcherTools() []chat.Tool {
 			Type: "function",
 			Function: chat.ToolFunction{
 				Name: "retry_task",
-				Description: "Retry a failed task (resets it to QUEUED). DESTRUCTIVE: re-runs the task and spends additional budget. " +
+				Description: "Run a failed, cancelled or completed task again with the same instructions (resets it to QUEUED). DESTRUCTIVE: re-runs the task and spends additional budget. " +
+					"For changed instructions use create_task instead, with the whole instruction in its prompt. " +
 					"The first call only asks for confirmation and returns the exact phrase the user must type; relay it, wait for the user to type it, then call again for the same task.",
 				Parameters: json.RawMessage(`{
 					"type":"object",
@@ -2497,7 +2527,7 @@ func DispatcherTools() []chat.Tool {
 					"type":"object",
 					"properties":{
 						"task_id":{"type":"string","description":"Task ID to retrieve artifacts from"},
-						"artifact_name":{"type":"string","description":"Specific artifact name (optional — sends first artifact if omitted)"}
+						"artifact_name":{"type":"string","description":"Specific artifact name (optional — without it the newest deliverable is sent, never a step transcript)"}
 					},
 					"required":["task_id"]
 				}`),
@@ -2623,7 +2653,7 @@ func DispatcherTools() []chat.Tool {
 			Type: "function",
 			Function: chat.ToolFunction{
 				Name:        "resume_reminder",
-				Description: "Resume a paused recurring reminder. Recomputes the next fire time from the reminder's cron expression as of now. Refuses one-shot reminders (they can't be paused/resumed — create a new one) and refuses if the reminder isn't currently paused. Belongs-to-caller enforced. Audit row recorded.",
+				Description: "Resume a paused reminder. A recurring one fires next as its cron expression says, a one-shot one at its own time. Refuses a one-shot reminder whose time has passed (create a new one) and refuses if the reminder isn't currently paused. Belongs-to-caller enforced. Audit row recorded.",
 				Parameters: json.RawMessage(`{
 					"type":"object",
 					"properties":{
@@ -2682,7 +2712,7 @@ func DispatcherTools() []chat.Tool {
 					"type":"object",
 					"properties":{
 						"key":{"type":"string","description":"One of: tone, verbosity, time_zone, communication_style, preferred_channel, notes."},
-						"value":{"type":"string","description":"The new value. Empty string removes a structured key. For 'notes', replaces the existing notes column."},
+						"value":{"type":"string","description":"The new value, at most 200 characters (1000 for 'notes'). Empty string removes a structured key. For 'notes', replaces the existing notes column."},
 						"rationale":{"type":"string","description":"Short explanation of the operator's exact wording / context — persisted in the audit log so a future operator can review why this preference was set."}
 					},
 					"required":["key","value","rationale"]
@@ -2943,7 +2973,7 @@ func truncatePrompt(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return textutil.TruncateBytes(s, max) + "..."
 }
 
 // artifactAge renders when an artifact was produced, as an absolute date AND

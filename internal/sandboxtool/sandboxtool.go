@@ -446,9 +446,18 @@ func (r *Runner) SweepScratch() (int, error) {
 // (S5a review F1, the container half of S5-N4). Only containers carrying this
 // runner's RunLabel value are touched, so a bench daemon's runs in flight are
 // not. Returns how many it removed.
-func (r *Runner) SweepContainers(ctx context.Context) (int, error) {
-	out, err := r.run(ctx, nil, "podman", "ps", "-a",
-		"--filter", "label="+RunLabel+"="+r.scope, "--format", "{{.Names}}")
+func (r *Runner) SweepContainers(ctx context.Context) (int, error) { return r.sweep(ctx) }
+
+// SweepStopped removes the stopped containers of this scope that are older than
+// age. It is for a scope that several processes share, as two doctors do: a run
+// in flight is not touched (GitHub #1569).
+func (r *Runner) SweepStopped(ctx context.Context, age time.Duration) (int, error) {
+	return r.sweep(ctx, "--filter", "status=exited", "--filter", "until="+age.String())
+}
+
+func (r *Runner) sweep(ctx context.Context, filters ...string) (int, error) {
+	args := append([]string{"ps", "-a", "--filter", "label=" + RunLabel + "=" + r.scope, "--format", "{{.Names}}"}, filters...)
+	out, err := r.run(ctx, nil, "podman", args...)
 	if err != nil {
 		return 0, fmt.Errorf("sandboxtool: list leftover containers: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -653,9 +662,14 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (res *Result, err error) {
 }
 
 // collect finishes a run that exited cleanly: the container is removed and
-// the output is refused if it outgrew the feature's cap after the run.
+// the output is refused if it holds anything but files and folders, or outgrew
+// the feature's cap after the run.
 func (r *Runner) collect(f Feature, name, outDir string, out []byte, cleanup func()) (*Result, error) {
 	r.remove(name)
+	if err := onlyFiles(outDir); err != nil {
+		cleanup()
+		return nil, &RunError{Outcome: OutcomeFailed, Feature: f, Detail: err.Error()}
+	}
 	if size := dirSize(outDir); size > r.MaxOutput(f) {
 		cleanup()
 		return nil, &RunError{Outcome: OutcomeFailed, Feature: f,
@@ -720,6 +734,24 @@ func (r *Runner) watchOutput(outDir string, limit int64, name string) (stop func
 	}()
 	var once sync.Once
 	return func() { once.Do(func() { close(quit); <-done }) }, over.Load
+}
+
+// onlyFiles refuses an output that holds anything but regular files and
+// folders, or that cannot be examined whole. The callers open the output by its
+// path, on the host and with the daemon's rights: a link left by a program that
+// a crafted input took over would lead them to any file the daemon can read, and
+// a pipe would block them (security, GitHub #1634). The container has ended, so
+// nothing changes the folder after this look.
+func onlyFiles(dir string) error {
+	return filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return errors.New("the output could not be examined")
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return errors.New("the output holds something that is neither a file nor a folder")
+		}
+		return nil
+	})
 }
 
 // dirSize sums the regular files under dir: the post-run /out bound (S5a

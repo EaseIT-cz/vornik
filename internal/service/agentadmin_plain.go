@@ -16,14 +16,19 @@ import (
 func describeRequest(r persistence.AgentApprovalRequestRow) *approverdevice.Description {
 	var pl struct {
 		Change struct {
-			Plain *agentadmin.PlainView `json:"plain"`
+			Plain      *agentadmin.PlainView   `json:"plain"`
+			CallerText []agentadmin.CallerText `json:"caller_text"`
 		} `json:"change"`
 	}
 	if json.Unmarshal(r.Rendered, &pl) != nil || pl.Change.Plain == nil {
 		return nil
 	}
 	p := pl.Change.Plain
-	return &approverdevice.Description{Summary: p.Summary, Level: p.Level, Reasons: p.Reasons}
+	d := &approverdevice.Description{Summary: p.Summary, Level: p.Level, Reasons: p.Reasons}
+	for _, t := range pl.Change.CallerText {
+		d.CallerText = append(d.CallerText, approverdevice.CallerText(t))
+	}
+	return d
 }
 
 // describeAction is a proposed write's description: always High (it acts in

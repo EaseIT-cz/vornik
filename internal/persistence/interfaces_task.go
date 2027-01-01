@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+// TaskLeaseTaker takes over the lease of a task for a run that goes on outside
+// a dispatch: after a restart, or after a person's approval (05-scheduler,
+// amendment 2026-12-27, GitHub #1539).
+type TaskLeaseTaker interface {
+	// TakeLease replaces the lease fromLease ("" = the task has none) with a
+	// new one of holder and returns its id. Of two callers with the same
+	// fromLease one wins. ErrLeaseNotFound: the lease has moved, or the task
+	// has ended.
+	TakeLease(ctx context.Context, taskID, fromLease, holder string, seconds int) (string, error)
+	// RenewLease is TaskRepository's.
+	RenewLease(ctx context.Context, taskID, leaseID string, extendBySeconds int) error
+}
+
 // TaskRepository defines the interface for task persistence operations.
 // Implementations must ensure thread-safety and handle transactions appropriately.
 type TaskRepository interface {
@@ -278,6 +291,14 @@ type ReleaseOptions struct {
 	// to a class already on the row; a requeue for retry leaves it false so
 	// a later attempt is not judged by an earlier attempt's class.
 	KeepErrorClass bool
+
+	// KeepStatus gives back only the lease: status, error and class stay as
+	// the row has them at the write, and newStatus replaces only LEASED or
+	// RUNNING. For a task that parked itself, whose status a wake-up may
+	// change at any moment (GitHub #1338). A caller that read the task at rest
+	// passes RUNNING: the row reads so only when the run was resumed since
+	// (GitHub #1560).
+	KeepStatus bool
 }
 
 // The execution error_code an orphan sweep stamps. Constants rather than the
@@ -846,6 +867,12 @@ type RoleModelSpend struct {
 	// exists to prevent. Surfaces on /ui/spend as a marker on the token
 	// columns.
 	AnyTokensEstimated bool
+	// ProviderCostUSD is the part of CostUSD the provider said it charged, over
+	// ProviderRows rows. ProviderDeltaUSD is how much more that is than Vornik
+	// calculated for the same calls; negative when less (GitHub #1240).
+	ProviderCostUSD  float64
+	ProviderDeltaUSD float64
+	ProviderRows     int
 }
 
 // ProjectSpend is one row of the per-project spend table.
@@ -920,6 +947,12 @@ type SourceSpend struct {
 	// visible as saved calls, and a stage that silently disappears from the breakdown
 	// reads as a stage that never ran.
 	CacheHitCount int
+	// CostUSD by how it is known (GitHub #1240): said by the provider,
+	// calculated, or calculated for a self-hosted model. What is left of
+	// CostUSD comes from rows recorded before that was kept.
+	ProviderCostUSD float64
+	ComputedCostUSD float64
+	NotionalCostUSD float64
 }
 
 // DailySpend is one bucket on the time-series chart. Day is the

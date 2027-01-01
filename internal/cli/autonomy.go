@@ -30,7 +30,8 @@ var (
 		Aliases: []string{"evals"},
 		Short:   "List recent autonomy evaluation outcomes for a project",
 		Long: `Show per-tick autonomy outcomes. Each autonomy tick writes one row
-regardless of whether a task was created; the outcome tells you why.
+regardless of whether a task was created; the outcome tells you why. A tick
+that ends an alerted outage writes a DEPENDENCY_RECOVERED row as well.
 
 Common outcomes:
   CREATED           task successfully enqueued
@@ -39,6 +40,10 @@ Common outcomes:
   ACTIVE_TASKS      tick skipped: tasks still running, queued or awaiting approval (the reason counts them)
   RATE_LIMITED      project or config per-minute / per-hour cap hit
   BUDGET_BLOCKED    project over its daily / monthly hard cap
+  PRECHECK_SKIPPED  autonomy.preCheck refused the tick (for example, market closed)
+  DEPENDENCY_DOWN   autonomy.preCheck found a service the work needs unreachable
+  DEPENDENCY_DOWN_ALERTED  the same, and the operator was alerted on this tick
+  DEPENDENCY_RECOVERED     the operator was told that the alerted outage is over
   LLM_ERROR         chat provider failed (an error answer: check the model's health)
   LLM_TIMEOUT       the model call timed out: raise evaluate_timeout or chat.timeout, or use a faster model
   PARSE_ERROR       LLM response unparseable as a task
@@ -162,6 +167,7 @@ func runAutonomyEvaluations(cmd *cobra.Command, args []string) error {
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "TIME\tOUTCOME\tDUR\tTYPE\tWORKFLOW\tTASK\tREASON")
+	defer noteCut(len(parsed.Evaluations), autonomyLimit)
 	for _, e := range parsed.Evaluations {
 		taskID := "—"
 		if e.TaskID != nil && *e.TaskID != "" {

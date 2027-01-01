@@ -75,7 +75,7 @@ func preserveFailedWork(ctx context.Context, projectDir, worktreeDir, taskID str
 			// workspaceDirty reports a failed git status as dirty, so an
 			// unreadable tree is snapshotted too.
 			if dirty, _ := workspaceDirty(ctx, worktreeDir); dirty && sha != "" {
-				snap, err := snapshotUncommitted(ctx, worktreeDir, sha)
+				snap, err := snapshotUncommitted(ctx, worktreeDir, taskID, sha, logger)
 				if err != nil {
 					logger.Error().Err(err).Str("task_id", taskID).Str("worktree_dir", worktreeDir).
 						Msg("merge-back failed and the uncommitted work could NOT be pinned; only the worktree may hold it, and the task's retry may delete it")
@@ -116,27 +116,31 @@ func preserveFailedWork(ctx context.Context, projectDir, worktreeDir, taskID str
 }
 
 // snapshotUncommitted writes the worktree's uncommitted work as a commit and
-// returns it, without running hooks and without moving any ref. git add -A
-// stages new files; git stash create then writes the index and worktree as a
-// commit on top of HEAD. stash create is the only stash form the
-// process-spawn law allows: it writes objects and changes no ref or file
-// (added for the #484 pre-reset backup). It leaves the worktree's index
-// staged, which is harmless: the worktree is kept for recovery and replaced
-// by the task's retry. An empty stash create means there was nothing
-// uncommitted after all; head is returned, as today.
-func snapshotUncommitted(ctx context.Context, worktreeDir, head string) (string, error) {
-	if out, err := gitExec.combined(ctx, "-C", worktreeDir, "add", "-A"); err != nil {
+// returns it, without running hooks and without moving any ref: stageAll
+// stages everything, write-tree and commit-tree write the index as a commit on
+// top of head. Not `git stash create`, which looks into a nested repository
+// and would run what its config names (GitHub #1698). It leaves the worktree's
+// index staged, which is harmless: the worktree is kept for recovery and
+// replaced by the task's retry. With nothing staged head is returned.
+func snapshotUncommitted(ctx context.Context, worktreeDir, taskID, head string, logger zerolog.Logger) (string, error) {
+	if out, err := stageAll(ctx, worktreeDir, "-A", logger); err != nil {
 		return "", fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	out, err := gitExec.output(ctx, "-C", worktreeDir, "stash", "create")
-	if err != nil {
-		return "", fmt.Errorf("git stash create: %w", err)
-	}
-	sha := strings.TrimSpace(string(out))
-	if sha == "" {
+	if _, err := gitExec.combined(ctx, "-C", worktreeDir, "diff", "--cached", "--quiet"); err == nil {
 		return head, nil
 	}
-	return sha, nil
+	tree, err := gitExec.output(ctx, "-C", worktreeDir, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("git write-tree: %w", err)
+	}
+	sha, err := gitExec.output(ctx, "-C", worktreeDir,
+		"-c", "user.name=vornik-agent",
+		"-c", "user.email=agent@vornik.io",
+		"commit-tree", strings.TrimSpace(string(tree)), "-p", head, "-m", "preserved: uncommitted work of "+taskID)
+	if err != nil {
+		return "", fmt.Errorf("git commit-tree: %w", err)
+	}
+	return strings.TrimSpace(string(sha)), nil
 }
 
 func shortSHA(sha string) string {

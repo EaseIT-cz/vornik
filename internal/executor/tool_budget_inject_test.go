@@ -87,30 +87,6 @@ func TestResolveRoleToolBudget_ScalesRoleBaseByTier(t *testing.T) {
 	}
 }
 
-// TestResolveRoleToolBudget_WarmRoleStaysStatic guards the warm-fallback
-// timeout-asymmetry fix. A warm role runs on its STATIC iteration budget
-// (mirroring applyStepTimeoutBudget, which returns the native timeout for warm
-// roles). Without this, a warm role whose pool is exhausted falls through to
-// the ephemeral path and would get SCALED iterations against an UN-scaled
-// (native) timeout — recreating the 30m container-kill incident the
-// timeout/iteration coupling was designed to prevent.
-func TestResolveRoleToolBudget_WarmRoleStaysStatic(t *testing.T) {
-	cfg := enabledBudgetCfg()
-	warm := roleWithBudget("250")
-	warm.RuntimePolicy = "warm"
-	_, inject := resolveRoleToolBudget(warm, toolbudget.TierOpenEnded, false, cfg)
-	if inject {
-		t.Errorf("warm role must NOT get a scaled iteration budget (stays static, like its timeout)")
-	}
-	// And an ephemeral role with the same inputs still scales — proving the
-	// guard is keyed on the policy, not a blanket disable.
-	eph := roleWithBudget("250")
-	eph.RuntimePolicy = "ephemeral"
-	if _, inject := resolveRoleToolBudget(eph, toolbudget.TierOpenEnded, false, cfg); !inject {
-		t.Errorf("ephemeral role must still inject a scaled budget")
-	}
-}
-
 func TestValidComplexityTier(t *testing.T) {
 	for _, ok := range []string{"trivial", "standard", "complex", "open_ended"} {
 		if got := validComplexityTier(ok); got != ok {

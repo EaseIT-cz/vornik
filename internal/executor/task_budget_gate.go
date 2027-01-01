@@ -8,6 +8,7 @@ import (
 
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/taskanswer"
 )
 
 // budgetCheckpointDecisionKind is the discriminator stamped on a budget
@@ -38,7 +39,16 @@ const budgetCheckpointDecisionKind = "budget"
 // effective per-task budget is 0 (disabled) — byte-identical to today's
 // behaviour for un-configured projects.
 func (e *Executor) enforceTaskBudget(ctx context.Context, task *persistence.Task, execution *persistence.Execution, plan *executionPlan, stepID string) error {
-	if e == nil || e.llmUsageRepo == nil || task == nil || plan == nil {
+	if e == nil || task == nil {
+		return nil
+	}
+	if err := e.enforceMissionLimit(ctx, task, execution, stepID); err != nil {
+		return err
+	}
+	if err := e.enforceProjectLimit(ctx, task, execution, stepID); err != nil {
+		return err
+	}
+	if e.llmUsageRepo == nil || plan == nil {
 		return nil
 	}
 	project := plan.project
@@ -90,6 +100,54 @@ func (e *Executor) enforceTaskBudget(ctx context.Context, task *persistence.Task
 	default:
 		return nil
 	}
+}
+
+// enforceProjectLimit parks a task before its next step when the project has
+// spent its hard daily or monthly limit. The gate at creation does not see a
+// task that was retried, approved, answered or written to after the limit was
+// reached, nor the later steps of a running one: each of their steps paid for
+// one model call and then stopped. It reads the project's current file, so a
+// raised limit counts at once. Spend that cannot be read does not stop the
+// step, as at creation.
+func (e *Executor) enforceProjectLimit(ctx context.Context, task *persistence.Task, execution *persistence.Execution, stepID string) error {
+	if e.llmUsageRepo == nil || e.workflows == nil {
+		return nil
+	}
+	dec, err := budget.Check(ctx, e.llmUsageRepo, e.workflows.GetProject(task.ProjectID), time.Now().UTC())
+	if err != nil {
+		e.logger.Warn().Err(err).Str("task_id", task.ID).Str("project_id", task.ProjectID).
+			Msg("project limit: the spend could not be read; the step runs")
+		return nil
+	}
+	if !dec.Blocked {
+		return nil
+	}
+	e.logger.Warn().Str("task_id", task.ID).Str("project_id", task.ProjectID).Str("step_id", stepID).Str("reason", dec.Reason).
+		Msg("project limit: task parked AWAITING_INPUT before its next step")
+	return e.parkForLimit(ctx, task, execution, "project_limit", "project_hard_limit",
+		"The project has reached its spending limit ("+dec.Reason+"). Raise the limit or wait until it starts anew, then resume the task, or cancel it. Resuming runs it again from its first step.")
+}
+
+// parkForLimit asks whether to resume or cancel a task that a limit stopped
+// before its next step. "abort" makes the second option cancel the task: until
+// 2026-12-26 it was an answer like any other, and the task ran again.
+func (e *Executor) parkForLimit(ctx context.Context, task *persistence.Task, execution *persistence.Execution, kind, reason, question string) error {
+	if e.taskMessageRepo == nil || e.persistTaskRepo == nil {
+		return fmt.Errorf("cannot park for a limit (%s): conversational repos not wired", reason)
+	}
+	meta, _ := json.Marshal(map[string]any{
+		"kind":     "decision",
+		"decision": map[string]any{"kind": kind, "reason": reason},
+		"question": question,
+		"options": []map[string]any{
+			{"id": "resume", "label": "Resume"},
+			{"id": "abandon", "label": "Abandon (cancel)", "action": map[string]any{"type": taskanswer.AbortAction}},
+		},
+	})
+	if _, err := e.parkWithCheckpoint(ctx, task, execution, question, meta); err != nil {
+		return err
+	}
+	return errLeadHandoff
 }
 
 // recordTaskBudgetTier increments the non-deduped tier metric.
@@ -178,39 +236,9 @@ func (e *Executor) parkForBudget(ctx context.Context, task *persistence.Task, ex
 		},
 	})
 
-	msg := &persistence.TaskMessage{
-		TaskID:      task.ID,
-		ExecutionID: &execution.ID,
-		AuthorKind:  persistence.TaskMessageAuthorLead,
-		MessageKind: persistence.TaskMessageKindCheckpoint,
-		Content:     question,
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
+	if parked, err := e.parkWithCheckpoint(ctx, task, execution, question, meta); err != nil || !parked {
+		return err
 	}
-	if err := e.taskMessageRepo.Insert(ctx, msg); err != nil {
-		return fmt.Errorf("insert budget checkpoint: %w", err)
-	}
-
-	ok, err := e.persistTaskRepo.TransitionConditional(ctx, task.ID,
-		[]persistence.TaskStatus{persistence.TaskStatusRunning, persistence.TaskStatusLeased},
-		persistence.TaskStatusAwaitingInput,
-		persistence.TransitionOpts{ClearLease: true},
-	)
-	if err != nil {
-		return fmt.Errorf("transition to AWAITING_INPUT for budget: %w", err)
-	}
-	if !ok {
-		// Task drifted (cancel race) — the checkpoint is written, the operator
-		// can still see it. Log and proceed (treated as handoff by the caller).
-		e.logger.Warn().
-			Str("task_id", task.ID).
-			Str("execution_id", execution.ID).
-			Msg("budget checkpoint emitted but task drifted out of RUNNING — transition no-op")
-		return nil
-	}
-	task.Status = persistence.TaskStatusAwaitingInput
-	e.notifySteering(ctx, task, string(persistence.TaskStatusAwaitingInput))
-	e.emitPaused(ctx, execution.ID, "awaiting_input")
 
 	// M3 (impl review): the hard-park Notifier fires on EACH park, not once per
 	// task. This is intentional — a re-park after a top-up is a new operator-
@@ -224,4 +252,43 @@ func (e *Executor) parkForBudget(ctx context.Context, task *persistence.Task, ex
 		})
 	}
 	return nil
+}
+
+// parkWithCheckpoint writes question as the task's open checkpoint and moves
+// the task to AWAITING_INPUT. false: the task had left RUNNING meanwhile.
+func (e *Executor) parkWithCheckpoint(ctx context.Context, task *persistence.Task, execution *persistence.Execution, question string, meta json.RawMessage) (bool, error) {
+	msg := &persistence.TaskMessage{
+		TaskID:      task.ID,
+		ExecutionID: &execution.ID,
+		AuthorKind:  persistence.TaskMessageAuthorLead,
+		MessageKind: persistence.TaskMessageKindCheckpoint,
+		Content:     question,
+		Metadata:    meta,
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := e.taskMessageRepo.Insert(ctx, msg); err != nil {
+		return false, fmt.Errorf("insert checkpoint: %w", err)
+	}
+
+	ok, err := e.persistTaskRepo.TransitionConditional(ctx, task.ID,
+		[]persistence.TaskStatus{persistence.TaskStatusRunning, persistence.TaskStatusLeased},
+		persistence.TaskStatusAwaitingInput,
+		persistence.TransitionOpts{ClearLease: true},
+	)
+	if err != nil {
+		return false, fmt.Errorf("transition to AWAITING_INPUT: %w", err)
+	}
+	if !ok {
+		// Task drifted (cancel race) — the checkpoint is written, the operator
+		// can still see it. Log and proceed (treated as handoff by the caller).
+		e.logger.Warn().
+			Str("task_id", task.ID).
+			Str("execution_id", execution.ID).
+			Msg("checkpoint emitted but task drifted out of RUNNING — transition no-op")
+		return false, nil
+	}
+	task.Status = persistence.TaskStatusAwaitingInput
+	e.notifySteering(ctx, task, string(persistence.TaskStatusAwaitingInput))
+	e.emitPaused(ctx, execution.ID, "awaiting_input")
+	return true, nil
 }

@@ -381,3 +381,17 @@ models:
 	assert.InDelta(t, 1.25, entry.CacheCreationPerMillion, 1e-9)
 	assert.InDelta(t, 0.10, entry.CacheReadPerMillion, 1e-9)
 }
+
+// GitHub #1330: a write costs 1.25 times plain input unless the price file
+// says otherwise, and only the part above plain input is a surcharge.
+func TestCacheWriteSurchargeUSD_1330(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pricing.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("models:\n  m: { input: 10, output: 50 }\n  cheap: { input: 10, output: 50, cache_creation: 8 }\n"), 0o600))
+	table, err := Load(path)
+	require.NoError(t, err)
+	assert.InDelta(t, 2.5, table.CacheWriteSurchargeUSD("m", 1_000_000), 1e-9)
+	assert.Zero(t, table.CacheWriteSurchargeUSD("cheap", 1_000_000))
+	assert.Zero(t, table.CacheWriteSurchargeUSD("m", 0))
+	assert.Zero(t, Empty().CacheWriteSurchargeUSD("nope", 1_000_000))
+	assert.Zero(t, (*Table)(nil).CacheWriteSurchargeUSD("m", 1))
+}

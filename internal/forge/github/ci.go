@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/forge"
 	ghapp "vornik.io/vornik/internal/github"
+	"vornik.io/vornik/internal/httpx/urlhost"
 )
 
 // The Actions half of the GitHub provider — forge.CIReader
@@ -190,7 +191,7 @@ func (p *Provider) FetchCIArtifact(ctx context.Context, repo string, artifactID 
 	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("forge/github: GET %s: %w", req.URL.Path, err)
+		return nil, fmt.Errorf("forge/github: GET %s: %w", req.URL.Path, urlhost.RedactError(err)) // GitHub redirects to a signed address (#1404)
 	}
 	defer func() { _ = resp.Body.Close() }()
 

@@ -265,9 +265,8 @@ func (s *Server) AdminBlackBoxScorecard(w http.ResponseWriter, r *http.Request) 
 // policy (Phase C inversion, 2026-06-17): a counterfactual replay
 // short-circuits every tool NOT on this allow-list with a synthesized
 // "skipped" (not_replay_safe) envelope. The list is now tunable via
-// the `blackbox.replay_safe_tools` CONFIG key (seeded from the curated
-// default at boot, swapped in-process via ReplaySafetyClassifier.Replace
-// on `vornikctl daemon reload`).
+// the `blackbox.replay_safe_tools` config key, applied at the start and by
+// `vornikctl config reload` (Container.applyReplaySafeTools).
 func (s *Server) AdminBlackBoxSideEffects(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminGate(w, r) {
 		return
@@ -295,9 +294,9 @@ func (s *Server) AdminBlackBoxSideEffects(w http.ResponseWriter, r *http.Request
 		"enforcement":       "enforced",
 		"policy":            "deny_by_default",
 		"config_tunable":    true,
-		"note": "DENY-BY-DEFAULT: only tools on this replay-safe allow-list run live " +
-			"during a counterfactual replay; every other tool is short-circuited with a " +
-			"synthesized 'skipped' (not_replay_safe) response. Tune the list via the " +
-			"blackbox.replay_safe_tools config key + `vornikctl daemon reload`.",
+		"note": "DENY-BY-DEFAULT: only MCP tools on this replay-safe allow-list run live " +
+			"during a counterfactual replay; every other MCP tool is short-circuited with a " +
+			"synthesized 'skipped' (not_replay_safe) response. blackbox.replay_safe_tools " +
+			"replaces the built-in list; apply it with `vornikctl config reload`.",
 	})
 }

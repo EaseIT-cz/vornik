@@ -174,11 +174,15 @@ func (g *guardProposals) MarkRegressed(_ context.Context, id, _ string) error {
 	if g.markRegressedErr != nil {
 		return g.markRegressedErr
 	}
-	if p, ok := g.rows[id]; ok {
-		p.Status = persistence.ProposalStatusRegressed
+	p, ok := g.rows[id]
+	if !ok || p.Status != persistence.ProposalStatusRolledBack {
+		return persistence.ErrProposalNotRegressable // as the repositories
 	}
+	p.Status = persistence.ProposalStatusRegressed
 	return nil
 }
+
+func (g *guardProposals) DismissRegressed(context.Context, string) error { return nil }
 
 type fakeQuality struct {
 	// refresh returns the report for a window; nil => empty report.

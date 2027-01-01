@@ -26,6 +26,20 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"vornik.io/vornik/internal/persistence"
+)
+
+// EntityFree and EdgeFree leave out what a person under an active Art 18
+// restriction asked to keep: their entity, and the relations at either end of it
+// (GitHub #1474). Deleting the entity at the other end deletes the relation by
+// foreign key, so that entity stays too. EntityFree is written against the alias ke.
+var (
+	EntityFree = persistence.UnlessRestrictedSQL(persistence.EntityNotRestrictedSQL("ke.id") + `
+		AND NOT EXISTS (SELECT 1 FROM knowledge_edges re WHERE re.from_entity = ke.id AND NOT (` + persistence.EntityNotRestrictedSQL("re.to_entity") + `))
+		AND NOT EXISTS (SELECT 1 FROM knowledge_edges re WHERE re.to_entity = ke.id AND NOT (` + persistence.EntityNotRestrictedSQL("re.from_entity") + `))`)
+	EdgeFree = persistence.UnlessRestrictedSQL(persistence.EntityNotRestrictedSQL("knowledge_edges.from_entity") +
+		" AND " + persistence.EntityNotRestrictedSQL("knowledge_edges.to_entity"))
 )
 
 // StillEvidenced is the keep rule: an entity stays when a SURVIVING chunk still
@@ -408,7 +422,7 @@ func PurgeQuarantined(
 		  AND lifecycle_state = 'quarantined'
 		  AND quarantined_at IS NOT NULL
 		  AND quarantined_at < $2
-		  AND cardinality(source_chunks) = 0`, projectID, before)
+		  AND cardinality(source_chunks) = 0 AND `+EdgeFree, projectID, before)
 	if err != nil {
 		return counts, fmt.Errorf("graphsweep: purge quarantined edges: %w", err)
 	}
@@ -428,7 +442,7 @@ func PurgeQuarantined(
 		      AND ke.lifecycle_state = 'quarantined'
 		      AND ke.quarantined_at IS NOT NULL
 		      AND ke.quarantined_at < $2
-		      AND NOT (`+StillEvidenced+`))`, projectID, before).Scan(&cascaded); err != nil {
+		      AND NOT (`+StillEvidenced+`) AND `+EntityFree+`)`, projectID, before).Scan(&cascaded); err != nil {
 		return counts, fmt.Errorf("graphsweep: count cascading quarantined edges: %w", err)
 	}
 	counts.Edges += cascaded
@@ -439,7 +453,7 @@ func PurgeQuarantined(
 		  AND ke.lifecycle_state = 'quarantined'
 		  AND ke.quarantined_at IS NOT NULL
 		  AND ke.quarantined_at < $2
-		  AND NOT (`+StillEvidenced+`)`, projectID, before)
+		  AND NOT (`+StillEvidenced+`) AND `+EntityFree, projectID, before)
 	if err != nil {
 		return counts, fmt.Errorf("graphsweep: purge quarantined entities: %w", err)
 	}

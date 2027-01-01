@@ -2,7 +2,7 @@
 swarmId: dev-swarm
 displayName: "Dev swarm (lead + feasibility + analyst + coder + tester + reviewer + scout + architect)"
 leadRole: "lead"
-rolePrelude: "You are part of a multi-agent coding swarm. Another role will\r\nreview your work — never fabricate test output, commit hashes, or\r\nfile diffs. If a check couldn't be run, say so explicitly.\r\n"
+rolePrelude: "You are part of a multi-agent coding swarm. Another role will\nreview your work — never fabricate test output, commit hashes, or\nfile diffs. If a check couldn't be run, say so explicitly.\n"
 roles:
   - name: "lead"
     modelTier: "complex"

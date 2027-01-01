@@ -13,11 +13,14 @@
                 <span class="text-xs text-gray-500">{{.Count}}</span>
             </div>
 
+            {{template "actionNotice" .Notice}}
+
             {{/* Event-driven refresh off the fleet feed (a fleet transition is
                  often what clears/creates an inbox item) + 30s backstop. */}}
+            {{/* The connection sits outside the part it refreshes: htmx looks for
+                 it before the sse extension has made it on the same element (#1381). */}}
+            <div hx-ext="sse" sse-connect="/api/v1/live/fleet">
             <div id="inbox-list"
-                 hx-ext="sse"
-                 sse-connect="/api/v1/live/fleet"
                  hx-get="/ui/inbox"
                  hx-trigger="sse:fleet-changed, every 30s"
                  hx-select="#inbox-list"
@@ -37,7 +40,7 @@
                 <p class="text-xs text-gray-500">Your assistant's requests are decided on the phone you paired, not here.</p>
                 <ul class="v-list">
                     {{range .}}<li class="v-inbox-row"><div class="v-inbox-row__body flex flex-wrap items-center justify-between gap-2">
-                        <div class="min-w-0"><p class="text-sm text-gray-100">{{.Sentence}}</p><p class="text-xs text-gray-500">{{.Age}}</p></div>
+                        <div class="min-w-0"><p class="text-sm text-gray-100">{{shown .Sentence}}</p><p class="text-xs text-gray-500">{{.Age}}</p></div>
                         <a href="/ui/approve/{{.ID}}" class="px-3 py-1.5 rounded-lg border border-dark-500 text-xs text-gray-200 hover:bg-dark-700">Open on your approver device</a>
                     </div></li>{{end}}
                 </ul>
@@ -48,7 +51,7 @@
                 <h2 class="text-sm font-semibold text-gray-400">Approved, but could not be applied</h2>
                 <ul class="v-list">
                     {{range .}}<li class="v-inbox-row"><div class="v-inbox-row__body flex flex-wrap items-center justify-between gap-2">
-                        <div class="min-w-0"><p class="text-sm text-gray-100">{{.Sentence}}</p><p class="text-xs text-gray-500">{{with .Approved}}Approved {{.}}. {{end}}{{.Reason}}</p>
+                        <div class="min-w-0"><p class="text-sm text-gray-100">{{shown .Sentence}}</p><p class="text-xs text-gray-500">{{with .Approved}}Approved {{.}}. {{end}}{{.Reason}}</p>
                         <p class="text-xs text-gray-500">{{if .Retryable}}Retry it from your approver device.{{else}}Ask your assistant to request it again.{{end}}</p></div>
                         {{if $.CanClearApproverCards}}<form method="post" action="/ui/inbox/apply-failed/{{.ID}}/dismiss"><button type="submit" class="v-btn">Dismiss</button></form>{{end}}
                     </div></li>{{end}}
@@ -76,13 +79,17 @@
                 <p class="rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">Could not load the requests waiting on your approver device, so they are not listed or counted here. They are still waiting there: open Vornik approvals on the phone you paired.</p>
             </div>
             {{end}}
-            {{if or .Items .WebWrites .BrokerActions}}
+            {{if .MissionsFailed}}
+            <p class="mb-4 rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">Could not read the missions that may wait for you, so they are not listed or counted here. See <a class="underline" href="/ui/missions">Missions</a>.</p>
+            {{end}}
+            {{if or .Items .WebWrites .BrokerActions .Missions}}
                 <ul class="v-list">
+                    {{range .Missions}}{{template "missionAskRow" .}}{{end}}
                     {{range .BrokerActions}}{{template "brokerActionApprovalCard" .}}{{end}}
                     {{range .WebWrites}}{{template "webWriteApprovalCard" .}}{{end}}
                     {{range .Items}}{{template "inboxItemRow" .}}{{end}}
                 </ul>
-            {{else if not (or .AgentApprovals .AgentApprovalsFailed .AgentApplyFailed .AgentApplyFailedFailed .ApproverNotices)}}
+            {{else if not (or .MissionsFailed .AgentApprovals .AgentApprovalsFailed .AgentApplyFailed .AgentApplyFailedFailed .ApproverNotices)}}
                 {{template "emptyState" (dict "Icon" "tasks" "Title" "All clear" "Hint" "Nothing needs your attention — no approvals, checkpoints, recent failures, or blocked tasks.")}}
             {{end}}
             {{with .StandingGrants}}
@@ -136,10 +143,26 @@
                 {{end}}
             </div>
             </div>
+            </div>
         </div>
     </main>
 </body>
 </html>
+{{end}}
+
+{{/* missionAskRow — one mission that waits for the operator (GitHub #1295).
+     The question is text a model wrote, perhaps repeating outside text; its
+     warning is its first line, so the clamp never hides it. */}}
+{{define "missionAskRow"}}
+<li class="v-inbox-row"><div class="v-inbox-row__body space-y-2.5">
+    <div class="flex items-center gap-2 flex-wrap text-xs text-gray-500">
+        <span class="font-medium uppercase tracking-wide px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-700 dark:text-sky-300">Needs input</span>
+        <span>Mission in {{.ProjectID}}</span>
+        <span class="ml-auto">{{humanizeSince .Since}}</span>
+    </div>
+    <p class="text-sm text-gray-200 whitespace-pre-line break-words line-clamp-6">{{.Question}}</p>
+    <a href="{{.Href}}" class="v-btn v-btn--primary">Read and answer</a>
+</div></li>
 {{end}}
 
 {{/* requestCardItem — one "Your requests" card (task 4.2, design
@@ -161,7 +184,7 @@
     </div>
     {{/* What was asked first, then where it stands (#781). */}}
     {{if .Summary}}
-    <a href="{{.Href}}" class="block text-sm text-gray-200 hover:text-gray-100 line-clamp-2">{{.Summary}}</a>
+    <a href="{{.Href}}" class="block text-sm text-gray-200 hover:text-gray-100 line-clamp-2 break-words">{{.Summary}}</a>
     <div data-request-status class="text-xs text-gray-500 truncate">{{.StatusLine}}</div>
     {{else}}
     <div class="text-sm text-gray-200">{{.StatusLine}}</div>
@@ -363,28 +386,28 @@
     </div>
     <div class="min-w-0">
         {{if .Title}}
-        <a href="{{.Href}}" class="text-sm text-gray-200 hover:text-gray-100 line-clamp-2">{{.Title}}</a>
+        <a href="{{.Href}}" class="text-sm text-gray-200 hover:text-gray-100 line-clamp-2 break-words">{{.Title}}</a>
         <div class="text-xs text-gray-600 font-mono truncate" title="{{.TaskID}}">{{shortID .TaskID}}</div>
         {{else}}
         <a href="{{.Href}}" class="text-sm text-gray-200 hover:text-gray-100 truncate font-mono block" title="{{.TaskID}}">{{shortID .TaskID}}</a>
         {{end}}
         {{if .Detail}}<div class="text-xs text-rose-800/80 dark:text-rose-400/80">{{.Detail}}</div>{{end}}
+        {{if .Mission}}<p class="mt-1 text-sm text-gray-200 break-words">{{.Mission}}{{if .MissionHref}} <a class="underline" href="{{.MissionHref}}">Open the mission</a>{{end}}</p>{{end}}
     </div>
 
     {{/* The ask itself (mobile-usability pass): a "Needs input" row
-         states the question, its context, when the answer is expected,
-         and what happens without one — CheckpointView already carried
-         all four fields; they were fetched but never rendered. */}}
+         states the question, its context and when the answer is
+         expected. It promises nothing for the case that nobody
+         answers: the task waits (GitHub #1409). */}}
     {{if and (eq .Kind "Needs input") .Checkpoint}}
     <div class="rounded-lg bg-dark-700/60 px-3 py-2 space-y-1">
         {{if .Checkpoint.TaskForHuman}}<div class="text-xs text-gray-500">{{.Checkpoint.TaskForHuman}}</div>{{end}}
         {{if .Checkpoint.Question}}<div class="text-sm text-gray-100">{{.Checkpoint.Question}}</div>{{end}}
         {{if .Checkpoint.ExpectedBy}}<div class="text-xs text-amber-600 dark:text-amber-400">Answer expected by {{.Checkpoint.ExpectedBy}}</div>{{end}}
-        {{if .Checkpoint.DefaultIfNoResponse}}<div class="text-xs text-gray-500">If you don't answer: {{.Checkpoint.DefaultIfNoResponse}}</div>{{end}}
     </div>
     {{end}}
 
-    <div class="flex flex-wrap items-center gap-1.5">
+    <div class="v-acts flex flex-wrap items-center gap-1.5">
     {{if eq .Kind "Needs approval"}}
         {{/* uiApproveTask / uiRejectTask → uiSimpleFlip. Idempotent:
              a from-set of [AWAITING_APPROVAL] means a stale second
@@ -408,9 +431,11 @@
         <form hx-post="/ui/tasks/{{.TaskID}}/answer" hx-target="#inbox-item-{{.TaskID}}" hx-swap="outerHTML" class="flex flex-wrap items-center gap-1.5 w-full">
             <input type="hidden" name="checkpoint_id" value="{{.CheckpointID}}">
             {{if eq .Checkpoint.Kind "decision"}}
-                {{range .Checkpoint.Options}}
-                <button type="submit" name="choice" value="{{.ID}}" class="v-btn v-btn--primary flex-1 sm:flex-none">{{.Label}}</button>
-                {{end}}
+                {{if .Checkpoint.AsksBudget}}<label class="text-xs w-full" for="budget-{{.TaskID}}">New budget for this task, $ (only for a raise)</label>
+                <input type="number" id="budget-{{.TaskID}}" name="budget_usd" min="0" step="any" class="w-full bg-dark-700 border border-control rounded-lg px-3 py-2 text-xs text-gray-200">{{end}}
+                <div class="v-choices">{{range .Checkpoint.Options}}
+                <button type="submit" name="choice" value="{{.ID}}" class="v-btn v-btn--primary">{{.Label}}</button>
+                {{end}}</div>
             {{else}}
                 <input type="text" name="content" placeholder="Your answer…" class="flex-1 min-w-0 bg-dark-700 border border-control rounded-lg px-3 py-2 text-xs text-gray-200">
                 <button type="submit" class="v-btn v-btn--primary">Answer</button>

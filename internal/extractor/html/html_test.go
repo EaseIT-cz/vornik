@@ -9,6 +9,7 @@ package html
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,6 +164,33 @@ func TestSectionIDFromTitle(t *testing.T) {
 		if got != c.want {
 			t.Errorf("case %d: sectionIDFromTitle(%q) = %q; want %q", i, c.in, got, c.want)
 		}
+	}
+}
+
+// Issue #1648: a page one byte over maxHTMLBytes must be refused,
+// not silently truncated and stored as if whole.
+func TestExtract_OverCapRejected(t *testing.T) {
+	prefix := `<html><head><title>T</title></head><body><p>`
+	suffix := `</p></body></html>`
+	pad := maxHTMLBytes + 1 - len(prefix) - len(suffix)
+	path := writeHTML(t, prefix+strings.Repeat("x", pad)+suffix)
+	_, err := New().Extract(context.Background(), extractor.Source{FilePath: path})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") || !strings.Contains(err.Error(), fmt.Sprint(maxHTMLBytes)) {
+		t.Errorf("want cap error mentioning %d bytes, got %v", maxHTMLBytes, err)
+	}
+}
+
+func TestExtract_ExactlyAtCapSucceeds(t *testing.T) {
+	prefix := `<html><head><title>T</title></head><body><p>`
+	suffix := `</p></body></html>`
+	pad := maxHTMLBytes - len(prefix) - len(suffix)
+	path := writeHTML(t, prefix+strings.Repeat("x", pad)+suffix)
+	res, err := New().Extract(context.Background(), extractor.Source{FilePath: path})
+	if err != nil {
+		t.Fatalf("Extract at cap: %v", err)
+	}
+	if len(res.Sections) != 1 {
+		t.Fatalf("sections = %d, want 1", len(res.Sections))
 	}
 }
 

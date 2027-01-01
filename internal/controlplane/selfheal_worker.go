@@ -57,6 +57,12 @@ type SelfHealWorker struct {
 	breaches map[string]int // per-project consecutive-breach streak
 	opened   []time.Time    // rolling open timestamps for the global rate cap
 	stopped  stopsignal.Signal
+
+	// incidentListFailures counts proposal-list read errors in
+	// hasOpenIncident (GitHub #1638): the conservative return stays, but a
+	// persistent read failure must be observable, not silently suppress
+	// every incident.
+	incidentListFailures int
 }
 
 func (w *SelfHealWorker) threshold() float64 {
@@ -232,7 +238,12 @@ func (w *SelfHealWorker) hasOpenIncident(ctx context.Context, project string) bo
 		ProjectID: project, Statuses: []string{persistence.ProposalStatusDraft},
 	})
 	if err != nil {
-		// On a list error, err on the side of NOT opening (avoid duplicates).
+		// On a list error, err on the side of NOT opening (avoid duplicates),
+		// but record and log it: a persistent read failure otherwise stops
+		// every incident opening with no trace.
+		w.incidentListFailures++
+		w.Logger.Warn().Str("project", project).Int("incident_list_failures", w.incidentListFailures).Err(err).
+			Msg("self-heal: proposal list read failed; assuming an open incident exists")
 		return true
 	}
 	for _, p := range existing {

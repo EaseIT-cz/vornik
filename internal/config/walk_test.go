@@ -58,7 +58,7 @@ func TestWalkLeaves_GoldenKeysUnchanged_1118(t *testing.T) {
 		WalkLeaves(reflect.ValueOf(DefaultConfig()).Elem(), fn)
 	})
 	assert.Equal(t, want, got, "WalkLeaves on DefaultConfig() must yield the golden keys in order")
-	assert.Len(t, got, 543) // 538 at #1118; -1 for #1120 (chat.system_prompt); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers)
+	assert.Len(t, got, 560) // 538 at #1118; +1 for #1311 (taint_lineage.include_subtasks); +1 for #1288 (taint_lineage.judge_model); +1 for #1291 (runtime.agent_image_update); -1 for #1120 (chat.system_prompt); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers); +5 for #1237 (chat.router.anthropic); +1 for #819 (chat.router.endpoints); +1 for #1230 (missions.enabled); +1 for #1191 (memory.embedding_shorten); +2 for #1318 (memory.search_candidates_per_arm, recall_hint_without_reranker); +3 for #992 (agent_admin.previews_enabled, preview_usd, previews_per_day); +1 for #1543 (runtime.project_workspace_shared)
 }
 
 // The golden file is the output of a one-off measuring program written before
@@ -74,7 +74,7 @@ func TestWalkKeys_MatchesIndependentEnumeration_1118(t *testing.T) {
 	assert.Empty(t, missing, "keys the measuring program found that WalkKeys does not")
 	assert.Empty(t, extra, "keys WalkKeys yields that the measuring program did not")
 	assert.Equal(t, want, got, "same keys in the same (declaration, depth-first) order")
-	assert.Len(t, got, 703) // 693 at #1118; +2 for #1112 (member_default.tools, member_projects[].tools); -1 for #1120 (chat.system_prompt); +2 for #1109 (remember_default_ttl_days on both); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +1 for #1142 (companion.author_attribution); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers)
+	assert.Len(t, got, 728) // 693 at #1118; +1 for #1311 (taint_lineage.include_subtasks); +1 for #1288 (taint_lineage.judge_model); +2 for #1112 (member_default.tools, member_projects[].tools); -1 for #1120 (chat.system_prompt); +2 for #1109 (remember_default_ttl_days on both); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +1 for #1142 (companion.author_attribution); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers); +5 for #1237 (chat.router.anthropic); +7 for #819 (chat.router.endpoints[], routes[].strip_prefix); +1 for #1230 (missions.enabled); +1 for #1191 (memory.embedding_shorten); +1 for #1259 (model_limits[].reasoning_budget_tokens); +1 for #1289 (mcp.servers[].guarded_writes); +1 for #1291 (runtime.agent_image_update); +2 for #1318 (memory.search_candidates_per_arm, recall_hint_without_reranker); +3 for #992 (agent_admin.previews_enabled, preview_usd, previews_per_day); +1 for #1543 (runtime.project_workspace_shared)
 }
 
 // Fixture types for the walk rules.

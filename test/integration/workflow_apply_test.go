@@ -30,6 +30,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/testutil/testenv"
 	"vornik.io/vornik/internal/workflowapply"
 )
@@ -93,11 +94,24 @@ func setupSourceRepoForWorkflow(t *testing.T, workflowID string) (sourceDir stri
 	mustRun(t, "git", "-C", sourceDir, "config", "user.name", "vornik-it")
 	for _, dir := range []string{sourceDir, deployedDir} {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "workflows"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "workflows", workflowID+".md"), []byte("baseline"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "workflows", workflowID+".md"), []byte(itWorkflow(workflowID, "baseline")), 0o644))
 	}
 	mustRun(t, "git", "-C", sourceDir, "add", "workflows/"+workflowID+".md")
 	mustRun(t, "git", "-C", sourceDir, "commit", "-q", "-m", "baseline")
 	return sourceDir, deployedDir
+}
+
+// itWorkflow is a small valid workflow file whose description says what it is.
+func itWorkflow(workflowID, says string) string {
+	return fmt.Sprintf("---\nworkflowId: %s\ndescription: %q\nentrypoint: a\nsteps:\n  a:\n    type: agent\n    role: coder\n    prompt: do it\n    on_success: done\n    on_fail: done\nterminals:\n  done:\n    status: COMPLETED\n---\n", workflowID, says)
+}
+
+// itWorkflowHash is what a proposal written against that file records.
+func itWorkflowHash(t *testing.T, workflowID, says string) string {
+	t.Helper()
+	wf, err := registry.ParseWorkflowMarkdown([]byte(itWorkflow(workflowID, says)), workflowID+".md")
+	require.NoError(t, err)
+	return wf.Hash()
 }
 
 func mustRun(t *testing.T, name string, args ...string) {
@@ -138,7 +152,8 @@ func TestApplier_E2E_HappyPath(t *testing.T) {
 		ID:             proposalID,
 		WorkflowID:     workflowID,
 		Status:         persistence.WorkflowProposalStatusPending,
-		ProposalYAML:   "---\nworkflowId: " + workflowID + "\nversion: 2.0.0\n---\nnew body\n",
+		ProposalYAML:   itWorkflow(workflowID, "version: 2.0.0"),
+		BaseHash:       itWorkflowHash(t, workflowID, "baseline"),
 		Motivation:     "tighten step3 gate after 32% failure",
 		EvidenceRunIDs: []string{"r-1", "r-2", "r-3"},
 		Confidence:     0.8,
@@ -174,7 +189,7 @@ func TestApplier_E2E_HappyPath(t *testing.T) {
 	roundTrip, err := repo.Get(ctx, proposalID)
 	require.NoError(t, err)
 	require.Equal(t, workflowapply.NoGitCommit, roundTrip.AppliedCommit)
-	require.Equal(t, "baseline", roundTrip.PreApplyYAML)
+	require.Equal(t, itWorkflow(workflowID, "baseline"), roundTrip.PreApplyYAML)
 	require.NotNil(t, roundTrip.AppliedAt)
 }
 
@@ -215,5 +230,33 @@ func TestApplier_E2E_NotApproved(t *testing.T) {
 	// File must NOT have been overwritten.
 	body, err := os.ReadFile(filepath.Join(deployedDir, "workflows", workflowID+".md"))
 	require.NoError(t, err)
-	require.Equal(t, "baseline", string(body), "apply on pending should not write the file")
+	require.Equal(t, itWorkflow(workflowID, "baseline"), string(body), "apply on pending should not write the file")
+}
+
+// GitHub #1538: the base of a proposal survives the round trip through
+// PostgreSQL, and one whose workflow was edited since is refused.
+func TestApplier1538_E2E_RefusesAChangedWorkflow(t *testing.T) {
+	db := connectDB(t)
+	defer db.Close()
+	repo := postgres.NewWorkflowProposalRepository(db)
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	workflowID, proposalID := "research-base-"+suffix, "wpr-base-"+suffix
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM workflow_proposals WHERE id = $1`, proposalID) })
+	sourceDir, deployedDir := setupSourceRepoForWorkflow(t, workflowID)
+	ctx := context.Background()
+	require.NoError(t, repo.Insert(ctx, &persistence.WorkflowProposal{
+		ID: proposalID, WorkflowID: workflowID, Status: persistence.WorkflowProposalStatusPending,
+		ProposalYAML: itWorkflow(workflowID, "proposed"), BaseHash: itWorkflowHash(t, workflowID, "baseline"),
+		Motivation: "m", EvidenceRunIDs: []string{"r-1"}, Confidence: 0.7, ArchitectModel: "m", CreatedAt: time.Now().UTC(),
+	}))
+	require.NoError(t, repo.Decide(ctx, proposalID, persistence.WorkflowProposalStatusApproved, "operator-x", "ok"))
+	deployed := filepath.Join(deployedDir, "workflows", workflowID+".md")
+	require.NoError(t, os.WriteFile(deployed, []byte(itWorkflow(workflowID, "edited since")), 0o644))
+
+	writer := &itWorkflowWriter{sourceDir: sourceDir, deployedDir: deployedDir}
+	_, err := workflowapply.NewApplier(repo, writer, &stubReloader{}, workflowapply.ApplierConfig{}).Apply(ctx, proposalID, "operator-x")
+	require.ErrorIs(t, err, workflowapply.ErrWorkflowChanged)
+	body, err := os.ReadFile(deployed)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "edited since")
 }

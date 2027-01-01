@@ -79,7 +79,7 @@ func (p *ExecutionScorePublisher) Publish(ctx context.Context, exec *persistence
 	if exec == nil {
 		return fmt.Errorf("execution score publisher received nil execution")
 	}
-	if !isTerminalExecutionStatus(exec.Status) {
+	if !exec.Status.IsTerminal() {
 		return fmt.Errorf("execution %q is not terminal (status %s)", exec.ID, exec.Status)
 	}
 
@@ -300,13 +300,4 @@ func scoringPolicyDigest(policy *ScoringPolicy) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-func isTerminalExecutionStatus(status persistence.ExecutionStatus) bool {
-	switch status {
-	case persistence.ExecutionStatusCompleted, persistence.ExecutionStatusFailed, persistence.ExecutionStatusCancelled:
-		return true
-	default:
-		return false
-	}
 }

@@ -44,6 +44,11 @@ type Entry struct {
 	// / Bedrock standard). The spend dashboard surfaces the dollar value
 	// of (InputRate − CacheReadRate) × cache_read_tokens as "$ saved".
 	CacheReadPerMillion float64 `yaml:"cache_read"`
+	// Notional marks a price nobody charges: a self-hosted model priced at a
+	// market rate. Unset, the ledger decides from where the call went (GitHub
+	// #1240). Set it for your own server at a public address (true), or for a
+	// local relay to a paid provider (false).
+	Notional *bool `yaml:"notional"`
 }
 
 // DefaultCacheCreationMultiplier is the fallback ratio applied to
@@ -228,6 +233,19 @@ func (t *Table) Lookup(model string) (entry Entry, known bool) {
 	return snap.fallback, false
 }
 
+// Notional reports what the model's entry says about its price: set is false
+// when there is no entry or it does not say.
+func (t *Table) Notional(model string) (notional, set bool) {
+	if t == nil {
+		return false, false
+	}
+	e := t.current().models[model]
+	if e.Notional == nil {
+		return false, false
+	}
+	return *e.Notional, true
+}
+
 // IDs returns every model identifier the table was loaded with, sorted
 // for stable output. nil receiver returns nil. The result drives the
 // model-discovery surface for chat providers without their own /v1/models
@@ -284,10 +302,22 @@ func (t *Table) CostUSDWithCache(model string, promptTokens, completionTokens, c
 		float64(cacheReadTokens)*entry.EffectiveCacheReadPerMillion()) / 1_000_000.0
 }
 
+// CacheWriteSurchargeUSD returns what cacheCreationTokens cost above the plain
+// input rate: the price of filling the cache, which CacheSavingsUSD does not
+// subtract (GitHub #1330). Never negative.
+func (t *Table) CacheWriteSurchargeUSD(model string, cacheCreationTokens int) float64 {
+	if t == nil || cacheCreationTokens <= 0 {
+		return 0
+	}
+	entry, _ := t.Lookup(model)
+	extra := entry.EffectiveCacheCreationPerMillion() - entry.InputUSDPerMillion
+	return max(0, float64(cacheCreationTokens)*extra/1_000_000.0)
+}
+
 // CacheSavingsUSD returns the dollar value of using cached prompt tokens —
 // the difference between what cacheReadTokens would have cost at the full
-// input rate vs. the discounted cache read rate. Drives the "$ saved by
-// cache" tile on /ui/spend. Returns 0 for unknown models, zero/negative
+// input rate vs. the discounted cache read rate. With
+// CacheWriteSurchargeUSD it drives the "saved" figure on /ui/spend. Returns 0 for unknown models, zero/negative
 // cacheReadTokens, or pricing that misconfigures cache_read above input
 // (clamped to non-negative — a negative "saving" would confuse the UI).
 func (t *Table) CacheSavingsUSD(model string, cacheReadTokens int) float64 {

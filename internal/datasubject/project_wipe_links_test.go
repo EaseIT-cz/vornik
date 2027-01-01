@@ -36,7 +36,9 @@ func TestDataSubjectLinkTablesWiped_MatchesTheWipe(t *testing.T) {
 	}
 	var want []string
 	for _, tb := range datasubject.LinkableTables() {
-		if removed(tb) {
+		// A table with a LinkRowID takes its links itself (channel_sessions,
+		// GitHub #1445).
+		if removed(tb) && persistence.ProjectDataTablesPartial[tb].LinkRowID == "" {
 			want = append(want, tb)
 		}
 	}

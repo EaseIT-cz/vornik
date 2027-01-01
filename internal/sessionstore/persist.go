@@ -128,6 +128,18 @@ func (p *Persister) Load(ctx context.Context, sessionID string) (history []chat.
 	return history, row.ActiveProject, true, nil
 }
 
+// LoadFor is Load for a store that serves one project: a session stored for
+// another project, or for none, is not found. A channel can move to another
+// project, and the conversation held for the old one does not go with it (GitHub
+// #1446). Only the note that stands for a restricted conversation has no project.
+func (p *Persister) LoadFor(ctx context.Context, sessionID, project string) (history []chat.Message, found bool, err error) {
+	history, of, found, err := p.Load(ctx, sessionID)
+	if !found || of == project || (of == "" && p.withheld(ctx, sessionID)) {
+		return history, found, err
+	}
+	return nil, false, nil
+}
+
 // Save write-through-persists the post-turn history + active project, but
 // only over the row version this process last saw (absent, or a version).
 // No-op when the repo is unwired. The channel's in-memory cache is the
@@ -222,6 +234,34 @@ func (p *Persister) Fresh(ctx context.Context, sessionID string) bool {
 	return known && st == rowState{found: found, version: v}
 }
 
+// Claim renames the session from to the id to when its row records project and
+// mine accepts its history and the time of its last write (web-chat-design.md
+// §10, §11). It never writes over
+// an existing session, nor over a row that changed since it was read.
+func (p *Persister) Claim(ctx context.Context, from, to, project string, mine func(history []chat.Message, updated time.Time) bool) (bool, error) {
+	if p == nil || p.repo == nil {
+		return false, nil
+	}
+	row, err := p.repo.Load(ctx, p.kind, from)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.ActiveProject != project {
+		return false, nil
+	}
+	var history []chat.Message
+	if err := json.Unmarshal(row.History, &history); err != nil || !mine(history, row.UpdatedAt) {
+		return false, nil //nolint:nilerr // a history nobody can read has no owner either
+	}
+	moved, err := p.repo.Rename(ctx, p.kind, from, to, row.Version)
+	p.Forget(from)
+	p.Forget(to)
+	return moved, err
+}
+
 // Fenced reports whether a durable, versioned store backs this persister
 // (Postgres). False for nil, unwired, or the SQLite stub.
 func (p *Persister) Fenced() bool {
@@ -257,14 +297,15 @@ type SiblingSession struct {
 }
 
 // ListByPrefix returns the persisted sessions whose SessionID starts with
-// prefix, most-recently-updated first, capped at limit. Nil when the repo is
+// prefix and that were stored for project, most-recently-updated first, capped
+// at limit before the project is compared. Nil when the repo is
 // unwired (SQLite / opted-out deployments) — callers fall back to whatever
 // in-memory view they have rather than treating it as an error.
 //
 // Corrupt-history rows are skipped rather than failing the batch, matching
 // Load's corrupt-row tolerance: one bad row must not deny the caller the other
 // siblings.
-func (p *Persister) ListByPrefix(ctx context.Context, prefix string, limit int) ([]SiblingSession, error) {
+func (p *Persister) ListByPrefix(ctx context.Context, project, prefix string, limit int) ([]SiblingSession, error) {
 	if p == nil || p.repo == nil {
 		return nil, nil
 	}
@@ -274,7 +315,7 @@ func (p *Persister) ListByPrefix(ctx context.Context, prefix string, limit int) 
 	}
 	out := make([]SiblingSession, 0, len(rows))
 	for _, row := range rows {
-		if row == nil {
+		if row == nil || row.ActiveProject != project {
 			continue
 		}
 		var history []chat.Message
@@ -303,6 +344,9 @@ func (p *Persister) Delete(ctx context.Context, sessionID string) error {
 	}
 	if err := p.repo.Delete(ctx, p.kind, sessionID); err != nil {
 		p.Forget(sessionID)
+		// No caller can tell the person, so the log says it (GitHub #1542).
+		p.logger.Warn().Err(err).Str("kind", p.kind).Str("session_id", sessionID).
+			Msg("session_store: a cleared conversation is still stored and comes back at the next start")
 		return err
 	}
 	// Our own clear: the row is absent and this process knows it.

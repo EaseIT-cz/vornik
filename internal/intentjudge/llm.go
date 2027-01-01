@@ -2,8 +2,6 @@ package intentjudge
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -30,30 +28,6 @@ const ResponseCachePurposeLLMRefiner = "intentjudge_llm_refiner"
 type ResponseCache interface {
 	Get(ctx context.Context, key string) (content string, promptTokens, completionTokens int, hit bool, err error)
 	Put(ctx context.Context, key, model, purpose, content string, promptTokens, completionTokens int) error
-}
-
-// responseCacheKey hashes the (model, purpose, messages) triple
-// into the canonical cache key. SHA-256 hex over a NUL-delimited
-// fingerprint — structurally identical to memory.ResponseCacheKey
-// and graph.responseCacheKey, duplicated to avoid an import on
-// the memory package.
-//
-// Cache invalidation on prompt drift: if systemPrompt is edited
-// in source, the hash changes and the cache misses on the next
-// call. No explicit invalidation needed.
-func responseCacheKey(model, purpose string, messages []chat.Message) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(model))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(purpose))
-	_, _ = h.Write([]byte{0})
-	for _, m := range messages {
-		_, _ = h.Write([]byte(m.Role))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(m.Content))
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // LLMRefiner produces a refined Verdict for a tool call by
@@ -173,7 +147,7 @@ in the reasoning field.`,
 	// Cache key uses an empty model string when r.Model is unset
 	// so swap-default rollouts share the cache only by accident.
 	// Same convention the memory-trio uses.
-	cacheKey := responseCacheKey(cacheModel, ResponseCachePurposeLLMRefiner, messages)
+	cacheKey := chat.ResponseCacheKey(cacheModel, ResponseCachePurposeLLMRefiner, messages)
 	cacheHit := false
 	var content string
 	// promptTok / completionTok are the provider's reported usage for a
@@ -203,7 +177,7 @@ in the reasoning field.`,
 			return nil, fmt.Errorf("llmrefiner: empty response")
 		}
 		content = strings.TrimSpace(resp.Choices[0].Message.Content)
-		promptTok, completionTok = resp.Usage.PromptTokens, resp.Usage.CompletionTokens
+		promptTok, completionTok = resp.InputTokens(), resp.Usage.CompletionTokens
 	}
 	// Models sometimes wrap JSON in ```json ... ``` despite the
 	// prompt telling them not to. Strip the fence so we don't

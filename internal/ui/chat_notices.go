@@ -23,8 +23,7 @@ type chatNotice struct{ projectID, text string }
 const chatNoticeWrite = 5 * time.Second
 
 // DeliverWebChatNotice stores a completion notice in historyKey's chat (§5
-// N3, N4). The store is the project store that holds the key, else the
-// project the session persister recorded for it; with neither it is
+// N3, N4), in the project the key names. Without a chat there it is
 // webchat.ErrUnknownSession. While the key has a running turn the notice
 // waits for that turn's end, because the turn's own write replaces the
 // history.
@@ -60,9 +59,14 @@ func (s *Server) storeQueuedNotice(historyKey string, n chatNotice) {
 	}
 }
 
-// noticeProject is the project whose chat store holds historyKey: one that
-// has it cached, else the one the persister recorded.
+// noticeProject is the project whose chat store holds historyKey: the one the
+// key names. A key from before #1445 names none: an operator's is in the store
+// that has it cached, else in the project the persister recorded; anybody else's
+// chat is not used any more (web-chat-design.md §11.3).
 func (s *Server) noticeProject(ctx context.Context, historyKey string) string {
+	if project := webchat.HistoryProject(historyKey); project != "" || !webchat.OperatorHistory(historyKey) {
+		return project
+	}
 	s.chatStoresMu.Lock()
 	for id, st := range s.chatStores {
 		if st.Has(historyKey) {
@@ -93,8 +97,8 @@ func chatNotices(history []chat.Message) []chat.Message {
 
 // ChatNotices handles GET /ui/projects/<id>/chat/notices?after=<n> (§5 N6):
 // {"count": c}, and "html" with the notices after the first n when there
-// are more. The key is the requester's own cookie and view, so another
-// browser, view or project reads its own history, never this one. What it
+// are more. The key is the requester's own cookie, person and view, so another
+// browser, person, view or project reads its own history, never this one. What it
 // returns is marked (Art 50(2), §5 N7).
 func (s *Server) ChatNotices(w http.ResponseWriter, r *http.Request, projectID string) {
 	if api.ErrorTextAccessFor(r, s.operatorCapability.IsAdminKey) == api.ErrorTextDenied {
@@ -107,7 +111,7 @@ func (s *Server) ChatNotices(w http.ResponseWriter, r *http.Request, projectID s
 	if err != nil || after < 0 {
 		after = 0
 	}
-	key := s.chatRequestKey(r)
+	key := s.chatRequestKey(r, projectID)
 	var notices []chat.Message
 	if key != "" {
 		notices = chatNotices(s.chatStoreFor(projectID).History(key))

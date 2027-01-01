@@ -68,6 +68,36 @@ func RunTaskWatcherSuite(t *testing.T, repo persistence.TaskWatcherRepository) {
 		}
 	})
 
+	t.Run("WatchedTasks_names_each_task_once_until_removed", func(t *testing.T) {
+		taskID := uniqueID("task")
+		for _, chat := range []int64{1, 2} {
+			if err := repo.Watch(ctx, taskID, chat); err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+		}
+		count := func() (n int) {
+			ids, err := repo.WatchedTasks(ctx)
+			if err != nil {
+				t.Fatalf("WatchedTasks: %v", err)
+			}
+			for _, id := range ids {
+				if id == taskID {
+					n++
+				}
+			}
+			return n
+		}
+		if n := count(); n != 1 {
+			t.Fatalf("a task with two watchers is listed %d times, want once", n)
+		}
+		if err := repo.RemoveWatchers(ctx, taskID); err != nil {
+			t.Fatalf("RemoveWatchers: %v", err)
+		}
+		if n := count(); n != 0 {
+			t.Fatalf("still listed %d times after RemoveWatchers", n)
+		}
+	})
+
 	t.Run("GetWatchers_returns_empty_for_unknown_task", func(t *testing.T) {
 		ids, err := repo.GetWatchers(ctx, uniqueID("nope"))
 		if err != nil {
@@ -126,6 +156,31 @@ func RunToolAuditSuite(t *testing.T, repo persistence.ToolAuditRepository) {
 		n, err := ac.CountSince(ctx, project, base)
 		if err != nil || n != 2 {
 			t.Fatalf("CountSince(project, base) = %d, %v; want 2", n, err)
+		}
+	})
+
+	// GitHub #1598: pages by offset need one order. Rows of the same time came
+	// in any order, so a page could repeat a row and leave another out.
+	t.Run("List_orders_rows_of_one_time_by_id", func(t *testing.T) {
+		project, at := uniqueID("p1598"), time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+		prefix := uniqueID("aud1598")
+		for _, n := range []string{"3", "1", "5", "2", "4"} {
+			if err := repo.Log(ctx, &persistence.ToolAuditEntry{ID: prefix + n, ProjectID: project, TaskID: "t", ExecutionID: "e", ToolName: "file_read", CreatedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := ""
+		for offset := 0; offset < 6; offset += 2 {
+			page, err := repo.List(ctx, persistence.ToolAuditFilter{ProjectID: &project, PageSize: 2, Offset: offset})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range page {
+				got += strings.TrimPrefix(e.ID, prefix)
+			}
+		}
+		if got != "54321" {
+			t.Fatalf("three pages of two show %q, want 54321", got)
 		}
 	})
 
@@ -1010,6 +1065,43 @@ func RunTaskRepositorySuite(t *testing.T, repo persistence.TaskRepository) {
 		}
 	})
 
+	// GitHub #1338: the release of a parked task wrote the status its caller
+	// had read, over a wake-up that came in between.
+	t.Run("ReleaseLease_KeepStatus_gives_back_only_the_lease", func(t *testing.T) {
+		for _, tc := range []struct{ row, give, want persistence.TaskStatus }{
+			{persistence.TaskStatusWaitingForChildren, persistence.TaskStatusPending, persistence.TaskStatusWaitingForChildren},
+			{persistence.TaskStatusQueued, persistence.TaskStatusPending, persistence.TaskStatusQueued},
+			{persistence.TaskStatusRunning, persistence.TaskStatusPending, persistence.TaskStatusPending},
+			{persistence.TaskStatusLeased, persistence.TaskStatusPending, persistence.TaskStatusPending},
+			{persistence.TaskStatusPaused, persistence.TaskStatusRunning, persistence.TaskStatusPaused},
+			{persistence.TaskStatusRunning, persistence.TaskStatusRunning, persistence.TaskStatusRunning}, // GitHub #1560
+		} {
+			project := uniqueID("proj")
+			_ = repo.Create(ctx, newQueuedTask(project))
+			task, err := repo.LeaseTask(ctx, persistence.LeaseOptions{ProjectID: project, LeaseHolder: "h", LeaseDurationSeconds: 300})
+			if err != nil {
+				t.Fatalf("LeaseTask: %v", err)
+			}
+			msg, class := "child task(s) failed", "CHILD_FAILED"
+			if moved, err := repo.TransitionConditional(ctx, task.ID, []persistence.TaskStatus{persistence.TaskStatusLeased}, tc.row,
+				persistence.TransitionOpts{LastError: &msg, LastErrorClass: &class}); err != nil || !moved {
+				t.Fatalf("to %s: %v %v", tc.row, moved, err)
+			}
+			err = repo.ReleaseLease(ctx, task.ID, *task.LeaseID, tc.give, persistence.ReleaseOptions{KeepStatus: true})
+			if err != nil {
+				t.Fatalf("release in %s: %v", tc.row, err)
+			}
+			got, err := repo.Get(ctx, task.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Status != tc.want || got.LeaseID != nil || got.LastError == nil || *got.LastError != msg ||
+				got.LastErrorClass == nil || *got.LastErrorClass != class {
+				t.Errorf("released in %s: %+v", tc.row, got)
+			}
+		}
+	})
+
 	// Permanent-failure design, amendment 2026-10-03: the scheduler's terminal
 	// release passes an empty class when the executor already stamped a precise
 	// one, and ReleaseLease turned that empty class into NULL on both drivers,
@@ -1409,6 +1501,33 @@ func RunTaskRepositorySuite(t *testing.T, repo persistence.TaskRepository) {
 		}
 	})
 
+	// GitHub #1540: a sub-task that asked something was closed by a person ("it
+	// is done"), and the next one in the row stayed queued for ever, and with it
+	// the parent, which reads CLOSED as done.
+	t.Run("LeaseTask_1540_a_closed_dependency_is_done", func(t *testing.T) {
+		project := uniqueID("proj")
+		lease := persistence.LeaseOptions{ProjectID: project, LeaseHolder: "test", LeaseDurationSeconds: 300}
+		first := newQueuedTask(project)
+		first.Status = persistence.TaskStatusAwaitingInput
+		next := newQueuedTask(project)
+		next.Dependencies = []string{first.ID}
+		for _, task := range []*persistence.Task{first, next} {
+			if err := repo.Create(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := repo.LeaseTask(ctx, lease); !errors.Is(err, persistence.ErrNoTasksAvailable) {
+			t.Fatalf("while the first waits for an answer: %v", err)
+		}
+		if err := repo.UpdateStatus(ctx, first.ID, persistence.TaskStatusClosed); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.LeaseTask(ctx, lease)
+		if err != nil || got.ID != next.ID {
+			t.Fatalf("after the first was closed: %v, %v", got, err)
+		}
+	})
+
 	t.Run("LeaseTask_skips_blocked_rows_without_starving_later_ready_task", func(t *testing.T) {
 		project := uniqueID("proj")
 		for i := 0; i < 70; i++ {
@@ -1550,6 +1669,51 @@ func RunTaskRepositorySuite(t *testing.T, repo persistence.TaskRepository) {
 		}
 		if _, ok := ids[leasedFresh.ID]; ok {
 			t.Errorf("expired list incorrectly included fresh lease %s", leasedFresh.ID)
+		}
+	})
+
+	// GitHub #1539: a run that goes on after a restart or an approval takes the
+	// task's lease over, and of two nodes that try only one gets it.
+	t.Run("TakeLease_one_of_two_wins", func(t *testing.T) {
+		taker, ok := repo.(persistence.TaskLeaseTaker)
+		if !ok {
+			t.Fatalf("%T takes no lease over", repo)
+		}
+		project := uniqueID("proj")
+		_ = repo.Create(ctx, newQueuedTask(project))
+		task, err := repo.LeaseTask(ctx, persistence.LeaseOptions{ProjectID: project, LeaseHolder: "dead", LeaseDurationSeconds: 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := taker.TakeLease(ctx, task.ID, *task.LeaseID, "node-b", 60)
+		if err != nil || lease == "" || lease == *task.LeaseID {
+			t.Fatalf("TakeLease = %q, %v", lease, err)
+		}
+		if _, err := taker.TakeLease(ctx, task.ID, *task.LeaseID, "node-c", 60); !errors.Is(err, persistence.ErrLeaseNotFound) {
+			t.Errorf("the second one: %v, want ErrLeaseNotFound", err)
+		}
+		if err := repo.RenewLease(ctx, task.ID, *task.LeaseID, 60); !errors.Is(err, persistence.ErrLeaseNotFound) {
+			t.Errorf("the old holder renewed: %v", err)
+		}
+		if err := repo.RenewLease(ctx, task.ID, lease, 60); err != nil {
+			t.Errorf("the new holder's renewal: %v", err)
+		}
+		if got, err := repo.Get(ctx, task.ID); err != nil || got.LeasedBy == nil || *got.LeasedBy != "node-b" ||
+			got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.After(time.Now()) {
+			t.Errorf("the row: %+v, %v", got, err)
+		}
+		// A task without a lease, and one that has ended.
+		if err := repo.ReleaseLease(ctx, task.ID, lease, persistence.TaskStatusPending, persistence.ReleaseOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := taker.TakeLease(ctx, task.ID, "", "node-b", 60); err != nil {
+			t.Errorf("a task without a lease: %v", err)
+		}
+		if err := repo.UpdateStatus(ctx, task.ID, persistence.TaskStatusCancelled); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := taker.TakeLease(ctx, task.ID, "", "node-b", 60); !errors.Is(err, persistence.ErrLeaseNotFound) {
+			t.Errorf("a cancelled task: %v, want ErrLeaseNotFound", err)
 		}
 	})
 
@@ -2445,6 +2609,85 @@ func RunTaskLLMUsageSuite(t *testing.T, repo persistence.TaskLLMUsageRepository)
 		}
 	})
 
+	// GitHub #1240: what the provider charged, what was calculated, and which
+	// of them cost_usd is survive a write and a rewrite, and add up per source.
+	t.Run("Cost_sources_round_trip_and_add_up", func(t *testing.T) {
+		p := uniqueID("proj-cost")
+		usd := func(v float64) *float64 { return &v }
+		mk := func(source string, cost float64, computed, provider *float64) *persistence.TaskLLMUsage {
+			return &persistence.TaskLLMUsage{ID: uniqueID("u-cost"), ProjectID: p, StepID: "s", Role: "worker", Model: "m",
+				CostUSD: cost, ComputedCostUSD: computed, ProviderCostUSD: provider, CostSource: source}
+		}
+		charged := mk(persistence.CostSourceProvider, 0.25, usd(1), usd(0.25))
+		for _, u := range []*persistence.TaskLLMUsage{
+			charged,
+			mk(persistence.CostSourceProvider, 0, usd(0.5), usd(0)), // a free model
+			mk(persistence.CostSourceComputed, 3, usd(4), usd(1)),   // some calls charged
+			mk(persistence.CostSourceNotional, 8, usd(8), nil),      // self-hosted
+			mk("", 16, nil, nil), // from before the columns
+		} {
+			if err := repo.Record(ctx, u); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+		}
+		charged.ProviderCostUSD, charged.CostUSD, charged.ComputedCostUSD = usd(0.5), 0.5, usd(2)
+		if err := repo.Upsert(ctx, charged); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		list, err := repo.List(ctx, persistence.TaskLLMUsageFilter{ProjectID: &p})
+		if err != nil || len(list) != 5 {
+			t.Fatalf("List: %d rows, %v", len(list), err)
+		}
+		for _, u := range list {
+			switch {
+			case u.ID == charged.ID:
+				if u.ProviderCostUSD == nil || *u.ProviderCostUSD != 0.5 || u.ComputedCostUSD == nil || *u.ComputedCostUSD != 2 || u.CostSource != persistence.CostSourceProvider {
+					t.Errorf("rewritten row = %+v", u)
+				}
+			case u.CostSource == "" && (u.ProviderCostUSD != nil || u.ComputedCostUSD != nil):
+				t.Errorf("an unlabelled row gained a cost: %+v", u)
+			}
+		}
+		start := time.Now().Add(-time.Hour)
+		bySource, err := repo.AggregateBySource(ctx, start, time.Time{}, p)
+		if err != nil || len(bySource) != 1 {
+			t.Fatalf("AggregateBySource: %d rows, %v", len(bySource), err)
+		}
+		if s := bySource[0]; s.CostUSD != 27.5 || s.ProviderCostUSD != 1.5 || s.ComputedCostUSD != 2 || s.NotionalCostUSD != 8 {
+			t.Errorf("by source = %+v, want 27.5 = 1.5 charged + 2 calculated + 8 self-hosted + 16 unlabelled", s)
+		}
+		// Charged 0.5+0+1, calculated for the same calls 2+0.5+2.
+		byModel, err := repo.AggregateByRoleModel(ctx, start, time.Time{}, 10, p)
+		if err != nil || len(byModel) != 1 {
+			t.Fatalf("AggregateByRoleModel: %d rows, %v", len(byModel), err)
+		}
+		if m := byModel[0]; m.ProviderRows != 3 || m.ProviderCostUSD != 1.5 || m.ProviderDeltaUSD != -3 {
+			t.Errorf("by model = %+v, want 3 rows, 1.5 charged, 3 less than calculated", m)
+		}
+	})
+
+	// SQLite ignored these four filters and returned every row (found on
+	// 2026-12-24 by GitHub #1288's judge, which took its own row for the
+	// worker's).
+	t.Run("List_applies_every_filter", func(t *testing.T) {
+		own, exec, session, model, source := uniqueID("proj"), uniqueID("exec"), uniqueID("sess"), "m-a", "judge"
+		for _, u := range []persistence.TaskLLMUsage{
+			{ExecutionID: &exec, SessionID: &session, Model: model, Source: source}, {Model: "m-b", Source: "workflow_step"},
+		} {
+			u.ID, u.ProjectID, u.StepID, u.Role = uniqueID("u"), own, "s", "r"
+			if err := repo.Record(ctx, &u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, filter := range map[string]persistence.TaskLLMUsageFilter{
+			"execution": {ProjectID: &own, ExecutionID: &exec}, "session": {ProjectID: &own, SessionID: &session},
+			"model": {ProjectID: &own, Model: &model}, "source": {ProjectID: &own, Source: &source},
+		} {
+			if rows, err := repo.List(ctx, filter); err != nil || len(rows) != 1 || rows[0].Model != model {
+				t.Errorf("by %s: %d rows, %v", name, len(rows), err)
+			}
+		}
+	})
 	t.Run("Upsert_replaces_by_id", func(t *testing.T) {
 		row := &persistence.TaskLLMUsage{
 			ID: uniqueID("u-stream"), ProjectID: project, StepID: "s",
@@ -2564,6 +2807,19 @@ func RunWebhookEventSuite(t *testing.T, repo persistence.WebhookEventRepository)
 	t.Helper()
 	ctx := context.Background()
 	project := uniqueID("proj")
+
+	t.Run("List_orders_rows_of_one_time_by_id", func(t *testing.T) { // GitHub #1598, as for the tool audit
+		own, prefix, at := uniqueID("p1598"), uniqueID("wh1598"), time.Now().UTC().Truncate(time.Second)
+		for _, n := range []string{"2", "3", "1"} {
+			if err := repo.Record(ctx, &persistence.WebhookEvent{ID: prefix + n, ProjectID: own, Source: "s", EventID: n, Status: "accepted", CreatedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := repo.List(ctx, persistence.WebhookEventFilter{ProjectID: &own, PageSize: 3})
+		if err != nil || len(rows) != 3 || rows[0].ID != prefix+"3" || rows[2].ID != prefix+"1" {
+			t.Fatalf("List = %v, %v; want 3, 2, 1", rows, err)
+		}
+	})
 
 	t.Run("Record_then_List_returns_row", func(t *testing.T) {
 		if err := repo.Record(ctx, &persistence.WebhookEvent{
@@ -3980,6 +4236,30 @@ func RunMemoryQuarantineSuite(t *testing.T, repo persistence.MemoryQuarantineRep
 			t.Errorf("no row: ExistsForArtifact = %v, %v; want false", got, err)
 		}
 	})
+
+	// Upgrade test 2026-12-26: on Postgres the artifact's deletion sets the
+	// row's source_artifact_id to NULL, and the reader scanned it into a
+	// string. One such row made the project's whole held-back list answer 500.
+	t.Run("a_row_whose_artifact_is_deleted_stays_readable", func(t *testing.T) {
+		gone := uniqueID("proj")
+		art := seedArtifactRow(t, ctx, artifactRepo, gone)
+		item := &persistence.MemoryQuarantineItem{
+			ProjectID: gone, SourceArtifactID: art, Content: "held back", ContentHash: "h-" + art, FailedGate: "secret_leak",
+		}
+		if err := repo.Insert(ctx, item); err != nil {
+			t.Fatalf("Insert: %v", err)
+		}
+		if err := artifactRepo.Delete(ctx, art); err != nil {
+			t.Fatalf("delete the artifact: %v", err)
+		}
+		pending, err := repo.ListPending(ctx, gone, 10)
+		if err != nil || len(pending) != 1 || pending[0].Content != "held back" {
+			t.Errorf("ListPending = %d rows, %v; want the one held-back row", len(pending), err)
+		}
+		if got, err := repo.Get(ctx, item.ID); err != nil || got.ID != item.ID {
+			t.Errorf("Get = %+v, %v; want the row", got, err)
+		}
+	})
 }
 
 // RunCorpusEpochSuite — Create/Activate/Deactivate/ListActive
@@ -4260,6 +4540,21 @@ func RunExecutionRepositorySuite(t *testing.T, repo persistence.ExecutionReposit
 			t.Fatalf("seedTask Create: %v", err)
 		}
 	}
+
+	t.Run("List_orders_rows_of_one_time_by_id", func(t *testing.T) { // GitHub #1597, #1598
+		own, prefix, at := uniqueID("p1597"), uniqueID("ex1597"), time.Now().UTC().Truncate(time.Second)
+		for _, n := range []string{"2", "3", "1"} {
+			seedTask(t, prefix+"t"+n, own)
+			if err := repo.Create(ctx, &persistence.Execution{ID: prefix + n, TaskID: prefix + "t" + n, ProjectID: own, WorkflowID: "wf",
+				Status: persistence.ExecutionStatusCompleted, CreatedAt: at, UpdatedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := repo.List(ctx, persistence.ExecutionFilter{ProjectID: &own, PageSize: 3})
+		if err != nil || len(rows) != 3 || rows[0].ID != prefix+"3" || rows[2].ID != prefix+"1" {
+			t.Fatalf("List = %v, %v; want 3, 2, 1", rows, err)
+		}
+	})
 
 	newExec := func(t *testing.T, taskID, projectID string, status persistence.ExecutionStatus) *persistence.Execution {
 		t.Helper()

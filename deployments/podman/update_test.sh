@@ -125,6 +125,7 @@ GIT
 cat > "$WORK/bin/podman" <<PODMAN
 #!/usr/bin/env bash
 case "\$1" in
+  run) case "\$*" in *--entrypoint=/bin/true*) echo agent-image >> "$WORK/order.log"; exit "\${WARM_RC:-0}" ;; esac ;;
   build)
     printf '%s\n' "\$*" >> "$BUILD_LOG"
     if [ "\${BUILD_FAILS:-}" = int ]; then
@@ -142,6 +143,7 @@ esac
 case "\$*" in
   "ps -a --external"*) cat "$WORK/external" 2>/dev/null ;;
   "ps --format"*)   echo vornik-postgres ;;
+  "image exists ghcr.io/easeit-cz/vornik-agent:latest") [ -n "\${WARM_RC:-}" ] ;;
   *"image exists"*) exit 1 ;;   # no deployed image -> the row must be rebuilt
   *psql*)           echo 176 ;;
   *"cp "*)          : > "\${@: -1}" ;;
@@ -157,11 +159,12 @@ esac
 case "\$*" in
   *" show -p Type "*) echo "\${UNIT_TYPE:-notify}" ;;
   *" start "*) [ -n "\${START_FAILS:-}" ] && exit 1 ;;
+  *" stop "*) [ -n "\${STOP_FAILS:-}" ] && exit 1 ;;
 esac
 exit 0
 SYSTEMCTL
 mkdir -p "$REPO/scripts"
-# Step 3c's helper. The earlier tests stop at step 3b; the later ones run
+# Step 4d's helper. The earlier tests stop at step 3b; the later ones run
 # through the cutover, which needs it present.
 printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n' > "$REPO/deployments/podman/recreate-sidecars.sh"
 chmod +x "$REPO/deployments/podman/recreate-sidecars.sh"
@@ -180,6 +183,7 @@ run_updater() {
   # denominator (review 20261012-19ef F3).
   rm -rf "$PRIVATE_TMP"; mkdir -p "$PRIVATE_TMP"
   rm -rf "$WORK/home"/vornik-upgrade-backup-*
+  [ -z "${EARLIER_BACKUP-}" ] || mkdir -m 0755 "$WORK/home/$EARLIER_BACKUP"
   cp "$WORK/old.sh" "$REPO/deployments/podman/vornik-update.sh"
   chmod +x "$REPO/deployments/podman/vornik-update.sh"
   env -u VORNIK_UPDATE_REEXEC -u VORNIK_UPDATE_COPY_DIR \
@@ -443,6 +447,7 @@ echo 'update: the cutover deploys new config subtrees — OK'
 cat > "$REPO/.bin/vornikctl" <<CTL
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$WORK/vornikctl.log"
+echo "\$1 \${VORNIK_API_URL:-}" >> "$WORK/vornikctl.url"
 case "\$*" in
   "retention upgrade-dumps"*) echo "upgrade dumps in \$HOME: 1 examined, 0 pruned"; exit "\${PRUNE_EXIT:-0}" ;;
   doctor) echo "doctor-stub: 30 checks run"; exit "\${DOCTOR_EXIT:-0}" ;;
@@ -452,7 +457,13 @@ CTL
 chmod +x "$REPO/.bin/vornikctl"
 
 rm -f "$WORK/vornikctl.log"
-run_updater --yes --no-build
+( umask 022; EARLIER_BACKUP=vornik-upgrade-backup-20260101T000000Z run_updater --yes --no-build )
+# #1726 (found at review): the folder with the database dump was open to every
+# local user wherever the home directory is, and so were those of earlier updates.
+modes=$(stat -c %a "$WORK/home"/vornik-upgrade-backup-* | tr '\n' ' ')
+[ "$modes" = "700 700 " ] || fail "#1726: the backup folders have the modes $modes, want 700 700"
+rm -rf "$WORK/home/vornik-upgrade-backup-20260101T000000Z"
+echo 'update: only the user enters the backup folders — OK'
 state=$(cat "$WORK/home"/vornik-upgrade-backup-*/STATE.txt 2>/dev/null || true)
 grep -Eq '^upgrade_completed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$state" || \
   fail "a successful upgrade must stamp upgrade_completed_at=<RFC 3339 UTC> into STATE.txt, got:
@@ -473,10 +484,17 @@ grep -q 'mcp-server-ensure' "$WORK/vornikctl.log" 2>/dev/null && \
 : > "$REPO/deployments/podman/scraper.compose.yaml"
 rm -f "$WORK/vornikctl.log"
 run_updater --yes --no-build
-rm -f "$REPO/deployments/podman/scraper.compose.yaml"
+grep -q -- '--bearer-secret' "$WORK/vornikctl.log" && fail "no token is set here, so the entry must name none"
 grep -q '^config mcp-server-ensure --config .* --name scraper --transport sse --url http://127.0.0.1:8787/sse' "$WORK/vornikctl.log" 2>/dev/null || \
   fail "a target with the scraper must register it daemon-wide, got:
 $(cat "$WORK/vornikctl.log" 2>/dev/null)"
+# #1711: an install that set the scraper's token gets an entry that sends it.
+CFGD="$(dirname "$(sed -n 's/^config mcp-server-ensure --config \([^ ]*\) .*/\1/p' "$WORK/vornikctl.log")")"
+case "$CFGD" in "$WORK"/*) ;; *) fail "the test's config is not in its own directory: $CFGD";; esac
+mkdir -p "$CFGD/secrets"; echo 'SCRAPER_AUTH_TOKEN=t' > "$CFGD/secrets/scraper.env"; rm -f "$WORK/vornikctl.log"
+run_updater --yes --no-build
+rm -f "$REPO/deployments/podman/scraper.compose.yaml" "$CFGD/secrets/scraper.env"
+grep -q '^config mcp-server-ensure .* --bearer-secret SCRAPER_AUTH_TOKEN' "$WORK/vornikctl.log" || fail "the entry does not name the token this install set"
 echo 'update: a successful upgrade stamps STATE.txt and prunes old dumps — OK'
 
 # A pruner that fails must not fail the upgrade.
@@ -559,5 +577,108 @@ grep -q 'Upgrade complete' "$WORK/out" || fail "a Type=simple unit is a warning,
 run_updater --yes --no-build
 grep -q 'is Type=' "$WORK/out" && fail "a Type=notify unit must not be warned about"
 echo 'update: a Type=simple unit is warned about, a notify one is not — OK'
+
+# ---------------------------------------------------------------------------
+# 13. GitHub #1688 (2026-12-30): an update on a busy install. The updater holds
+#     queued work and lets running steps finish through the idle gate, after the
+#     checks of the new binary and before the sidecars. A gate that runs out of
+#     time or cannot run never stops the update; an interrupted one does.
+# ---------------------------------------------------------------------------
+cat > "$REPO/scripts/deploy-idle-gate.sh" <<GATE
+#!/usr/bin/env bash
+echo gate >> "$WORK/order.log"
+printf '%s key=%s url=%s ctl=%s\n' "\$*" "\${VORNIK_API_KEY:-}" "\${VORNIK_API_URL:-}" "\$(command -v vornikctl)" > "$WORK/gate.args"
+exit "\${GATE_RC:-0}"
+GATE
+# shellcheck disable=SC2016 # the stub expands it, not this script
+printf '#!/usr/bin/env bash\ncat >/dev/null\necho sidecars >> "%s/order.log"\nexit "${SIDECARS_RC:-0}"\n' "$WORK" > "$REPO/deployments/podman/recreate-sidecars.sh"
+chmod +x "$REPO/scripts/deploy-idle-gate.sh" "$REPO/deployments/podman/recreate-sidecars.sh"
+printf 'export VORNIK_API_KEY=key-from-shell-env\n' > "$WORK/cfg/shell-env.sh"
+order() { tr '\n' ' ' < "$WORK/order.log"; }
+unset VORNIK_API_KEY VORNIK_API_URL
+
+run_updater --yes --no-build
+[ "$(order)" = "gate sidecars stop deploy start " ] || fail "the gate must run before the sidecars and the stop, got: $(order)"
+grep -q -- '--drain .*--rounds 40 .*--interval 15 ' "$WORK/gate.args" || fail "the default wait must be 10 minutes, got: $(cat "$WORK/gate.args")"
+grep -q "key=key-from-shell-env url=http://localhost:8080 ctl=$REPO/.bin/vornikctl" "$WORK/gate.args" || \
+  fail "the gate must use the install's key and the NEW vornikctl, got: $(cat "$WORK/gate.args")"
+grep -q 'key-from-shell-env.* key=' "$WORK/gate.args" && fail "the API key is on the gate's command line"
+grep -q 'key-from-shell-env' "$WORK/out" && fail "the updater printed the API key"
+
+for rc in 3 1; do
+  GATE_RC=$rc run_updater --yes --no-build
+  [ "$(order)" = "gate sidecars stop deploy start " ] || fail "a gate that exits $rc must not stop the update, got: $(order)"
+  grep -q 'continue after the restart' "$WORK/out" || fail "a gate that exits $rc must be reported"
+done
+
+GATE_RC=130 run_updater --yes --no-build
+[ "$(order)" = "gate " ] || fail "an interrupted wait must stop the update before anything changes, got: $(order)"
+
+run_updater --yes --no-build --drain-minutes 0
+[ "$(order)" = "sidecars stop deploy start " ] || fail "--drain-minutes 0 must not wait, got: $(order)"
+run_updater --yes --no-build --drain-minutes soon
+if [ -s "$WORK/order.log" ] || ! grep -q 'whole number' "$WORK/out"; then fail "--drain-minutes must refuse a word"; fi
+
+# GitHub #1690, found at production on 2026-12-30: the first start of a new agent
+# image under keep-id held podman's lock for 8 minutes after the cutover.
+printf 'runtime:\n  userns_mode: "keep-id"\n' >> "$WORK/cfg/config.yaml"
+for rc in 0 1; do
+  WARM_RC=$rc run_updater --yes --no-build
+  [ "$(order)" = "agent-image gate sidecars stop deploy start " ] || fail "with keep-id the agent image must be prepared before the wait (exit $rc), got: $(order)"
+done
+grep -q 'could not start the agent image once' "$WORK/out" || fail "an agent image that cannot start must be reported"
+printf 'listen: ":8080"\n' > "$WORK/cfg/config.yaml"
+
+# GitHub #1690: on another port, the gate and the doctor asked 8080, where a
+# different program answered.
+printf 'VORNIK_SERVER_ADDRESS="0.0.0.0:18080" # moved\n' > "$WORK/cfg/vornik.env"
+rm -f "$WORK/vornikctl.url"
+run_updater --yes --no-build
+grep -q 'url=http://localhost:18080 ' "$WORK/gate.args" || fail "the gate must ask the port the install serves, got: $(cat "$WORK/gate.args")"
+grep -qx 'doctor http://localhost:18080' "$WORK/vornikctl.url" || fail "the doctor must ask the port the install serves, got: $(cat "$WORK/vornikctl.url" 2>/dev/null)"
+rm -f "$WORK/cfg/vornik.env"
+
+# A sidecar failure stops the update with the old daemon still running, so the
+# work held for the cutover is released at once.
+rm -f "$WORK/vornikctl.log"
+SIDECARS_RC=1 run_updater --yes --no-build
+[ "$(order)" = "gate sidecars " ] || fail "a failed sidecar step must stop the update, got: $(order)"
+for call in 'daemon undrain' 'daemon undrain --tasks'; do
+  grep -qx "$call" "$WORK/vornikctl.log" || fail "a failed sidecar step must run '$call', got: $(cat "$WORK/vornikctl.log" 2>/dev/null)"
+done
+
+# So does a stop that fails: the daemon still runs (review 80ea, finding 1).
+rm -f "$WORK/vornikctl.log"
+STOP_FAILS=1 run_updater --yes --no-build
+grep -qx 'daemon undrain --tasks' "$WORK/vornikctl.log" || fail "a failed stop must release the held work"
+# After the stop there is nothing to release.
+rm -f "$WORK/vornikctl.log"
+run_updater --yes --no-build
+grep -q 'daemon undrain' "$WORK/vornikctl.log" && fail "a completed update has no hold to release"
+
+# A target without the gate is updated as before.
+rm -f "$REPO/scripts/deploy-idle-gate.sh"
+run_updater --yes --no-build
+[ "$(order)" = "sidecars stop deploy start " ] || fail "a target without the gate must still update, got: $(order)"
+echo 'update: running work finishes before the cutover, within a limit — OK'
+
+# ---------------------------------------------------------------------------
+# 14. GitHub #1689 (2026-12-30): a database image step that cannot run was
+#     found with the service stopped. It is asked first now.
+# ---------------------------------------------------------------------------
+cat > "$REPO/deployments/podman/pg-image-step.sh" <<STEP
+#!/usr/bin/env bash
+if [ "\$1" = --check ]; then echo check >> "$WORK/order.log"; exit "\${DB_CHECK_RC:-0}"; fi
+echo database >> "$WORK/order.log"
+STEP
+chmod +x "$REPO/deployments/podman/pg-image-step.sh"
+run_updater --yes --no-build
+[ "$(order)" = "check sidecars stop database deploy start " ] || fail "the database step must be checked before the stop, got: $(order)"
+DB_CHECK_RC=12 run_updater --yes --no-build
+[ "$(order)" = "check " ] || fail "a database step that cannot run must stop the update with the service running, got: $(order)"
+grep -q -- '--no-db-image' "$WORK/out" || fail "the refusal must name --no-db-image"
+run_updater --yes --no-build --no-db-image
+[ "$(order)" = "sidecars stop deploy start " ] || fail "--no-db-image must skip the check too, got: $(order)"
+echo 'update: a database step that cannot run stops the update before the service — OK'
 
 echo 'update_test.sh: PASS'

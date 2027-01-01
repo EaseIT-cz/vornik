@@ -23,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // SavedSearchHit is one entry in a SearchSavedConversations
@@ -158,7 +160,7 @@ func excerptForSnippet(content string, terms []string) string {
 		return content
 	}
 	if bestIdx < 0 {
-		return content[:snippetMaxBytes] + "…"
+		return textutil.TruncateBytes(content, snippetMaxBytes) + "…"
 	}
 	// Centre the snippet on the match, clamped to the message
 	// bounds. Tilde-prefixed when we trim the head, …-suffixed

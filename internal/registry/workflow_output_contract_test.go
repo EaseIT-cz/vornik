@@ -60,6 +60,7 @@ func loadShippedWorkflows(t *testing.T) map[string]*Workflow {
 // pinned on its deterministic companion file instead (e.g. `summary.txt`).
 func TestShippedWorkflows_RequireOutputGlob(t *testing.T) {
 	want := map[string]map[string]string{
+		"build-list":                     {"find": "artifacts/out/research.md", "check": "artifacts/out/summary.txt"},
 		"companion-architectural-review": {"review": "artifacts/out/review.md"},
 		"companion-contract-review":      {"review": "artifacts/out/review.md"},
 		"companion-data-validation":      {"validate": "artifacts/out/findings.md"},

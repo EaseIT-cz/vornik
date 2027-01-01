@@ -109,6 +109,7 @@ hallucinationJudge.prompt
 lifecycle.archivedAt
 lifecycle.archivedBy
 lifecycle.reason
+lifecycle.restrictedDeletionConfirmedBy
 lifecycle.scheduledDeleteAt
 lifecycle.status
 maxCallDepth

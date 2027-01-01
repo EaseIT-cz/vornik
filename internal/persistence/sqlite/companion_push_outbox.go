@@ -39,7 +39,10 @@ func (o *CompanionPushOutbox) DueTaskPushes(ctx context.Context, limit int) ([]p
 			                 ELSE t.status END AS pushed_name
 			FROM a2a_push_configs c JOIN tasks t ON t.id = c.task_id
 			WHERE t.creation_source IN ('COMPANION', 'SCHEDULED')
-			  AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL')
+			  AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CLOSED', 'AWAITING_INPUT', 'AWAITING_APPROVAL')
+			  -- A finished task is closed later: its end was told already (#1257).
+			  AND NOT (t.status = 'CLOSED' AND COALESCE(c.pushed_state, '') IN ('COMPLETED', 'FAILED', 'CANCELLED',
+			      'abandoned:COMPLETED', 'abandoned:FAILED', 'abandoned:CANCELLED'))
 		) d
 		WHERE pushed_state IS NULL OR (pushed_state <> pushed_name AND pushed_state <> ('abandoned:' || pushed_name))
 		ORDER BY waiting DESC, created_at LIMIT ?`, limit)
@@ -68,7 +71,7 @@ func (o *CompanionPushOutbox) ClearResumedSteeringPushes(ctx context.Context) (i
 		WHERE (pushed_state IN ('approval-required', 'input-required', 'abandoned:approval-required', 'abandoned:input-required')
 		       OR pushed_state LIKE 'input-required:%' OR pushed_state LIKE 'abandoned:input-required:%')
 		  AND task_id IN (SELECT id FROM tasks WHERE creation_source IN ('COMPANION', 'SCHEDULED')
-		      AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL'))`)
+		      AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CLOSED', 'AWAITING_INPUT', 'AWAITING_APPROVAL'))`)
 	if err != nil {
 		return 0, err
 	}
@@ -149,20 +152,24 @@ const abandonedPushesSQL = `
 	WHERE a.pushed_state LIKE 'abandoned:%'`
 
 // AbandonedPushes implements persistence.AbandonedPushLister (GitHub #1149).
+// The window count gives the total in the same read, so each table is
+// scanned once per doctor run (GitHub #1175 C4-F7).
 func (o *CompanionPushOutbox) AbandonedPushes(ctx context.Context, limit int) ([]persistence.AbandonedPush, int, error) {
-	var total int
-	if err := o.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+abandonedPushesSQL+`) x`).Scan(&total); err != nil {
-		return nil, 0, err
+	if limit <= 0 { // no row would carry the total
+		limit = 100
 	}
-	rows, err := o.db.QueryContext(ctx, `SELECT * FROM (`+abandonedPushesSQL+`) x ORDER BY task_id, action_id LIMIT ?`, limit)
+	rows, err := o.db.QueryContext(ctx, `
+		SELECT task_id, action_id, pushed_state, url, COUNT(*) OVER ()
+		FROM (`+abandonedPushesSQL+`) x ORDER BY task_id, action_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 	var out []persistence.AbandonedPush
+	var total int
 	for rows.Next() {
 		var a persistence.AbandonedPush
-		if err := rows.Scan(&a.TaskID, &a.ActionID, &a.Name, &a.URL); err != nil {
+		if err := rows.Scan(&a.TaskID, &a.ActionID, &a.Name, &a.URL, &total); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, a)

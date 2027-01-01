@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: b7fa9e5e0adac1101ab3fcce7b73d6cad69a2900bf6838e0e8c694e9b8bc0980
+      sha256: e1c4cf559a0333ed14d6db10ce27d774511f544c0591990734be29034683f781
 ---
 # Release Notes
 
@@ -19,7 +19,539 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 
 ## 2027.1.0 — Coanda
 
-*Draft: this release is not out yet; sections are added as work lands.*
+!!! warning "Upgrade requirements"
+    - **Only if you set `taint_lineage` to `enforce`:** an agent's call of a connected tool that may change something is now refused once its task has read text from outside. If the server approves or limits each write itself, set `guarded_writes: true` on it, in a project file only after the upgrade: an older version refuses that key there. The default, `advisory`, refuses nothing.
+    - **Only if a packaged install must not download by itself, or runs its own image under the name `vornik-agent:latest`:** set `runtime.agent_image_update: off` before the upgrade.
+    - **Only if you set `require_declared_tools: true` on a connected server:** the setting now works. A project that uses the server without `allowed_tools` loses it when the server offers a tool that may change something. List the tools in the project's entry before the upgrade.
+    - **Only if a project file has `permissions.allowedTools`:** the list is now enforced. Add the tools the project's roles need, or remove the list; otherwise its roles lose tools they use today.
+    - **Only if `chat.router.routes` is set:** check the spelling of each route kind before the upgrade. A misspelt one now stops the start; before, its models went to the default provider.
+    - **Only if `runtime.agent_llm.model_limits` sets a reasoning level:** `xhigh`, `max` and `none` were ignored there and now take effect. Expect more output tokens with the first two.
+    - **Only if a repository's clone address holds a password or token** (`https://user:token@host/owner/repo`): replace that password or token. The companion plugins sent it to Vornik as a part of the memory scope's name, and it may be stored there. The scope is now `host/owner/repo`. Notes under the old name are found again after an operator moves them with `vornikctl memory scope retag`. Update the plugins too: Claude Code 0.56.2, Codex 0.48.2, Cursor 0.5.2, opencode 0.4.2.
+    - **If you use a Telegram bot:** check whether its token was written to the log. Since 2026.4.1, a failed connection to Telegram could put the token into the log, into a failed reminder's error text and, when a file could not be sent, into the model's context. Count the log lines: `journalctl -u vornik | grep -cE 'api\.telegram\.org/(file/)?bot[0-9]'` (add `--user` for an install under your own account). If the count is above 0, your logs go to another system or older logs are gone, replace the token with @BotFather (`/revoke`) and store the new one. Addresses of servers and webhooks that hold a token could appear too.
+    - **Only if you restore backups with an older PostgreSQL client:** `vornikctl restore` now needs `psql` 13.22, 14.19, 15.14, 16.10, 17.6 or later. An older one would run shell commands that somebody put into a backup, so it is refused and nothing changes. Check with `psql --version` and update the client. Archives of earlier releases still restore.
+    - **Only if a package install keeps its artifacts or workspaces behind a link:** as root, backup and restore no longer follow a link that the service user made. Name the real folder in the config.
+    - **Only if a swarm file has `delegationAllowed: false`:** it is now enforced, and that role can no longer create tasks. The swarm editor may have written it into roles where nobody chose it. `vornikctl doctor` names the roles that are asked to delegate and may not. For those, set it to `true`, remove the line, or name `delegated_workflow` on the step.
+    - **Only if you decided a workflow proposal or set a healing limit through the API:** replace the key you used. Earlier versions stored it readably. The upgrade removes it from the database, but backups and owner exports made before the upgrade can still hold it. If you archived a project through the API with a version before 2026.5.8, its project file can hold the key in `lifecycle.archivedBy`: remove that line yourself.
+    - **Only if `telegram.allowed_users` has an entry with an empty list (`"<id>": []`):** this person can chat but reaches no project, now in the assistant too, as the documentation always said. If they should reach projects, write `["*"]` for all, or the names of the projects.
+    - **Only if people use the Slack app of a project they have no access to:** a linked account now needs that project. Give the person access, or add them to the `sender_allowlist` of the app.
+    - **Only if a script archives, restores or deletes a project with that project's own key:** give it an administrator's key.
+    - **Only if project members apply setting changes or enter secrets in the repair chat ("Help me fix this"):** an administrator does that now. The owner of a managed instance may enter secrets.
+    - **Only if you erased a person's data before this version, or documents were read more than once:** remove the folders and memory entries that were left. The storage and retention guide has the steps under "Text extracted from documents".
+    - **Only if you changed `storage.artifacts_path`:** set the old folder back or move the files. Vornik no longer drops the record of a file that it cannot delete.
+    - **Only if you use S3 storage:** look once for files that no record names. The storage and retention guide has the steps.
+    - **Only if project members enter secrets on a project's setup page:** an administrator, or the owner of a managed instance, does that now.
+    - **Only if you wrote a workflow with `stage_child_artifacts`, or changed a copy of `deep-research` or `parallel-research`:** add `unread` next to `missing` and `empty` in its prompt.
+    - **Only if you propose and approve changes over the API or `vornikctl` with one API key:** approve in the console, or with another key. The approver is now the key or account that was used, not the name given with `--author`.
+    - **Only if a script resumes paused tasks:** `vornikctl task resume` and `POST /api/v1/tasks/{id}/resume` no longer start a task over. To do that, amend its brief, or cancel and retry it. `status` in the answer is now the task's real new status (it was always `QUEUED`), and the call answers 409 while a pause is still stopping the run.
+    - **Only if `retention.enabled` is on:** the first retention run after the upgrade removes the stored inputs, prompts, results and event logs of runs that retention had already removed, and the safety checks of tool calls that are older than the period of the tool-call audit (180 days by default). Make a backup first if you want to keep them.
+    - **Web chats start again for people with access to only some projects.** Vornik cannot tell which project their old chat belongs to. Every web chat is deleted 30 days after its last message, also with `retention.enabled` off.
+    - **Before you update, look for two settings in `config.yaml`.** `identity.channel_compat: strict` takes effect with this version: first link an account with access for everybody who uses Telegram or Slack, yourself included, or remove the setting. `blackbox.replay_safe_tools` now replaces the built-in list: check that every tool on it may run for real.
+    - **Only if people correct or remove notes of the project memory from a chat:** the chat's channel now has to be listed in the project's `memory.write_channels`, as for new notes. By default none is. On SQLite, a chat can no longer correct notes.
+    - **If you use the Claude Code plugin:** update it to 0.56.9. In older versions, text in the arguments of four commands could run as a shell command on your computer.
+    - **Only if a script creates or changes a project's keys with a key from `api.api_keys`:** list that key in `admin.allowed_keys`. Only an administrator may do this now.
+    - **Only if people who are not administrators review skills or switch autopilot in Telegram:** only an administrator may now. Link your administrator account with `/link`, or set your entry in `telegram.allowed_users` to `true`.
+    - **After the upgrade, look at the keys that may approve skills** on `/ui/admin/keys`. Until now a person with access to one project could give their own key that right. Keys that have it keep it.
+    - **Only if an account or key with several projects calls the models through Vornik's API:** name the project that pays in the `X-Vornik-Project-ID` header. An account without a project can no longer call them.
+    - **Only if a project installs Python packages from a lock file with extra options:** a file with an option that could run a package's own code, such as `--no-binary`, or with a package given by address, is refused. Steps of such a project do not start until the file is changed.
+    - **Only if a schedule or event subscription sends a stored credential to an `http://` address:** the credential is sent only over https, to this machine, or to a private IP address. Notices still arrive, without the credential. `vornikctl doctor` names them (`push_credential_not_sent`); set them up again with an https address.
+    - **Only if an e-mail channel has `auth_policy: strict`:** a pass now counts only for the sender's own domain. A result that the sender wrote under your mail server's name does not count when the server reports that check itself. Mail from a mailing list that keeps the author's address and changes the text is refused.
+    - **Only if a page of your own on another subdomain or port changes things in Vornik with a key sent as a password (HTTP Basic):** send the key as `Authorization: Bearer`. Basic is accepted only from the console's own address now.
+    - **If a key has a spending limit:** each open task now counts as 1 dollar (`budget.reservation_estimate_usd`), so a start can be refused sooner.
+    - **If a script uses an app's token or a GitHub Actions token outside the MCP address:** it gets a 403. Use the companion key there.
+    - **If a companion key is limited to some workflows and follows others' tasks:** add those with `vornikctl key update --add-workflow`.
+    - **If partners use A2A keys:** give each partner one key, and replace it with `vornikctl key rotate`. With a new key instead, the partner loses its running tasks.
+    - **If you use the bot in a Telegram group:** only an administrator can `/pin` there now.
+    - **The web tool no longer reads TIFF pictures.**
+    - **Enterprise, only if you use the web reader (scraper):** rebuild its image with the upgrade, and turn on its token. A new install has one; on an existing one `vornikctl doctor` shows `scraper_token` and names the steps, also when the web reader refuses Vornik's token after a restore on another machine. Without a token, other users of the machine can browse with a project's signed-in sessions.
+    - **To go back to an older version, restore the backup you took before the upgrade.** This release changes the database. An older version refuses a PostgreSQL database that was changed. On SQLite it may start, but we do not support that. Project files that use this release's new keys are refused by an older version too.
+
+**First setup**
+
+- A long database upgrade shows in the log when it starts, every 15 seconds while it runs, and when it ends; the service's start limit no longer cuts it off. `vornikctl` says that it upgrades a large SQLite database instead of giving up after 30 seconds. An SQLite upgrade that was interrupted could leave older records incomplete; the next start now completes it.
+- **On Debian and Ubuntu, a first install shows the first steps**, and no longer asks you to accept a licence it does not show. As with the rpm, one command prints the full text and accepts it: `sudo vornik-enterprise --accept-eula`.
+- **`vornikctl doctor` is quiet on a fresh install** about a folder that Vornik creates later and about the size of a workflow that Vornik ships.
+- **Other users of the machine can no longer read your results.** The Enterprise package closes its data folder, `/var/lib/vornik`, to them, also on an upgrade. If a monitoring program reads it, give that program access.
+- **Installing the Enterprise package by its printed steps gives a running daemon.** The steps now name Podman, the user ids for containers and PostgreSQL's setup on Fedora and RHEL; a slow first start is no longer stopped after 45 seconds; and an upgrade says to make a backup and restart.
+- **Removing the Enterprise package stops the daemon.** It ran on before, and took tasks. The configuration, the data and the database stay.
+- **`vornikctl backup` says when the project workspaces are not in the archive.** Enterprise packages first installed before 2026.12.7 name no folder for them in the configuration; the backup left them out without a word.
+- **`vornikctl doctor` is right on a package install.** It no longer calls the package's own templates outdated, and as root it names the command to run instead of judging root's Podman.
+- **Vornik on SQLite starts on a slow or busy disk.** It now waits up to 60 seconds for its database file, as it does for PostgreSQL. Until now it gave up after 5.
+- **Vornik starts when podman answers slowly,** for example on a busy machine after a reboot. It now waits up to 60 seconds; until now it exited after 5.
+- **Memory asks for the model key only once.** Leave the embedding key blank and Vornik uses the key you gave for the model, when both are at the same address. Another service still needs its own key.
+- **Some larger embedding models can be used for memory.** Vornik stores 1024 numbers for each note. Setup now asks models that can shorten their vectors, such as Qwen3-Embedding and OpenAI's `text-embedding-3`, for that length. Search is then somewhat less exact ([measurements](../features/memory-rag.md)). Setup refuses other models of another length. With one set by hand, Vornik uses keyword search, logs the reason and keeps new notes waiting. After switching to a model that fits, run `vornikctl memory dlq list --project <id>` and `vornikctl memory dlq replay <note id>` for notes that failed earlier.
+- **Turning memory on takes effect from the page.** Saving it restarts Vornik, as choosing a use case does; no terminal is needed.
+- **"Say hello" comes last and opens only when everything works.** The page checks the model, memory and the chosen assistant, and says what is wrong when one of them fails.
+- **Setup offers to connect Claude, ChatGPT and other AI apps.** Enter the public address, choose what an app may do, and Vornik turns on app sign-in and shows the address to paste into the app. An app that tries to connect while sign-in is off is now told so. Claude and ChatGPT were tried with this release.
+- **Model keys typed during setup are no longer kept in the database.** Earlier versions stored them there in plain text, beside the secrets file. The upgrade removes them. Database backups made before the upgrade still contain them: delete those backups when you no longer need them, or replace the keys.
+- **A local model without a key needs no made-up one.** Leave the key blank in setup, or send an empty one through the setup API. A service that does need a key says so.
+- **An interrupted setup goes on where it stopped.** Reload the page and the address and model you tested last are filled in; only the key is asked again. A model you already saved stays saved, and the next step is open.
+- **Status texts on the setup, repair and adoption pages are readable in the light theme.** They were pale on a pale ground.
+
+**Keys and assistants**
+
+- A key's own spending cap also holds for tasks made with `POST /projects/{project}/tasks`: at the cap the answer is 402 `BUDGET_EXCEEDED`. Before, that route counted towards the cap and ignored it. Check the caps of keys that create tasks this way.
+- With sign-in on, a proposal from before 2027.1.0 that does not say who filed it cannot be approved: reject it and file it again. The phone pairing link follows the trusted-proxy setting: when Vornik runs behind an HTTPS proxy, list the proxy under `server.real_ip.trusted_proxies`.
+- A change that was refused because the file had changed in the meantime no longer blocks the assistant's later connections and credentials.
+- After a restart, the phone can again approve what an assistant asked for before it. Until something else used the assistant service, the page said that this version of Vornik cannot approve it.
+- When you enter a key for your assistant, the page says that this pauses all its standing approvals, and then how many.
+- **`identity.channel_compat: strict` now works.** On Telegram and Slack, only people with a linked account that has access can then talk to Vornik. Without the setting nothing changes, and the documented default is now `legacy`. `vornikctl doctor` tells you how many people your chat allowlists still admit although their account has no access.
+- **You choose how long an account-link code lives**, from one minute to one hour (`identity.link_code_ttl`; ten minutes if unset). A value outside uses the nearest of the two, and the log and the doctor say so.
+- **A search of the audit record for one person finds everything they did while signed in,** also in records from before this version.
+- **An assistant cannot remove your restrictions.** Those you set on a project, workflow, role or step survive its edits: switches, budgets, tool lists, retention, rate, time and memory limits, and a role's closed network. It cannot drop or rename a role or step, or remove a project, workflow or connected server, that carries one.
+- **Vornik recognises its own API keys as secrets.** It replaces a key with `[REDACTED:vornik_api_key]` in what a model reads and in stored text, also old `sk-swarmd-` keys and connected assistants' tokens. It refuses a webhook delivery, a backlog deposit or an agent project's tool call that holds one; `allow_secrets: true` on a webhook source lets a delivery through. Run `vornikctl secrets scan-history --apply` once to clean older rows. The installer's failure report no longer leaves part of a key in its text.
+- **An API key is no longer stored as the name of who acted.** Deciding a workflow proposal or setting a healing limit through the API stored the caller's key in the database, where other administrators could read it. The upgrade replaces stored keys by a fingerprint.
+- **"Not found" for what belongs to another project.** For an execution or a reminder of a project that a key or account does not have, Vornik now answers 404, as for one that does not exist. It was 403. A script that checks for 403 there must check for 404.
+- **Security: a revoked account no longer reaches projects over chat.** Since 2026.9.5, a linked Telegram account without any project, or one whose access was taken away with `vornikctl account revoke`, could read and start work in every project. In Slack it could still use the app's own project. Until you update, disable such an account instead of revoking its access.
+- **Security: results go only to people who still have access.** Before a task's result, and any password in it, is sent to a private chat in Telegram or Slack, Vornik checks again that the person may read the project.
+- **Security: reminders go only to chats the caller belongs to.** An API key or a person limited to a project could have a reminder sent to somebody else's chat. Now the project must be named, and the person must have chatted with Vornik there. `vornikctl reminders schedule` with such a key needs `--project`. An administrator's key is not limited.
+- **Metrics in Community.** The operator's admin key now opens the protected `/metrics` page, as the settings reference says. Before, only a scrape token did.
+- **The accounts page shows whose account is waiting.** Each account shows the name and email its sign-in provider sent, and whether the provider verified the email. An account created without them gets them at its next sign-in. A name you typed stays.
+- **Rotating a key keeps everything it had.** The new key keeps its owner, its spending so far, its running tasks, its GitHub Actions trusts and its connected apps. Before, it lost them, and its budget started again from zero.
+- **A connected tool that changes something is no longer taken for a read because of one word.** A tool whose name says that it deletes or sends something counted as a read when the name also held "search". In projects an assistant manages, it now needs your approval. Some reads with unusual names may need a new approval; `vornikctl doctor` and your phone name them. A server with `require_declared_tools` and no `allowed_tools` may be refused at the first start: the error names the tools to list.
+- **An assistant can store the sign-in key its event notices need.** `request_credential` refused a name that only an event subscription uses.
+- **An assistant can send back a workflow as it read it.** `define_workflow` accepts the result format `show_workflow` returns, and a refusal says what to send instead.
+
+**Reviews and forges**
+
+- **Two pushes in quick succession are reviewed at the newest commit.** Their notices could arrive in the wrong order, and the review then read the older one. GitHub and GitLab.
+- **GitLab reviews cover the whole change behind any proxy**, and an approval GitLab refused is reported as not recorded instead of passing for one.
+- **A fix for another branch opens its own pull or merge request** instead of returning the open one from the same source branch.
+- **A weak GitLab setup is named at start:** an `http` address, which sends the access token unencrypted, or a signing token that cannot verify any delivery.
+- **A companion review whose readability check failed is recorded as such**, no longer like a complete one. Existing installs keep their workflow files: `vornikctl doctor` names `companion-architectural-review` and `companion-doc-review` until you apply the new versions.
+- **A complete companion review is no longer thrown away for a long to-do list.** Vornik asks once for a shorter list and then keeps the review. The second try is now told what was wrong; before, it was asked for JSON.
+
+**Models**
+
+- A Claude subscription route whose `thinking_budget` is not below its `max_tokens` sends half of `max_tokens` as the budget, or no thinking when that is under 1024, instead of a request that Anthropic can refuse.
+- A thinking budget on the Claude subscription route no longer makes calls to Claude 4.7 and later fail.
+- **Long notes reach the knowledge graph again.** When a model refused one reasoning level, Vornik sent it none until the next restart, so models thought too long and many extractions were cut off. A refusal now counts only for its level. Notes that failed are not tried again by themselves: `vornikctl memory regraph --quarantined --error-contains "truncated at the token ceiling"` does that, and `--dry-run` first shows how many. Each one is a paid model call.
+- **An Anthropic API key now gets prompt caching.** Give it to the new `chat.router.anthropic` provider, which uses Anthropic's own API. A key on the OpenAI-compatible provider still works, without caching. If a Claude subscription is enabled too, it keeps serving Claude models until you route them to the key. See [Cost and caching](../guides/cost-and-caching.md#using-an-anthropic-api-key).
+- **Prompt-cache figures count every token once.** The hit ratio is now the share of all input, so it can look lower than before, and "saved" on the spend page is after the extra price of cache writes. `chat.prompt_cache_mode: prefix` did nothing; it now means `auto`, so a daemon set to it starts to pay for cache writes and to save on the reads. Set `off` to keep caching off ([guide](../guides/cost-and-caching.md)).
+- **Ask Claude or Codex to check your models.** The `configure-vornik` skill shows which model each assistant role and memory step uses, suggests a suitable one with the reason, asks before anything goes to a remote provider, and tests a model before switching.
+- **Replace two Ollama Cloud models before 7 January 2027.** Ollama Cloud retires `kimi-k2.6` and `deepseek-v4-pro:0813` on that date. The ready-made `ollama-cloud` profile now uses `kimi-k2.7-code`. Settings you already have are not changed: see [Model tiers](../guides/model-tiers.md) for how to find both names.
+- **Use several of your own model servers at once.** List OpenAI-compatible servers under `chat.router.endpoints` and send models to one with the route kind `http:<name>`. Each server has its own key, limits and queue. A call moves to another provider only when a fallback you configured says so.
+- **Models can think harder, and you can cap it.** A role or a model takes the reasoning levels `xhigh` and `max`, and a cap on thinking in tokens: `reasoningBudgetTokens` on a role, `reasoning_budget_tokens` on a model (`http` servers, named endpoints and Claude subscription models with a thinking budget). A refused level or cap no longer fails the call. With `chat.provider: http` a model's level now also applies to Vornik's own calls. With a level set, Claude Opus 4.7 and 4.8 (with an API key also Opus 4.6 and Sonnet 4.6) now really think: expect more output tokens. See [Workflows and model controls](../guides/workflows-and-llm-controls.md#reasoning-level-and-thinking-cap).
+- **Roles that must answer in a fixed format work on the newest Claude models**, with a Claude subscription and through Amazon Bedrock, also with a thinking budget. These models refuse a forced answer, and every such call failed. A client that sends its own tools together with an answer schema can now use those tools on Claude models; the answer then arrives whole at the end.
+- **A step whose model spends its whole output limit thinking recovers more often.** Vornik retries once with less thinking and fails the step at the second cut-off in a row or the third in the step. `vornikctl doctor` warns when a limit is under 32768. New installs start with `chat.max_tokens: 16384` and `chat.max_history_tokens: 11000`; existing ones keep their values.
+- **A program that talks to Vornik in Claude's or OpenAI's Responses format is told when a tool call was cut off**, instead of being asked to run it with empty or incomplete input.
+- **When a task finishes but part of it is missing, it now says so**, for example a review without its readability report. You see it on the task page, in the API, in `vornikctl task get` and in your assistant's result. When the workflow took a recovery path, the completion notice opens with it. Results of broker tasks leave it out.
+- **The price check examines every model setting.** `vornikctl doctor` left out about 20, among them the memory models and the fallbacks, so it may now report a model without a price that was there before. A reload also says when a changed `chat.router` setting or `memory.embedding_dimension` needs a restart.
+- **Scheduled updates by e-mail send every file they can.** One file over the size limit no longer holds back the others; the message names the missing one.
+- **The issue tools show who has an issue.** `forge_list_issues` and `forge_get_issue` name the assignees, and `unassigned: true` lists only issues nobody has (GitHub), so a task can leave taken work alone.
+- **The weekly grooming proposes only free work.** Vornik itself takes an issue out of the proposed list when somebody has it or it is done, and a grooming comment no longer claims that nothing shipped. Update Vornik before you install `issue-triage` 2.9.1.
+- **A project can limit its missions.** `missions.workflows` lists the workflows they may start, and `missions.max_open_tasks` holds a mission to fewer than five open tasks.
+- **Calls to another project work (`call_project`).** They were broken: the called agent did not get its request, no answer was recorded, and a caller whose call had ended started over and called again. If you turned them on (`VORNIK_INTER_PROJECT_ENABLED`), look for repeated tasks in the called project. A call can now also send files, and `expect.schema` is optional: without it, an agent's ordinary answer counts. Guide: [Cross-project](../guides/cross-project.md).
+- **Closing a waiting task sends an event notice.** An app that gave a `notify` address hears `CLOSED` when the task it waits for is closed. A finished task that is closed later sends nothing more.
+- **E-mail: a cancelled or closed task gets one short reply** in its thread, and the assistant no longer starts planning again. A single file sent by e-mail now has the project's attachment limit, as a reply's files do.
+- **`task_explain` names two more reasons**: a model that was switched off after repeated failures, and a reply cut at its length limit. A step's `retry.on` accepts both.
+- **Hermes gets Vornik's rules without a cut-off list of skills** that named a tool it does not have. Update the plugin to 0.23.8: `hermes plugins update vornik-companion`.
+- **Asking for a task's file in a chat sends the result**, never an internal log of how an agent worked.
+- **On a managed instance, the regular health check runs every check.** The gauges `vornik_doctor_errors` and `vornik_doctor_checks` left out 31 checks. They now cover all that `vornikctl doctor` runs, so an alert can appear for a problem that was there before. `vornik_doctor_last_report_timestamp_seconds` shows when the last report finished. The support report stays shorter, because it can be attached to a public issue, and lists the checks it leaves out.
+- **The tool list on a project is now enforced. Every installation must audit its projects' tool lists and update them.** Until now `permissions.allowedTools` in a project file had no effect. Now a role can use a tool only when its own list and the project's both allow it. After the update, `vornikctl doctor` (`project_tool_list`) and the daemon's log name each project, role and lost tool. A project without the list, or with an empty one, is unchanged. The chat assistant and missions are not restricted by it.
+- **A backlog item is not done twice after a crash.** It is marked as started before its task exists. An item that cannot be marked, for example on a full disk, is not started.
+- **A project that works through a backlog file moves on to the next item.** When the project's workspace has a git origin, an item handed to an agent lost its "in progress" mark at the next round: its result was never recorded, the queue waited for up to a day, and then the same item ran again.
+- **A research report made by several agents names the parts that are missing.** The agent that merges them was looking under the wrong name.
+- **One mail, Slack or GitHub server that stops answering no longer holds up every reminder and message.**
+- **A misspelt route kind stops the start and suggests the right one.** Before, Vornik dropped the route and sent its models to the default provider. Check `chat.router.routes` before you upgrade.
+- **The spend ledger and the data-subject report name the server that received each prompt**, also when it answers with another model name.
+- **A reload says when a memory model needs a restart.** Before, it reported success and the old model kept running.
+- **Vornik waits when a provider's usage limit is reached.** It uses the backup model until the reset time the provider gives (at most one hour), or for 5 minutes when it gives none, instead of trying again every 30 seconds. `vornikctl doctor` shows when the next try is. A model also no longer stays blocked until a restart when a recovery check never reached it.
+- **Models on llama.cpp can fill in a tool's optional values.** They were offered in the wrong order, so a model could not ask for page 2 of a list.
+- **Streamed OpenRouter calls carry the extra headers you configured**, as other calls already did.
+
+**Cost and speed**
+
+- A task that is resumed while Vornik is stopping is no longer started and cut off.
+- **Knowledge graph: two different dates, prices or versions stay two entries.** Before, a name up to three characters away from a known one could be filed under it without a check. Entries merged earlier are not changed. The model now checks more names, so graph extraction can cost somewhat more, and `remember` can ask more often who a person in a shared note is.
+- **The spend page includes what failed knowledge graph runs cost.** Runs that failed or found nothing were paid for but not shown. They now count towards a project's daily and monthly limits, so the spend you see can go up. Earlier spend is not added.
+- **The cost of a model call survives a short database outage.** The record waits up to 60 seconds for the database; before, it was lost and the cost was missing from your budget.
+- **Codex is told when an answer was cut off.** When a reply hit the output limit, `/v1/responses` ended the stream as if it were complete. It now ends with `response.incomplete`, which Codex shows as an error.
+- **Codex works through Vornik with the models it knows.** For the model names in its own catalogue Codex sends its tools in a different form, and Vornik refused the request. Its shell, file edits and sub-agents now work. Vornik still does not serve web search ([guide](../guides/model-endpoint.md)).
+- **Codex can use answer schemas, pictures and tool search through Vornik.** With `codex exec --output-schema` the final answer is checked against your schema; if the model misses it twice, Codex reports an error instead of handing your script free text. Pictures Codex opens reach a model that can read images, and the model can search for the tools of your MCP servers ([guide](../guides/model-endpoint.md#codex)).
+- **`vornikctl doctor` on a new install lists only what you can act on.** A price in dispute warns only for a model you use, a missing backup only once the first one is overdue, and the repair judge only when a repair is waiting. Three OpenAI prices (`gpt-5`, `o3-deep-research`, `o4-mini-deep-research`) were half the real ones and are corrected in the shipped table; copy the rows if you keep your own.
+- **A client's temperature reaches the model.** Vornik's model endpoints read `temperature` from a client's request and dropped it, so the model ran on its own setting. It is now sent to OpenAI-compatible providers, ahead of the sampling you configured for the model; on `/v1/chat/completions` so are `top_p`, `top_k`, `min_p` and the penalties. A provider that refuses the value answers with an error.
+- **A search for one class of note fills its limit.** `recall` with `class` looked only at the first hits of the whole search, so asking for five designs often returned two or three.
+- **Your team's memory can keep the documents you never show customers.** When a project mirrors its repository, files marked `disclosure: never` or with excluded sections stay out of its memory, and earlier versions are removed, also those you ingested by hand. For a project only your team can ask, set `memory.mirror_marked_files: true`. The default is unchanged. `vornikctl doctor` now says how many files the marks keep out.
+- **An agent remembers what it read during a step.** It dropped earlier results every eight rounds and read the same files again. Now nothing is dropped below 160,000 bytes (about 53,000 tokens; less for a model with a small context window), and what is dropped later is listed. A model server that does not reuse the start of a request may process more input per round. To trim sooner, set `VORNIK_TOOL_TRIM_START_BYTES` in the role's `runtime.envVars`; `0` is the earlier behaviour.
+- **Cached input is no longer charged twice.** With providers that count cached tokens inside the prompt (GLM, DeepSeek, Ollama Cloud, ChatGPT and others), Vornik recorded them at the full price and again at the cache price, and budgets stopped work early. Records made before the upgrade keep their old figures, so a chart across the upgrade shows a drop that is not a saving.
+- **Step token budgets count cached input on AWS Bedrock too**, as they do for other providers. A long step with a budget can now stop at it where it did not before.
+- **Claude reuses the conversation, not only its instructions.** On AWS Bedrock, a Claude subscription, an Anthropic API key and OpenRouter, each turn of a task reads earlier turns from the provider's cache.
+- **Spend uses the cost OpenRouter reports for each call.** The spend page shows how much was charged by the provider, calculated from prices, or self-hosted, and compares charged with calculated cost per model.
+- **ChatGPT plans get a cache key**, which sends requests with the same start to the same cache.
+- **Costs of Glimmer 1.5.** The price list now holds Glimmer 1.5 at OpenRouter's price of 24 December 2026, under the name `meta/muse-glimmer-1.5`. If your own server offers it under another name, add that name to `pricing.yaml`; until then its use is counted at the price for unknown models.
+- **The cache figures are right.** Tokens written to and read from a provider's cache were counted again after every round of an agent's step, so the metrics for cached tokens and dollars saved were too high, and the hit ratio was wrong. Spend was right. A chat request with `cache_strategy` mode `off` now switches caching off for itself.
+- **Spend on checking names in shared notes** now counts cached input.
+
+**Console and chat**
+
+- **A rejected repair no longer stays on the list of things to decide.** A healing candidate rejected before 2026.12.0 could leave a pending proposal that no page could close and that blocked new ones. You can close it from the list or from the candidate's page, which also says that the candidate was rejected.
+- **The proposals list opens on what waits for you.** The control plane's overview said 2 and led to a list of 300, because the list counted every applied change as open. Both now show the pending ones; the full list is the tab "All current".
+- **Telegram hears that a task ended even when Vornik stopped at that moment.** The chat got no message if Vornik was stopped or crashed between the end of the task and the send. It now gets it after the start, for a task that ended in the last 24 hours.
+- **Slack, e-mail, the web chat and webhooks hear of every task that ended.** When Vornik itself gave up on a task (it hung, its lease ran out, its workflow had changed), or stopped before the message was sent, nobody was told. The message now follows within about ten minutes, for a task that ended in the last 24 hours.
+- On a phone held sideways the console's menu and buttons stay clear of the notch and Sign out can be reached; long names no longer widen the page. On a busy disk an account change is answered correctly and is always recorded in the audit.
+- The MCP pages say when a stored sign-in cannot be read, and why, instead of "not connected".
+- **A change that made results worse says what Vornik did about it, and you can dismiss it.** On the control plane's Proposals tab it shows when it was rolled back and why. Every proposal now has a link to its own page. Rolling back a workflow proposal is refused when the workflow was changed after it was applied; before, the later change was overwritten.
+- **Every proposal can be found under its status.** The control plane's Proposals tab read the newest 500 proposals, so older ones were missing from the list, the filters and the counts. The page of a workflow proposal no longer says that Apply commits to git, and the control plane names the two settings that apply changes without you.
+- Telegram alerts about a held web write, a held broker write or a blocked page go only to the people who have access to that project.
+- On a phone, the buttons of an MCP server that needs a sign-in no longer lie on its name and status.
+- **On an iPhone, nothing in the console ends up under the clock, under the bottom bar or on top of something else.** Task pages, the compose sheet, the task list, a mission's questions, a run's files, the project brief and the project settings were affected. Every page is now checked for this.
+- **In Telegram, each project keeps its own conversation, also when you ask the assistant to change the project.** In a group, a person of one project could be answered with another project's conversation in view. The bot says which project your next message goes to. A conversation that an older version stored may hold another project's part: that part is left out once, so the assistant can forget some earlier messages.
+- **A slow disk no longer makes pages and searches fail.** Background workers that renew their leases leave database connections for everything else. The quality figures and a mission's spend load faster, and the audit record of a call is kept when its client disconnects.
+- **Security: in a Slack channel, Vornik fetches and transcribes a recording only when it is meant for Vornik:** the message mentions it, or is in a thread it takes part in. Until now it transcribed every recording of a person with access.
+- **Security: a chat stays in its project.** A person who lost access to a project could still read its web chat on another project's page, and after a restart Telegram went on with it. Now neither the person nor the assistant gets a chat of a project the person may not use. A web chat is deleted 30 days after its last message.
+- **Security: Telegram checks access to the chat's project before every message, file and command.** Until now a person without access could switch the project's autonomous work, read its summary, put files in its folder and have a voice message transcribed. In a group, such a person gets one short answer in ten minutes; the project stays for the others, and the group is not told who has access to what. A reminder in a private chat stops when that person loses the project.
+- **The number of things that need you is on every page of the console,** not only on Home and in the inbox. It counts only the projects you may see.
+- On a phone, the number at Needs sits on its icon, and the three actions of a failed job stand in one row.
+- **Results stop when access stops.** A person who lost access to a project gets no more results from its reminders and tasks. The allowlist of a Slack app or a mailbox opens only the results of its own project. An e-mail reminder and its files go only to the person who set it.
+- **A web chat belongs to the person who is signed in,** and signing out ends it on that browser. A chat from before the upgrade moves to its person when Vornik can tell whose it is; otherwise an empty chat starts.
+- **A Slack app serves the people of its project.** A person with a linked account needs access to the project of the app. Entries in `sender_allowlist` work as before.
+- **A chat reaches only the projects of the person in it.** In Telegram, the message the assistant writes by itself after a task could reach every project; it now has the projects of that person, or in a group only the project of the task.
+- **"Abort" on a failed job's question ends the job.** It works from the console, the API, `vornikctl`, Telegram, Slack and a connected assistant. Before, the job was started again.
+- **One answer in Telegram, not two.** When the connection to Telegram drops for a moment while an answer is being written, the answer now appears once.
+- **Answers you can read on a phone.** The answers a job offers now stand one below the other on the home page and in Needs you, instead of squeezed side by side. In a mission's settings, **Close** no longer hides under an iPhone's clock, and stays in reach while you scroll.
+- **Chat uses the console's words for a task's status.** Telegram, Slack, GitHub, e-mail and web chat now say "Starting" or "Waiting on subtasks" where they printed internal codes such as `LEASED`.
+- **Vornik says who can read a note saved from a chat.** When you ask it in a chat to remember something, the note is kept in the project's memory, and others in that project can recall it. The assistant was told that only you could; now it says who can. Nothing about the notes themselves has changed. For notes of your own, use a project that only you can use.
+- **An old question's button no longer answers the new question.** In Telegram and Slack, a tap or reply on an older question records nothing and says so.
+- **A Telegram reply that breaks off is followed by the whole reply.** Before, it stayed cut off without a word.
+- **The result of a task you started by e-mail reaches you after a restart too.** It comes in the same mail thread. Before, Vornik no longer knew the thread after it had restarted, and the result was lost. With a mailbox for each project, results and reminders now go out from the mailbox you wrote to.
+- **A reminder is not sent twice when Vornik stops in the middle of sending it.** A one-time reminder that may or may not have arrived is marked expired, and `vornikctl doctor` lists it.
+- **Reminders made with `vornikctl` or the API have the limits chat has:** 50 waiting reminders for each person, a year ahead for a one-time reminder, and 2000 characters. Reminders you already have are not affected.
+- **Easier to read.** Section titles are in sentence case, and no text is smaller than 13 px.
+- **The icon rail no longer covers the left edge of the page** on tablets and desktops.
+- **The project page and the memory firewall page fit a phone screen** with long content too.
+- **A mission can work on the review of its own draft.** Tell it to work on the comments and failed checks of a draft pull request it opened: it adds commits to the same branch, never forced, and leaves one comment. After three rounds (`missions.max_draft_rounds`), or when somebody else has pushed, it waits for your approval. It uses the switch you already set for drafts, and the GitHub App then also needs read access to checks and Actions.
+- **A task that waits for other work goes on at once.** Sometimes the end of a subtask or of a call to another project was missed, and the waiting task went on only up to a minute later.
+- **You can see who started a task.** The task page and the task list show the person, the key, or the source, such as a schedule or a mission. Only administrators see other people's names; everyone else reads "You" or "Another person". Tell your staff before you rely on it: their work becomes attributable.
+- **Erasing a person also removes the name on their account**, once no sign-in is left. The access report includes that name, and the erasure report says what happened to it. For somebody you erased before this release, see the processing record, section 9.
+
+**Missions (new, off by default)**
+
+- **The doctor finishes its check for damaged memory text** on a large memory too.
+- **Several Vornik nodes on a PostgreSQL without a password hear each other.** When the database was not named after its user, live updates and configuration changes from another node did not arrive at once.
+- **A task you closed counts as ended everywhere.** The chat and `vornikctl eval run --wait` waited for it until their time limit, a Telegram follow-up could go to it, and its paused run held back a change of the configuration.
+- **Executions, reminders, instincts, the audit pages and the project calls have older pages.** They showed only the newest rows, 100 or 200 at most.
+- **What you write in Talk shows at once.** A clock: it waits. A check mark: the mission has read it. A question you answered no longer stays at the end.
+- A mission started with a project's API key is part of the access report and the erasure of that key's owner; missions started earlier are not.
+- Pressing Enter twice in a mission's Talk view sends the message once.
+- On a phone, one press on Send sends your message, in Talk and on the Ask page. The first press did nothing before.
+- **Talking to a mission looks and works like Ask.** The same bubbles and message box, also on a phone: the box stays above the bottom bar, the page opens at the newest words, and the question stands at the end of the conversation. With a keyboard, Enter sends and Shift+Enter starts a new line.
+- **A mission that is held up says so.** When its model does not answer or its last step failed, the console, the chats and `vornikctl` say it and name the next try. A message from you makes it try at once. A failed job says what the mission does about it. When a job needs the project's dependencies installed, you are told once, with the command.
+- **A mission's Telegram messages go to the administrators.** They go to the project's administrators who linked their account. If none did, everybody allowed on the project gets them.
+- **Give Vornik a goal that takes days.** A mission works in many turns: it starts tasks, sleeps while they run, wakes when one ends, and asks you when it needs a decision. You set how many tokens it and its tasks may use in a day. Turn it on with `missions.enabled` and start one with `vornikctl mission start`. It is not tied to code: it can do what your project's workflows can do. Guide: [Missions](../guides/missions.md).
+- **Start a mission in a minute.** Pick one of five ready-made ones (watch a topic, prepare a decision, keep a page up to date, follow a goal, build a list), answer two or three questions, and read and edit its instructions before it starts. None needs code. Vornik says first what the project lacks, such as a web tool, and how to fix it.
+- **A mission can build a list for you.** Say what you look for (companies, suppliers, events, grants), where to look and when an entry is no longer of use. It fills a table from public pages, each entry with a sentence quoted from its page, and keeps what it left out with the reason. It is told to contact nobody and to store no personal data. It can miss something, so read what it left out too. Vornik checks that none of your entries is lost and that each new quote stands on its page. Your own workflows can use these checks with `require_csv`.
+- **You choose what a mission sends you.** A mission messages you only when it needs you, and its questions are short. Reports, job results and status notices are off until you switch them on, for each mission, on its page or with `vornikctl mission edit`. Everything stands on the mission's page either way.
+- **Passwords, codes and keys copy with one tap** in Telegram and Slack. A password that a configured tool issues for a task now arrives with the notice that the task is done, in your private chat only; in Telegram you can ask for it again later. Before, it was often not sent: a tool name in `secrets.tool_credentials` that ended in `_` matched nothing, and the short notice, the default, left it out. `vornikctl doctor` warns when a configured name matches no tool.
+- **A short password no longer stays readable in a task's record.** When a configured tool issued a password shorter than 12 characters and the agent repeated it, it stayed readable in the task's conversation. It is masked there now. Records from before the upgrade are not changed.
+- **A task that waits for an approval, or that a restart interrupts, keeps the project files its earlier steps changed.** Before, they were lost without a message, and the task could still end as completed.
+- **Vornik reviews its own draft pull requests when they arrive through a webhook source.** Before, the event was refused as containing a secret, because of the AI mark in the draft's text.
+- **A task waits when GitHub or GitLab asks Vornik to slow down.** Before, it used up its attempts within seconds and could fail after its work was already pushed.
+- **An answer given at once no longer fails the task.** When you answered a question while it was still going out to your other chats, the task lost an attempt and could end as failed.
+- **On Kubernetes the console stays open while the model provider is down.** The Helm chart's readiness probes asked `/readyz`, which fails with the provider, so an outage closed the console, approvals and the API. They now ask `/readyz?for=traffic`, which leaves the provider out; use it for your own load balancer too.
+- **A slow or failing service costs you less.** When Telegram limits how fast Vornik may send, the message goes out after the wait instead of being lost. An answer that the model breaks off is no longer shown as complete. An agent that repeats a step after an outage is told what was already done.
+- **Backups restore on a new machine with other folders.** Old files open and waiting tasks go on. Backups of more than 10 GiB unpacked or 100,000 files, which `vornikctl restore` refused before, can be restored. A full disk no longer leaves a broken archive, and restore refuses a damaged or newer archive before it changes anything. On SQLite, `vornikctl backup` and `restore` now say that they need PostgreSQL.
+- **Your files and Vornik's health in Telegram.** `/files` lists the files of a task or a project and sends the one you tap, up to 50 MB. `/health` tells an administrator in plain words what works and what needs a person. Both answer only in a private chat.
+- **Home shows what happened.** It lists the last seven days: jobs that finished, failed or wait for you, what your missions reported and asked, and what was approved or refused. A burst of jobs is one line. It replaces "Recently done".
+- **A ready-made mission that spots what matters to your goals.** Name your goals and the places to look. When something new there fits one of them, Vornik asks you, one to three times a day as you allow, and does nothing before you say yes ([guide](../guides/missions.md#spot-what-matters-to-your-goals)).
+- **The console refreshes and signs in as it should.** Home, the inbox, the list of runs and a task's status change when something happens, not only every 30 seconds. In Community, every page accepts a person's sign-in, Sign out works, and the menu shows no page that would refuse the user. Signing in with a right API key no longer asks for it again. The forms for a new project, swarm or workflow say at once when a name is not allowed.
+- **A message sent on Slack while Vornik restarts is answered.** Slack sends it again, and Vornik threw every repeat away. A slash command sent in that moment now says that Vornik is starting.
+- **A mention on GitHub while Vornik starts is answered.** Vornik threw it away; now it asks GitHub to send it again.
+- **Replies in Telegram and Slack are understood.** A reply to a task's question answers it, also after a restart. A reply to another message about a task tells the assistant which task you mean. For any other reply, the assistant sees the message you replied to. Replying to the message that a task finished no longer runs the task again: ask for it, or use `/retry`. An answer such as "I am not sure" is no longer noted as the option "no".
+- **Security: a restricted question cannot be answered from a chat.** A question withheld because of a data-subject restriction (GDPR Art 18) could still be answered from Telegram or Slack. Now it can be answered only in the web UI.
+- **Reminders work from the command line in both editions.** `vornikctl reminders schedule` was refused by the daemon. In Community, `vornikctl reminders list` showed an administrator nothing while reminders were waiting.
+- **`vornikctl doctor` no longer reports missing tables on SQLite.** It said that 26 tables and indexes were missing on every SQLite installation, although nothing was.
+- **Talk to a mission from Telegram or Slack.** Switch to its project, choose the mission, and what you type goes to it word for word. Its answers come back to the chat. You answer its questions with a tap or a reply, and you can pause, resume or end it there. It is for administrators with a linked account, in a private chat ([guide](../guides/missions.md#talk-to-it-from-telegram-or-slack)).
+- **Every setting of a mission is on its page,** also the projects it may hand work to and the rounds on one draft. You choose its model from a list with prices. In the list of missions you pause, resume and mute one, and start a new one from an ended one.
+- **A mission tells you news and goes on working.** Before, it could reach you only with a question. For each mission you choose: none on a channel (the default), every report at once, or one summary a day; all stand on its page. At most 10 a day, never the same text twice. "Watch a topic" and "Keep a page" now report instead of asking ([guide](../guides/missions.md#reports-and-questions)).
+- **An assistant can set up recurring work, and you approve it on your phone.** An assistant with a broker key proposes to run one of its workflows on a schedule. Your phone shows the workflow, the times, the next three runs, the inputs and the end; nothing runs before you approve. Any change needs a new approval. The page **Scheduled runs** on the phone lists the schedules and stops them. Runs count against the same budgets and end when you revoke the key. The Hermes plugin and the Home Assistant integration do not offer it yet.
+- **A mission finds its kind of work at once.** Told to fix bugs, it can now list only issues with a label, or leave labels out, instead of reading the whole backlog. When none is left it says so and looks again later, instead of asking you for a number.
+- **Missions work on GitLab.** With `forge.issues.open_change_requests` on, a mission takes an open, unassigned issue of a GitLab project, opens a draft merge request for it, and works on that draft's comments and failed jobs. Projects in sub-groups and self-managed servers work too. Confidential issues are never taken.
+- **The weekly issue grooming works on GitLab.** It moves release labels, also scoped ones such as `release::next`, checks the commit behind a label, comments on stale issues and proposes closes that you approve on your phone. GitLab takes a label off by itself when another of its scope is set, so Vornik refuses a write that would remove a label nobody named.
+- **Agents can work with GitLab issues.** When you switch it on, they read, comment on and label issues and close duplicates, under the same rules as on GitHub. `forge.gitlab.labels_on_open` also starts work for an issue that is opened with a label, if its author has the Developer role or higher.
+- **What Vornik posts on GitLab cannot give commands.** A line such as `/merge` in a review, an answer or a description is now shown as text. Before, GitLab would have carried it out with the rights of Vornik's token.
+- **See what each forge can do, and what a project asks for in vain.** The Forge page has one table for GitHub and GitLab ([Forge](../features/forge.md#what-each-forge-can-do)). `vornikctl doctor` has a new check, `forge_features`: it names each setting that asks for something the project's forge does not have, such as a reply workflow on GitHub.
+- **A setup guide for GitLab,** with the token's scopes, the webhook's triggers and what was tested on a real server. GitHub has a page of its own too, and the Forge page now speaks about both. ([GitLab](../features/gitlab.md), [GitHub](../features/github.md))
+- **A GitLab token that may not push stops the task at once,** with the change as a patch and advice on the token. Before, the push was retried like a lost connection.
+- **Try an assistant's workflow before you approve it.** The approval page on your phone offers **Preview once**: Vornik runs the workflow one time on your data and shows what it read, the answer and the writes it would have asked for. Nothing is sent or filed, and your assistant does not see the result. Only you can start one. It stops at about USD 0.50 or after 10 minutes, with at most 5 a day for each assistant. On by default; it needs API authentication. Guide: [Let your assistant set up Vornik](../guides/assistant-setup.md).
+- **A mission can open draft pull requests for GitHub issues.** A task takes an open, unassigned issue, and its change becomes a draft on its own branch. Vornik never marks it ready or merges it; a change under `.github/` waits for you. The task can write the draft's title and text itself (`description_from`). The draft names the models that did and checked the work, also in a public repository. Off by default (`forge.issues.open_change_requests`). Guide: [Forge](../features/forge.md#issues-a-mission-works-on).
+- **A mission that works on GitHub issues finds its next issue itself.** It lists the open issues that nobody is assigned to and that no earlier task worked on, the oldest first, and tells you once when nothing is left. Issue titles count as text from outside, so with taint review on `enforce` or `judge` the writes of its later tasks are held or judged.
+- **A mission can have work done in another project.** A step can send the change and a request to a project with other roles and models, wait, and go on with the answer. You list the projects in `missions.call_projects`, and they must accept the calls. Guide: [Cross-project](../guides/cross-project.md#calls-from-a-mission).
+- **A mission has a page to follow and steer it.** Its jobs and the conversation stand side by side: what waits for you, held drafts with their changes, what runs, and finished jobs with a filter. The limits are under Settings. It works on a phone too.
+- **The missions in progress are on the first page of the console**, with those that wait for you first.
+- **See when a model checks the work of its own kind.** `independent_of` on a workflow step names the steps it checks, and `vornikctl doctor` warns when both run models of one family.
+
+**Writes after outside text**
+
+- **Security: a link in a project's folder leads to no other file.** An agent could leave a symbolic link as its project's backlog, context file, `uploads/` or `artifacts/`. Vornik followed it to files of another project, and for the context file and downloads to any file its user can read. It now refuses such a link. If two of your projects share one of these folders through a link, copy the files instead.
+- A step's result file is read only when it is a regular file of the step's own folder, up to 64 MiB. Before, a manipulated agent could leave a link there, and the text of a file on the server, one that Vornik's user can read, could appear in the step's error; a pipe in its place held the step for ever.
+- **Security: the memory firewall on `enforce` holds when the database is slow.** When it could not read the rules of the notes, it returned them all; now it returns none. The other modes are unchanged.
+- In mode `judge`, only text that the operator wrote can justify a write. A description that a project member or an assistant can edit no longer counts.
+- **What a website answers after a form is sent counts as outside text.** Vornik marks and screens it like a page it has read.
+- **Only an administrator's words count as the operator's.** In mode `judge`, a task started with a project's key or by a member may wait for approval more often.
+- **`judge`, a third way to treat them.** `advisory` records and holds nothing, `enforce` waits for you or refuses, and with `judge` a second model of your choice decides, while you watch the decisions. It also answers a mission's question when you have already written the answer. A judge can be fooled: read [its limits](../security-model.md) before you use it. Before a downgrade, set the mode back to `enforce` and remove `judge_model`, in the daemon's configuration and in project files.
+- **`enforce` holds what it promised.** With `taint_lineage` set to `enforce`, a write through a connected tool was not checked, and an API write passed when the outside text was read in the same step. Both are now refused. Comments and reviews work as before; for pull requests, see the next item.
+- **Approving a held change request covers the texts the task has read.** The approval covered only the addresses, so a page that changed before the task's second run went through without a question. Such a task now asks once more. The second approval covers the listed sources for the rest of the task, also when they change, and the question says so. In `enforce` this can cost a third run. A mission's held draft is opened without running the task again.
+- **Changing the daemon's mode or judge model needs a restart**, and a reload now says so. A project's own values take effect with the reload.
+
+**Agents, settings and retention**
+
+- **One project's faulty Slack, e-mail or GitHub App settings no longer stop Vornik from starting.** That channel is off, the rest runs, and the doctor check `project_channels` names the setting. Look at the doctor after the update.
+- **Vornik starts after `credential import-env --apply`.** With a Slack bot token or a log collector token only in the store, the next start failed. On 2026.12.7 keep those two in the env file.
+- **Smaller faults in tasks:** an agent is no longer told about an input file that it did not get; a chat answer that cannot be carried out leaves the question open; a retry from chat says when old subtasks were left; and an open pull request is found when its branch name has `&` or `#`. An agent's report of negative tokens or a negative cost no longer lowers the spend a budget counts.
+- **An update says so when a helper container was not replaced.** Before, it could report success while the scraper went on with its old image.
+- **The knowledge graph reads current text only.** It also read replaced versions of a document, which no search returns: that cost money and held up new text. The progress counts current text too.
+- **The memory page can be read, and its map appears for a large project.** The names of the pipeline's stages lay over each other. The map of a project with tens of thousands of notes ran out of time, and the page said there was nothing to show.
+- An API key that has reached its own spending cap is refused a retry of its old
+  tasks and a fork of a run. It was refused only new tasks, and could go on
+  spending with retries.
+- `vornikctl doctor` removes the stopped containers that an earlier, interrupted
+  doctor left in Podman's storage.
+- In the Helm chart and the compose cluster, an agent role without a network (`daemon-only`) reaches its model and tools. The Unix socket it needs was not configured there. The clustering guide explains how agents reach the daemon on Kubernetes.
+- The first task no longer fails when the agent image has to be downloaded first, or when Podman prints a warning at the start of an agent.
+- The Helm chart starts. On a real Kubernetes no pod of it did: swarms and workflows got a file name that the daemon does not read, webhook nodes got no swarms, and an install without project files was accepted and then failed. The chart now asks for the project files, and the install guide gives the whole command, the right name for the relay's certificate and checks that can fail.
+- The Helm chart's ingress works for a cluster: it pointed at a service that does not exist there. It sends the API and the task, file, project and admin pages to the workers, which now serve the console too, and everything else to the console nodes. The clustering guide lists these routes for other load balancers.
+- In a cluster, Pause and Resume on a console node no longer change a task that runs on a worker. Until now the task showed as paused while its agent went on, and a resume could start it a second time or at its first step again. The page now says that a worker has to do it.
+- Removing the compose cluster with `down -v` deletes only the cluster's data. Until now it could also delete volumes of the single-node stacks in the same folder, the database included, when their containers had been removed. The guide and the installer no longer recommend `down -v` for those stacks, because they still share one project.
+- A task that was resumed or approved at the very moment its paused run ended could be recorded as failed, or be queued a second time while it ran. It goes on now.
+- A daemon image that you build from the public repository says its version again. It said `dev`, whatever you built.
+- A cluster shows each node's version, and says when the nodes run different ones. The versions were empty until now, so a half-finished update of a cluster looked complete.
+- **A webhook node no longer accepts events that it cannot pass on.** A Community build set up as a `webhook` node answered 202 and kept the task in its own database, where no worker saw it. It does not start now and says why. GitHub App and Slack events have no relay, so a `webhook` node answers 404 to them, in both editions; point them at a node that runs workers.
+- **The Helm chart starts with its login on.** The keys in `secrets.apiKeys` never reached the daemon, so no pod of the chart started unless you set `api.authEnabled: false`. They reach the console and worker pods now, as administrator keys, and the chart does not render without them. Webhook nodes, from the chart or from the cluster compose file, use a small local database; before, they looked for a Postgres that is not there.
+- **The containers of a cluster run tasks.** From the shipped files, no worker could: the images held the Community daemon and no `git`, and agents could not read their files. Build with `make docker-build` and accept the licence with `VORNIK_EULA_ACCEPTED_HASH` (chart: `eula.acceptedHash`). The worker's container is privileged and runs Podman inside. The chart's `runtimeMode: host-socket` never started an agent and is refused now. We ran the compose cluster end to end; the chart was rendered and checked, not run on a Kubernetes.
+- `runtime.userns_mode: keep-id:uid=N,gid=M` works. The setting was accepted, and then every agent was refused at its start.
+- `vornikctl cluster status` exists. The guides named it, and no program had it.
+- **The cluster compose file requires a key.** `cluster.compose.yaml` started its console and worker without a login, on ports open to the network. Set `CLUSTER_API_KEY` in `deployments/podman/.env` before you update; the cluster does not start without it. The worker's two ports answer on the host only, unless you set `CLUSTER_WORKER_BIND`.
+- A new per-user install closes its data folder (`~/.local/share/vornik`) to the machine's other accounts, and a new SQLite database can be read by its owner only. An existing folder keeps its mode. When other people have accounts on the machine, run `chmod 750 ~/.local/share/vornik`.
+- When a task stops to ask you something and the files it changed could not be merged into the project, its conversation says so and names the git ref that keeps them. Before, the task went on without them and said nothing.
+- A task that was cancelled at the moment its run stopped to wait for subtasks or an approval stays cancelled, and so do its subtasks. Until now it could come back and go on. On a cluster this could happen for some minutes after the cancel.
+- A task that was resumed or approved right after its run had paused could show as pending until the resumed run ended. It shows as running now. The run itself was not affected.
+- **Costs are recorded after a longer database outage too.** When PostgreSQL was away for more than a minute, the cost of some model calls was missing, so spending limits counted too little. It is now written when the database returns within an hour.
+- **With S3 storage, deleting a project keeps the files of other projects.** Until now it also deleted the files of every project whose name begins with the same letters: deleting `alpha` removed those of `alpha-2`. This affects 2026.12.7 and older versions too: do not delete a project there while another one's name begins with its name. Local storage was never affected. The check of the bucket at the start now works with a key that may only read under `storage.s3.prefix`.
+- **Self-healing can improve every shipped workflow.** Its suggestions for `best-of-n-fix` and `issue-triage` were never usable, and an exported bundle of either could not be imported, because Vornik wrote values into the file that it then refused to read.
+- **A link cannot put its own words into the console.** The pages for accounts, sessions and approver phones showed any sentence that a link carried; they now show only what Vornik itself wrote. Listing the keys or missions of a project that does not exist says so instead of showing none, a task's conversation says "closed" only when it is, and taking access from an account that does not exist leaves no audit row.
+- An audit record that could not be stored is reported in the log.
+- A full disk or a failed save no longer destroys the earlier version of an artifact, the backlog, the secrets file or a GitHub App key. Two backups in the same second are both kept.
+- The console refuses to save a page when the settings behind it have changed since you opened it, instead of undoing that change.
+- Privacy: the log holds no task text and no addresses of e-mail senders any more, and the metrics hold no Telegram user ids. A dashboard that groups by `user_id` loses that split.
+- Security: the key of one project no longer sees the skill ratings of other projects or the nodes of the cluster. `vornikctl cluster status` needs a key from `admin.allowed_keys`.
+- Security: a connector sign-in that was used twice, which is a sign of a leak, is now always ended, also when the caller hangs up or a write fails. `/oauth/revoke` no longer answers with success when it failed.
+- Retrying a task right after cancelling it works: the end of the cancelled run no longer cancels the retry.
+- On SQLite, a poll that finds no work no longer locks the database, and the end of a run is recorded after a short lock.
+- A task no longer waits for ever for its sub-tasks: those behind a failed one are ended, and one that a person closed counts as done.
+- A reminder that starts a task starts it also when Vornik was stopped at that moment.
+- A schedule at a time that the spring clock change skips, such as 02:30, runs at the moment of the change instead of not at all that day.
+- A project that works by itself starts again after an outage. Too many failed tasks stop new ones as before; after 6 hours, or two of the project's intervals when that is longer, one trial task may start, and a trial that completes ends the stop. The project page says when. Missions follow the same rule.
+- On PostgreSQL, an Enterprise daemon that was killed goes on with its own runs up to 50 seconds later than before. After a normal stop nothing changes.
+- The Helm chart starts one worker instead of two, because each worker keeps its own copy of the project folders. `vornikctl doctor` warns when several workers run and nobody has said that they share the folders (`runtime.project_workspace_shared`). An upgrade with the chart's defaults goes from two workers to one.
+- A Telegram chat hears that its task ended also when the node that ran it died.
+- In a cluster, cancelling a task on one node stops its agent on another within about 10 seconds, one configuration reload is one reload on each node, and progress lines, companion events and cost proposals come from one node.
+- In a cluster, a node that starts or wakes up no longer runs, ends or cancels a task that another node works on. When a node dies or is stopped for good, another worker goes on with its tasks.
+- `vornikctl` ends with an error when you answer no, keeps `--json` output clean and prints whole ids. `key revoke`, `project delete-now` and `credential remove` ask first at a terminal; scripts are not asked.
+- The console says what each action did, shows the time zone with every time, and its error boxes are readable in the light theme.
+- A paused one-time reminder can be resumed.
+- API keys that are made, rotated or changed over the API or with `vornikctl` are in the admin audit log, as those from the console were. An expired key can no longer be rotated.
+- Forgetting an operator in the console also deletes the chat identities that were linked to them, and a deletion that fails is reported as failed.
+- Cancelling several executions at once no longer cancels the newer run of a task whose old run was selected.
+- Retrying a task does the same from the console, chat, Telegram and the API: the sub-tasks of the last attempt are ended first. A failed task can be closed from the command line and the API too.
+- An archived project is deleted on its date also when its swarm or workflow no longer exists. Before, such a project was left out when the settings were read, and its data stayed.
+- A mistake in one project's settings no longer stops `vornikctl retention`, saves on the console's project pages or the doctor's model and price checks for the other projects. A save is refused only for a fault that it adds itself.
+- Suggestions to shorten a step's time limit look at the last 30 days of every project that uses the workflow. Before, a few hours of one project were enough, and longer runs elsewhere would have been cut off.
+- A proposed workflow change is applied only to the version it was written for, and only when every project that runs the workflow has the roles it needs. An old proposal could undo months of later changes. Proposals that do not record their version cannot be applied: reject them. An approved proposal can now be rejected, and rejecting a healing candidate closes its proposal.
+- **Disconnecting opencode leaves your own files.** A file you put into one of the companion's skill folders stays, and the command names the folder. `vornikctl doctor --fix` reports a watcher it could not remove instead of saying OK.
+- **Removing or updating an installed skill keeps your changes.** `vornikctl skill remove` refuses while a project or another workflow uses the skill's files, and `remove` and `update` refuse when you edited one. For a skill installed by an earlier version, `remove` asks for `--force`, because the installed text was not recorded.
+- **Saving one project never changes another.** When a project's file is not named after its id, the console refuses to edit it and names the file to rename, and `vornikctl doctor` lists such files. Before, a save could go into the file of the other project.
+- **Requests without a sign-in can no longer fill the metrics.** Made-up addresses each left a permanent entry in `/metrics`. The `path` label now names the registered route, so a dashboard that filters on it may need an update.
+- **Nothing is lost behind the first page.** After a restart every interrupted task is found, however many there are, and the reminders page shows what is still to come before what is past.
+- **Saving a form changes only what you changed.** The project form no longer opens a connected server's whole tool list when that server is down, and no longer drops a retention limit it has no field for. The "All parameters" page saves every shipped team again, and renaming a role or a step keeps its other settings.
+- **An erasure that was cut off is finished by the next run.** When the command was killed or lost its database, running it again could miss tasks and texts that only deleted chat messages tied to the person, and still say it was complete. Every erasure now records what it is about to do before it deletes anything.
+- **A stored tool call stays readable after a secret in it was removed.** A long picture or file text is no longer taken for an AWS key by chance.
+- **A second run of an erasure finishes the stored prompts the first could not change.** Moving memory to another project keeps its links to people, so a later erasure still finds it, and the access report names Telegram chats that were saved with `/save`.
+- **Deleting or archiving a project never touches the files of another one.** A project whose file is not named after its id is refused, with the file to rename; a project called `email-inbound` no longer takes every project's e-mail attachments with it; and what a chat answer stores while its project is being deleted is deleted too.
+- **`vornikctl skill import --project` finds the project.** It always answered that the project does not exist.
+- **Moving a project's memory asks for a project that exists and is on record.** `vornikctl memory reassign` accepted a mistyped project and moved everything out of reach; `--allow-unknown` is there for a project whose file comes later. A move and a `memory scope retag` now each write one entry to the admin audit log.
+- **An administrative change is in the audit log also when its page was closed at that moment.** The entry was written with the time limit of the browser's request and could be lost.
+- **`vornikctl reset` says that it is not available.** It printed "Reset complete" and had removed nothing.
+- **The AI notice on published text is required however the address is written.** With dots or a semicolon in the path, an agent's publishing call could pass without it.
+- **A new version of a file no longer hides the memory of a similarly named file of the same task,** such as `notes-security-plan.md` beside `notes.md`.
+- **Archiving or deleting a project never touches another project's file.** When a project's file is named after another project, the command now refuses and says which file to rename.
+- **`vornikctl doctor --fix` removes only the work folders of tasks that it knows as finished.** It also deleted those of tasks unknown to its database, which can belong to another daemon, and, through a link, folders of another project.
+- **A lost installation key is reported, and its sign-ins can be made again.** When the key file (`store.key`) was lost, `vornikctl doctor` said OK if only MCP sign-ins depended on it, and such a sign-in could neither be removed nor renewed. The doctor now counts the sign-ins that do not open, and **Disconnect** removes them.
+- When a task reaches its own budget, the Telegram message says so, with the right amount, for every such task. Before, only the first task of a project was told, as if the project's limit were reached. A project budget message that reached nobody is tried again at the next breach.
+- `vornikctl memory wipe` now leaves an audit record: who ran it, how many records went, and whether restricted ones were confirmed.
+- Erasing a person leaves texts about others alone when the name is short or is part of another word. Vornik no longer searches texts by an identifier that stands in everybody's texts, such as one letter or a number under five digits; `vornikctl subject identify` refuses such a name and asks for the full one. Enter full names: a person recorded only as "Will" is also removed where a sentence begins with that word.
+- Deleting memory by hand (`vornikctl memory evict`, `memory wipe`, the console) now stops when records are under a restriction (GDPR Art 18) and says how many. `--confirm-restricted`, or the box in the console, deletes them too; for an eviction the audit record says so. A restriction set while a project is being deleted now stops the deletion of its database records, or waits until it has ended.
+- A person's access report, erasure and restriction now include their own chat messages, those chats' conversations and the assistant's notes about them, without an administrator linking each one. Record the person's accounts and chat identities first (`vornikctl subject identify`); the access and erasure reports say what could not be matched. Erasing somebody who wrote in a Slack, GitHub or Telegram group makes the assistant forget that group's conversation; a restriction pauses its use for the whole group. Earlier reports and erasures may have missed chats that nobody had linked: consider repeating them.
+- Fix-It no longer offers to turn on the configuration assistant or the architect consultation, which always failed; it names the command to run.
+- Memory clean-up commands and the purge of parked graph data keep what a restriction of processing covers, relations included. A confirmed project deletion no longer covers a restriction that is set right after the confirmation.
+- On PostgreSQL, a project's list of held-back memory texts opens again after the file of one of them was deleted.
+- Removed the metric `vornik_blackbox_export_bundles_total`, which was always 0.
+- Turning the consultation of the remote architect on or off, or changing its peer, is recorded in the audit log.
+- Settings of the configuration assistant, its pause included, apply on a configuration reload. Before, they needed a restart, although the doctor said that they were on.
+- With `retention.task_messages_days` set, old messages are deleted also when a question is older than the limit and its answer is not.
+- **Erasing one person's words changes only the records that hold them.** Before, it could overwrite the same person's other ratings and mission messages with the same text. Texts that an earlier erasure overwrote cannot be restored.
+- **Deleting a project removes more at once:** its ratings, the stored texts of its steps and the system prompts of its chats, also when retention is off. A text that another project uses too stays.
+- **The retention sweep no longer deletes a prompt that a running step or a chat turn has just saved.**
+- **Settings that have no effect now say so** in the reference and the examples, and `vornikctl doctor feature enable` no longer switches them on. `blackbox.replay_safe_tools` (Enterprise) decides again which tools a replay may run for real; an empty list means none.
+- **The clean-up keeps the records of a person whose data is restricted (GDPR Art 18).** It says how many it kept, and deletes them after the restriction is lifted. Deleting a project that has such records stops, says how many records of how many people they are, and goes on only when an administrator, or a managed instance's owner, confirms: `confirm_restricted` over REST, `--confirm-restricted` in `vornikctl`, a tick box in the console. The audit log records who.
+- **Restricting a person's data now covers the messages they wrote in tasks.** Agents and models no longer use them, including those written while the restriction holds. A task that waits for that person's answer does not see it. Lifting the restriction ends this.
+- **Vornik warns when every agent shares the host's network.** If `runtime.default_network` is `host`, each role that sets no network of its own can reach everything the host can. The start log and `vornikctl doctor` now say so and name what to set instead: `egress` or `daemon-only`. Nothing is refused, so an installation that chose it keeps working.
+- **Containers of finished tasks that never started, or were paused, are removed** with their volumes, ten minutes after the task ended. They used to stay for ever.
+- **A role's `cpu` and `memory` are recorded but not applied, and the documentation now says so.** `runtime.agent_memory_limit` sets the memory limit of every agent container. For roles that need the internet, the settings reference names the network mode `egress`.
+- **A person's copy of their data, and its deletion, include every message they wrote in a task,** also in other people's tasks. Both reports say how many messages have no known author.
+- **`vornikctl secrets scan-history` no longer stops after ten minutes.** It shows its progress, and a run that you stop is recorded in the audit trail as incomplete. With `--apply` it now also cleans stored step prompts, where it used to fail, and the safety checks of chat tool calls: run it once after the upgrade. The same time limit is gone from `memory prune-orphaned-entities` and `memory backfill-entity-mentions`.
+- **Looking for secrets in text is about 8 to 10 times faster** (measured on made-up text).
+- **With retention on, everything stored about a run goes when the run goes:** its event log, hints, stored inputs, prompts and results, and error texts. Until now these stayed, also after you deleted the project. Figures for quality trends stay. An erasure says when such leftovers are still stored, and stays open until a retention run has removed them.
+- **The repair chat files a setting change as a proposal, with a button that opens it.** You see the change in Control plane and approve and apply it there. It can also propose a role's output limit or model. A change that cannot be made is refused with the reason, and an answer that proposes nothing says so. Until now the chat could say that it had proposed a change when it had not.
+- **Security: a record of an approval names the person who gave it.** Until now everybody who signed in in a browser was recorded under one shared name, and over the API the approver was whatever name the request gave, so a proposer could approve their own change under a second name. Records now carry the account or key that was used. Old records stay as they are, and older drafts and ratings remain available.
+- A report put together from several subtasks now says when the findings of one could not be read. Until now that part was missing without a word.
+- An open question whether to save a chat note for everyone is deleted 1 day after it expired. The record of who allowed such a note is deleted after 97 days when the retention sweeper is on.
+- **With retention on, the safety checks of tool calls are deleted at the age set for the tool-call audit** (`retention.tool_audit_days`, 180 days by default). They hold the arguments of each checked call, which can name a person. Until now only deleting the project removed them. Passwords and keys in the arguments are now replaced before they are stored or sent to the model that reviews the check.
+- **An erasure decides about every kind of record.** It now also removes or masks the person in setup conversations, texts held back from memory, device labels, skill authors, requests between projects, and the sign-ins of connected assistants and services. The report names every kind of record that stays, and why.
+- With several daemons on one configuration, only the one that writes it saves the autonomy switch, a tool subscription and the doctor's repairs. The others say that nothing was saved.
+- With S3 storage, files reach every place that uses them: subtasks, chat, e-mail and document reading. When a file cannot be read, the message or the task says so.
+- **Erasing a person's data removes the text and video frames taken from their documents,** and what memory made of them. Until now only the record went, and the report said deleted. A document that also concerns other people is not erased by itself; the report names it.
+- **Deleting data deletes its files.** Retention, the erasure of a person's data and the deletion of a project now remove the files too, also on S3. Until now some files stayed after their record was gone.
+- **A setting you switch off stays off.** Importing a skill or composing a project could drop a `false` or `0` from a swarm or workflow file, which turned the setting on again. Saving a project's settings form could also switch its configuration assistant off. If the assistant is off in a project where you did not choose that, set it to "unset" in the form.
+- **A task that fails after an approval or a pause is tried again.** Before, it could stay open for ever and nobody was told. Vornik also releases the tasks that an earlier version left this way, when it starts.
+- **A task that waits keeps waiting after a restart.** After a restart, a task that waited for an approval, for its subtasks or for you could run again from its first step, or fail on its last attempt. No approval was skipped.
+- **A role that may not delegate can no longer create tasks.** The setting `delegationAllowed: false` was shown to the model but not enforced. The step now says why it was refused, and the audit log records it. The swarm editor and the project wizard keep the setting as you chose it. A role that leaves the setting out may still delegate; from 2027.2 it may not, and `vornikctl doctor` names such roles.
+- **A private key is removed whole.** From what a model reads and from stored text, Vornik now takes out the whole key; before, only its first line was reliably removed, and PGP and encrypted private keys were not recognised. An entry of your secrets allowlist that holds a key's first line no longer lets a real key through. Text stored earlier can still hold the rest of a key: on PostgreSQL, run `vornikctl secrets scan-history` once after the upgrade to see what it finds, then again with `--apply` to clean it.
+- **A credential inside another one is removed whole.** A tool answer that held one inside the other could leave part of it for the model to read.
+- **Learned hints are judged only on results that could be read.** After a database fault Vornik could count a hint as helpful, or as useless, without knowing.
+- **An erasure reaches more of a person's data.** It now also covers sessions, reminders, tasks and missions, and it no longer deletes another person's private chat that only mentions them. Both reports name what stays and why. A running task and an active mission wait: run the erasure again when they have ended.
+- **Telegram bot tokens are recognised as secrets.** Vornik replaces one with `[REDACTED:telegram_bot_token]`, also inside a Telegram address. A webhook delivery or a backlog deposit that contains one is refused. Installations with their own patterns get this too; `secrets.patterns.disable` turns it off. Text stored earlier changes only when you run `vornikctl secrets scan-history --apply`. When two secrets overlap, the end of the second one no longer stays readable.
+- **Security: an upgrade no longer trusts files the service user can change.** On package installs, a managed upgrade keeps its state and snapshot in `/var/lib/vornik-upgrade`, which only root can change. Before, a taken-over Vornik service could have made a rollback run commands as root. The upgrade to this release still runs the installed, older script.
+- **A short database restart no longer costs a finished step.** When PostgreSQL is away for up to a minute, a running job goes on as soon as the database is back, and a step that had finished is not run again.
+- **Clearer answer to a person who asks for their data.** The report uses plain words, names more kinds of recipients and purposes, and says that the operator decides about records that also concern other people.
+- **Use and cost of a key are shown to administrators only.** A project's members see the project's totals and their own rows, in the console, the API and `vornikctl`.
+- **Backup and restore stay inside the workspaces.** A backup no longer follows a link that an agent swaps into a workspace while it runs, and a restore no longer writes through a link left there.
+- **`require_declared_tools` works.** The setting was read and never used, so a server with undeclared write tools was connected with only a warning. A project's own entry can carry it too. A project that subscribes to a server by name now also takes its `timeout_seconds`.
+- **Saving a project's tools on the configuration page keeps every setting.** A save dropped a server's safety settings, its timeout, and the command of a local server.
+- **Agents follow the release.** An install from the rpm or deb package kept the first agent image it ever got. The daemon now checks the image when it starts and replaces one of another release, by the digest that the release signed. The old one is kept as `vornik-agent:previous`. `vornikctl doctor --fix` does it on demand.
+- **A briefly locked SQLite database no longer fails your task.** When a slow disk holds the database for more than 5 seconds, Vornik repeats the write instead of the finished step. A run it still has to stop keeps its attempt, twice in a row at most. A task that allows only one attempt can still fail once a step has run. PostgreSQL installations are not affected.
+- **On SQLite, parallel tasks no longer lose work to a locked database.** Changes are now put on disk about once a second. The price: a power cut or a crash of the operating system can lose about the last second of work, or more when the disk had stopped answering. A restart of Vornik loses nothing. Removed access, used one-time codes and requested erasures are on disk before Vornik confirms them. PostgreSQL is not affected.
+- **Log forwarding (Enterprise) says when it drops events.** The log names the cause, a full queue or a collector that does not take them, and the number dropped: at most one line a minute for each cause.
+- **More doctor checks:** `write_judge` (the judge is of another model family), `agent_image_release` (agents run this release's image) and `role_thinking_cap` (a role's cap on thinking is below its output limit).
+- **The legal pack is updated**, in force from 1 January 2027: privacy notice 1.5, terms 1.2, data processing agreement 1.1 and sub-processors 1.2. Privacy notice 1.6 follows on 15 January 2027. The template for your own data processing agreement is at version 1.3.
+- **A person's data report names every log that is kept.** The access report named 3 of the kept logs; it now names all of them, each with its legal ground, as the erasure report did. The Article 30 record template now says that the memory policy log holds the API key or device that asked.
+- **Security update:** the cryptography library `circl` is at 1.6.3 (GO-2026-4550).
+- **Retention deletes closed tasks.** A task that a person closed was never deleted, whatever its age. It is now deleted after `retention.tasks_days` (60 by default) like every other finished task, with its executions. The first sweep after the upgrade removes the old ones, on installations where retention is on. A closed task also releases its budget reservation at the next check, not after 6 hours.
+
+**Security review**
+
+- **A git repository that an agent leaves in its workspace runs nothing on the host.** Vornik's own git commands looked into such a repository and ran the programs its settings named. Its files are not committed; the log names it.
+- **Only an administrator does an administrator's work.** A person with access to a project could give their own key the right to approve skills, change the project's other keys, and in Telegram approve skills or switch autopilot. A person with every project could replace the installation's Telegram bot. You can still make, limit and revoke your own companion key; it stops when your account does.
+- **An account that has no project yet cannot use the models,** and a call can no longer be kept out of the usage and audit records by a header it sends.
+- **A page on a neighbouring subdomain cannot act in your console or on your phone's approval pages.** This holds also for a browser that signs in with a key as its password. A console page left open during the upgrade may refuse one click; try again. A visitor who is not signed in no longer sees how many requests wait.
+- **A task's built-in tools are checked by Vornik itself.** A role needs `query_api`, `list_apis`, `backlog_deposit`, `forge_diff_part`, `get_conversation_window` or `summarize_thread` in its list to use them, also from a script.
+- **What a page says cannot settle in the assistant.** A correction from a chat is stored as an ordinary note, checked for secrets and kept for 90 days, no longer as a verified fact. When the chat holds text from outside, you confirm a change of your profile. A finished task's words and the notes a coding assistant gets at its start are marked as data.
+- **A mission that has read outside text sends nothing out through a read.** It calls a connected tool only with addresses, search words and longer numbers that stand in its instructions; other reads it gives to a task.
+- **A connected service cannot redirect your sign-in.** If it names another sign-in service, Vornik sends nothing there and asks you to sign in again.
+- **The web reader connects only to the address it checked,** also for images, calendars and short links.
+- **Backups, support bundles and the updater's database dump are readable only by the user who made them.** `vornikctl` run as root takes no settings from files that the service user can write.
+- **A public problem report names nothing of yours.** The names of your projects, hosts, users and paths are replaced with placeholders such as `<project-1>`. Read the text before you send it: a name in free text can still be there.
+- **Messages on Vornik's pages are Vornik's own.** A link could put its own sentence into the notices of eight pages.
+- **You see every character you approve.** Invisible characters and those that turn the direction of a text are written out, such as `\u202e`. A notification no longer holds text your assistant wrote; the approval page shows it, marked as not checked.
+- **An agent uses only the models of its own role.** It could send its work to any model you have configured.
+- **A key's spending limit counts the tasks that are still open,** and the integrations page limits help questions, which count in the project's budget, and connection tests.
+- **A skill that holds a password, key or token is refused** before it is stored. The answer names the kind of secret, not its value.
+- **An app's access token, a call ticket and a GitHub Actions token work only where they are meant to,** and one app cannot disconnect another. One address can sign up at most 50 new apps an hour.
+- **A key with narrow rights keeps them.** A companion key limited to some workflows sees and cancels only their tasks, and a limited key no longer reads a project over git when a browser session comes with it.
+- **Why a model provider failed is for an administrator only** in the list of models, and the installation's health on the home page only for an administrator or the instance's owner.
+- **A partner's A2A key reads, follows and redirects only the tasks it started.**
+- **An e-mail answer goes to the person who wrote,** and knowing a message id no longer opens somebody else's conversation.
+- **In a Telegram group Vornik knows who wrote what,** does not take one member's words for another's instructions, and keeps what a tool read to the turn that asked. The bot refuses a stranger once in ten minutes, task lists hide mail addresses and paths, and two photos no longer replace each other.
+- **Vornik warns when agents reach the internet because nobody chose a network,** at its start and in `vornikctl doctor`.
+- **`vornikctl restore` refuses a backup that runs a program on the database server** or adds an unknown extension. It cannot find every such trick: restore only backups you trust.
+- **A small picture that unpacks to a huge one no longer stops the web tool.** Accepting the licence as root cannot change another file's permissions.
+
+**Projects**
+
+- **A step that changes project files and hands out sub-tasks no longer loses those files.** In the adaptive workflow, and in a workflow with `resume_after_children`, they were deleted when the task went on after its sub-tasks, and the task still ended as completed. If they cannot be merged into the project, the task's conversation says where they are kept.
+- **A finished job always delivers its result.** When Vornik removed something that looked like a password or a key, the whole result could be lost and a mission was told "Error".
+- **A resumed task goes on where it stopped,** from the web page, the API and `vornikctl` alike. The API and `vornikctl` started it over and paid for its finished steps again.
+- **Security: Resume does not approve anything.** When a task was paused while it waited for an approval, Resume on the task page approved the step without saying so. Now the task waits for the approval again; give it in the live view.
+- **Security: an approval releases only the step you decided on.** A repeated call to resume a run could approve the next approval step too, which nobody had seen. The call can now name the step in `step_id` and is refused with 409 when another step waits. The live view always names it. When a workflow comes back to the same approval step, `waiting_since` tells the two waits apart. A client that sends no `step_id` works as before.
+- **Security: every approval is on record with the person who gave it.** The approval of a workflow step, and an approval or rejection with a Telegram button, left no record in the task's conversation. The record of a task approval named nobody, and a click that was refused could leave a false one.
+- **No step starts at the project's daily or monthly cap.** A retried or approved task made one or two more model calls over the cap. It now waits and asks you whether to resume or to cancel. It does not go on by itself the next day.
+- **A step that ran out of money no longer counts as done.** The task ended as completed with part of its work missing. The step now fails, and an answer that was already complete is kept. This needs the agent image of this release.
+- **"Increase budget" asks for the amount.** The form had no field for it. `vornikctl` takes it as `--budget-usd`. Raising a task's budget is an administrator's decision.
+- **Refused tasks hold no money back.** Several identical requests at once could reserve budget for up to six hours for tasks that were never created.
+- **A mission wakes when you raise the cap.** It slept until midnight UTC.
+- **A task that you paused after a daemon restart stays paused at the next restart.** Until now the next start could resume it.
+- **Connecting a service for one project no longer replaces the password of a project with almost the same name,** such as `a-b` and `a_b`. The save is refused and says what to do.
+- **"Help me fix this" works for project members,** and the repair chat keeps the conversation from one message to the next. Until now each message after the first opened a new chat.
+- **"Help me fix this" names the first cause.** It read a failed job's steps in the wrong order and could propose a change that treats only the last error.
+- **The repair chat and the new-project chat look and work like Ask:** the same box, round send button and bubbles, and Enter sends. A message that fails goes back into the box.
+- **Only an administrator can change the installation's settings from the repair chat.** Until now a member of one project could, for any setting. A member still sees what the chat proposes, with the exact setting and value. A repair chat belongs to the person who opened it; chats opened before the upgrade do not open again.
+- **Only an administrator can archive, restore or delete a project,** or change its brief and start its setup wizard; on a managed instance the owner can too. Until now every person and key with access to the project could.
+- **Forms no longer name other projects' own workflows and teams.** This is for people and keys limited to a project, in the project settings and new-task forms.
+- **Security: an API key limited to a project no longer opens console pages that serve the whole installation.** Such a key could read the audit page and change or delete a swarm or workflow of another project. If somebody you would not trust with your other projects has such a key, check your swarms and workflows after the update. A script that reads or saves them through the console with a project's key now gets 403: give it an administrator's key.
+- **Deleting a project removes the swarm and workflows that belong to it alone:** an assistant's own, and a project's copies. Shared ones stay, and Vornik names those no project uses any more.
+- **A workflow in use cannot be deleted by mistake.** The console now counts every setting and step that names it, not only a project's default workflow, and says where it is used.
+- **Safer moves from Community, and restarts you can trust.** `migrate-ce` refuses a service user that does not exist, even with `--accept-gaps`, and stops when it cannot read a secrets file. **Restart now** and the setup page recognise the restarted Vornik, however fast it was. A memory listing filtered by author says how many results the filter held back.
+- **The weekly issue grooming finishes when a step skips a page.** Vornik now picks each page and repeats one whose file is missing. It reads up to 450 open issues (was 300), says whether it reached the end, and writes nothing unless every flagged issue was checked. Upgrade Vornik before you update the `issue-triage` workflow to 2.8.0: an older Vornik refuses it.
+- **A step that works through many issues is no longer stopped as a loop.** An agent that put the same label on a dozen different issues was taken for one repeating itself, because the check leaves numbers out.
+- **An agent that reads the same files in circles is brought to an answer.** Checks for loops compared a call only with the one before it, so an agent could go around three files until its step limit, and the job started over. Now it is told when its reading brings nothing new, and after 20 such calls its tools are taken away and it is asked for its answer. A change to a file, a command or a live lookup starts the count again.
+- **A step that uses up its tool calls can still write its file.** When a step must write a file (`require_output_glob`) and has not, the agent gets up to two more turns that can only write it. Before, its last turn had no tools, so the step failed. Both changes need the agent image of this release.
+- **You are told when a service your autonomous project needs is down.** When the check before a run (`autonomy.preCheck`) finds it unreachable on 2 ticks in a row, the project's operators get one alert, and one message when it answers again. `autonomy.preCheckAlertAfter` changes the number. Needs `steering_operator_alert`. These ticks are recorded as `DEPENDENCY_DOWN`, no longer as `PRECHECK_SKIPPED`.
+- **GitHub Actions sign-in is harder to abuse.** Vornik fetches GitHub's signing keys at most once in 30 seconds, so a stranger who sends made-up tokens cannot make it send requests. The guide now has a complete example workflow.
+- **A managed instance can be upgraded before anyone has set up a model.** The upgrade used to roll back. It now compares the new version with how the instance answered just before, and rolls back only for something that got worse.
+- **Turning autonomy on or off no longer undoes a console edit** made at the same moment.
+- **One slow model provider no longer delays calls to the others** while Vornik refreshes its model list.
+- **A waiting task no longer says that it needs you.** When a task only waits for an outside event, Vornik sends no "needs your input" and no "finished" message.
+- **A task that asks you a question is no longer reported as finished.** The chat, the web chat and the Telegram topic show the question. If the task is then cancelled or closed, everyone who was waiting is told, an app connected over A2A included, and a recurring scheduled update runs again at its next time.
+- **A repeating scheduled update no longer stops for good** when one of its runs is ended by the watchdog or by a restart. Updates that had already stopped start again by themselves after the upgrade, with one late message each.
+- **A task that waits for work in another project always continues when that work is done.** When the result arrived at the same moment as the waiting task looked for it, the task waited for ever.
+- **A task that waits for a date continues when the date comes**, however many others are waiting. Proposals to close a task are closed after 14 days, as documented. Old ones that were missed are closed after the upgrade.
+- **You can upgrade while Vornik works.** `vornik-update.sh` holds new tasks and gives running ones up to 10 minutes to finish (`--drain-minutes`). A step still running then starts again after the restart, at no cost to the task. The update TO 2027.1.0 still interrupts tasks the old way: look for paused tasks after it. `scripts/deploy-idle-gate.sh --drain` holds new tasks too, for up to 20 minutes.
+- **`vornikctl doctor` works right after a package install.** The generated key is now an admin key, and the installer shows how to read it instead of printing it into the package manager's log. On an existing install, add your key to `admin.allowed_keys`.
+- **Installing through a coding agent is clearer.** The page says when the install is finished, you type your model key in your own terminal, and the installer asks for missing packages with one command when it cannot ask for your password.
+- **Writes that follow outside text can also be held when only a subtask read it.** Set `taint_lineage.include_subtasks`. It is off by default, so nothing changes; we recommend it for new installations that use `enforce` or `judge`.
+- **Messages bring only the files meant for you.** A workflow can name its result files in `deliverables`; reminders and chat messages then send only those and say how many others stay with the task. The weekly grooming and the two larger research workflows do so; all others send every file, as before. An agent's transcript is no longer sent as if it were a result.
+- **A busy project takes more changes at once.** You can add a project, or change a project's display name, its limit on tasks at once or its Slack allowlists, while its tasks run. A change that a running task reads, such as permissions or a budget, still waits and holds back the rest; the message names what waits and why.
+- **The web reader's browser cannot be sent into your private network.** It checks every connection, also of a redirect, a popup or a worker, and uses only the address that passed. A redirect outside the allowed hosts is stopped before it is sent, and an approved web form is not forwarded to a host outside the write allowlist. Redirects through plain `http://` pages are refused, and the browser ignores proxy environment variables. Needs the new scraper image.
+- **The web reader opens pages that a site sends as a file.** `web_fetch` reads HTML, plain text, XML, JSON and CSV that a website offers as a download, for example the text of a public tender, up to 8 MiB. For any other file type the error names the type. Needs the new scraper image.
+- **Every agent step runs in its own container.** With `runtime.warm_pool.enabled` on (off by default), a role with `runtimePolicy: warm` kept its container, and a program left there could forge the next task's result. `warm` still loads and means `ephemeral`; `runtime.warm_pool` has no effect, and Vornik warns when it is on. Such a step now keeps its full record, survives a restart and follows `tool_budget`; it starts about 0.3 seconds later. `vornik_warm_pool_*` metrics are gone.
+- **Vornik no longer stops your other containers to repair Podman.** When a container could not start because of Podman's "pause process", Vornik ran `podman system migrate`, which stops every container of the user. It now does so only when that user has no live container. Otherwise the step fails, and its error names the command and what it stops.
+- **A corrected answer is checked like the first one.** When a brokered workflow's answer broke its schema, Vornik asked the agent to correct it, but did not check the correction. The run could end as completed without a usable answer. Now such a run ends as failed. `result` always refused such an answer, so none reached a client.
+- **The Codex plugin reports its own version.** Your logs always showed 0.45.8. Plugin versions: Claude Code 0.56.9, Codex 0.48.9.
+- **The key you get when moving from Community is an admin key.** `migrate-ce` printed one that `vornikctl doctor` and the other operator commands refused.
+- **`vornikctl doctor --fix` always says what it did with the agent image**, or why it did nothing. The command it prints for the daemon's user works from any directory.
+- **Memory search is faster, most of all for a small project beside large ones.** An agent also waits longer for a slow search instead of getting an error.
+- **A recall can look deeper.** The new setting `memory.search_candidates_per_arm` (20 by default, up to 200) lets a limit of 50 return 50 notes. Search rounds that find nothing new no longer cost a model call. The new setting `memory.recall_hint_without_reranker` (off by default) lets a delegation show a memory hint without the reranker; in our test it was wrong for 3 of 16 unrelated prompts. What a recall returns by default does not change.
+- **The memory benchmark was run on this release: recall 0.9803, 0.0048 lower than in 2026.11.7.** The 2026.11.7 code gives the same lower figure today, so the likely cause is the embedding server. More candidates showed no gain. See [Results by release](../benchmarks/results.md#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus).
+- **The health check knows the release's own agent image.** It called the signed image outdated and a development build current. The package's `images.json` now names its release instead of image digests. Read the digests from the signed `vornik-agent-digests.txt`.
+- **Go projects can run their tests without a network.** Declare `ecosystem: go` with `lockfile: go.sum` in the project's `dependencies:` and run `vornikctl deps install <project>`. Agents then get the modules read-only, and `go test`, `go vet` and `go build` work offline. Read the changes to `go.mod` and run the install again whenever `go.mod` or `go.sum` changes; until then the project's steps do not start. Private modules are not supported.
+- **Dependencies on hosts without internet, and after an image change.** `vornikctl deps install <project> --from <directory>` installs Go modules as well as Python wheels with no network; a failed online install prints the command that fills the directory. `--reinstall` replaces packages that were installed for another agent image and keeps the previous copy until you remove it.
+- **A mission's job that ends without a draft says what it left behind.** Vornik counts the commits the job kept and did not publish, and tells the mission and you, on the job's page, how many there are and where. If your workflow first asks whether a bug is still there, let it compare with the default branch ([wording](../guides/missions.md#let-it-work-on-github-or-gitlab-issues)).
+- **A mission links the draft its job opened.**
+- **The ready-made missions were run on a small local model and corrected.** They report only what you asked for, keep a page's facts when a source cannot be read, get weekdays right, and tell you where to end them. `vornikctl mission show` says when no channel brings you the reports.
+- **Missions keep going when a project's dependencies change.** A new lock file on the default branch stopped every task until somebody ran `vornikctl deps install`. `vornikctl deps install --all` now installs what is missing for every project, and a timer can run it every 10 minutes. It is off: read in the zero-egress guide who can then decide what your host downloads, then turn it on with `systemctl --user enable --now vornik-deps.timer` (Enterprise packages: `sudo systemctl enable --now vornik-enterprise-deps.timer`). A task that finds its dependencies missing waits half an hour for them without losing an attempt, and a mission can take the same issue again.
+- **Old copies of a project's packages no longer fill the disk.** `vornikctl deps prune` lists the installed copies that nothing needs and that were not used for 7 days, with their size; `--apply` deletes them. The dependency timer does it after each install. When a project or the list of containers cannot be read, nothing is deleted. Restart Vornik before the first removal: an older version does not record which copy it uses.
+- **A mission's messages link to its files.** Where a message names a file that one of the mission's own jobs made, the mission page now shows the file's name as a link instead of a long id.
+- **`vornikctl deps install` installs what the tasks need.** Tasks of a mission, a forge or a refreshed project start from origin's branch; the command read only the project's checkout, and could answer "already installed" while every task failed. It now reads both and names the commit.
+- **The second model that approves writes keeps deciding after many memory searches.** One job with more than 16 different searches made every later draft of its mission wait for you. A job that read more than 16 pages or issues still does. If that model was not asked, the task page says why.
+- **Agents of a project with installed Python packages start.** Such an agent stopped at once unless its role set `PATH` itself. Nothing needs to be installed again.
+- **"Nothing was sent" is true when Vornik says it.** After submitting a web form,
+  the assistant said so also when the form had been sent and the site answered with
+  an error, so you could send it twice. Such a submission is now `unknown` until you check. A form the page held back no longer counts as
+  submitted, and a refused submit keeps your approval.
+- **Reply to a question in Telegram.** A reply to a question notice now reaches the
+  task; it used to go to the general chat. A spending or untrusted-input decision is
+  no longer taken from a typed reply: Vornik says to use the web UI. A second question within 30 seconds is announced, and in Slack you can answer
+  a question from a task that your own task started.
+- **"Re-extract" no longer loses a document** when its original file is gone or cannot be read.
+- **An agent's search inside one file finds what is there.** It answered "no matches" for every file. A path that does not exist is now an error.
+
+### Known issues
+
+- **Some tools pass on text by others without marking it as outside text**: memory recall that your assistant calls itself and, in chat, a task's end message and an API's answer. The chat tools are still scanned for hidden instructions.
+- **A task that read a hostile page can still pass data on in the address of a page it opens or a search it makes.** A mission's own turns are held back from this. Give roles that handle private data no internet access, or an allowlist.
+
+### The name
+
+Henri Coandă (1886–1972), an engineer from Bucharest, described in the 1930s how a jet of air or water clings to a curved surface beside it: the Coandă effect. He also said that his ducted-fan aircraft of 1910 flew. Historians doubt it. Some aircraft use the effect for more lift on a short runway. Bucharest's international airport has carried his name since 2004.
 
 ## 2026.12.7 — Cifa
 
@@ -1993,7 +2525,13 @@ EU AI Act marking, a stricter console and stricter outbound connections.
   Code's options dialog, which keeps it in the system credential store.
 - The web scraper identifies itself as `vornik-agent/<release>`.
 
-## 2026.10.7
+## Earlier releases
+
+One line per release. Upgrade requirements are kept in full.
+
+### 2026.10.x
+
+- **2026.10.7** — A security release: the operator's surface needs an admin-class key, and each install has a database password of its own; memory no longer mixes repositories.
 
 !!! warning "Upgrade requirements"
     - **Existing installs: give the database its own password.** A fresh
@@ -2061,76 +2599,7 @@ EU AI Act marking, a stricter console and stricter outbound connections.
       100 rows.
     - **Building from source needs Go 1.26.10.**
 
-A security release, and memory you can trust across repositories.
-
-- **Security.**
-  - Agent keys are confined to the agent routes, and an agent can no longer
-    post as the operator or cancel and retry other tasks.
-  - Logs, error text, step output and chat status tools serve a scrubbed view
-    to non-admin callers. The scrubber sees through layered encodings.
-  - The post-mortem explainer sends only the scrubbed log to its model
-    provider.
-  - Only a running task's own agent may summarize its thread, and a summary
-    never hides an operator message. A conversation's author is the signed-in
-    caller, never a client-supplied id.
-  - The untrusted-content wrapper escapes in a form the model sees, and agent
-    memory search wraps every writer-controlled field.
-  - A memory correction from a companion can no longer refute the operator's
-    own correction.
-  - Control-plane crash recovery no longer mistakes an apply's own writes for
-    drift, and every rollback holds the config-writer lock.
-  - Every transcript write is scanned for secrets before it is stored, and
-    `vornikctl secrets scan-history` covers task messages and step signals.
-- **Memory.**
-  - Provenance verification works with no configuration for every
-    repository a project ingests from on github.com, gitlab.com,
-    bitbucket.org or codeberg.org. The daemon keeps its own blob-less clone
-    of each one, and a repository it cannot clone keeps its earlier trust,
-    labelled unavailable. A file ingested before it is pushed is checked again
-    over the following hour.
-  - Each companion recall hit carries a `provenance` label: verified,
-    unavailable, or why it is unverified.
-  - `repo_scope` holds on every recall path.
-  - Damaged text never becomes a memory chunk, and the doctor's
-    `memory_text_damage` check finds any already stored.
-  - Knowledge-graph extraction no longer quarantines a chunk for a split
-    character, an unknown resolver id or a transient provider error.
-    `vornikctl memory regraph --quarantined` re-queues the quarantined ones.
-- **Compliance.**
-  - The GDPR Art 15 transcript export covers every text column, withholds
-    third parties' fields and redacts secrets.
-  - An Art 17 erasure also evicts the black-box trace cache.
-  - The doctor watches the Art 12(3) response deadline.
-- **Reliability.**
-  - A retry after `MODEL_UNHEALTHY` waits until the model's circuit can
-    admit a call.
-  - Cancelling a parent ends every unfinished descendant, paused and
-    awaiting ones included, and a resume that races a cancel does nothing.
-  - A model provider that never answers no longer hangs its caller, and a
-    CLI provider's timeout kills its whole process group.
-  - Silent-failure sites in fifteen subsystems now log and count what they
-    drop.
-  - Deleting a project now removes its rows from every project table.
-- **Scheduled work can start from the latest code.** A project that sets
-  `workspace.refresh_before_work: true` has its workspace reset to
-  `origin/<branch>` before each task from a task-kind reminder, a broker
-  schedule or autonomy, the same reset a forge task already gets. Commits
-  that exist only in the workspace are kept in a `refs/vornik/discarded/*`
-  ref. `workspace.refresh_branch` picks the branch (default: the
-  workspace's current branch). Every attempt is counted in
-  `vornik_executor_workspace_refresh_total{project, source, outcome}`. Off
-  by default, and refused together with `autonomy.mode: backlog`, which
-  refreshes on its own. See [Autonomy](../guides/autonomy.md#refreshing-the-workspace-before-scheduled-work).
-- **Companions.** Claude Code 0.47.4, Codex 0.43.2 and Hermes 0.22.1. The
-  plugins ship develop-with-memory guidance that adapts to projects with
-  few written designs. Outside a git repository they send no repository
-  scope.
-- **Operator commands and console.** `vornikctl task list` pages, with a
-  PARENT column. `/ui/tasks` pages past 100 rows. The task page shows
-  Pause on desktop and Cancel on mobile. The footer links to these release
-  notes. `vornik-update.sh` runs the doctor, as it said it did.
-
-## 2026.10.6
+- **2026.10.6** — A security, compliance and "no silent hang" release: starts, calls and checks that could wait for ever now have a time limit.
 
 !!! warning "Upgrade requirements"
     - **`vornikctl subject resolve-kg` needs `--request <request-id>`** naming
@@ -2238,72 +2707,7 @@ A security release, and memory you can trust across repositories.
       check `/vornik-memory` and forget any stray note there. Newer
       tool-calling models make this mistake far less often.
 
-A security, compliance and "no silent hang" release.
-
-- **Security.**
-  - Task input staging is confined to the task's own project.
-  - Step-output harvesting reads every file through one pinned directory.
-  - Document renderers cannot read local files, fetch, or run script.
-  - ffmpeg and ffprobe read only the uploaded file.
-  - Live tool-call events carry the redacted audit row.
-  - Broker artifact downloads are scanned byte for byte, and cached broker
-    answers are tied to the account that produced them.
-  - Gateway redirects stay on the same origin and are capped.
-  - The skill distiller refuses goals that came from third-party surfaces.
-  - A per-request `max_tokens` can no longer exceed the Bedrock route cap.
-  - A project re-created under a deleted project's ID inherits none of its
-    grants or approvals, and a deleted project's OAuth tokens are deleted.
-  - Approver-device choice cards can be answered only with a choice.
-  - A companion tool call that repeats an argument key is refused, so the
-    audit row always shows the arguments that ran.
-- **Compliance.**
-  - Every outbound send of agent-authored content carries the AI Act Art 50
-    notice; on Slack the notice and content go in one post.
-  - GDPR Art 18 restriction (`vornikctl subject restrict`,
-    `lift-restriction`) and Art 16 rectification run, and restriction also
-    covers knowledge-graph reads.
-  - A console page resolves a verified subject request, and the CLI applies the
-    same gates.
-  - The GDPR subject store and rights ledger work on SQLite, and the
-    retention sweeper runs correctly there.
-  - The agent image ships the licence texts and a source offer for its piper
-    speech bundle.
-- **Reliability.** Podman verbs, stdio MCP calls, system steps, repository
-  commands and chat turns are bounded, and a bound that fires is recorded with
-  its cause. A config-blocked task is re-queued, failed merge work is kept on a
-  preserved ref, and approval pauses say what releases them. A CLI model
-  provider call returns at its timeout even if a child process holds its
-  output, a failed or timed-out judge is no longer counted as a success, and
-  project deletion reports a partial or failed wipe instead of claiming
-  success.
-- **Hermes and companions.** Memory the user can see and forget, several
-  accounts per provider, progress and result reuse, file reads from completed
-  runs, and daemon-side GitHub issue triage. The paired approver device can
-  install a read-only connector the operator has vetted, resolve an
-  interrupted config apply, and shows requests the daemon withdrew; an
-  assistant is told why its project is paused. The Claude Code bundle now
-  names its tools as a plugin install exposes them, and the Claude Code and
-  Codex bundles add an offline recall nudge (`VORNIK_NUDGE=off` disables it).
-  A backlog deposit can record the level a bug was found at (`found_at`,
-  `--found-at`).
-- **Agent administration.** Refused agent-admin calls are recorded without
-  their inputs, counted, and shown on the assistants page. A daemon-side
-  failure to record a change is no longer counted as the assistant's refusal,
-  and a failed refusal read degrades the page instead of breaking it.
-- **Operator commands.** `vornikctl daemon drain`, `undrain` and `inflight`,
-  and `vornikctl control-plane journal list` and `resolve`; `vornikctl
-  retention` works on SQLite.
-- **Console.** Form controls meet WCAG 1.4.11 contrast in both themes. The
-  cache-savings figures name their cache and window: the spend page's
-  provider prompt-cache savings cover the page window and every role/model
-  pair, and the response cache served by Vornik covers all cached entries.
-- **Correction.** Four items earlier listed under 2026.10.5 ship in this
-  release; that section is marked. Five project keys carried a wrong
-  "since" release: `broker` and `companion_push` shipped in 2026.10.1, and
-  `retention.memory_require_approval` and `retention.memory_idle_days` in
-  2026.10.5.
-
-## 2026.10.5
+- **2026.10.5** — The new brand, pairing and approving over HTTPS only, and standing grants you can see and end.
 
 !!! warning "Upgrade requirements"
     - **Pairing and approving need HTTPS.** `/ui/pair` and `/ui/approve/`
@@ -2335,58 +2739,7 @@ A security, compliance and "no silent hang" release.
     - **`vornikctl agent connect` exits 1 with one refusal line.** A script
       that matched "not connected" must match the new line or the exit code.
 
-A brand, Hermes, approvals, memory and agent-admin release.
-
-- **New brand.** The console, app icons, favicons and the docs site move to the
-  new Vornik mark and colour scheme. The new console colours meet WCAG AA
-  contrast in both themes, and the console and docs site serve their fonts
-  themselves instead of calling Google Fonts. The docs site gains a brand page.
-
-- **Hermes.**
-  - Turning approvals on replaces a stale pin on a disconnected namespace.
-  - Replacing a note with identical text no longer forgets it.
-  - A note you forgot and add again is recallable again, when the forget came
-    from Hermes's own forget path.
-  - The admin skill reads the active definition of an owned workflow before
-    editing it. Broker results accept only the declared output from an answer
-    step in the latest execution. Older completed runs may need a fresh run;
-    their files remain available through the artifact tools. *(Ships in
-    2026.10.6, not 2026.10.5; corrected 2026-10-13.)*
-- **Agent admin.**
-  - `list_recipes` files the cover request every read owes.
-  - `agent connect` states its refusal once.
-  - Verbs accept a project's full id.
-  - A credential already requested for a namespace serves the next project.
-  - `update_project` changes a project's description or display name.
-  - A role granted the `document_render` helper can convert staged Markdown to
-    a PDF or HTML file.
-  - Google document links are no longer redacted as high-entropy strings.
-  - Adding an MCP server with an existing API name is refused. *(Ships
-    in 2026.10.6; corrected 2026-10-13.)*
-- **Approvals and devices.**
-  - A lost pairing-poll response no longer unpairs the browser.
-  - Paired devices get distinct default names, and the devices page shows the
-    id, the last use and "never used".
-  - `vornikctl pair-device` prints an https address and warns on plain http.
-- **Standing grants.** A live grant is never hidden behind dead ones, and dead
-  grants no longer starve live grants' digests.
-- **Fixes.**
-  - The updater prefers the fetched remote branch and refuses a downgrade.
-  - Project removal is verified by the file's absence.
-  - `vornikctl backup` explains a PostgreSQL client and server version mismatch.
-  - The doctor checks agent models against your catalogue.
-  - Guarded redirects stop after 10 hops.
-  - Live task pages close dead websocket connections.
-  - Skill reviews are bound to the revision they were shown.
-  - Memory consolidation skips refuted and superseded notes. *(Ships in
-    2026.10.6; corrected 2026-10-13.)*
-- **Redirect discovery.** A new skill investigates an unexpected public
-  redirect and reports only what independent evidence supports. See
-  [Discover and validate redirects](../guides/redirect-discovery.md).
-- **Runtime.** A Codex response cut off at the output cap reports
-  `finish_reason: length`.
-
-## 2026.10.4
+- **2026.10.4** — Paired phones stay paired; recipes, document input and a model per role.
 
 !!! warning "Upgrade requirements"
     - **Rebuild the agent image.** It now contains the output-cap guard and
@@ -2403,63 +2756,8 @@ A brand, Hermes, approvals, memory and agent-admin release.
     - Plugins: Hermes 0.11.1, Claude Code companion 0.32.0, Codex companion
       0.29.0.
 
-A reliability and agent-admin release.
-
-- **Paired phones stay paired.**
-  - A double tap, two open tabs, or a slow decision could sign an approver
-    phone out while other devices still listed it as active. Requests already
-    in flight now share one renewed sign-in, so concurrency no longer signs a
-    phone out.
-  - A phone that does sign out, because its last answer never arrived, is told
-    why. A `vornikctl pair-device` code restores the same device.
-  - Per-approval renewal is kept, so a copied sign-in still dies at the
-    phone's next approval. A browser riding along on the phone's approvals
-    raises an alert.
-- **Recipes, document input, per-role models.**
-  - Agents can install tested recipe workflows: inbox digest, agenda and
-    morning brief.
-  - A workflow can take a text document as input, read-only.
-  - An agent role may choose a model from the operator's catalogue. A remote
-    destination needs one approval on the phone.
-- **Setup clients see when a phone decision completes.** `list_my_setup`
-  carries content-free notifications for setup approvals.
-- **Credential entry refuses blank secrets.** Whitespace-only and
-  invisible-only values are rejected; accepted values are stored exactly as
-  entered.
-- **Approvals.**
-  - Plain-language summaries and risk levels.
-  - Batch review of a workflow's proposed writes.
-  - Bounded standing grants for repeated broker writes.
-  - Hermes's own safety prompts can be answered on the paired phone.
-  - An approval link opened in an unpaired browser leads back to the approval
-    after pairing.
-- **Agent-built workflows.**
-  - Roles receive their instructions again.
-  - A reply cut off at the output cap is never accepted as an answer.
-  - A step that does not produce its handoff file fails instead of silently
-    succeeding.
-  - Failures keep their precise class for `task explain`.
-- **Project APIs** support `auth.query_param`.
-- **Older uid-agnostic agent launches are fixed.** With `keep-id` and no
-  `run_as_user`, uid-agnostic agent images run as the daemon's UID and GID,
-  and doctor reports the real shape.
-- **Dependencies.** The telemetry server uses `undici 7.29.1`; the docs use
-  `mkdocs-material 9.7.7`.
-
-## 2026.10.3
-
-A patch release.
-
-- **`vornikctl` for macOS (arm64, amd64) is attached to the release.**
-  2026.10.2 withheld it: the check that runs it on a Mac before attaching it
-  could never pass. The check is fixed and now also runs on every push.
-- **Hermes companion plugin 0.4.0.** `hermes vornik connect` connects Hermes to
-  Vornik in one command (it runs `vornikctl agent connect hermes` and installs
-  nothing itself); `hermes vornik status` shows what is configured, never a
-  token's value. `VORNIK_URL` and the tokens are optional: an admin setup needs
-  none of them. The plugin is ready for Hermes's plugin catalog.
-
-## 2026.10.2
+- **2026.10.3** — `vornikctl` for macOS is attached to the release; `hermes vornik connect` connects Hermes in one command.
+- **2026.10.2** — Your assistant can set up Vornik, with your approval on a paired phone; the project moved to github.com/EaseIT-cz/vornik, and releases carry binaries.
 
 !!! warning "Upgrade requirements"
     - **Migrations 205–211** add the tables for agent credentials, approver
@@ -2475,74 +2773,7 @@ A patch release.
       without a restart.
     - No agent image rebuild is needed for this release.
 
-**Vornik now lives at [github.com/EaseIT-cz/vornik](https://github.com/EaseIT-cz/vornik).**
-The repository moved from `grinco/vornik`. Issues, releases and history came
-with it, and the old address redirects, so an existing checkout keeps
-updating.
-
-- The agent image is now `ghcr.io/easeit-cz/vornik-agent`, with every
-  earlier tag copied unchanged.
-- If your configs still name `ghcr.io/grinco/vornik-agent`, they keep
-  working: Vornik maps the old name. `vornikctl doctor` lists the files and
-  the one-line command that updates them.
-  *Correction (2026-10-02): in 2026.10.2 and 2026.10.3 that doctor check
-  does not run in `vornikctl doctor` (it was wired into the wrong report);
-  it does from the next release. Until then, find the files with
-  `grep -rl ghcr.io/grinco/vornik-agent ~/.config/vornik/configs` and update
-  them with `sed -i 's#ghcr.io/grinco/vornik-agent#ghcr.io/easeit-cz/vornik-agent#g'`.*
-
-**Let your assistant set up Vornik, with Vornik as its safety layer.** Hermes,
-Claude Code (including the Claude desktop app's Code-tab routines), Claude
-Desktop and Codex connect with `vornikctl agent connect`. The assistant then
-sets up its own projects, workflows (with schedules), REST APIs and MCP servers
-through Vornik's MCP tools, and runs them. It never sees a credential:
-credentials are entered on your paired phone. Every new connection, every
-credential and every write the assistant wants to make is approved there, and
-it receives only results shaped by the schema you approved. See
-[Let your assistant set up Vornik](../guides/assistant-setup.md).
-
-- `vornikctl pair-device` pairs your phone. Do it yourself, never through the
-  assistant.
-- `--url https://…` connects an assistant on another machine, for example a
-  Mac, to your Vornik. `vornikctl` for macOS is now part of each release.
-- The console's **Assistants** page shows what each assistant has set up.
-
-**Fixes to `vornik-update.sh`:**
-
-- After pulling the agent image, the update now tags it. Before, the image
-  arrived untagged, so `ghcr.io/easeit-cz/vornik-agent:latest` named nothing, or
-  the previous image, after an update that reported success. This fix applies
-  on the update to this release.
-- The rollback record (`STATE.txt`) now names the commit that was installed,
-  not the checkout's, and prints no rollback commit when it cannot tell. An
-  install whose checkout already sits at the target is updated without
-  `--force`. A backup written by an earlier release can name the wrong commit
-  here; use `<backup>/vornik.prev -version` instead.
-- A missing `skopeo` is now named, rather than reported as "the registry could
-  not be reached".
-- An interrupted image build removes the build containers it left; older
-  leftovers are reported with the command that removes them.
-- Updates and re-run quickstarts now deploy config files a release adds,
-  without changing any you have edited.
-
-**Releases carry binaries.** Each Community release now attaches `vornik` and
-`vornikctl` for Linux (amd64, arm64) and `vornikctl` for macOS (arm64, amd64),
-with checksums, an SBOM and build provenance attestations. The macOS binary is
-not signed: check it against `checksums.txt`, then run
-`xattr -d com.apple.quarantine vornikctl`.
-
-*Correction (2026-10-02):* 2026.10.2 itself shipped **without** the macOS
-`vornikctl`. The check that runs it on a Mac before attaching it had a defect
-and could never pass, so the release withheld both macOS binaries, as
-designed when that check fails. The Linux binaries are unaffected. The macOS
-`vornikctl` ships from 2026.10.3.
-
-**Also fixed:** the task link in Slack and chat completion notices opened a
-"project not found" page; it opens the task.
-
----
-
-## 2026.10.1
+- **2026.10.1** — Security fixes from an external scan and safer quickstart defaults; Vornik as the broker for a front-end agent.
 
 !!! warning "Upgrade requirements"
     - **Rebuild or pull the agent image with this release.** The agent-side
@@ -2569,112 +2800,6 @@ designed when that check fails. The Linux binaries are unaffected. The macOS
     - An MCP subscription by name only, with no matching server in
       `config.yaml`, is now withheld, and the doctor's
       `mcp_project_connections` row reports it as a warning.
-
-**Security fixes from an external scan, and safer quickstart defaults.** An
-external scan of a deployment found three real problems:
-
-- `GET /api/v1/config` returned `admin.allowed_keys` and the S3
-  `access_key_id` values in plaintext to an operator-scope caller. The dump
-  redacts by key name and these names matched none of its rules. They are
-  redacted now, and a test checks every credential-shaped config field.
-  What it does not cover: a secret stored under a name that contains none of
-  `key`, `pass`, `secret`, `token`, `cred` or `private`.
-- The configuration assistant could pass a secret-named list (`api_keys:`,
-  `allowed_keys:` written as a literal list in a project file) to the model.
-  Such lists are now redacted whole, including lists of lists and lists of
-  maps; a list of `${VAR}` references stays editable. A secret reached
-  through a YAML alias (`api_key: *tok`, with the value defined under a
-  harmless key) also passed; the assistant now refuses to read such a file
-  until the value is inlined or moved to `${VAR}`. It also refuses a YAML
-  file with more than one `---` document, whose later documents were never
-  screened.
-- `/ui/static/`, which is public so the login page can load, served a list of
-  its files. Directory requests now return 404; the files themselves stay
-  public.
-
-The quickstart seed (also used by the Lima and macOS installers) listened on
-all interfaces with auth off. A fresh install now generates an API key into
-`~/.config/vornik/secrets/api.env` (readable only by you) and requires it;
-log in to the UI with it, and source `~/.config/vornik/shell-env.sh` for
-`vornikctl`. A fresh install also gets its own database password, but only
-when no database exists yet, so a re-run never locks you out.
-
-**Browser-login sessions can use the console again.** Since 2026.9.6 every
-action that changed something (pausing a task, rechecking a channel) was
-refused with `403` for a session logged in through the browser, because the
-console never sent its CSRF token. It does now, and the `403` names the real
-cause instead of blaming Basic Auth.
-
-**Vornik as the broker for a front-end agent.** A chat agent such as Hermes
-Agent can now hold no credentials at all: it delegates to workflows you write
-in a project marked `broker: true`, passes typed inputs, and reads back only
-one declared, schema-checked result document. Raw task content stays inside
-Vornik. A broker workflow can also propose a write (a mail reply, say); you
-approve it in `/inbox`, and Vornik executes exactly the arguments you
-approved, once, with no model in between. Writes are off until you set
-`broker.writes: on`. `result` can wait up to 25 seconds for a task to finish,
-and a harness with a webhook can be pushed task and action states instead of
-polling. `vornikctl companion grant --no-delegate` mints a memory-only key
-that cannot start tasks. The Hermes plugin in `contrib/hermes-companion/` is
-at 0.2.2; earlier READMEs named the memory provider `vornik`, which selects
-nothing — it is `vornik-companion`. See the companion guide.
-
-**Agents stop spending tokens on work that cannot change the result.**
-
-- The adaptive router step gets no tools and a fixed answer format. It used
-  to be offered tools, and a correct first answer was re-prompted into
-  exploring the workspace.
-- The retry ladder re-runs only transient failures. A schema violation used
-  to be retried with identical inputs.
-- The prompt-token budget leaves room for the final answer instead of
-  stopping a step after its research and losing the work.
-- A tool result enters the conversation capped at 32 KiB, with the full
-  output kept for `tool_result_read`, which can now page through it.
-
-**MCP servers recover on their own.** A project MCP server whose first
-connection failed (for example, its container was restarting) was dropped
-until the next restart, and every call to it failed with "not connected". It
-is now retried in the background, you are alerted if it stays down for 10
-minutes, and the doctor's new `mcp_project_connections` row lists such
-servers. An unreachable server also no longer holds the API closed at
-startup, which closes the 2026.9.8 known issue; a step whose server is still
-starting waits up to 10 seconds for its tools.
-
-**New.** `vornikctl package upgrade` upgrades an installed extension package
-file by file and refuses, with every reason, if you edited or deleted
-anything it contributed. Each step that runs in a fresh (non-warm) agent
-container now records that container's memory peak.
-
-**Fixes.**
-
-- Opening a live task page no longer makes other open pages show finished
-  steps as running again.
-- A config edit made while another reload was running is applied instead of
-  silently skipped.
-- SQLite lease expiry and task update-time comparisons are exact; mixed
-  timestamp formats made lease expiry wrong by up to a second and task update
-  times compare wrongly by up to a day.
-- Chat replies no longer start with invented markers such as "[from your
-  notes: not applicable.]"; the model had been copying them from its own
-  earlier replies.
-- A fact you deliberately save to memory from chat or a companion needs three
-  words, not 64 characters.
-- Secret findings in artifacts, webhooks, backlog deposits and container logs
-  now appear in the task's scan history.
-- The spend page labels memory reranking instead of showing a raw value.
-
-**Known issues.**
-
-- Ingesting HTML or EPUB files through the companion's RAG-ingest workflow
-  stores markup and archive bytes rather than the extracted text.
-- Deleting or retiring memory does not yet remove the knowledge-graph
-  entities and edges that only that memory supported.
-
----
-
-## Earlier releases
-
-One line per release. Upgrade requirements are kept in full.
 
 ### 2026.9.x
 

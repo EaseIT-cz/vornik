@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,15 +287,23 @@ func TestUISimpleFlip_TransitionStale(t *testing.T) {
 	}
 }
 
+// The record comes after the change, so a record that cannot be written does
+// not undo it (2026-12-26).
 func TestUISimpleFlip_InsertError(t *testing.T) {
+	taskRepo := &mocks.MockTaskRepository{
+		TransitionConditionalFunc: func(_ context.Context, _ string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			return true, nil
+		},
+	}
 	srv := NewServer(
+		WithTaskRepository(taskRepo),
 		WithTaskMessageRepository(&uiTcStubMsgRepo{insertErr: errors.New("boom")}),
 	)
 	task := &persistence.Task{ID: "t1", Status: persistence.TaskStatusRunning}
 	got := srv.uiSimpleFlip(context.Background(), task,
 		[]persistence.TaskStatus{persistence.TaskStatusRunning},
 		persistence.TaskStatusPaused, "paused", false)
-	if got != "paused-failed" {
+	if got != "paused" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -343,8 +352,9 @@ func TestUICloseTask_FromFailed(t *testing.T) {
 	var gotTo persistence.TaskStatus
 	taskRepo := &mocks.MockTaskRepository{
 		TransitionConditionalFunc: func(_ context.Context, _ string, from []persistence.TaskStatus, to persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			// Two writes since #1250: a waiting task first, then a finished one.
 			gotFrom, gotTo = from, to
-			return true, nil
+			return slices.Contains(from, persistence.TaskStatusFailed), nil
 		},
 	}
 	srv := NewServer(
@@ -388,7 +398,9 @@ func (s *closeNotifySpy) ResumePaused(string) error { return nil }
 func (s *closeNotifySpy) RetryFromStep(context.Context, string, string) error {
 	return nil
 }
-func (s *closeNotifySpy) ResumeTask(string) error { return nil }
+func (s *closeNotifySpy) ResumeTask(string) (persistence.TaskStatus, error) {
+	return persistence.TaskStatusRunning, nil
+}
 func (s *closeNotifySpy) NotifyChildTerminal(_ context.Context, childTaskID string) {
 	s.calls = append(s.calls, childTaskID)
 }
@@ -429,33 +441,6 @@ func TestUICloseTask_NotifiesExecutorOnChildClose(t *testing.T) {
 	}
 	if len(spy.calls) != 1 || spy.calls[0] != "child-1" {
 		t.Errorf("NotifyChildTerminal calls = %v, want [child-1]", spy.calls)
-	}
-}
-
-// TestUICloseTask_NoNotifyForRootTask — closing a task with no
-// parent must not call NotifyChildTerminal (there's nothing to
-// unblock). Guards against a future regression where the close
-// path eagerly notifies on every close.
-func TestUICloseTask_NoNotifyForRootTask(t *testing.T) {
-	taskRepo := &mocks.MockTaskRepository{
-		TransitionConditionalFunc: func(_ context.Context, _ string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
-			return true, nil
-		},
-	}
-	spy := &closeNotifySpy{}
-	srv := NewServer(
-		WithTaskRepository(taskRepo),
-		WithTaskMessageRepository(&uiTcStubMsgRepo{}),
-		WithExecutor(spy),
-	)
-	task := &persistence.Task{ID: "root-1", Status: persistence.TaskStatusCompleted}
-	req := httptest.NewRequest("POST", "/", strings.NewReader(""))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if got := srv.uiCloseTask(context.Background(), task, req); got != "task-closed" {
-		t.Fatalf("uiCloseTask = %q, want task-closed", got)
-	}
-	if len(spy.calls) != 0 {
-		t.Errorf("NotifyChildTerminal calls = %v, want none for root task", spy.calls)
 	}
 }
 
@@ -540,4 +525,32 @@ func TestUIAnswerCheckpoint_ChoiceOnlyUnknownIDFallsBackToChoice(t *testing.T) {
 	if len(msgRepo.inserts) != 1 || msgRepo.inserts[0].Content != "abort" {
 		t.Fatalf("answer Content = %q, want fallback to the choice id", msgRepo.inserts[0].Content)
 	}
+}
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*closeNotifySpy) ClaimEndNotice(string) func(string) { return nil }
+
+// GitHub #1558: the conversation said "closed" although nothing was.
+func TestUICloseTask1558_ACloseThatLostWritesNoMessage(t *testing.T) {
+	msgs := &recordingMessages1558{}
+	srv := NewServer(WithTaskMessageRepository(msgs), WithTaskRepository(&mocks.MockTaskRepository{
+		TransitionConditionalFunc: func(context.Context, string, []persistence.TaskStatus, persistence.TaskStatus, persistence.TransitionOpts) (bool, error) {
+			return false, nil
+		},
+	}))
+	task := &persistence.Task{ID: "t1", Status: persistence.TaskStatusCompleted}
+	req := httptest.NewRequest("POST", "/x", nil)
+	if got := srv.uiCloseTask(context.Background(), task, req); got != "close-stale" || msgs.n != 0 {
+		t.Fatalf("got %q with %d messages, want close-stale with none", got, msgs.n)
+	}
+}
+
+type recordingMessages1558 struct {
+	persistence.TaskMessageRepository
+	n int
+}
+
+func (r *recordingMessages1558) Insert(context.Context, *persistence.TaskMessage) error {
+	r.n++
+	return nil
 }

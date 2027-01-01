@@ -11,6 +11,7 @@ import (
 
 	"vornik.io/vornik/internal/agentloop"
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // LoopConfig bounds one request's editing loop (review R8: deadline,
@@ -47,8 +48,13 @@ type LoopResult struct {
 	BytesWritten     int
 	PromptTokens     int
 	CompletionTokens int
-	Model            string
-	ToolCalls        []ToolCallRecord
+	// Input written to and served from a prompt cache; not in PromptTokens.
+	CacheCreationTokens int
+	CacheReadTokens     int
+	// Reported is what the provider said it charged over the calls (GitHub #1240).
+	Reported  llmspend.Reported
+	Model     string
+	ToolCalls []ToolCallRecord
 	// Transcript is retained ONLY for the judge's exclusion test: the
 	// judge is never given it (design test 9).
 	transcript []chat.Message
@@ -129,6 +135,11 @@ func RunLoop(ctx context.Context, provider chat.Provider, system, intent string,
 		}
 		res.PromptTokens += resp.Usage.PromptTokens
 		res.CompletionTokens += resp.Usage.CompletionTokens
+		res.CacheCreationTokens += resp.Usage.CacheCreationTokens
+		res.CacheReadTokens += resp.Usage.CacheReadTokens
+		res.Reported.Add(resp.Usage.ProviderCostUSD, llmspend.Tokens{Prompt: resp.Usage.PromptTokens, Completion: resp.Usage.CompletionTokens,
+			CacheCreation: resp.Usage.CacheCreationTokens, CacheRead: resp.Usage.CacheReadTokens})
+		res.Reported.Recipient = resp.Recipient
 		if resp.Model != "" {
 			res.Model = resp.Model
 		}
@@ -250,10 +261,13 @@ func (r *LoopResult) ReadPaths() []string {
 }
 
 // lowerReasoning is the next level down for a retry after a cut-off reply
-// (GitHub #922): high to medium, medium to low, low to off, and the model's
+// (GitHub #922): max and xhigh to high (a model may treat the two as the
+// same), high to medium, medium to low, low to off, and the model's
 // default ("") to low. Off has nothing below it.
 func lowerReasoning(effort string) (string, bool) {
 	switch effort {
+	case chat.ReasoningEffortMax, chat.ReasoningEffortXHigh:
+		return chat.ReasoningEffortHigh, true
 	case chat.ReasoningEffortHigh:
 		return chat.ReasoningEffortMedium, true
 	case chat.ReasoningEffortMedium:

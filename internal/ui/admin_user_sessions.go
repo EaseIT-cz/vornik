@@ -16,6 +16,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // AdminUserSessionsData backs the session viewer page.
@@ -41,7 +42,7 @@ type adminSessionRow struct {
 	IsCurrent bool   // the caller's own session — not terminable
 }
 
-const sessionTimeFmt = "2006-01-02 15:04"
+const sessionTimeFmt = "2006-01-02 15:04 MST"
 
 // dispatchAdminUserRoute routes /admin/users/{id}/... sub-paths (rest
 // is the part after "/users/"). Returns true when it handled the
@@ -109,7 +110,7 @@ func (s *Server) AdminUserSessions(w http.ResponseWriter, r *http.Request, id st
 		adminCommonData: adminCommonData{Title: "User sessions", CurrentPage: "admin", IsAdmin: true},
 		Available:       s.identityRepo != nil && s.uiSessionRepo != nil,
 		UserID:          id,
-		Notice:          r.URL.Query().Get("notice"),
+		Notice:          s.signedNotice(r),
 	}
 	if !data.Available {
 		s.render(w, "admin_user_sessions.html", data)
@@ -156,13 +157,9 @@ func (s *Server) AdminUserSessions(w http.ResponseWriter, r *http.Request, id st
 	s.render(w, "admin_user_sessions.html", data)
 }
 
-// sessionsRedirect returns the operator to the user's sessions page.
-func sessionsRedirect(w http.ResponseWriter, r *http.Request, userID, notice string) {
-	loc := "/ui/admin/users/" + url.PathEscape(userID) + "/sessions"
-	if notice != "" {
-		loc += "?notice=" + url.QueryEscape(notice)
-	}
-	http.Redirect(w, r, loc, http.StatusSeeOther)
+// goToSessions returns the operator to the user's sessions page.
+func (s *Server) goToSessions(w http.ResponseWriter, r *http.Request, userID, notice string) {
+	s.redirectNotice(w, r, "/ui/admin/users/"+url.PathEscape(userID)+"/sessions", notice)
 }
 
 // AdminUserSessionTerminate handles POST
@@ -185,7 +182,7 @@ func (s *Server) AdminUserSessionTerminate(w http.ResponseWriter, r *http.Reques
 	// never revoke an arbitrary session id from a crafted form).
 	sessions, err := s.uiSessionRepo.ListActiveByUser(ctx, id)
 	if err != nil {
-		sessionsRedirect(w, r, id, "failed to load sessions")
+		s.goToSessions(w, r, id, "failed to load sessions")
 		return
 	}
 	if !sessionOwned(sessions, sid) {
@@ -193,7 +190,7 @@ func (s *Server) AdminUserSessionTerminate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if current := api.SessionIDFromContext(r.Context()); current != "" && sid == current {
-		sessionsRedirect(w, r, id, "can't terminate your own current session")
+		s.goToSessions(w, r, id, "can't terminate your own current session")
 		return
 	}
 	// RevokeSessionForUser re-enforces ownership in SQL (defense in depth
@@ -202,11 +199,11 @@ func (s *Server) AdminUserSessionTerminate(w http.ResponseWriter, r *http.Reques
 	// gone either way, so report success.
 	if err := s.uiSessionRepo.RevokeSessionForUser(ctx, id, sid); err != nil && err != persistence.ErrSessionNotFound {
 		s.logger.Warn().Err(err).Str("session_id", sid).Msg("admin user sessions: revoke failed")
-		sessionsRedirect(w, r, id, "terminate failed: "+err.Error())
+		s.goToSessions(w, r, id, "terminate failed: "+err.Error())
 		return
 	}
 	audited := s.auditUserAction(ctx, r, "user.session_revoke", id, map[string]any{"session_id": sid})
-	sessionsRedirect(w, r, id, accessNotice("session terminated", audited))
+	s.goToSessions(w, r, id, accessNotice("session terminated", audited))
 }
 
 // AdminUserSessionsTerminateAll handles POST
@@ -229,7 +226,7 @@ func (s *Server) AdminUserSessionsTerminateAll(w http.ResponseWriter, r *http.Re
 	}
 	sessions, err := s.uiSessionRepo.ListActiveByUser(ctx, id)
 	if err != nil {
-		sessionsRedirect(w, r, id, "failed to load sessions")
+		s.goToSessions(w, r, id, "failed to load sessions")
 		return
 	}
 	current := api.SessionIDFromContext(r.Context())
@@ -247,7 +244,7 @@ func (s *Server) AdminUserSessionsTerminateAll(w http.ResponseWriter, r *http.Re
 	// Audit the actual ids (forensics), not just the count.
 	audited := s.auditUserAction(ctx, r, "user.session_revoke_all", id,
 		map[string]any{"revoked": len(revokedIDs), "revoked_ids": revokedIDs})
-	sessionsRedirect(w, r, id, accessNotice("terminated "+itoa(len(revokedIDs))+" session(s)", audited))
+	s.goToSessions(w, r, id, accessNotice("terminated "+itoa(len(revokedIDs))+" session(s)", audited))
 }
 
 // sessionOwned reports whether sid is in the user's active session set.
@@ -302,7 +299,7 @@ func friendlyUserAgent(ua string) string {
 		return os
 	default:
 		if len(ua) > 40 {
-			return ua[:40] + "…"
+			return textutil.TruncateBytes(ua, 40) + "…"
 		}
 		return ua
 	}

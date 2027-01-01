@@ -97,10 +97,15 @@ const maxReminderFromTextBodyBytes = 8 * 1024
 // chat provider isn't wired (single-process / no-LLM
 // deployments fall back to the existing manual surface).
 // 400 BAD_REQUEST when required fields are missing.
+// 403 FORBIDDEN when a caller limited to projects names no project, a
+// foreign one, or an operator and a chat that the project does not know
+// (reminderDestinationRefused).
 // 422 PARSE_FAILED when the parser can't extract a reminder
 // with sufficient confidence (covers garbage input, invalid
 // cron expressions, recurrence bounds that precede the first
 // fire).
+// 422 REMINDER_LIMIT when the reminder is over a limit chat also has
+// (reminders.CheckLimits).
 // 200 + body on success.
 func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -136,6 +141,14 @@ func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.ProjectID != "" && !requestAllowsProject(r, req.ProjectID) {
 		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+		return
+	}
+	if refusal, err := s.reminderDestinationRefused(r, &req); err != nil {
+		s.logger.Warn().Err(err).Str("project_id", req.ProjectID).Msg("reminders: the destination could not be checked")
+		respondError(w, http.StatusInternalServerError, "INTERNAL", "the reminder's destination could not be checked")
+		return
+	} else if refusal != "" {
+		respondError(w, http.StatusForbidden, "FORBIDDEN", refusal)
 		return
 	}
 
@@ -178,11 +191,6 @@ func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) 
 	}
 	resp := FromTextResponse{Intent: intentJSON}
 
-	if req.DryRun {
-		respondJSON(w, http.StatusOK, resp)
-		return
-	}
-
 	rem := &persistence.Reminder{
 		OperatorID:      req.OperatorID,
 		Channel:         req.Channel,
@@ -195,6 +203,21 @@ func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) 
 		CronExpr:        intent.CronExpr,
 		RecurrenceUntil: intent.RecurrenceUntil,
 	}
+	// Checked on a dry run too, so vornikctl refuses before it asks to confirm.
+	refusal, err := reminders.CheckLimits(ctx, s.reminderRepo, rem, time.Now())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		return
+	}
+	if refusal != "" {
+		respondError(w, http.StatusUnprocessableEntity, "REMINDER_LIMIT", refusal)
+		return
+	}
+	if req.DryRun {
+		respondJSON(w, http.StatusOK, resp)
+		return
+	}
+
 	if err := s.reminderRepo.Insert(ctx, rem); err != nil {
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "insert failed: "+err.Error())
 		return
@@ -202,4 +225,86 @@ func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) 
 	entry := reminderToJSON(rem)
 	resp.Reminder = &entry
 	respondJSON(w, http.StatusCreated, resp)
+}
+
+// reminderKnownRows is how many of the newest chat turns, and of the newest
+// reminders, are searched for a destination.
+const reminderKnownRows = 500
+
+// reminderDestinationRefused says why a caller limited to some projects may
+// not have a reminder delivered where the request asks, or "". A reminder is a
+// message that the daemon sends, so such a caller may name only an operator and
+// a chat that belong together and to it: a chat linked to its own account, or
+// one Vornik has recorded in the project by itself, from a chat turn or from a
+// reminder set in chat. A reminder made through this endpoint proves nothing
+// (GitHub #1402). The sentence does not say whether the chat exists.
+func (s *Server) reminderDestinationRefused(r *http.Request, req *FromTextRequest) (string, error) {
+	if _, limited := RequestScopedProjects(r); !limited || s.isAdminClassRequest(r) {
+		return "", nil
+	}
+	if req.ProjectID == "" {
+		return "project_id is required: this caller is limited to projects", nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	if userID := sessionUserID(r); userID != "" && s.accounts != nil {
+		account, err := s.accounts.Get(ctx, userID)
+		if err != nil {
+			return "", err
+		}
+		for _, id := range account.Identities {
+			if id.Channel == req.Channel && id.ExternalID == req.ChannelRef && req.OperatorID == id.Channel+":"+id.ExternalID {
+				return "", nil
+			}
+		}
+	}
+	known, err := s.reminderSetFromChat(ctx, req)
+	if err != nil || known {
+		return "", err
+	}
+	if known, err = s.chatTurnFrom(ctx, req); err != nil || known {
+		return "", err
+	}
+	return "this operator and chat are not known together in this project; they are once the operator has chatted with Vornik there", nil
+}
+
+// reminderSetFromChat reports a reminder that this operator set in this chat,
+// in this project.
+func (s *Server) reminderSetFromChat(ctx context.Context, req *FromTextRequest) (bool, error) {
+	rems, err := s.reminderRepo.List(ctx, persistence.ReminderListFilter{ProjectID: req.ProjectID, OperatorID: req.OperatorID, PageSize: reminderKnownRows})
+	if err != nil {
+		return false, err
+	}
+	for _, rem := range rems {
+		if rem.CreatedVia == "chat" && rem.ProjectID == req.ProjectID && rem.OperatorID == req.OperatorID &&
+			rem.Channel == req.Channel && rem.ChannelRef == req.ChannelRef {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// chatTurnFrom reports a recorded turn of this operator in this chat, in this
+// project.
+func (s *Server) chatTurnFrom(ctx context.Context, req *FromTextRequest) (bool, error) {
+	if s.chatAuditRepo == nil {
+		return false, nil
+	}
+	chats := []string{req.Channel + ":" + req.ChannelRef}
+	if req.Channel == "telegram" {
+		chats = append(chats, req.ChannelRef) // a Telegram turn is stored under the bare chat id
+	}
+	for _, chatID := range chats {
+		turns, err := s.chatAuditRepo.List(ctx, persistence.ChatAuditFilter{ChatID: chatID, ProjectID: req.ProjectID, PageSize: reminderKnownRows})
+		if err != nil {
+			return false, err
+		}
+		for _, turn := range turns {
+			if turn.UserID == req.OperatorID && turn.ChatID == chatID && turn.ProjectID == req.ProjectID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

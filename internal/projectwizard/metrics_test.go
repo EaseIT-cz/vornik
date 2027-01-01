@@ -259,7 +259,7 @@ func TestMetrics_Commits_OnCompositionMissingProjectID(t *testing.T) {
 }
 
 // TestMetrics_Commits_OnCompositionUnsafeProjectID mirrors the above
-// for the isSafeProjectID early return.
+// for the IsSafeProjectID early return.
 func TestMetrics_Commits_OnCompositionUnsafeProjectID(t *testing.T) {
 	w, store, _ := newWizardForTest()
 	metrics := NewMetrics(prometheus.NewRegistry())

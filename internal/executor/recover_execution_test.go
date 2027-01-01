@@ -21,7 +21,7 @@ func TestRecoverExecution_AlreadyActiveIsNoop(t *testing.T) {
 	e.activeExecutions["t1"] = &executionHandle{taskID: "t1"}
 	e.mu.Unlock()
 	exec := &persistence.Execution{ID: "e1", TaskID: "t1"}
-	err := e.recoverExecution(context.Background(), exec)
+	err := e.recoverExecution(context.Background(), exec, true)
 	assert.NoError(t, err)
 }
 
@@ -31,7 +31,7 @@ func TestRecoverExecution_TaskNotFoundErrors(t *testing.T) {
 	e, _, _, _, tr := setup()
 	tr.err = errors.New("db down")
 	exec := &persistence.Execution{ID: "e1", TaskID: "missing"}
-	err := e.recoverExecution(context.Background(), exec)
+	err := e.recoverExecution(context.Background(), exec, true)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "missing")
 }
@@ -45,6 +45,7 @@ func TestRecoverExecution_TaskAlreadyTerminalIsRecordedAsOrphaned(t *testing.T) 
 		persistence.TaskStatusCompleted,
 		persistence.TaskStatusFailed,
 		persistence.TaskStatusCancelled,
+		persistence.TaskStatusClosed, // GitHub #1439: closed between the two writes that end a run
 	}
 	for _, status := range terminalStatuses {
 		t.Run(string(status), func(t *testing.T) {
@@ -54,7 +55,7 @@ func TestRecoverExecution_TaskAlreadyTerminalIsRecordedAsOrphaned(t *testing.T) 
 			exec := &persistence.Execution{ID: "e1", TaskID: "t1", ProjectID: "p1"}
 			require.NoError(t, er.Create(context.Background(), exec))
 
-			err := e.recoverExecution(context.Background(), exec)
+			err := e.recoverExecution(context.Background(), exec, true)
 			assert.NoError(t, err)
 			// Task wasn't added to active executions (no recovery goroutine fired).
 			assert.False(t, e.IsExecuting("t1"))

@@ -16,30 +16,26 @@ import (
 
 // OpenAIResponses serves POST /v1/responses.
 func (s *Server) OpenAIResponses(w http.ResponseWriter, r *http.Request) {
-	s.serveChatDialect(w, r, responsesDialect{s})
+	s.serveChatDialect(w, r, &responsesDialect{s: s})
 }
 
 type responsesRequest struct {
 	Model        string          `json:"model"`
 	Instructions string          `json:"instructions"`
 	Input        json.RawMessage `json:"input"`
-	Tools        []struct {
-		Type        string          `json:"type"`
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Parameters  json.RawMessage `json:"parameters"`
-	} `json:"tools"`
-	Reasoning *struct {
+	Tools        []responsesTool `json:"tools"`
+	Reasoning    *struct {
 		Effort string `json:"effort"`
 	} `json:"reasoning"`
-	MaxOutputTokens    int      `json:"max_output_tokens"`
-	Temperature        *float64 `json:"temperature"`
-	Stream             bool     `json:"stream"`
-	PreviousResponseID string   `json:"previous_response_id"`
+	MaxOutputTokens    int           `json:"max_output_tokens"`
+	Temperature        *float64      `json:"temperature"`
+	Stream             bool          `json:"stream"`
+	PreviousResponseID string        `json:"previous_response_id"`
+	Text               responsesText `json:"text"`
 }
 
 var responsesKnownFields = map[string]bool{"model": true, "instructions": true, "input": true, "tools": true,
-	"reasoning": true, "max_output_tokens": true, "temperature": true, "stream": true}
+	"reasoning": true, "max_output_tokens": true, "temperature": true, "stream": true, "text": true}
 
 type responsesItem struct {
 	Type      string          `json:"type"`
@@ -47,8 +43,14 @@ type responsesItem struct {
 	Content   json.RawMessage `json:"content"`
 	CallID    string          `json:"call_id"`
 	Name      string          `json:"name"`
-	Arguments string          `json:"arguments"`
+	Namespace string          `json:"namespace"`
+	Arguments json.RawMessage `json:"arguments"` // a string; an object in a tool_search_call
+	Execution string          `json:"execution"`
+	Input     string          `json:"input"`
 	Output    json.RawMessage `json:"output"`
+	Tools     []responsesTool `json:"tools"`
+	Author    string          `json:"author"`
+	Recipient string          `json:"recipient"`
 }
 
 type responsesPart struct {
@@ -75,47 +77,57 @@ func responsesParts(raw json.RawMessage) ([]responsesPart, error) {
 	return out, err
 }
 
-// responsesChatRequest translates a Responses request (§9.4).
-func responsesChatRequest(body []byte) (chat.ChatRequest, error) {
+// responsesChatRequest translates a Responses request (§9.4) and returns the
+// tools it declares, which name the calls in the reply (§9.10).
+func responsesChatRequest(body []byte) (chat.ChatRequest, *responsesTools, error) {
 	var in responsesRequest
 	var out chat.ChatRequest
+	tools := &responsesTools{}
 	if err := json.Unmarshal(body, &in); err != nil {
-		return out, refuse("INVALID_JSON", "request body is not valid JSON: %v", err)
+		return out, tools, refuse("INVALID_JSON", "request body is not valid JSON: %v", err)
 	}
 	if in.PreviousResponseID != "" {
-		return out, refuse("STATELESS", "previous_response_id is not supported: Vornik stores no responses, send the whole input")
+		return out, tools, refuse("STATELESS", "previous_response_id is not supported: Vornik stores no responses, send the whole input")
 	}
 	out.Model, out.MaxTokens, out.Stream = in.Model, in.MaxOutputTokens, in.Stream
 	out.Temperature = in.Temperature
+	var err error
+	if out.ResponseFormat, tools.answer, err = in.Text.responseFormat(); err != nil {
+		return out, tools, err
+	}
 	if in.Reasoning != nil {
 		out.ReasoningEffort = in.Reasoning.Effort
 	}
-	for _, t := range in.Tools {
-		// A tool Vornik cannot serve (Codex's "namespace" sub-agent tools, a
-		// hosted web_search) is dropped, never a refusal: Codex sends them by
-		// default (found at e2e-lane 2026-12-02, design §9.4). decode logs them.
-		if !responsesServesTool(t.Type) {
-			continue
-		}
-		out.Tools = append(out.Tools, chat.Tool{Type: "function",
-			Function: chat.ToolFunction{Name: t.Name, Description: t.Description, Parameters: t.Parameters}})
+	if err := tools.add("", "", in.Tools); err != nil {
+		return out, tools, refuse("UNSUPPORTED_TOOL", "tools: %v", err)
 	}
 	if in.Instructions != "" {
 		out.Messages = append(out.Messages, chat.Message{Role: "system", Content: in.Instructions})
 	}
 	items, err := responsesItems(in.Input)
 	if err != nil {
-		return out, refuse("INVALID_INPUT", "input is neither a string nor a list of items: %v", err)
+		return out, tools, refuse("INVALID_INPUT", "input is neither a string nor a list of items: %v", err)
 	}
 	for i, it := range items {
+		if it.Type == "additional_tools" || it.Type == "tool_search_output" {
+			// Not optional: for the models Codex knows, all its tools are in the
+			// first; the second holds the tools a search found (§9.11).
+			if err = tools.add("", "", it.Tools); err != nil {
+				return out, tools, refuse("UNSUPPORTED_TOOL", "input[%d]: %v", i, err)
+			}
+			if it.Type == "additional_tools" {
+				continue
+			}
+		}
 		if out.Messages, err = appendResponsesItem(out.Messages, it); err != nil {
-			return out, refuse("UNSUPPORTED_INPUT", "input[%d]: %v", i, err)
+			return out, tools, refuse("UNSUPPORTED_INPUT", "input[%d]: %v", i, err)
 		}
 	}
-	if len(items) == 0 {
-		return out, refuse("EMPTY_INPUT", "input must be a non-empty string or list")
+	if len(out.Messages) == 0 || len(items) == 0 {
+		return out, tools, refuse("EMPTY_INPUT", "input must be a non-empty string or list")
 	}
-	return out, nil
+	out.Tools = tools.list
+	return out, tools, nil
 }
 
 func responsesItems(raw json.RawMessage) ([]responsesItem, error) {
@@ -136,9 +148,27 @@ func responsesItems(raw json.RawMessage) ([]responsesItem, error) {
 	return out, err
 }
 
-// appendResponsesItem adds one input item. A function call joins the
-// assistant message before it, so parallel calls share one message and roles
-// keep alternating.
+// argumentText is a call's arguments as the text a model wrote.
+func (it responsesItem) argumentText() string {
+	var s string
+	if len(it.Arguments) == 0 || json.Unmarshal(it.Arguments, &s) == nil {
+		return s
+	}
+	return string(it.Arguments)
+}
+
+// appendToolCall adds a call. It joins the assistant message before it, so
+// parallel calls share one message and roles keep alternating.
+func appendToolCall(msgs []chat.Message, id, name, args string) []chat.Message {
+	tc := chat.ToolCall{ID: id, Type: "function", Function: chat.FunctionCall{Name: name, Arguments: args}}
+	if n := len(msgs); n > 0 && msgs[n-1].Role == "assistant" {
+		msgs[n-1].ToolCalls = append(msgs[n-1].ToolCalls, tc)
+		return msgs
+	}
+	return append(msgs, chat.Message{Role: "assistant", ToolCalls: []chat.ToolCall{tc}})
+}
+
+// appendResponsesItem adds one input item.
 func appendResponsesItem(msgs []chat.Message, it responsesItem) ([]chat.Message, error) {
 	switch it.Type {
 	case "message", "":
@@ -147,23 +177,30 @@ func appendResponsesItem(msgs []chat.Message, it responsesItem) ([]chat.Message,
 			return nil, err
 		}
 		return append(msgs, m), nil
-	case "function_call":
-		tc := chat.ToolCall{ID: it.CallID, Type: "function", Function: chat.FunctionCall{Name: it.Name, Arguments: it.Arguments}}
-		if n := len(msgs); n > 0 && msgs[n-1].Role == "assistant" {
-			msgs[n-1].ToolCalls = append(msgs[n-1].ToolCalls, tc)
+	case "function_call", "custom_tool_call":
+		args := it.argumentText()
+		if it.Type == "custom_tool_call" {
+			args = customToolArguments(it.Input)
+		}
+		return appendToolCall(msgs, it.CallID, flatToolName(it.Namespace, it.Name), args), nil
+	case "tool_search_call":
+		if it.CallID == "" {
+			return msgs, nil // the other provider ran the search itself
+		}
+		return appendToolCall(msgs, it.CallID, toolSearchName, it.argumentText()), nil
+	case "tool_search_output":
+		if it.CallID == "" {
 			return msgs, nil
 		}
-		return append(msgs, chat.Message{Role: "assistant", ToolCalls: []chat.ToolCall{tc}}), nil
-	case "function_call_output":
-		parts, err := responsesParts(it.Output)
+		return append(msgs, chat.Message{Role: "tool", ToolCallID: it.CallID, Content: foundTools(it.Tools)}), nil
+	case "function_call_output", "custom_tool_call_output":
+		return appendToolOutput(msgs, it)
+	case "agent_message":
+		m, err := agentMessage(it)
 		if err != nil {
-			return nil, fmt.Errorf("function_call_output: %w", err)
+			return nil, err
 		}
-		texts := make([]string, 0, len(parts))
-		for _, p := range parts {
-			texts = append(texts, p.Text)
-		}
-		return append(msgs, chat.Message{Role: "tool", ToolCallID: it.CallID, Content: strings.Join(texts, "\n")}), nil
+		return append(msgs, m), nil
 	case "reasoning":
 		return msgs, nil
 	}
@@ -202,29 +239,25 @@ func responsesMessage(it responsesItem) (chat.Message, error) {
 	return m, nil
 }
 
-// responsesServesTool reports whether a Responses tool type is served: only
-// function tools.
-func responsesServesTool(typ string) bool { return typ == "function" }
+// responsesDialect is the Responses wire format, for one request.
+type responsesDialect struct {
+	s     *Server
+	tools *responsesTools
+}
 
-// responsesDialect is the Responses wire format.
-type responsesDialect struct{ s *Server }
-
-func (d responsesDialect) decode(w http.ResponseWriter, body []byte) (chat.ChatRequest, bool) {
-	req, err := responsesChatRequest(body)
+func (d *responsesDialect) decode(w http.ResponseWriter, body []byte) (chat.ChatRequest, bool) {
+	req, tools, err := responsesChatRequest(body)
 	if err != nil {
-		code := "INVALID_REQUEST"
-		if re, ok := err.(*requestError); ok {
-			code = re.code
-		}
-		d.errorReply(w, http.StatusBadRequest, code, err.Error())
+		d.errorReply(w, http.StatusBadRequest, requestErrorCode(err), err.Error())
 		return req, false
 	}
 	logIgnoredFields(d.s.logger, "responses", body, responsesKnownFields)
-	logDroppedTools(d.s.logger, "responses", droppedToolTypes(body, responsesServesTool))
+	d.tools = tools
+	logDroppedTools(d.s.logger, "responses", tools.dropped)
 	return req, true
 }
 
-func (responsesDialect) errorReply(w http.ResponseWriter, status int, code, msg string) {
+func (*responsesDialect) errorReply(w http.ResponseWriter, status int, code, msg string) {
 	respondError(w, status, code, msg)
 }
 
@@ -254,9 +287,13 @@ func outputTextPart(text string) map[string]any {
 	return map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
 }
 
-func functionCallItem(tc chat.ToolCall, args, status string) map[string]any {
-	return map[string]any{"type": "function_call", "id": functionCallItemID(tc), "call_id": tc.ID,
-		"name": tc.Function.Name, "arguments": args, "status": status}
+// finishedItemStatus: a call in a reply cut off at the output limit is not a
+// finished one; its arguments may be cut (GitHub #1269).
+func finishedItemStatus(finish string) string {
+	if finish == "length" {
+		return "incomplete"
+	}
+	return "completed"
 }
 
 // responsesObject is a response: status in_progress with no output while it
@@ -268,37 +305,44 @@ func responsesObject(ids responsesIDs, model, status string, output []any) map[s
 
 // finishedResponse is the whole reply: its message (when it has text), its
 // function calls, the status and the usage.
-func finishedResponse(ids responsesIDs, model, text string, resp *chat.ChatResponse, finish string) map[string]any {
+func finishedResponse(ids responsesIDs, tools *responsesTools, model, text string, resp *chat.ChatResponse, finish string) map[string]any {
 	output := []any{}
 	if text != "" {
-		output = append(output, responsesMessageItem(ids.msg, text, "completed"))
+		output = append(output, responsesMessageItem(ids.msg, text, finishedItemStatus(finish)))
 	}
 	for _, tc := range respMessage(resp).ToolCalls {
-		output = append(output, functionCallItem(tc, tc.Function.Arguments, "completed"))
+		output = append(output, tools.callItem(tc, true, finishedItemStatus(finish)))
 	}
 	body := responsesObject(ids, model, "completed", output)
 	if finish == "length" {
 		body["status"] = "incomplete"
 		body["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 	}
-	body["usage"] = map[string]int{"input_tokens": resp.Usage.PromptTokens, "output_tokens": resp.Usage.CompletionTokens,
-		"total_tokens": resp.Usage.TotalTokens}
+	body["usage"] = map[string]any{"input_tokens": resp.InputTokens(), "output_tokens": resp.Usage.CompletionTokens,
+		"input_tokens_details": map[string]int{"cached_tokens": resp.Usage.CacheReadTokens},
+		"total_tokens":         resp.Usage.TotalTokens}
 	return body
 }
 
-func (responsesDialect) bufferedBody(resp *chat.ChatResponse, mark *aiGenerated) any {
-	body := finishedResponse(newResponsesIDs(), resp.Model, respMessage(resp).Content, resp, respFinish(resp))
+func (d *responsesDialect) bufferedBody(resp *chat.ChatResponse, mark *aiGenerated) any {
+	body := finishedResponse(newResponsesIDs(), d.tools, resp.Model, respMessage(resp).Content, resp, respFinish(resp))
+	if why := missesSchema(d.tools.answer, resp, respMessage(resp).Content, respFinish(resp)); why != "" {
+		body["status"], body["error"] = "failed", map[string]any{"code": schemaMissedCode, "message": why}
+	}
 	if mark != nil {
 		body["ai_generated"] = *mark
 	}
 	return body
 }
 
-func (responsesDialect) newStream() streamEncoder { return &responsesStream{ids: newResponsesIDs()} }
+func (d *responsesDialect) newStream() streamEncoder {
+	return &responsesStream{ids: newResponsesIDs(), tools: d.tools}
+}
 
 // responsesStream frames Responses stream events (§9.5).
 type responsesStream struct {
 	ids      responsesIDs
+	tools    *responsesTools
 	seq      int
 	textOpen bool
 	sent     strings.Builder // the text streamed so far
@@ -347,21 +391,33 @@ func (rs *responsesStream) closeText(st *sseStream, status string) {
 }
 
 func (rs *responsesStream) finish(st *sseStream, resp *chat.ChatResponse, finish string, mark *aiGenerated) {
-	rs.closeText(st, "completed")
+	if why := missesSchema(rs.tools.answer, resp, rs.sent.String(), finish); why != "" {
+		rs.fail(st, schemaMissedCode, why, mark)
+		return
+	}
+	rs.closeText(st, finishedItemStatus(finish))
 	for _, tc := range respMessage(resp).ToolCalls {
 		i := rs.items
 		rs.items++
-		id := functionCallItemID(tc)
-		rs.emit(st, "response.output_item.added", map[string]any{"output_index": i, "item": functionCallItem(tc, "", "in_progress")})
-		rs.emit(st, "response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": i, "delta": tc.Function.Arguments})
-		rs.emit(st, "response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": i, "arguments": tc.Function.Arguments})
-		rs.emit(st, "response.output_item.done", map[string]any{"output_index": i, "item": functionCallItem(tc, tc.Function.Arguments, "completed")})
+		id, done := functionCallItemID(tc), rs.tools.callItem(tc, true, finishedItemStatus(finish))
+		event, field := "response.function_call_arguments", "arguments"
+		if done["type"] == "custom_tool_call" {
+			event, field = "response.custom_tool_call_input", "input"
+		}
+		rs.emit(st, "response.output_item.added", map[string]any{"output_index": i, "item": rs.tools.callItem(tc, false, "in_progress")})
+		if done["type"] != "tool_search_call" { // its arguments are an object, with no text events
+			rs.emit(st, event+".delta", map[string]any{"item_id": id, "output_index": i, "delta": done[field]})
+			rs.emit(st, event+".done", map[string]any{"item_id": id, "output_index": i, field: done[field]})
+		}
+		rs.emit(st, "response.output_item.done", map[string]any{"output_index": i, "item": done})
 	}
-	ev := map[string]any{"response": finishedResponse(rs.ids, st.model, rs.sent.String(), resp, finish)}
+	ev := map[string]any{"response": finishedResponse(rs.ids, rs.tools, st.model, rs.sent.String(), resp, finish)}
 	if mark != nil {
 		ev["ai_generated"] = *mark
 	}
-	rs.emit(st, "response.completed", ev)
+	// OpenAI ends a reply cut off at the output limit with response.incomplete;
+	// on response.completed Codex took half an answer for a whole one (#1277).
+	rs.emit(st, "response."+finishedItemStatus(finish), ev)
 }
 
 func (rs *responsesStream) fail(st *sseStream, code, msg string, mark *aiGenerated) {

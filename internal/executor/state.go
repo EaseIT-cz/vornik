@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // executionState tracks the progress of a workflow execution across steps.
@@ -30,11 +30,14 @@ type executionState struct {
 	// CallResume is set by a call_project step at dispatch and read by the
 	// caller's resume, which routes on the call's outcome (GitHub #636,
 	// #664; inter-project orchestration design, amendment 2026-11-06).
-	CallResume          *callResume    `json:"callResume,omitempty"`
-	ApprovalPendingStep string         `json:"approvalPendingStep,omitempty"`
-	ApprovalGrantedStep string         `json:"approvalGrantedStep,omitempty"`
-	VisitCounts         map[string]int `json:"visitCounts,omitempty"`
-	Iterations          int            `json:"iterations,omitempty"`
+	CallResume          *callResume `json:"callResume,omitempty"`
+	ApprovalPendingStep string      `json:"approvalPendingStep,omitempty"`
+	// ApprovalPendingSince is when this wait began. It tells two visits of
+	// one approval step apart (GitHub #1508).
+	ApprovalPendingSince string         `json:"approvalPendingSince,omitempty"`
+	ApprovalGrantedStep  string         `json:"approvalGrantedStep,omitempty"`
+	VisitCounts          map[string]int `json:"visitCounts,omitempty"`
+	Iterations           int            `json:"iterations,omitempty"`
 	// PlanSteps and PlanIndex track progress within a "plan" step so that
 	// execution can resume from the right role after a daemon restart.
 	PlanSteps       []string `json:"planSteps,omitempty"`
@@ -103,6 +106,9 @@ type executionState struct {
 	InFlightStepID      string `json:"inFlightStepId,omitempty"`
 	InFlightContainerID string `json:"inFlightContainerId,omitempty"`
 	InFlightTempRoot    string `json:"inFlightTempRoot,omitempty"`
+	// InFlightBaseline is what the running step is judged against. Nil in a
+	// checkpoint of a daemon before 2027.1.0.
+	InFlightBaseline *stepBaseline `json:"inFlightBaseline,omitempty"`
 	// ComplexityTier is the planner's complexity verdict for this task
 	// (trivial|standard|complex|open_ended). Written by the planning
 	// step's outcome handler (lead outcome, or dev-pipeline analyst),
@@ -142,6 +148,12 @@ type executionState struct {
 	// an automatic resume (permanent-failure design §8.3 D5). Empty for every
 	// other execution.
 	AutoResumedFrom string `json:"autoResumedFrom,omitempty"`
+	// HeldPublish is set when a mission's publishing step waits for the
+	// operator (held_publish_1297.go).
+	HeldPublish *heldPublish `json:"heldPublish,omitempty"`
+	// UnpublishedWork is counted when the work of a mission's job is kept
+	// (unpublished_1359.go).
+	UnpublishedWork *registry.UnpublishedWork `json:"unpublishedWork,omitempty"`
 }
 
 // ParallelJoinState is the descriptor-only record of an in-flight parallel
@@ -219,13 +231,19 @@ type ResumeStatus struct {
 	TaskID      string
 	ExecutionID string
 	ResumedAt   time.Time
+	// TaskStatus is what the resume made of the task: RUNNING when a run went
+	// on, otherwise what ResumeTask put it back to.
+	TaskStatus persistence.TaskStatus
+	// ApprovedStep is the approval step that this resume approved, if any.
+	ApprovedStep string
 }
 
 // saveCheckpoint persists the current workflow position and state.
 func (e *Executor) saveCheckpoint(ctx context.Context, execution *persistence.Execution, nextStepID string, completedSteps []string, state executionState) error {
 	state.CurrentStepID = nextStepID
 	state.CompletedSteps = append([]string{}, completedSteps...)
-	return e.saveExecutionState(ctx, execution, state)
+	// The step before it has run, and may not run twice (GitHub #1128, #1286, #1395).
+	return e.recordFinished(ctx, func() error { return e.saveExecutionState(ctx, execution, state) })
 }
 
 // sanitizeCheckpointBytes replaces any step result that is not valid JSON with a
@@ -301,6 +319,14 @@ func (e *Executor) saveExecutionState(ctx context.Context, execution *persistenc
 	return e.execRepo.SaveStateSnapshot(ctx, execution.ID, snapshot, state.CurrentStepID, state.CompletedSteps)
 }
 
+// stepBaseline is the state a step started from. Its result is judged against
+// it: which files the step wrote, and which commits it made.
+type stepBaseline struct {
+	StartedAt time.Time           `json:"startedAt"`
+	Artifacts ArtifactDirSnapshot `json:"artifacts,omitempty"`
+	HEAD      string              `json:"head,omitempty"`
+}
+
 // markStepInFlight records the running container + its temp root for the
 // current step so a crash-recovery can adopt it (see executionState's
 // InFlight* fields). Best-effort: a save failure just means recovery
@@ -308,7 +334,7 @@ func (e *Executor) saveExecutionState(ctx context.Context, execution *persistenc
 // the step. Loads the current snapshot (which the workflow loop checkpointed
 // with CurrentStepID=stepID just before dispatch) so the other state fields
 // are preserved.
-func (e *Executor) markStepInFlight(ctx context.Context, execution *persistence.Execution, stepID, containerID, tempRoot string) {
+func (e *Executor) markStepInFlight(ctx context.Context, execution *persistence.Execution, stepID, containerID, tempRoot string, baseline stepBaseline) {
 	if e == nil || execution == nil || containerID == "" {
 		return
 	}
@@ -316,6 +342,7 @@ func (e *Executor) markStepInFlight(ctx context.Context, execution *persistence.
 	st.InFlightStepID = stepID
 	st.InFlightContainerID = containerID
 	st.InFlightTempRoot = tempRoot
+	st.InFlightBaseline = &baseline
 	if err := e.saveExecutionState(ctx, execution, st); err != nil {
 		e.logger.Warn().Err(err).Str("execution_id", execution.ID).Str("step", stepID).
 			Msg("re-attach: failed to record in-flight container; a crash here would re-spawn the step")
@@ -324,27 +351,46 @@ func (e *Executor) markStepInFlight(ctx context.Context, execution *persistence.
 
 // reattachInFlightContainer reports whether stepID has an in-flight container
 // from a prior (crashed) run that can be ADOPTED instead of re-spawned, and
-// if so returns its id + the output dir to read result.json from. Returns
+// if so returns its id, the temp root whose folders it has mounted, and what
+// the step is judged against (design 06 §9.9 W3). Returns
 // ok=false (→ run the step fresh) on any uncertainty: no record, a record for
 // a different step, or a container the runtime can no longer find (e.g. pruned
 // or lost to a host reboot — in which case the temp root is gone too, so
 // re-spawn is correct). This is the ONLY place re-attach changes behavior, and
 // it changes it only on the recovery path; a fresh run never has a matching
 // record at handler entry.
-func (e *Executor) reattachInFlightContainer(ctx context.Context, execution *persistence.Execution, stepID string) (containerID, outputDir string, ok bool) {
+func (e *Executor) reattachInFlightContainer(ctx context.Context, execution *persistence.Execution, stepID string) (containerID, tempRoot string, baseline stepBaseline, ok bool) {
 	if e == nil || execution == nil || e.runtime == nil {
-		return "", "", false
+		return "", "", stepBaseline{}, false
 	}
 	st := loadExecutionState(execution)
 	if st.InFlightStepID != stepID || st.InFlightContainerID == "" || st.InFlightTempRoot == "" {
-		return "", "", false
+		return "", "", stepBaseline{}, false
 	}
 	c, err := e.runtime.InspectContainer(ctx, st.InFlightContainerID)
 	if err != nil || c == nil {
 		e.logger.Info().Str("execution_id", execution.ID).Str("step", stepID).
 			Str("container_id", st.InFlightContainerID).
 			Msg("re-attach: in-flight container not found — running the step fresh")
-		return "", "", false
+		return "", "", stepBaseline{}, false
+	}
+	if b := st.InFlightBaseline; b == nil || b.StartedAt.IsZero() || !isExecTempRoot(st.InFlightTempRoot) {
+		// Without its folders, or without what it is judged against, its
+		// result cannot be checked (design 06 §9.9 W3). End it, so that two
+		// agents never work on the step at once.
+		e.logger.Warn().Str("execution_id", execution.ID).Str("step", stepID).
+			Str("container_id", st.InFlightContainerID).Str("temp_root", st.InFlightTempRoot).
+			Bool("has_baseline", st.InFlightBaseline != nil).
+			Msg("re-attach: the container's folders or its record are missing; running the step fresh")
+		if c.TaskID != execution.TaskID {
+			e.logger.Warn().Str("container_id", st.InFlightContainerID).Str("container_task", c.TaskID).
+				Msg("re-attach: the recorded container is another task's; it is left alone")
+		} else {
+			if err := removeContainerBounded(e.runtime, st.InFlightContainerID, true); err != nil {
+				e.logger.Warn().Err(err).Str("container_id", st.InFlightContainerID).Msg("re-attach: could not end the container")
+			}
+		}
+		return "", "", stepBaseline{}, false
 	}
 	// Container still exists (running or exited). waitForCompletion handles
 	// both: it blocks on a running one and returns immediately for an exited
@@ -352,7 +398,11 @@ func (e *Executor) reattachInFlightContainer(ctx context.Context, execution *per
 	e.logger.Info().Str("execution_id", execution.ID).Str("step", stepID).
 		Str("container_id", st.InFlightContainerID).Str("status", string(c.Status)).
 		Msg("re-attach: adopting in-flight container after recovery (not re-spawning)")
-	return st.InFlightContainerID, filepath.Join(st.InFlightTempRoot, "output"), true
+	baseline = *st.InFlightBaseline
+	if baseline.Artifacts == nil {
+		baseline.Artifacts = ArtifactDirSnapshot{}
+	}
+	return st.InFlightContainerID, st.InFlightTempRoot, baseline, true
 }
 
 // loadExecutionState reconstructs the execution state from a persisted execution record.
@@ -538,12 +588,8 @@ func (e *Executor) pauseClaimedHandle(handle *executionHandle, reason string) (*
 	// goroutine then finalised as FAILED/COMPLETED and overwrote
 	// the operator's intent. Live evidence: T-…1c44 (2026-05-23) —
 	// task paused at 17:02:33, merge step ran 24s later, FAILED
-	// overwrote PAUSED. The conditional UpdateStatus call here
-	// uses the bare UpdateStatus (not TransitionConditional)
-	// because the validate-transition check in the caller already
-	// gated on RUNNING; if the row drifted between then and here,
-	// the race is benign — handleFailure's defensive check below
-	// catches it.
+	// overwrote PAUSED. The write is conditional, so a task that
+	// ended between the caller's check and here keeps its status.
 	if ok, terr := e.taskRepo.TransitionConditional(context.Background(), taskID,
 		[]persistence.TaskStatus{
 			persistence.TaskStatusRunning,
@@ -672,15 +718,77 @@ func (e *Executor) waitForExecutionCleanup(taskID string, timeout time.Duration)
 	}
 }
 
-// ResumeTask is the error-only wrapper around Resume that satisfies
-// the ui.ExecutorInterface contract. The UI doesn't need the
-// ResumeStatus payload — it only checks success/error to decide
-// between in-place resume vs fresh dispatch fallback (2026-05-26
-// fix — the UI resume button used to flip task→QUEUED creating a
-// new execution while the paused one sat parked).
-func (e *Executor) ResumeTask(taskID string) error {
-	_, err := e.Resume(taskID)
-	return err
+// ResumeTask ends the pause of a PAUSED task. It is the one way to do that, for
+// the task page, REST and vornikctl (05-scheduler §4.8, GitHub #1439). A paused
+// run goes on in place; a task that was paused while it waited goes back to
+// waiting; without either it is queued and starts at its first step. It never
+// grants an approval: only Resume, which names the execution, does.
+//
+// ErrResumeRefused: nothing was changed; the message says why, and whether to
+// try again. The caller wakes the scheduler when no run went on.
+func (e *Executor) ResumeTask(taskID string) (*ResumeStatus, error) {
+	st, err := e.resume(taskID, true, nil)
+	if err == nil && st.TaskStatus == persistence.TaskStatusWaitingForChildren {
+		// A subtask that ended during the pause found nobody waiting.
+		ctx, cancel := context.WithTimeout(context.Background(), defaultResumeIOTimeout)
+		defer cancel()
+		e.unblockParentIfChildrenDone(ctx, taskID)
+	}
+	return st, err
+}
+
+// afterPause says what a PAUSED task becomes when it is resumed. RUNNING: its
+// paused execution goes on. "": a run of it is starting or ending.
+func afterPause(task *persistence.Task, exec *persistence.Execution) persistence.TaskStatus {
+	if exec == nil {
+		return persistence.TaskStatusQueued
+	}
+	switch exec.Status {
+	case persistence.ExecutionStatusPaused:
+		state := loadExecutionState(exec)
+		switch {
+		case state.ApprovalPendingStep != "":
+			return persistence.TaskStatusPending
+		case state.PausedReason == PauseReasonAwaitingChildren && state.CallResume == nil:
+			return persistence.TaskStatusWaitingForChildren
+		}
+		return persistence.TaskStatusRunning
+	case persistence.ExecutionStatusRunning, persistence.ExecutionStatusPending:
+		return ""
+	case persistence.ExecutionStatusCompleted: // it stopped to ask
+		if task.OpenCheckpointID != nil && *task.OpenCheckpointID != "" {
+			return persistence.TaskStatusAwaitingInput
+		}
+	}
+	return persistence.TaskStatusQueued
+}
+
+// waitAgain ends the pause of a task that has no run to go on with. It returns
+// nil, nil when the paused run goes on (afterPause); resume then does that.
+func (e *Executor) waitAgain(ctx context.Context, task *persistence.Task, exec *persistence.Execution) (*ResumeStatus, error) {
+	if task.Status != persistence.TaskStatusPaused {
+		return nil, e.resumeRefused(task.ID, task.Status)
+	}
+	to := afterPause(task, exec)
+	if to == persistence.TaskStatusRunning {
+		return nil, nil
+	}
+	if to == "" {
+		return nil, fmt.Errorf("%w: execution %s of task %s is %s: a run is starting or ending; try again in a moment, or cancel the task if it stays so", ErrResumeRefused, exec.ID, task.ID, exec.Status)
+	}
+	moved, err := e.taskRepo.TransitionConditional(ctx, task.ID, []persistence.TaskStatus{persistence.TaskStatusPaused}, to,
+		persistence.TransitionOpts{ClearLease: true})
+	if err != nil {
+		return nil, fmt.Errorf("failed to update task status: %w", err)
+	}
+	if !moved {
+		return nil, fmt.Errorf("%w: task %s is no longer paused", ErrResumeRefused, task.ID)
+	}
+	st := &ResumeStatus{TaskID: task.ID, ResumedAt: time.Now(), TaskStatus: to}
+	if exec != nil {
+		st.ExecutionID = exec.ID
+	}
+	return st, nil
 }
 
 // ErrResumeRefused reports that Resume wrote nothing because the task (or its
@@ -704,7 +812,8 @@ func resumableTaskStatuses() []persistence.TaskStatus {
 	}
 }
 
-// Resume continues a paused execution.
+// Resume continues a paused execution. When the execution waits at an approval
+// step, this IS the approval.
 //
 // Its first write is the task's conditional move to RUNNING from
 // resumableTaskStatuses (GitHub #421): a resume that read the rows just before
@@ -728,12 +837,35 @@ func resumableTaskStatuses() []persistence.TaskStatus {
 // database that stops answering cannot hold e.mu indefinitely
 // (outcome-quality LLD §S7 #9).
 func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
+	return e.resume(taskID, false, nil)
+}
+
+// ResumeSeen is Resume for a caller that says which approval step it saw, ""
+// for none. When another one waits, or none, it is refused (ErrResumeRefused):
+// a repeated approval released the next approval step too (GitHub #1505). since
+// is when the wait it saw began, "" when it does not say: a loop can come back
+// to the step it names (GitHub #1508). Both are compared under e.mu, so they
+// cannot change before the run goes on.
+func (e *Executor) ResumeSeen(taskID, approvalStep, since string) (*ResumeStatus, error) {
+	return e.resume(taskID, false, &seenApproval{step: approvalStep, since: since})
+}
+
+// seenApproval is the approval wait that the caller of ResumeSeen looked at.
+type seenApproval struct{ step, since string }
+
+// resume is Resume, or ResumeTask when pauseOnly is set: then it starts from
+// PAUSED only, and does no more than end the pause (afterPause). seen is the
+// approval wait of ResumeSeen, nil when the caller did not say.
+func (e *Executor) resume(taskID string, pauseOnly bool, seen *seenApproval) (*ResumeStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// Check if task is already being executed
+	if e.shuttingDown {
+		return nil, fmt.Errorf("%w: the daemon is shutting down; resume task %s when it is back", ErrResumeRefused, taskID)
+	}
+	// A pause marks the task PAUSED a moment before its run has ended.
 	if _, exists := e.activeExecutions[taskID]; exists {
-		return nil, fmt.Errorf("task %s is already being executed", taskID)
+		return nil, fmt.Errorf("%w: task %s is already being executed; if you have just paused it, try again in a moment", ErrResumeRefused, taskID)
 	}
 
 	// Every database call below runs while e.mu is held, so each is bounded
@@ -754,12 +886,7 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 	defer cancelTask()
 	ioCtx, cancelIO := context.WithDeadline(context.Background(), deadline)
 	defer cancelIO()
-	bounded := func(err error) error {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("resume: the database did not answer within %s: %w", bound, err)
-		}
-		return err
-	}
+	bounded := func(err error) error { return resumeError(err, bound) }
 
 	// Get the task
 	task, err := e.taskRepo.Get(taskCtx, taskID)
@@ -769,52 +896,71 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 
 	// Get execution record
 	exec, err := e.execRepo.GetByTaskID(ioCtx, taskID)
-	if err != nil {
+	if err != nil && (!pauseOnly || !errors.Is(err, persistence.ErrNotFound)) {
 		return nil, fmt.Errorf("failed to get execution record: %w", bounded(err))
 	}
+
+	from := resumableTaskStatuses()
+	if pauseOnly {
+		from = []persistence.TaskStatus{persistence.TaskStatusPaused}
+		if st, err := e.waitAgain(ioCtx, task, exec); st != nil || err != nil {
+			return st, bounded(err)
+		}
+	}
+
+	if seen != nil {
+		st := loadExecutionState(exec)
+		if waits := st.ApprovalPendingStep; waits != seen.step {
+			return nil, fmt.Errorf("%w: %s; look at the task again", ErrResumeRefused, approvalMoved(seen.step, waits))
+		}
+		if seen.since != "" && seen.since != st.ApprovalPendingSince {
+			return nil, fmt.Errorf("%w: the wait you approve is over; the run waits for the approval of step %q again; look at the task again", ErrResumeRefused, seen.step)
+		}
+	}
+
+	return e.goOn(ioCtx, task, exec, from, bound)
+}
+
+// approvalMoved says why a resume that named an approval step was refused.
+func approvalMoved(seen, waits string) string {
+	switch {
+	case waits == "":
+		return fmt.Sprintf("approval step %q is not waiting any more", seen)
+	case seen == "":
+		return fmt.Sprintf("the run now waits for the approval of step %q", waits)
+	}
+	return fmt.Sprintf("approval step %q is not waiting any more; the run now waits for the approval of step %q", seen, waits)
+}
+
+// resumeError says it when the shared deadline of a resume ran out.
+func resumeError(err error, bound time.Duration) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("resume: the database did not answer within %s: %w", bound, err)
+	}
+	return err
+}
+
+// goOn moves a task and its paused execution to RUNNING and starts the run at
+// its checkpoint. resume calls it with e.mu held and with its deadline in ioCtx.
+func (e *Executor) goOn(ioCtx context.Context, task *persistence.Task, exec *persistence.Execution, from []persistence.TaskStatus, bound time.Duration) (*ResumeStatus, error) {
+	taskID := task.ID
+	bounded := func(err error) error { return resumeError(err, bound) }
 
 	// Verify execution is paused
 	if exec.Status != persistence.ExecutionStatusPaused {
 		return nil, fmt.Errorf("execution is not paused (status: %s)", exec.Status)
 	}
 
-	// The task gate (GitHub #421). The snapshot check is the fast path for a
-	// clear message; the conditional write is the guarantee, because a cancel
-	// can land between the read above and this write. Nothing has been
-	// written yet, so a refusal leaves the claim, the snapshot and the
-	// execution row exactly as they were.
 	fromStatus := task.Status
-	if !slices.Contains(resumableTaskStatuses(), fromStatus) {
-		return nil, e.resumeRefused(taskID, fromStatus)
-	}
-	moved, err := e.taskRepo.TransitionConditional(ioCtx, taskID, resumableTaskStatuses(),
-		persistence.TaskStatusRunning, persistence.TransitionOpts{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to update task status: %w", bounded(err))
-	}
-	if !moved {
-		current := persistence.TaskStatus("unknown")
-		if cur, gerr := e.taskRepo.Get(ioCtx, taskID); gerr == nil && cur != nil {
-			current = cur.Status
-		}
-		return nil, e.resumeRefused(taskID, current)
+	if err := e.takeForResume(ioCtx, task, from); err != nil {
+		return nil, bounded(err)
 	}
 	// From here on the task reads RUNNING; a failure puts it back, and only
 	// while it still reads RUNNING (a cancel that has since moved it stands).
 	// The put-back has its own bound, not ioCtx's: the failure it undoes may
 	// be ioCtx's deadline, and a put-back on an expired context would leave
 	// the task RUNNING with no goroutine (code review 2026-10-17 cf90 F1).
-	undo := func() {
-		undoCtx, cancelUndo := context.WithTimeout(context.Background(), bound)
-		defer cancelUndo()
-		if ok, uerr := e.taskRepo.TransitionConditional(undoCtx, taskID,
-			[]persistence.TaskStatus{persistence.TaskStatusRunning}, fromStatus,
-			persistence.TransitionOpts{}); uerr != nil || !ok {
-			e.logger.Warn().Err(uerr).Bool("moved", ok).Str("task_id", taskID).
-				Str("status", string(fromStatus)).
-				Msg("resume: could not put the task back after a failed resume")
-		}
-	}
+	undo := func() { e.undoResume(taskID, fromStatus, bound) }
 
 	// Release the claim BEFORE any state write below: while it stands,
 	// saveExecutionState re-stamps its reason onto every snapshot, which
@@ -825,7 +971,8 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 	e.releasePauseClaim(taskID)
 
 	state := loadExecutionState(exec)
-	if state.ApprovalPendingStep != "" {
+	approved := state.ApprovalPendingStep
+	if approved != "" {
 		state.ApprovalGrantedStep = state.ApprovalPendingStep
 		state.ApprovalPendingStep = ""
 		state.PausedReason = ""
@@ -870,6 +1017,9 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 		startedAt: time.Now(),
 		cancel:    cancel,
 		ctx:       execCtx,
+		resumed:   true, // no leaseID: a lease found here is a dispatch's; keepRunLease takes one
+		attempt:   task.Attempt,
+		continues: goesOn(state),
 	}
 	e.activeExecutions[taskID] = handle
 	e.syncActiveGaugeLocked()
@@ -878,6 +1028,7 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
+		go e.keepRunLease(execCtx, handle)
 		e.runExecution(execCtx, task, exec)
 	}()
 
@@ -885,7 +1036,49 @@ func (e *Executor) Resume(taskID string) (*ResumeStatus, error) {
 		TaskID:      taskID,
 		ExecutionID: exec.ID,
 		ResumedAt:   time.Now(),
+		TaskStatus:  persistence.TaskStatusRunning,
+
+		ApprovedStep: approved,
 	}, nil
+}
+
+// takeForResume is the task gate of a resume (GitHub #421): it moves the task to
+// RUNNING. The snapshot check is the fast path for a clear message; the
+// conditional write is the guarantee, because a cancel can land between the
+// read and this write. Nothing has been written yet, so a refusal leaves the
+// claim, the snapshot and the execution row exactly as they were.
+func (e *Executor) takeForResume(ctx context.Context, task *persistence.Task, from []persistence.TaskStatus) error {
+	if !slices.Contains(from, task.Status) {
+		return e.resumeRefused(task.ID, task.Status)
+	}
+	moved, err := e.taskRepo.TransitionConditional(ctx, task.ID, from,
+		persistence.TaskStatusRunning, persistence.TransitionOpts{})
+	if err != nil {
+		return fmt.Errorf("failed to update task status: %w", err)
+	}
+	if moved {
+		return nil
+	}
+	current := persistence.TaskStatus("unknown")
+	if cur, err := e.taskRepo.Get(ctx, task.ID); err == nil && cur != nil {
+		current = cur.Status
+	}
+	return e.resumeRefused(task.ID, current)
+}
+
+// undoResume puts a task back to the status a failed resume found it in.
+func (e *Executor) undoResume(taskID string, from persistence.TaskStatus, bound time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	ok := false
+	// Repeated while SQLite is locked, which may be what failed the resume.
+	if err := retryBusy(ctx, func() (err error) {
+		ok, err = e.taskRepo.TransitionConditional(ctx, taskID, []persistence.TaskStatus{persistence.TaskStatusRunning}, from, persistence.TransitionOpts{})
+		return err
+	}); err != nil || !ok {
+		e.logger.Warn().Err(err).Bool("moved", ok).Str("task_id", taskID).Str("status", string(from)).
+			Msg("resume: could not put the task back after a failed resume")
+	}
 }
 
 // recordStepResult makes a successful step's result readable by every later

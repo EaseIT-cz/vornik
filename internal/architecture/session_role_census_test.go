@@ -26,13 +26,13 @@ var sessionRoleReaders = map[string]int{
 	"internal/ui/task_conversation.go":   2,
 	"internal/service/container_http.go": 1,
 	"internal/ui/setup.go":               1,
-	"internal/ui/server.go":              2, // #764 ownerReadOnly
+	"internal/ui/server.go":              3, // #764 ownerReadOnly, #1381 mayCreate
 	"internal/ui/project_copies.go":      1, // #1225 isProjectUser
 	"internal/ui/projects_new.go":        2,
 	"internal/ui/projects_new_wizard.go": 1,
 	"internal/ui/story.go":               1,
 	"internal/ui/composer_preview.go":    1,
-	"internal/ui/dashboard.go":           4, // + the owner's fresh-install redirect (#779) and the no-chat redirect (#807), both == tenant_admin
+	"internal/ui/dashboard.go":           5, // + the link to skills (#1381), != user, + the owner's fresh-install redirect (#779) and the no-chat redirect (#807), both == tenant_admin
 	"internal/ui/inbox.go":               1,
 	"internal/api/surface.go":            1, // logTenantAdminDecision (M1b)
 	"internal/api/owner_export_581.go":   1, // the owner export: tenant_admin only (#581 D5)

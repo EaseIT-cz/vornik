@@ -819,3 +819,20 @@ func TestProjectArtifactsRouterRejectsNonPostDelete(t *testing.T) {
 		assert.Equal(t, http.StatusMethodNotAllowed, w.Code, "method=%s", method)
 	}
 }
+
+// GitHub #1594: artifacts/ as a link listed another project's files, and the
+// download followed it to any folder of the machine.
+func TestArtifacts_FolderThatIsALinkOutIsRefused_1594(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "b", "artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "b", "artifacts", "x.md"), []byte("b"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "x.md"), []byte("host"), 0o600))
+	for project, target := range map[string]string{"a": "../b/artifacts", "c": outside} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, project), 0o755))
+		require.NoError(t, os.Symlink(target, filepath.Join(root, project, "artifacts")))
+		rows, err := listArtifactFiles(root, project)
+		assert.Error(t, err, "%s lists %v", project, rows)
+		full, err := resolveArtifactPath(root, project, "x.md")
+		assert.Error(t, err, "%s opens %s", project, full)
+	}
+}

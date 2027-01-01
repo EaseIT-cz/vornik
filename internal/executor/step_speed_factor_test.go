@@ -13,29 +13,24 @@ import (
 // scaled only the lease, which the scheduler already renews.
 
 func TestApplySpeedFactor(t *testing.T) {
-	ephemeral := &registry.SwarmRole{Name: "coder", RuntimePolicy: "ephemeral"}
-	warm := &registry.SwarmRole{Name: "lead", RuntimePolicy: "warm"}
 	floor := 5 * time.Minute
 	cases := []struct {
 		name           string
 		budget, native time.Duration
 		factor         float64
-		role           *registry.SwarmRole
 		want           time.Duration
 	}{
-		{"factor 2 doubles the tier-scaled budget", 15 * time.Minute, 30 * time.Minute, 2, ephemeral, 30 * time.Minute},
-		{"factor 1 is today", 15 * time.Minute, 30 * time.Minute, 1, ephemeral, 15 * time.Minute},
-		{"factor 0.5 halves an ephemeral budget", 40 * time.Minute, 40 * time.Minute, 0.5, ephemeral, 20 * time.Minute},
-		{"factor 0.5 stops at the floor", 8 * time.Minute, 8 * time.Minute, 0.5, ephemeral, 5 * time.Minute},
-		{"the floor never raises above native", 3 * time.Minute, 3 * time.Minute, 0.5, ephemeral, 3 * time.Minute},
-		{"a warm role is stretched", 30 * time.Minute, 30 * time.Minute, 2, warm, 60 * time.Minute},
-		{"a warm role is never shrunk", 30 * time.Minute, 30 * time.Minute, 0.5, warm, 30 * time.Minute},
-		{"no timeout stays no timeout", 0, 0, 4, ephemeral, 0},
-		{"a zero factor is today", 15 * time.Minute, 30 * time.Minute, 0, ephemeral, 15 * time.Minute},
+		{"factor 2 doubles the tier-scaled budget", 15 * time.Minute, 30 * time.Minute, 2, 30 * time.Minute},
+		{"factor 1 is today", 15 * time.Minute, 30 * time.Minute, 1, 15 * time.Minute},
+		{"factor 0.5 halves an ephemeral budget", 40 * time.Minute, 40 * time.Minute, 0.5, 20 * time.Minute},
+		{"factor 0.5 stops at the floor", 8 * time.Minute, 8 * time.Minute, 0.5, 5 * time.Minute},
+		{"the floor never raises above native", 3 * time.Minute, 3 * time.Minute, 0.5, 3 * time.Minute},
+		{"no timeout stays no timeout", 0, 0, 4, 0},
+		{"a zero factor is today", 15 * time.Minute, 30 * time.Minute, 0, 15 * time.Minute},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := applySpeedFactor(c.budget, c.native, c.factor, c.role, floor); got != c.want {
+			if got := applySpeedFactor(c.budget, c.native, c.factor, floor); got != c.want {
 				t.Fatalf("applySpeedFactor = %s, want %s", got, c.want)
 			}
 		})

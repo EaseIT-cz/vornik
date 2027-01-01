@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/reminders"
 )
 
 // chatStub is a chat.Provider that returns a fixed response body
@@ -61,6 +63,7 @@ type reminderRepoSpy struct {
 	cancelled   []string
 	deleted     []string
 	insertErr   error
+	pending     int
 	lastListArg persistence.ReminderListFilter
 	paused      []string
 	pauseErr    error
@@ -118,7 +121,7 @@ func (r *reminderRepoSpy) MarkTaskSpawned(_ context.Context, _, _ string, _ *tim
 func (r *reminderRepoSpy) ClaimDelivery(_ context.Context, _ string) (*persistence.Reminder, bool, error) {
 	return nil, false, nil
 }
-func (r *reminderRepoSpy) FinalizeDelivery(_ context.Context, _, _ string, _ bool) error {
+func (r *reminderRepoSpy) FinalizeDelivery(_ context.Context, _, _ string, _ bool, _ *time.Time) error {
 	return nil
 }
 func (r *reminderRepoSpy) CountTaskByOperator(_ context.Context, _ string) (int, error) {
@@ -133,7 +136,7 @@ func (r *reminderRepoSpy) Delete(_ context.Context, id string) error {
 	return nil
 }
 func (r *reminderRepoSpy) CountPendingByOperator(_ context.Context, _ string) (int, error) {
-	return 0, nil
+	return r.pending, nil
 }
 func (r *reminderRepoSpy) UpdateFields(_ context.Context, _ string, _ persistence.ReminderFieldUpdate) error {
 	return nil
@@ -165,6 +168,14 @@ func (r *reminderRepoSpy) Resume(_ context.Context, id string, nextFireAt time.T
 	return nil
 }
 
+// ListAwaitingEnded is not used here (GitHub #1258).
+func (r *reminderRepoSpy) ClaimEnded(context.Context, string, persistence.TaskStatus, time.Time) (*persistence.Reminder, bool, error) {
+	return nil, false, nil
+}
+func (r *reminderRepoSpy) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return nil, nil
+}
+
 // ReclaimStuckFiring is Task 14's crash-recovery sweep addition. Not
 // exercised by the from-text extraction tests — compile stub only.
 func (r *reminderRepoSpy) ReclaimStuckFiring(_ context.Context, _ time.Time, _ int) ([]*persistence.Reminder, error) {
@@ -173,9 +184,9 @@ func (r *reminderRepoSpy) ReclaimStuckFiring(_ context.Context, _ time.Time, _ i
 
 // validParserBody is the canonical happy-path LLM response —
 // future-dated, parseable, high confidence.
-const validParserBody = `{
+var validParserBody = `{
   "kind": "one_shot",
-  "fire_at_utc": "2099-01-01T09:00:00Z",
+  "fire_at_utc": "` + time.Now().UTC().AddDate(0, 1, 0).Format(time.RFC3339) + `",
   "content": "check the deploy",
   "confidence": 0.92,
   "reasoning": "operator said 'in 3 hours'"
@@ -267,10 +278,11 @@ func TestCreateFromText_DryRunSkipsCommit(t *testing.T) {
 // must persist both, and the response surfaces them so the CLI
 // confirmation prompt can show the parsed schedule.
 func TestCreateFromText_RecurringCommitsCronRow(t *testing.T) {
-	const recurringBody = `{
+	// A fixed end date failed this test from the last Monday before it.
+	recurringBody := `{
 		"kind": "recurring",
 		"cron_expr": "0 9 * * 1",
-		"recurrence_until_utc": "2027-01-01T00:00:00Z",
+		"recurrence_until_utc": "` + time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339) + `",
 		"content": "send the news digest",
 		"confidence": 0.95,
 		"reasoning": "operator said 'every Monday at 9'"
@@ -362,6 +374,46 @@ func TestCreateFromText_PastFireAtYields422(t *testing.T) {
 	}
 	if len(repo.inserted) != 0 {
 		t.Errorf("past fire_at should not commit")
+	}
+}
+
+// GitHub #1354: vornikctl and the REST API created reminders past the limits
+// that chat has. Found at: review; a user sees it in the API's answer.
+func TestCreateFromText_1354_LimitsApply(t *testing.T) {
+	oneShot := func(year int, content string) string {
+		return fmt.Sprintf(`{"kind":"one_shot","fire_at_utc":"%d-01-01T09:00:00Z","content":%q,"confidence":0.95,"reasoning":"r"}`, year, content)
+	}
+	near := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	for _, tc := range []struct {
+		name, parsed string
+		pending      int
+		says         string // "" means created
+	}{
+		{"too many pending", validParserBody, reminders.MaxPendingPerOperator, "cap=50"},
+		{"one below the cap", validParserBody, reminders.MaxPendingPerOperator - 1, ""},
+		{"too far ahead", oneShot(time.Now().Year()+3, "x"), 0, "365 days"},
+		{"too long", oneShot(time.Now().Year()+1, strings.Repeat("ř", reminders.MaxContentLength+1)), 0, "2000 characters"},
+		{"the longest text", strings.Replace(oneShot(1, strings.Repeat("ř", reminders.MaxContentLength)), "1-01-01T09:00:00Z", near, 1), 0, ""},
+	} {
+		for _, dryRun := range []bool{true, false} {
+			repo := &reminderRepoSpy{pending: tc.pending}
+			s := newFromTextServer(t, repo, &chatStub{body: tc.parsed})
+			rec := postFromText(t, s, strings.Replace(validRequestBody(), `"channel_ref": "42"`,
+				fmt.Sprintf(`"channel_ref": "42", "dry_run": %v`, dryRun), 1))
+			body := rec.Body.String()
+			if tc.says == "" {
+				if rec.Code >= 300 {
+					t.Errorf("%s (dry run %v): %d %s", tc.name, dryRun, rec.Code, body)
+				}
+				continue
+			}
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "REMINDER_LIMIT") || !strings.Contains(body, tc.says) {
+				t.Errorf("%s (dry run %v): %d %s", tc.name, dryRun, rec.Code, body)
+			}
+			if len(repo.inserted) != 0 {
+				t.Errorf("%s (dry run %v): created", tc.name, dryRun)
+			}
+		}
 	}
 }
 
@@ -563,8 +615,8 @@ func TestShowReminderRejectsRowsOutsideCallerScope(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.ShowReminder(rec, req, "b")
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400); body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -578,8 +630,8 @@ func TestCancelReminderRejectsRowsOutsideCallerScope(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.CancelReminder(rec, req, "b")
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400); body=%s", rec.Code, rec.Body.String())
 	}
 	if len(repo.cancelled) != 0 {
 		t.Fatalf("cross-project reminder should not be cancelled: %v", repo.cancelled)
@@ -620,8 +672,8 @@ func TestDeleteReminder_RejectsCrossProject(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.DeleteReminder(rec, req, "b")
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400); body=%s", rec.Code, rec.Body.String())
 	}
 	if len(repo.deleted) != 0 {
 		t.Fatalf("cross-project reminder should not be deleted: %v", repo.deleted)
@@ -835,3 +887,5 @@ func readAll(t *testing.T, r io.Reader) string {
 func (r *reminderRepoSpy) MarkAttemptFailed(context.Context, string, string, persistence.ReminderAttemptOutcome) error {
 	return nil
 }
+
+func (r *reminderRepoSpy) MarkSendStarted(context.Context, string) error { return nil }

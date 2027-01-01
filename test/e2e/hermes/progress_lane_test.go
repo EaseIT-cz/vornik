@@ -186,7 +186,10 @@ func laneH9(t *testing.T, l *laneRun) {
 	s.llm.SetScripts(digestScript(h9Digest()), replyScript())
 
 	// H9b: both delegates run inside actual Hermes invocations.
-	base := countTasks(t, s, "mail-digest")
+	// Counted before every attempt: one that delegated and then failed leaves
+	// its task, and a retry that counted from the first base saw two (run r1
+	// on the new CI server, 2026-12-24: "2 -> 4").
+	var base int
 	var first string
 	l.step("H9b-first", promptH9first, false, func(r hermesRun) error {
 		out, err := receivedFreshDelegate(modelEvidence(s))
@@ -207,7 +210,7 @@ func laneH9(t *testing.T, l *laneRun) {
 			return fmt.Errorf("first reply lacks digest")
 		}
 		return nil
-	})
+	}, func() { base = countTasks(t, s, "mail-digest") })
 	resultDone(t, call, first)
 	reuseAge(t, s, first)
 	l.step("H9b", promptH9b, false, func(r hermesRun) error {

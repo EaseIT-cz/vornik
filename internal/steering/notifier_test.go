@@ -232,3 +232,22 @@ func TestNotify_NilReceiverSafe(t *testing.T) {
 	// Must not panic.
 	n.NotifySteeringRequired(context.Background(), &persistence.Task{ID: "t"}, "AWAITING_INPUT")
 }
+
+// GitHub #1321 (found by review, 2026-12-24): the guard against a transition
+// that fires twice was keyed on (task, state), so a second question within 30 s
+// of the first was never announced.
+func TestNotify_1321_ASecondQuestionIsAnnounced(t *testing.T) {
+	row := &persistence.ChatAuditEntry{ID: "c", ChatID: "555", ProjectID: "p"}
+	n, tg := newNotifier(t, row, &fakeChannel{name: "telegram"}, true)
+	task := &persistence.Task{ID: "t", ProjectID: "p", ChatTurnID: turnID("c")}
+	for _, id := range []string{"cp-1", "cp-1", "cp-2"} {
+		n.checkpoints = stubCheckpointReader{cp: &persistence.TaskMessage{ID: id, Content: "Which one?"}}
+		n.NotifySteeringRequired(context.Background(), task, string(persistence.TaskStatusAwaitingInput))
+	}
+	if len(tg.sent) != 2 {
+		t.Fatalf("%d notices for two questions, one of them fired twice; want 2", len(tg.sent))
+	}
+	if got := tg.sent[0].ChannelSpecific[conversation.ChannelSpecificTaskID]; got != "t" {
+		t.Errorf("the notice does not name its task: %q", got)
+	}
+}

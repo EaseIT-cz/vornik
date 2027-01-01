@@ -10,6 +10,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,4 +80,16 @@ func TestTaskLogsStream440_NoScrubbedSourceServesNothing(t *testing.T) {
 	body := stream440(api.ContextWithProjectScope(context.Background(), "alpha"), t, srv)
 	assert.NotContains(t, body, planted440UI)
 	assert.Contains(t, body, "No logs available yet.")
+}
+
+// Found by the 2027.1.0 review: the project check ran only on a task that could
+// be read, so one failed read gave a key of another project the task's log.
+func TestTaskLogsStream1586_NoLogWhenTheTasksProjectIsNotKnown(t *testing.T) {
+	srv := panel440(t)
+	srv.taskRepo = &mocks.MockTaskRepository{GetFunc: func(context.Context, string) (*persistence.Task, error) {
+		return nil, errors.New("database is busy")
+	}}
+	body := stream440(api.ContextWithProjectScope(context.Background(), "beta"), t, srv)
+	assert.NotContains(t, body, "exit status 1", "a key of another project read the log")
+	assert.Contains(t, body, "Try again")
 }

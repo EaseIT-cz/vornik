@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"vornik.io/vornik/internal/executor"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // mockPauseResumeExecutor is a mock executor for testing Pause/Resume handlers.
@@ -43,6 +44,18 @@ func (m *mockPauseResumeExecutor) Resume(taskID string) (*executor.ResumeStatus,
 	return m.resumeStatus, nil
 }
 
+func (m *mockPauseResumeExecutor) ResumeSeen(taskID, _, _ string) (*executor.ResumeStatus, error) {
+	return m.Resume(taskID)
+}
+
+// ResumeTask answers as Resume does; a mock has no paused run to go on with.
+func (m *mockPauseResumeExecutor) ResumeTask(taskID string) (*executor.ResumeStatus, error) {
+	if m.resumeErr != nil {
+		return nil, m.resumeErr
+	}
+	return &executor.ResumeStatus{TaskID: taskID, TaskStatus: persistence.TaskStatusQueued}, nil
+}
+
 func (m *mockPauseResumeExecutor) RetryFromStep(_ context.Context, executionID, stepID string) error {
 	m.retryCalls = append(m.retryCalls, retryCall{executionID, stepID})
 	return m.retryErr
@@ -58,3 +71,6 @@ func (m *mockPauseResumeExecutor) CancelIfActive(string) (bool, error) { return 
 func (m *mockPauseResumeExecutor) CancelChildren(_ context.Context, _ string) {}
 
 var _ ExecutorInterface = (*mockPauseResumeExecutor)(nil)
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*mockPauseResumeExecutor) ClaimEndNotice(string) func(string) { return nil }

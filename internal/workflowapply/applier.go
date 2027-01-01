@@ -41,6 +41,7 @@ import (
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // NoGitCommit is what applied_commit and rollback_commit record: the daemon
@@ -96,6 +97,60 @@ type ApplierConfig struct {
 	// LeaderGate is the daemon's config-writer elector (journal design
 	// §10.1). Nil proceeds, as leaderelection.DangerousWriteAllowed does.
 	LeaderGate any
+	// CheckChange refuses a workflow the installation could not run (a role a
+	// project lacks); nil checks nothing (GitHub #1538).
+	CheckChange func(*registry.Workflow) error
+}
+
+// ErrWorkflowChanged refuses an apply when the deployed workflow is not the one
+// the proposal was written against: a proposal holds the whole file, so
+// applying it would undo every change made since (GitHub #1538).
+var ErrWorkflowChanged = errors.New("memetic: the workflow changed since this proposal was written, and applying it would undo those changes; nothing was written. Reject it; if the problem remains, a new proposal can be generated")
+
+// ErrProposalUnusable refuses an apply whose proposed text is not a workflow
+// this installation can run.
+var ErrProposalUnusable = errors.New("memetic: the proposed workflow cannot be used here; nothing was written")
+
+// CheckBase returns ErrWorkflowChanged unless deployed is the workflow p was
+// written against. A proposal older than the record (migration 302) has none
+// and is refused too.
+func CheckBase(p *persistence.WorkflowProposal, deployed []byte) error {
+	if p.BaseHash == "" {
+		return fmt.Errorf("%w (the version it was written against is not recorded)", ErrWorkflowChanged)
+	}
+	wf, err := registry.ParseWorkflowMarkdown(deployed, p.WorkflowID+".md")
+	if err != nil {
+		return fmt.Errorf("%w (the deployed file cannot be read: %v)", ErrWorkflowChanged, err)
+	}
+	// The hash is of the loaded workflow, and the load check fills in the
+	// schemas of daemon tools. What else it says is not the question here.
+	_ = wf.Validate(p.WorkflowID + ".md")
+	if wf.Hash() != p.BaseHash {
+		return ErrWorkflowChanged
+	}
+	return nil
+}
+
+// checkProposed refuses a proposal whose text is not a valid definition of its
+// workflow, or not one this installation can run.
+func (a *Applier) checkProposed(p *persistence.WorkflowProposal) error {
+	wf, err := registry.ParseWorkflowMarkdown([]byte(p.ProposalYAML), p.WorkflowID+".md")
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrProposalUnusable, err)
+	}
+	if err := wf.Validate(p.WorkflowID + ".md"); err != nil {
+		return fmt.Errorf("%w: %v", ErrProposalUnusable, err)
+	}
+	if wf.ID != p.WorkflowID {
+		return fmt.Errorf("%w: it defines workflow %q, not %q", ErrProposalUnusable, wf.ID, p.WorkflowID)
+	}
+	if a.cfg.CheckChange == nil {
+		return nil
+	}
+	if err := a.cfg.CheckChange(wf); err != nil {
+		return fmt.Errorf("%w: %w", ErrProposalUnusable, err)
+	}
+	return nil
 }
 
 // ErrWriterFenced is returned when this daemon does not hold the
@@ -143,6 +198,7 @@ var ErrNoRollbackRecord = errors.New("memetic: cannot record the deployed file b
 //   - persistence.ErrInvalidProposalTransition → 409 (race; repo guard)
 //   - ErrNoRollbackRecord             → the pre-apply file could not be read
 //     or recorded; nothing was written
+//   - ErrWorkflowChanged, ErrProposalUnusable → 409; nothing was written
 //
 // On a filesystem failure the proposal row stays in status=approved so the
 // operator can retry — the apply is idempotent at the row level even though it
@@ -178,6 +234,13 @@ func (a *Applier) Apply(ctx context.Context, proposalID, decidedBy string) (*per
 	// record the new genome). Required: it is the rollback record.
 	preApply, stamper, err := a.capturePreApply(ctx, got)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := CheckBase(got, preApply); err != nil {
+		return nil, err
+	}
+	if err := a.checkProposed(got); err != nil {
 		return nil, err
 	}
 

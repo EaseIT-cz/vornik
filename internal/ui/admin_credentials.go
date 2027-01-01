@@ -23,7 +23,6 @@ import (
 
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/api"
-	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -119,9 +118,8 @@ func (s *Server) AdminCredentials(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if s.operatorCredentials == nil {
-		// The service always wires it; this guards a console built without it
-		// (tests, a future edition), never a production path (code review F7).
-		http.Error(w, "credentials are not available on this daemon", http.StatusServiceUnavailable)
+		// Community has no credential store (#971), so it has no such page.
+		http.NotFound(w, r)
 		return
 	}
 	data := AdminCredentialsData{adminCommonData: adminCommonData{
@@ -203,12 +201,7 @@ func credentialsWho(r *http.Request, actor string) persistence.AdminAuditEntry {
 // credentialsActor names who acted: the session's user, else the admin
 // principal (an admin key), as "console:<id>".
 func credentialsActor(r *http.Request) string {
-	if id := api.IdentityFromContext(r.Context()); id != nil {
-		if uid, _ := id.Extra[auth.ExtraSessionUserID].(string); uid != "" {
-			return "console:" + uid
-		}
-	}
-	return "console:" + adminPrincipal(r)
+	return "console:" + strings.TrimPrefix(adminPrincipal(r), "console:")
 }
 
 // isAdminKeyForSurface is the admin-key checker the surface gate needs.

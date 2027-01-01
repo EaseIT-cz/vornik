@@ -252,9 +252,13 @@ func (r *JudgeRunner) Run(ctx context.Context, task *persistence.Task) error {
 	// the pricing table — same one that powers worker/dispatcher
 	// cost — keeps judge spend on the same axis as everything else
 	// for the spend dashboard.
-	costUSD := 0.0
+	computedUSD := 0.0
 	if metrics != nil && r.Pricing != nil && (metrics.PromptTokens > 0 || metrics.CompletionTokens > 0) {
-		costUSD = r.Pricing.CostUSD(model, metrics.PromptTokens, metrics.CompletionTokens)
+		computedUSD = r.Pricing.CostUSDWithCache(model, metrics.PromptTokens, metrics.CompletionTokens, metrics.CacheCreationTokens, metrics.CacheReadTokens)
+	}
+	costUSD := computedUSD
+	if metrics != nil {
+		costUSD = llmspend.EffectiveCost(computedUSD, metrics.ProviderCostUSD)
 	}
 	// The evaluation's outcome is decided before the row is written, so the
 	// row's failure_class and the counted outcome are one value (GitHub #369,
@@ -358,7 +362,9 @@ func (r *JudgeRunner) Run(ctx context.Context, task *persistence.Task) error {
 			ExecutionID:         execID,
 			StepID:              "judge",
 			RoleOverride:        roleTag,
-			CostUSD:             &costUSD,
+			CostUSD:             &computedUSD,
+			ProviderCostUSD:     metrics.ProviderCostUSD,
+			Recipient:           metrics.Recipient,
 			APIKeyID:            task.CreatedByAPIKeyID,
 			CacheCreationTokens: metrics.CacheCreationTokens,
 			CacheReadTokens:     metrics.CacheReadTokens,

@@ -3,7 +3,6 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -108,7 +107,7 @@ func TestUnwrapEmitResponseToolCall_RewritesContent(t *testing.T) {
 		},
 	}
 
-	ok := unwrapEmitResponseToolCall(resp, "emit_response")
+	ok := unwrapAnswerCall(resp, "emit_response")
 	if !ok {
 		t.Fatal("expected unwrap to succeed for a clean single-tool response")
 	}
@@ -121,44 +120,6 @@ func TestUnwrapEmitResponseToolCall_RewritesContent(t *testing.T) {
 	}
 	if resp.Choices[0].FinishReason != "stop" {
 		t.Errorf("FinishReason not flipped: got %q want %q", resp.Choices[0].FinishReason, "stop")
-	}
-}
-
-// TestUnwrapEmitResponseToolCall_PreservesExistingContent — when the
-// model emits both text and the emit_response call, the text is
-// preserved as a suffix so nothing is lost. Anthropic's spec allows
-// this; same for Bedrock.
-func TestUnwrapEmitResponseToolCall_PreservesExistingContent(t *testing.T) {
-	args := `{"x":1}`
-	resp := &ChatResponse{
-		Choices: []struct {
-			Index        int     `json:"index"`
-			Message      Message `json:"message"`
-			FinishReason string  `json:"finish_reason"`
-		}{
-			{
-				Index: 0,
-				Message: Message{
-					Role:    "assistant",
-					Content: "here is my answer",
-					ToolCalls: []ToolCall{{
-						Function: FunctionCall{Name: "emit_response", Arguments: args},
-					}},
-				},
-				FinishReason: "tool_calls",
-			},
-		},
-	}
-	if !unwrapEmitResponseToolCall(resp, "emit_response") {
-		t.Fatal("expected unwrap to succeed")
-	}
-	// JSON args land FIRST so the agent harness's jq parser sees a top-
-	// level JSON object; the prior text becomes a suffix.
-	if !strings.HasPrefix(resp.Choices[0].Message.Content, args) {
-		t.Errorf("expected Content to start with JSON args; got %q", resp.Choices[0].Message.Content)
-	}
-	if !strings.Contains(resp.Choices[0].Message.Content, "here is my answer") {
-		t.Errorf("pre-existing content dropped: %q", resp.Choices[0].Message.Content)
 	}
 }
 
@@ -182,7 +143,7 @@ func TestUnwrapEmitResponseToolCall_EmptyArgsFallsBackToObject(t *testing.T) {
 			},
 		},
 	}
-	if !unwrapEmitResponseToolCall(resp, "emit_response") {
+	if !unwrapAnswerCall(resp, "emit_response") {
 		t.Fatal("expected unwrap to succeed with empty args")
 	}
 	if resp.Choices[0].Message.Content != "{}" {
@@ -255,7 +216,7 @@ func TestUnwrapEmitResponseToolCall_GuardConditions(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ok := unwrapEmitResponseToolCall(tc.resp, tc.tool)
+			ok := unwrapAnswerCall(tc.resp, tc.tool)
 			if ok {
 				t.Fatalf("expected unwrap to no-op, but it fired")
 			}
@@ -274,7 +235,7 @@ func TestUnwrapEmitResponseToolCall_GuardConditions(t *testing.T) {
 // Message containing a ToolUseBlock named "emit_response") goes
 // through bedrockOutputToChatResponse first (which surfaces the
 // tool call as Message.ToolCalls), then through
-// unwrapEmitResponseToolCall — the same composition complete() does.
+// unwrapAnswerCall — the same composition complete() does.
 //
 // The end state must satisfy three properties:
 //  1. Message.Content carries the tool's input JSON verbatim.
@@ -307,7 +268,7 @@ func TestBedrockOutputToChatResponse_UnwrapsRecordedEmitResponse(t *testing.T) {
 	// Same composition complete() does: surface the tool name from
 	// ctx, call the unwrap. Since this test bypasses complete()'s
 	// ctx-plumbing, simulate by passing the known synthetic name.
-	if !unwrapEmitResponseToolCall(resp, "emit_response") {
+	if !unwrapAnswerCall(resp, "emit_response") {
 		t.Fatal("expected unwrap to succeed on the recorded response")
 	}
 
@@ -356,10 +317,10 @@ func TestBedrockResponse_UnwrapMatchesAnthropicSymmetry(t *testing.T) {
 			},
 		},
 	}
-	if !unwrapEmitResponseToolCall(resp, "emit_response") {
+	if !unwrapAnswerCall(resp, "emit_response") {
 		t.Fatal("expected unwrap to succeed")
 	}
-	// Same final shape Anthropic's unwrapEmitResultToolCall produces.
+	// Same final shape Anthropic's unwrapAnswerCall produces.
 	if resp.Choices[0].Message.Content != args {
 		t.Errorf("Bedrock unwrap not symmetric with Anthropic: got %q want %q",
 			resp.Choices[0].Message.Content, args)

@@ -20,7 +20,7 @@ func usageRow() *sqlmock.Rows {
 		"role", "model", "prompt_tokens", "completion_tokens", "iterations",
 		"cost_usd", "source", "session_id", "recorded_at",
 		"cache_creation_tokens", "cache_read_tokens", "api_key_id", "cache_hit",
-		"tokens_estimated",
+		"tokens_estimated", "computed_cost_usd", "provider_cost_usd", "cost_source",
 	})
 }
 
@@ -38,7 +38,7 @@ func TestUsageList_HappyPath_DefaultFilter(t *testing.T) {
 			"worker", "claude", int64(100), int64(50), 1,
 			1.0, "workflow_step", "sess-1", recorded,
 			int64(0), int64(0), nil, false,
-			false,
+			false, 2.0, 1.0, "provider",
 		).
 		AddRow(
 			"u-2", "p-1", nil, nil, "s-2",
@@ -49,7 +49,8 @@ func TestUsageList_HappyPath_DefaultFilter(t *testing.T) {
 			0.0, "dispatcher", nil, recorded,
 			int64(0), int64(0), nil,
 			true,
-			false, // tokens_estimated (migration 159)
+			false,        // tokens_estimated (migration 159)
+			nil, nil, "", // a cache hit has no cost source (migration 288)
 		)
 	mock.ExpectQuery(regexp.QuoteMeta("FROM task_llm_usage WHERE 1=1")).
 		WithArgs(). // no filter args
@@ -262,10 +263,11 @@ func TestUsageAggregateBySource(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"source", "cost_usd", "call_count", "prompt_tokens", "completion_tokens",
 		"cache_creation_tokens", "cache_read_tokens", "cache_hit_count",
-	}).AddRow("workflow_step", 3.0, int64(5), int64(500), int64(250), int64(100), int64(700), int64(0)).
+		"provider_cost_usd", "computed_cost_usd", "notional_cost_usd",
+	}).AddRow("workflow_step", 3.0, int64(5), int64(500), int64(250), int64(100), int64(700), int64(0), 1.0, 2.0, 0.0).
 		// Three stages of this source were served from the response cache: not calls,
 		// no cost, surfaced separately (migration 152).
-		AddRow("dispatcher", 0.5, int64(2), int64(100), int64(40), int64(0), int64(0), int64(3))
+		AddRow("dispatcher", 0.5, int64(2), int64(100), int64(40), int64(0), int64(0), int64(3), 0.0, 0.0, 0.5)
 
 	since := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 5, 13, 0, 0, 0, 0, time.UTC)
@@ -390,7 +392,8 @@ func TestUsageAggregateByRoleModel(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"role", "model", "cost_usd", "step_count", "prompt_tokens", "completion_tokens",
 		"cache_creation_tokens", "cache_read_tokens", "any_tokens_estimated",
-	}).AddRow("worker", "claude", 5.0, int64(10), int64(1000), int64(500), int64(60), int64(2400), false)
+		"provider_cost_usd", "provider_delta_usd", "provider_rows",
+	}).AddRow("worker", "claude", 5.0, int64(10), int64(1000), int64(500), int64(60), int64(2400), false, 4.0, -0.5, int64(8))
 
 	mock.ExpectQuery(regexp.QuoteMeta("GROUP BY role, model ORDER BY cost_usd DESC")).
 		WithArgs(since, until, "p-1", 5).

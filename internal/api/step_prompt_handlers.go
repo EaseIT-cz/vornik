@@ -1,7 +1,6 @@
 package api
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -53,17 +52,7 @@ func (s *Server) GetExecutionStepPrompt(w http.ResponseWriter, r *http.Request, 
 		respondError(w, http.StatusServiceUnavailable, "PROMPT_STORE_UNAVAILABLE", "step-prompt store not wired into API server")
 		return
 	}
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get execution")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	if _, ok := s.executionForCaller(w, r, executionID); !ok {
 		return
 	}
 	// The newest outcome row for the step: List is newest-first.

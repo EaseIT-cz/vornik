@@ -17,16 +17,17 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"vornik.io/vornik/internal/atomicfile"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/configrecon"
 	"vornik.io/vornik/internal/controlplane"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/modelcheck"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/swarmclass"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // diagnoseObserver assembles the diagnose evidence bundle from the daemon's
@@ -243,7 +244,7 @@ func truncateDiag(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }
 
 // newDiagnoser builds the diagnose engine. Nil when the chat client or
@@ -392,8 +393,15 @@ func mirrorOneFile(sourceRoot, sourceConfigsDir, rel string, content []byte, log
 		logger.Warn().Str("rel", rel).Msg("mirror: source-tree parent dir missing; skipped")
 		return "", false, nil, nil
 	}
-	if wErr := os.WriteFile(clean, content, 0o644); wErr != nil { //nolint:gosec // operator-owned config text
+	_, statErr := os.Stat(clean)
+	if wErr := atomicfile.Write(clean, content); wErr != nil {
 		return "", false, nil, wErr
+	}
+	if os.IsNotExist(statErr) {
+		// A new source file is readable like the checkout's others.
+		if err := os.Chmod(clean, 0o644); err != nil { //nolint:gosec // operator-owned config text
+			return "", false, nil, err
+		}
 	}
 	return clean, true, notes, nil
 }
@@ -690,7 +698,7 @@ func (c *Container) verifyConfigGeneration(_ context.Context, ops []controlplane
 func (c *Container) resolveVerifyTarget(configRoot, rel string) (string, error) {
 	if name, rest, found := strings.Cut(rel, "/"); found && strings.TrimSpace(rest) != "" {
 		if root, ok := c.applyRoots[name]; ok && root != "" {
-			return safepath.JoinUnder(root, rest)
+			return safepath.JoinProjectRel(root, rest)
 		}
 	}
 	return safepath.JoinUnder(configRoot, rel)
@@ -825,6 +833,8 @@ func (c *Container) ReconcileConfigApplyJournal(ctx context.Context) error {
 const (
 	tuneScanInterval = time.Hour
 	tuneWindow       = 6 * time.Hour
+	// reclaimWindow is what a timeout reduction is judged by (GitHub #1538).
+	reclaimWindow = 30 * 24 * time.Hour
 )
 
 // execMetricsSource adapts the ExecutionRepository's windowed failed-rate + latency
@@ -1001,7 +1011,7 @@ func (c *Container) startCostQualityWorker(ctx context.Context) {
 	enabled := c.Config != nil && c.Config.ControlPlane.CostTuningEnabled
 	w := &controlplane.CostQualityWorker{
 		Quality:     c.qualityService,
-		Percentiles: postgres.NewQualityRepository(c.instrumentedDB()),
+		Percentiles: c.qualityRepository(),
 		Actionize:   c.newActionizer(),
 		Proposals:   c.repos.Proposals,
 		SwarmMap:    c.costTuningSwarmMap,
@@ -1013,6 +1023,11 @@ func (c *Container) startCostQualityWorker(ctx context.Context) {
 	if c.repos.CostTuningCanaries != nil {
 		w.Canaries = c.repos.CostTuningCanaries
 		w.CooldownDuration = c.Config.ControlPlane.CostTuningCanary.Resolved().Cooldown
+	}
+	// The canary guard's gate, for the same reason: one of the nodes proposes
+	// (GitHub #1547).
+	if gate := c.canaryGuardLeaderGate(); gate != nil {
+		w.LeaderGate = gate
 	}
 	go w.Run(collectorsCtxFrom(ctx, c))
 }
@@ -1055,8 +1070,7 @@ func (c *Container) canaryBlastRadius(swarm string) (projectIDs, workflowIDs []s
 }
 
 // startCanaryGuardWorker wires + starts the cost/quality canary + regression
-// auto-rollback guard, leader-gated (per the Tune/SelfHeal precedent — NOT the
-// un-leader-gated cost-quality worker, because the guard MUTATES). No-op unless
+// auto-rollback guard, leader-gated (per the Tune/SelfHeal precedent). No-op unless
 // the proposal ledger, canary store, quality service, apply engine, and registry
 // are wired. The enable + swarm allow-list are consulted live at discover AND
 // trip time (design §9 #2).
@@ -1117,7 +1131,7 @@ func (c *Container) startCanaryGuardWorker(ctx context.Context) {
 }
 
 // canaryGuardLeaderGate is the daemon's config-writer elector, or an untyped
-// nil when there is none. A nil *Elector inside the interface would pass the
+// nil when there is none; the cost-quality worker has it too. A nil *Elector inside the interface would pass the
 // guard's nil check and then be called.
 func (c *Container) canaryGuardLeaderGate() controlplane.LeaderGate {
 	if e := c.configWriter(); e != nil {
@@ -1230,9 +1244,10 @@ func (c *Container) startTuneWorker(ctx context.Context) {
 		return
 	}
 	w := &controlplane.TuneWorker{
-		Proposals: c.repos.Proposals,
-		Metrics:   execMetricsSource{execs: c.repos.Executions, toolAudit: c.repos.ToolAudit, stepOutcomes: c.repos.StepOutcomes, window: tuneWindow},
-		Interval:  tuneScanInterval,
+		Proposals:        c.repos.Proposals,
+		Metrics:          execMetricsSource{execs: c.repos.Executions, toolAudit: c.repos.ToolAudit, stepOutcomes: c.repos.StepOutcomes, window: tuneWindow},
+		ReclaimLatencies: execMetricsSource{stepOutcomes: c.repos.StepOutcomes, window: reclaimWindow}.StepLatencies,
+		Interval:         tuneScanInterval,
 		// When self-heal is enabled + a diagnoser is wired it OWNS the
 		// failed-rate signal; the Tune worker yields it (design §5). A
 		// per-tick closure so flipping self_heal_enabled + reload hands the

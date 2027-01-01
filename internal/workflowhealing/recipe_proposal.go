@@ -61,6 +61,7 @@ func ProposalFromRecipeResult(workflowID string, r *RecipeResult, now time.Time)
 		Status:         persistence.WorkflowProposalStatusPending,
 		Kind:           recipeProposalKind(r.CandidateClass),
 		ProposalYAML:   r.ProposalDiff,
+		BaseHash:       r.BaselineGenomeHash,
 		Motivation:     r.Motivation,
 		EvidenceRunIDs: append([]string(nil), r.EvidenceExecutionIDs...),
 		// Confidence here denotes the certainty of the *transformation* (a

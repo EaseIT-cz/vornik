@@ -2,7 +2,7 @@
 workflowId: "companion-architectural-review"
 displayName: "Companion: Architectural review"
 description: "Reviews an attached document, diff, or PR for architectural issues. Host LLM clients (Claude Code etc.) delegate this when they want a second opinion without burning their own context. Attach the artifact under review as an input file — the reviewer reads the staged content, never project memory."
-version: "1.3.0"
+version: "1.3.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 entrypoint: "review"
@@ -66,11 +66,20 @@ steps:
     type: "system"
     handler: "text.readability"
     on_success: "done"
-    on_fail: "done"
+    on_fail: "done_unmeasured"
     timeout: "2m"
 terminals:
   done:
     status: "COMPLETED"
+  # A failed readability measurement does not change the review's own outcome,
+  # but it must not be recorded like a measured one: recovery:true records a
+  # recovery event with this terminal's name, and tells the
+  # workflow_onfail_masking doctor check that the route is intentional. The
+  # caller reads the message as end_message in `result` (GitHub #1268).
+  done_unmeasured:
+    status: "COMPLETED"
+    recovery: true
+    message: "Architectural review completed; the readability measurement failed, so readability.md is missing"
   failed:
     status: "FAILED"
     message: "Architectural review failed"

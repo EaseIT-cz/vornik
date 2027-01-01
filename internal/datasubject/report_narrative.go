@@ -46,6 +46,10 @@ const (
 		"once it is older than the retention window, at least 180 days after it was written, or " +
 		"sooner by an operator. Only the operator sees it."
 
+	// NarrativeSourceFileKept — the text is gone, the upload is not (GitHub #1435).
+	NarrativeSourceFileKept = "This file was NOT deleted. The text we had taken from it was linked to you and " +
+		"is deleted, but the file itself is not recorded as being about you. If it is, tell us and we will erase it too."
+
 	// NarrativeDeferred — named, never hidden. A subject told "erased" while records
 	// remain has been misled, which is worse than being told the work is unfinished.
 	NarrativeDeferred = "We could not safely remove your data from this record " +
@@ -148,6 +152,14 @@ func (r *ErasureResult) Narrative(plan *ErasurePlan) SubjectNarrative {
 			Outcome: outcome,
 		})
 	}
+	for _, k := range r.SourceFilesKept {
+		n.Entries = append(n.Entries, NarrativeEntry{
+			Table: TableArtifacts, RowID: k.ArtifactID, What: "the uploaded file that this text was taken from",
+			Outcome: NarrativeSourceFileKept,
+		})
+	}
+	n.Entries = append(n.Entries, r.accountNameEntries()...)
+	n.Entries = append(n.Entries, r.personRowEntries()...)
 	transcript := false
 	for _, a := range r.Redacted {
 		outcome := NarrativeRedacted
@@ -160,6 +172,10 @@ func (r *ErasureResult) Narrative(plan *ErasurePlan) SubjectNarrative {
 			outcome = NarrativePayloadMasked
 		case SessionTombstoned:
 			outcome = NarrativeSessionTombstoned
+		case ChatOfOther:
+			outcome = NarrativeChatOfOther
+		case ChatOwnerMissing:
+			outcome = NarrativeChatOwnerMissing
 		case SessionMasked:
 			outcome = NarrativeSessionMasked
 		}
@@ -209,6 +225,10 @@ func (r *ErasureResult) summarySentence() string {
 			"%d rewritten to remove your data while preserving other people's, and %d removed "+
 			"because they duplicated an existing record once your data was taken out.",
 			r.RowsDeleted, len(r.Redacted), len(r.CollisionDeleted))
+		if n := r.keptAccountNames(); n > 0 {
+			s += fmt.Sprintf(" The name on %d account(s) was kept, because a way to sign in is left; "+
+				"each is listed below.", n)
+		}
 		if n := len(r.UnlinkableResiduals); n > 0 {
 			plural := "ies"
 			if n == 1 {

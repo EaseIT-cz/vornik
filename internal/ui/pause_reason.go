@@ -12,8 +12,8 @@ import (
 // One map, rendered into the live page both server-side and for the JS
 // onPaused handler, so the two cannot drift.
 var pauseKindTexts = map[string]string{
-	"operator":          "Paused by an operator. Resume it to continue (vornikctl task resume <task>, or POST /api/v1/executions/<execution>/resume).",
-	"awaiting_approval": "Waiting for approval. Resuming the execution approves the step (POST /api/v1/executions/<execution>/resume); cancelling the task rejects it.",
+	"operator":          "Paused by an operator. Resume it to continue where it stopped (vornikctl task resume <task>, or POST /api/v1/executions/<execution>/resume).",
+	"awaiting_approval": "Waiting for approval. Resuming the execution approves the step (POST /api/v1/executions/<execution>/resume); cancelling the task rejects it. Resuming a paused task does not approve it.",
 	"shutdown":          "Paused by a daemon shutdown; it resumes by itself when the daemon starts.",
 	"retry_from_step":   "Paused for a retry from an earlier step; it resumes by itself.",
 	"awaiting_children": "Waiting for its child tasks to finish; it resumes when they do.",
@@ -37,18 +37,29 @@ func pauseKindText(kind, approvalStep string) string {
 	return "Paused (reason: " + kind + ")."
 }
 
-// executionPauseText is the pause line for a PAUSED execution, read from its
-// state snapshot; "" for any other status.
-func executionPauseText(exec *persistence.Execution) string {
-	if exec == nil || exec.Status != persistence.ExecutionStatusPaused {
+// taskPauseText is the task page's line for a task that nothing takes on by
+// itself although no run of it is paused: a person paused it between two
+// attempts (GitHub #1439). "" for every other task.
+func taskPauseText(task *persistence.Task, newest *persistence.Execution) string {
+	if task == nil || newest == nil || task.Status != persistence.TaskStatusPaused || newest.Status != persistence.ExecutionStatusFailed {
 		return ""
+	}
+	return "Paused after a failed attempt. It is not tried again until you resume it; it then starts at its first step."
+}
+
+// executionPause is the pause line for a PAUSED execution and the approval step
+// it waits at, with the start of that wait, read from its state snapshot; "" for any other status.
+func executionPause(exec *persistence.Execution) (text, approvalStep, since string) {
+	if exec == nil || exec.Status != persistence.ExecutionStatusPaused {
+		return "", "", ""
 	}
 	var snap struct {
 		PausedReason        string `json:"pausedReason"`
 		ApprovalPendingStep string `json:"approvalPendingStep"`
+		Since               string `json:"approvalPendingSince"`
 	}
 	if len(exec.StateSnapshot) > 0 {
 		_ = json.Unmarshal(exec.StateSnapshot, &snap)
 	}
-	return pauseKindText(snap.PausedReason, snap.ApprovalPendingStep)
+	return pauseKindText(snap.PausedReason, snap.ApprovalPendingStep), snap.ApprovalPendingStep, snap.Since
 }

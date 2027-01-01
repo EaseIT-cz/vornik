@@ -14,6 +14,9 @@ import (
 // memoryForgetName is the LLM-visible tool name.
 const memoryForgetName = "memory_forget"
 
+// forgetUnavailable is rememberUnavailable for a tool that removes.
+const forgetUnavailable = "Changing memory is not enabled for this conversation, so nothing was forgotten; tell the user so."
+
 // memoryForgetDescriptor is the chat.Tool definition registered in
 // DispatcherTools(). memory_forget is the DETERMINISTIC counterpart to
 // memory_correct: it evicts exactly one chunk by the id the model read
@@ -67,6 +70,11 @@ func (te *ToolExecutor) memoryForget(ctx context.Context, argsJSON, activeProjec
 	}
 	if te.memoryCorrector == nil {
 		return ToolResult{Content: "Memory correction is not enabled on this daemon (memory subsystem disabled?)."}
+	}
+	// Retiring a fact changes the project's memory for everybody: the same
+	// channel grant as remember (GitHub #1703).
+	if !te.mayWriteMemory(ctx) {
+		return ToolResult{Content: forgetUnavailable}
 	}
 	project, err := resolveProjectAllowed(args.ProjectID, activeProject, allowedProjects)
 	if err != nil {

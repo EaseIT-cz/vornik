@@ -7,13 +7,24 @@ that runs shell commands. Ask it: "Install Vornik by following
 https://docs.vornik.io/getting-started/agent/". It runs each step below, checks
 the result, and stops when a check fails.
 
+**Agents: read the whole page, not a summary.** A fetch tool that summarises
+drops steps. This prints the full text:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/EaseIT-cz/vornik/main/docs/public/getting-started/agent.md
+```
+
+**The job is steps A0 to A5.** The installer is only A1. You are done when a
+first task shows `COMPLETED` (A5), or when a step tells you to stop.
+
 Some steps stay with you:
 
-- **Installing prerequisites.** The installer may `sudo`-install missing
-  packages, and `loginctl enable-linger` changes the system. Your agent asks
-  you first (ground rule 1 below).
-- **Your LLM key.** You type it where the agent tells you. The agent never
-  shows it in chat (ground rule 2 below).
+- **Installing prerequisites.** Missing packages need `sudo`, and
+  `loginctl enable-linger` changes the system. Your agent asks you first
+  (ground rule 1 below). If sudo needs your password, you run the command the
+  agent gives you in your own terminal.
+- **Your LLM key.** You paste it in your own terminal, with the command in step
+  A2, never in the chat (ground rule 2 below).
 
 If you already have a Vornik (a managed instance, or one on another machine),
 your agent asks you first and connects to it instead of installing ("Connect
@@ -27,14 +38,19 @@ Paths such as `deployments/podman/quickstart.sh` are in the public repository,
 [github.com/EaseIT-cz/vornik](https://github.com/EaseIT-cz/vornik). On macOS or
 Windows, follow https://docs.vornik.io/getting-started/ instead.
 
-This page is generated from the repository's `AGENTS.md`. Edit that file, not
+This page is generated from the repository's `AGENTS-SETUP.md`. Edit that file, not
 this page.
 
 ## Trust & safety (read first)
 
-- During install, Vornik doesn't send your data to us or any third party.
-  Secrets are written to `~/.config/vornik/secrets/` and never transmitted.
-- Setup talks to your local daemon at `http://localhost:8080`. The outbound
+- Install and setup send none of your data to us. Secrets are written to
+  `~/.config/vornik/secrets/` and never sent to a Vornik service.
+- Anonymous telemetry is on by default: one report to `telemetry.vornik.io`
+  per successful install or created project (Vornik version, OS, architecture,
+  template). Tell your user before you install. To turn it off, put
+  `VORNIK_TELEMETRY=off` in front of the installer's `bash`. Details:
+  https://docs.vornik.io/reference/telemetry-and-privacy/
+- Setup talks to your local daemon at `http://localhost:8080`. Its other outbound
   calls are ones you trigger yourself: validating your chat/LLM key against
   the endpoint you entered, and — if you enable memory/RAG — validating your
   embedding key against that endpoint. Never any Vornik service.
@@ -107,15 +123,35 @@ curl -sS http://localhost:8080/api/v1/setup/status -H "X-API-Key: ${VORNIK_API_K
 |---|---|
 | connection refused (no daemon) | continue with A1: nothing is installed |
 | 200 with `"fresh_install":true` | skip to A2: installed, not yet set up |
-| 200 with `"fresh_install":false` | stop: Vornik is already set up. Tell your user; to update it, follow Runbook D in `AGENTS.md` at github.com/EaseIT-cz/vornik |
+| 200 with `"fresh_install":false` | stop: Vornik is already set up. Tell your user; to update it, follow Runbook D in `AGENTS-SETUP.md` at github.com/EaseIT-cz/vornik |
 | anything else (401, 5xx) | stop and show your user the response |
 
 ### A1. Install the stack
 
 One command builds the daemon + CLI (in an ephemeral container — no Go
 toolchain needed), starts PostgreSQL + pgvector in a container, and runs the
-daemon as a rootless `systemctl --user` service. It may `sudo`-install
-missing prerequisites — warn your user first (rule 1):
+daemon as a rootless `systemctl --user` service. It takes 5 to 15 minutes.
+If your shell stops long commands, run it in the background and check it once
+a minute, not more often.
+
+**First, the system packages.** The installer needs `podman`, a compose
+provider, `git` and `curl`, and installs what is missing with `sudo`. When
+sudo needs a password (`sudo -n true` fails), you cannot type it. So check
+first:
+
+```bash
+command -v podman git curl; podman compose version; sudo -n true
+```
+
+If something is missing and `sudo -n true` fails, ask your user to run one
+command in their own terminal, and wait until they say it is done:
+
+```bash
+sudo apt-get update && sudo apt-get install -y podman podman-compose git curl   # Ubuntu, Debian
+sudo dnf install -y podman podman-compose git curl                              # Fedora
+```
+
+Otherwise ask your user before you let the installer use sudo (rule 1). Then:
 
 ```bash
 # Recommended for agents — verify the installer's checksum before running it:
@@ -162,22 +198,32 @@ commands, so source it again in each block.
 
 The first-run web guide at `http://localhost:8080/ui/setup` and this API
 are the same flow; as an agent, drive the API. Ask your user for their
-OpenAI-compatible endpoint, model ID, and API key (rule 2), then:
+OpenAI-compatible endpoint and model ID. The API key must not pass through
+your chat (rule 2), so ask your user to run this in their own terminal and
+paste the key there. It stores the key where `shell-env.sh` reads it. Skip it
+when the endpoint needs no key.
 
 ```bash
-. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+bash -c 'read -rsp "LLM API key: " K; umask 077; printf "VORNIK_CHAT_API_KEY=%s\n" "$K" > ~/.config/vornik/secrets/chat.env'
+```
+
+When they say it is done:
+
+```bash
+. ~/.config/vornik/shell-env.sh   # the install's config, operator key and the LLM key
 SID=$(curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST http://localhost:8080/api/v1/setup/session \
   -H 'Content-Type: application/json' -d '{}' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 
 # Validate first — this makes a live call to the provider:
+printf '{"endpoint":"%s","api_key":"%s","model":"%s"}' "<ENDPOINT>" "${VORNIK_CHAT_API_KEY:-}" "<MODEL>" |
 curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/validate" \
-  -H 'Content-Type: application/json' \
-  -d '{"endpoint":"<ENDPOINT>","api_key":"<KEY>","model":"<MODEL>"}'
+  -H 'Content-Type: application/json' --data @-
 ```
 
-**Check:** the response reports the endpoint and model reachable. Fix
-endpoint/key/model until it does — committing a broken config wastes a
-restart.
+**Check:** the response has `"ping_ok":true`: a live call to the model worked.
+`"model_known":false` alone is not a failure: some endpoints do not list every
+model they serve. Fix endpoint/key/model until `ping_ok` is true — committing
+a broken config wastes a restart.
 
 ```bash
 . ~/.config/vornik/shell-env.sh   # the install's config and operator key
@@ -186,9 +232,9 @@ restart.
 # once. Add an embedding endpoint later from /ui/setup for semantic recall.
 # SID is the session id from the block above; set it again if your shell
 # did not keep it.
+printf '{"endpoint":"%s","api_key":"%s","model":"%s"}' "<ENDPOINT>" "${VORNIK_CHAT_API_KEY:-}" "<MODEL>" |
 curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/commit" \
-  -H 'Content-Type: application/json' \
-  -d '{"endpoint":"<ENDPOINT>","api_key":"<KEY>","model":"<MODEL>"}'
+  -H 'Content-Type: application/json' --data @-
 curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/memory/commit" \
   -H 'Content-Type: application/json' -d '{"enabled":true,"keyword_only":true}'
 ```
@@ -196,7 +242,8 @@ curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/
 This writes the key to `~/.config/vornik/secrets/chat.env` (the daemon
 sources that directory itself on start) and patches
 `~/.config/vornik/config.yaml`. Manual fallback: set `VORNIK_CHAT_API_KEY`,
-`CHAT_ENDPOINT`, `CHAT_MODEL` in `~/.config/vornik/vornik.env`.
+`CHAT_ENDPOINT`, `CHAT_MODEL` in `~/.config/vornik/vornik.env`, and
+`enabled: true` under `chat:` in `config.yaml`.
 
 ### A3. First project + dispatcher
 
@@ -271,8 +318,8 @@ vornikctl task tail <taskId> -p assistant-project    # the answer, after "--- pe
 ```
 
 **Check:** `task get` shows `Status: COMPLETED`, and `task tail` prints the
-answer after `--- persisted ---` (`task get` does not show it). Show your
-user the answer and the chat UI:
+answer after `--- persisted ---` (`task get` does not show it). The install is
+finished only now. Show your user the answer and the chat UI:
 `http://localhost:8080/ui/projects/assistant-project/chat`.
 
 ### Connect to an existing Vornik (managed or on another machine)

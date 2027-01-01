@@ -38,8 +38,8 @@ func TestGitHubSessionStore_Load_EmptyHistory(t *testing.T) {
 	if sess.LeadSystemPrompt != "" {
 		t.Errorf("LeadSystemPrompt = %q, want empty (no registry)", sess.LeadSystemPrompt)
 	}
-	if len(sess.AllowedProjects) != 0 {
-		t.Errorf("AllowedProjects = %v, want empty (no registry)", sess.AllowedProjects)
+	if len(sess.AllowedProjects) != 1 || sess.AllowedProjects[0] != "p-1" {
+		t.Errorf("AllowedProjects = %v, want p-1 also without a registry (#1412)", sess.AllowedProjects)
 	}
 }
 
@@ -173,8 +173,8 @@ func TestGitHubSessionStore_Load_RegistryWiredButProjectMissing(t *testing.T) {
 	if sess.LeadSystemPrompt != "" {
 		t.Errorf("LeadSystemPrompt = %q, want empty for missing project", sess.LeadSystemPrompt)
 	}
-	if len(sess.AllowedProjects) != 0 {
-		t.Errorf("AllowedProjects = %v, want empty for missing project", sess.AllowedProjects)
+	if len(sess.AllowedProjects) != 1 || sess.AllowedProjects[0] != "no-such-project" {
+		t.Errorf("AllowedProjects = %v, want only the channel's project (#1412)", sess.AllowedProjects)
 	}
 }
 

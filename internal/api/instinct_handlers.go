@@ -319,10 +319,7 @@ func (s *Server) AdminInstinctsRecompute(w http.ResponseWriter, r *http.Request)
 	if !s.requireAdminGate(w, r) {
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	if s.instinctRepo == nil || s.instinctScorer == nil {
 		respondError(w, http.StatusServiceUnavailable, "INSTINCTS_DISABLED",
 			"instinct repository or scorer not wired on this deployment")
@@ -441,7 +438,7 @@ func (s *Server) AdminInstinctsDemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req InstinctDemoteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, defaultJSONBodyLimit)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "BAD_REQUEST", "body must be JSON: {shape, project_id, dry_run}")
 		return
 	}
@@ -458,10 +455,7 @@ func (s *Server) AdminInstinctsDemote(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotImplemented, "DEMOTE_UNSUPPORTED", "this instinct repository cannot demote")
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	resp := InstinctDemoteResponse{Shape: req.Shape, DryRun: req.DryRun, Instincts: []InstinctJSON{}}

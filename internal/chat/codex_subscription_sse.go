@@ -82,7 +82,8 @@ func parseCodexResponsesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 					resp.Usage.TotalTokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
 				}
 				if final.Usage.InputTokensDetails != nil {
-					resp.Usage.CacheReadTokens = final.Usage.InputTokensDetails.CachedTokens
+					// cached_tokens is part of input_tokens (GitHub #1236).
+					resp.Usage.PromptTokens, resp.Usage.CacheReadTokens, _ = splitCachedPrompt(final.Usage.InputTokens, final.Usage.InputTokensDetails.CachedTokens, 0)
 				}
 			}
 			if final.ID != "" && resp.ID == "" {

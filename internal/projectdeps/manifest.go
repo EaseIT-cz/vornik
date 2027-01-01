@@ -8,7 +8,7 @@
 // air-gapped case the same code path as the connected one rather than a second
 // mode only one kind of deployment ever exercises.
 //
-// Slice 1 (§7) is pip, connected deployments, the reviewer case.
+// It provisions pip (§8) and Go modules (§8.7).
 package projectdeps
 
 import (
@@ -24,23 +24,23 @@ import (
 type Ecosystem string
 
 const (
-	// EcosystemPip is the only ecosystem slice 1 materialises.
+	// EcosystemPip is a hash-pinned requirements file.
 	EcosystemPip Ecosystem = "pip"
+	// EcosystemGo is one Go module: its go.sum and the go.mod beside it.
+	EcosystemGo Ecosystem = "go"
 	// EcosystemNPM is recognised by the schema but not yet materialised, so
 	// a project declaring it gets "not yet supported" rather than "unknown
 	// ecosystem" — the difference between a gap and a typo.
 	EcosystemNPM Ecosystem = "npm"
-	// EcosystemGo is recognised on the same terms as EcosystemNPM.
-	EcosystemGo Ecosystem = "go"
 )
 
 // Entry is one ecosystem's declaration inside a project's manifest.
 type Entry struct {
-	Ecosystem Ecosystem `yaml:"ecosystem" doc:"Package ecosystem: pip, npm or go."`
+	Ecosystem Ecosystem `yaml:"ecosystem" doc:"Package ecosystem: pip or go. npm is recognised and refused."`
 	// Lockfile is a path WITHIN the project tree. A lockfile rather than
 	// a requirements list because the cache key must identify the exact
 	// bytes that will be installed (design §5.1).
-	Lockfile string `yaml:"lockfile" doc:"Path of the lockfile within the project tree; the exact files it pins are what gets installed."`
+	Lockfile string `yaml:"lockfile" doc:"Path of the lockfile within the project tree; the exact files it pins are what gets installed. For go: the module's go.sum, with go.mod beside it."`
 	// Install is declared only so it can be REFUSED. It is not a field
 	// this schema supports; an implementer or operator who adds one gets
 	// a validation error naming the 2026-08-03 ruling instead of a
@@ -79,9 +79,9 @@ func (m Manifest) Validate() error {
 		switch e.Ecosystem {
 		case "":
 			return ValidationError{Index: i, Field: "ecosystem", Message: "is required"}
-		case EcosystemPip:
-		case EcosystemNPM, EcosystemGo:
-			return ValidationError{Index: i, Field: "ecosystem", Message: fmt.Sprintf("%q is recognised but not yet materialised — slice 1 provisions pip only", e.Ecosystem)}
+		case EcosystemPip, EcosystemGo:
+		case EcosystemNPM:
+			return ValidationError{Index: i, Field: "ecosystem", Message: fmt.Sprintf("%q is recognised but not yet materialised — pip and go are", e.Ecosystem)}
 		default:
 			return ValidationError{Index: i, Field: "ecosystem", Message: fmt.Sprintf("unknown ecosystem %q (known: pip, npm, go)", e.Ecosystem)}
 		}
@@ -92,6 +92,9 @@ func (m Manifest) Validate() error {
 
 		if err := validateLockfilePath(i, e.Lockfile); err != nil {
 			return err
+		}
+		if e.Ecosystem == EcosystemGo && filepath.Base(e.Lockfile) != "go.sum" {
+			return ValidationError{Index: i, Field: "lockfile", Message: "must name the module's go.sum; go.mod is read from the same directory"}
 		}
 	}
 	return nil

@@ -68,6 +68,7 @@ var SecretFieldPaths = []string{
 	"database.password",
 	"chat.api_key",
 	"chat.router.http.api_key",
+	"chat.router.anthropic.api_key",
 	"runtime.agent_llm.api_key",
 	"telegram.bot_token",
 	"memory.embedding_api_key",
@@ -137,7 +138,7 @@ func Evaluate(configPath string, snapshot map[string]string) (findings []Finding
 	// thing — observed 2026-05-08 against a config with
 	// chat.router.http.api_key and telegram.bot_token both correctly
 	// env-sourced.
-	rawSecrets := loadRawSecretFields(configPath)
+	rawSecrets := loadRawSecretFields(configPath, snapshot)
 
 	// The map isn't sorted — sort the keys so the report lines are
 	// stable between doctor runs.
@@ -180,7 +181,7 @@ func Evaluate(configPath string, snapshot map[string]string) (findings []Finding
 // (which makes every lookup fall back to the post-expansion heuristic
 // — same behaviour as before this fix). Keys mirror the snapshot map
 // the doctor populates in SetServerConfig.
-func loadRawSecretFields(configPath string) map[string]string {
+func loadRawSecretFields(configPath string, snapshot map[string]string) map[string]string {
 	out := map[string]string{}
 	if configPath == "" {
 		return out
@@ -194,6 +195,13 @@ func loadRawSecretFields(configPath string) map[string]string {
 		return out
 	}
 	for _, p := range SecretFieldPaths {
+		if v, ok := LookupYAMLPath(raw, p); ok {
+			out[p] = v
+		}
+	}
+	// The snapshot also holds keys only the configuration names, such as
+	// chat.router.endpoints.<name>.api_key (GitHub #819).
+	for p := range snapshot {
 		if v, ok := LookupYAMLPath(raw, p); ok {
 			out[p] = v
 		}

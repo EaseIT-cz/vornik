@@ -115,6 +115,9 @@ var iconOnlyTable = []iconOnly{
 	// primary button, white on brand-600; Copy under a reply is the quiet
 	// button, brand-400 on the page.
 	{"chat.html", `data-chat-send aria-label="Send"`, "v-btn--primary", []glyphPair{{"white", bdBrand600}}},
+	{"fixit_doctor.html", `chat-send" aria-label="Send"`, "v-btn--primary", []glyphPair{{"white", bdBrand600}}},
+	{"projects_new_wizard.html", `chat-send" aria-label="Send"`, "v-btn--primary", []glyphPair{{"white", bdBrand600}}},
+	{"mission.html", `chat-send" aria-label="Send"`, "v-btn--primary", []glyphPair{{"white", bdBrand600}}},
 	{"chat.html", `data-chat-copy aria-label="Copy reply"`, "v-btn--quiet", []glyphPair{{"brand-400", bdPage}}},
 }
 
@@ -172,7 +175,7 @@ func TestIconOnlyControls_NameAndGlyphContrast(t *testing.T) {
 	// changed scrim must be re-measured, not silently mis-modelled.
 	for file, want := range map[string]string{
 		"templates/replay.html":      `id="fork-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60"`,
-		"templates/task_detail.html": `id="composeSheet" class="md:hidden bottom-0 left-0 right-0 m-0 mb-0 mt-auto w-full max-w-full p-0 glass border-t border-surface-600 backdrop:bg-black/50`,
+		"templates/task_detail.html": `id="composeSheet" class="v-sheet md:hidden w-full max-w-full p-0 glass border-t border-surface-600 backdrop:bg-black/50`,
 	} {
 		if !strings.Contains(string(readFile(t, file)), want) {
 			t.Errorf("%s: scrim changed from the modelled one (%s); re-measure the close glyph", file, want)

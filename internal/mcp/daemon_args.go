@@ -80,13 +80,16 @@ func hideDaemonSuppliedArgs(schema json.RawMessage) (json.RawMessage, bool) {
 // skip a server whose tools/list we failed to parse. Overwriting rather than
 // defaulting is the security-relevant half — a model that supplies another
 // project's id must not be believed.
+//
+// The other arguments stay as they were written: a number decoded and encoded
+// again loses digits, and a person may have approved this call (GitHub #1645).
 func injectDaemonSuppliedArgs(argsJSON, projectID string) string {
 	if projectID == "" {
 		return argsJSON
 	}
-	var args map[string]any
+	var args map[string]json.RawMessage
 	if argsJSON == "" {
-		args = map[string]any{}
+		args = map[string]json.RawMessage{}
 	} else if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || args == nil {
 		// Not a JSON object (a server taking a bare array or a malformed
 		// argument string). Pass it through untouched and let the server
@@ -94,7 +97,11 @@ func injectDaemonSuppliedArgs(argsJSON, projectID string) string {
 		// turn a legible validation error into a confusing one.
 		return argsJSON
 	}
-	args[daemonSuppliedArg] = projectID
+	id, err := json.Marshal(projectID)
+	if err != nil {
+		return argsJSON
+	}
+	args[daemonSuppliedArg] = id
 	out, err := json.Marshal(args)
 	if err != nil {
 		return argsJSON

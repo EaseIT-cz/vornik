@@ -8,8 +8,8 @@ import (
 // RestrictedOperatorProfiles wraps the operator-profile repository the
 // dispatcher reads (GitHub #990, GDPR design §4.28.2 item 3). A profile
 // linked to a subject under an active Art 18 restriction is neither read
-// into the dispatcher's prompt nor overwritten by its update tool: Get and
-// Upsert return ErrRowRestricted, List leaves it out. A failed check refuses
+// into the dispatcher's prompt nor overwritten by its update tool: Get,
+// Upsert and SetKey return ErrRowRestricted, List leaves it out. A failed check refuses
 // too. Delete passes through (erasure has its own path).
 type RestrictedOperatorProfiles struct {
 	inner  OperatorProfileRepository
@@ -54,6 +54,14 @@ func (r *RestrictedOperatorProfiles) Upsert(ctx context.Context, profile *Operat
 		}
 	}
 	return r.inner.Upsert(ctx, profile)
+}
+
+// SetKey implements OperatorProfileRepository.
+func (r *RestrictedOperatorProfiles) SetKey(ctx context.Context, operatorID, key, value string) error {
+	if err := r.refuse(ctx, operatorID); err != nil {
+		return err
+	}
+	return r.inner.SetKey(ctx, operatorID, key, value)
 }
 
 // Delete implements OperatorProfileRepository.

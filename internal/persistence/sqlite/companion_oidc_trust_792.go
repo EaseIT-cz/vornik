@@ -56,7 +56,7 @@ func (r *CompanionOIDCTrustRepository) DeleteOIDCTrust(ctx context.Context, proj
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	return n == 1, flushed(ctx, r.db, err)
 }
 
 // TouchOIDCTrust implements the interface.

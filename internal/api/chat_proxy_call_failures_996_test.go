@@ -55,7 +55,7 @@ func (h callFailureHarness996) post(t *testing.T, stub *streamingStub, body, exe
 		req.Header.Set(headerStepID, "code")
 	}
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	return rr.Code
 }
 

@@ -62,15 +62,16 @@ var workStartNotWork = map[string]string{
 	"container_quality.go:Container.initQualityCollector":     "R: quality collector",
 	"container_subsystems.go:Container.initDatabase":          "R: DB metrics collector",
 	"container.go:NewContainerWithObservability":              "R: DB metrics collector",
-	"container_scheduler.go:Container.initScheduler":          "R: warm-pool reaper (stops idle containers, starts none)",
+	"container_scheduler.go:Container.initScheduler":          "P: the forge push-permission check at start, one probe per project",
 	"container_subsystems.go:Container.initTelegram":          "R: scraper block-notify, which only reacts to blocks an MCP call (work) hit",
 	// Started by a request, never at start (§12.2 "Not examined"); while
 	// held the hold gate refuses the request.
-	"agentadmin_service.go:agentAdminService.background":     "request: an agent-admin change's background apply",
-	"container_alerts.go:runAlert":                           "request: an alert raised by a handler",
-	"container_mcp_oauth.go:Container.onMCPGrantChanged":     "request: an MCP OAuth grant change",
-	"agentadmin_connectors.go:connectorPages.startSignIn":    "request: a connector sign-in started from the approver page",
-	"email_auto_extractor.go:emailAutoExtractor.AutoExtract": "request: an input artifact extracted while a task is submitted (api extract_inputs.go)",
+	"agentadmin_service.go:agentAdminService.background":  "request: an agent-admin change's background apply",
+	"agentadmin_preview.go:workflowPreviews.wait":         "shutdown: waits for the previews it stopped (#992)",
+	"container_alerts.go:runAlert":                        "request: an alert raised by a handler",
+	"container_mcp_oauth.go:Container.onMCPGrantChanged":  "request: an MCP OAuth grant change",
+	"agentadmin_connectors.go:connectorPages.startSignIn": "request: a connector sign-in started from the approver page",
+	"email_auto_extractor.go:emailAutoExtractor.extract":  "request: an input artifact extracted while a task is submitted (api extract_inputs.go), or again from the document page (ui_doc_reextract.go)",
 }
 
 type workStartUnit struct {

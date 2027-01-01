@@ -104,7 +104,7 @@ func TestCredentialSentence_NamesEveryUserAndAccount(t *testing.T) {
 	tr2 := accountTree(t)
 	tr2.apply(addServer(tr2, "comms", "mail", "https://mail.example/mcp", "MAIL", nil))
 	one := tr2.render(VerbRequestCredential, RequestCredentialInput{Project: "comms", Name: "MAIL", Purpose: "read mail", Kind: "secret"})
-	if one.Sentence != `Your assistant (hermes) asks you to add the credential MAIL for hermes--comms, used by mail at mail.example, for: "read mail". Enter it on this page; your assistant will never see it.` {
+	if one.Sentence != `Your assistant (hermes) asks you to add the credential MAIL for hermes--comms, used by mail at mail.example. Enter it on this page; your assistant will never see it. Entering it pauses all standing approvals of this assistant until you confirm them on the Standing approvals page.` {
 		t.Fatalf("a default single-project slot changed: %s", one.Sentence)
 	}
 }

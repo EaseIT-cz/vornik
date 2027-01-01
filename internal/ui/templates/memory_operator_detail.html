@@ -31,7 +31,7 @@
             </div>
 
             <div class="glass rounded-xl border border-dark-700 p-5 space-y-3">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider">Structured preferences</h2>
+                <h2 class="text-sm font-medium text-gray-400">Structured preferences</h2>
                 {{if .Card.StructuredKeys}}
                 <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {{range .Card.StructuredKeys}}
@@ -47,7 +47,7 @@
             </div>
 
             <div class="glass rounded-xl border border-dark-700 p-5 space-y-3">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider">Notes</h2>
+                <h2 class="text-sm font-medium text-gray-400">Notes</h2>
                 {{if .Card.Notes}}
                 <p class="text-sm text-gray-200 whitespace-pre-wrap">{{.Card.Notes}}</p>
                 {{else}}
@@ -57,13 +57,13 @@
 
             {{if .RawStructuredJSON}}
             <details class="glass rounded-xl border border-dark-700 p-5">
-                <summary class="text-sm font-medium text-gray-400 uppercase tracking-wider cursor-pointer">Raw structured JSON</summary>
+                <summary class="text-sm font-medium text-gray-400 cursor-pointer">Raw structured JSON</summary>
                 <pre class="mt-3 text-xs text-gray-300 font-mono whitespace-pre overflow-x-auto">{{.RawStructuredJSON}}</pre>
             </details>
             {{end}}
 
             <div class="glass rounded-xl border border-dark-700 p-5 space-y-3">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider">Edit</h2>
+                <h2 class="text-sm font-medium text-gray-400">Edit</h2>
                 <form method="POST" action="/ui/memory/operators/{{.Card.OperatorID}}" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                     <input type="hidden" name="action" value="set" />
                     <label class="block">
@@ -87,7 +87,7 @@
             </div>
 
             <div class="glass rounded-xl border border-dark-700 p-5 space-y-3">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider">Recent changes</h2>
+                <h2 class="text-sm font-medium text-gray-400">Recent changes</h2>
                 {{if .AuditEntries}}
                 <div class="overflow-x-auto">
                     <table class="min-w-full">
@@ -101,7 +101,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .AuditEntries}}
                             <tr>
-                                <td class="px-2 py-1.5 text-xs text-gray-500 font-mono whitespace-nowrap" title="{{.Timestamp.Format "2006-01-02 15:04:05 MST"}}">{{.Timestamp.Format "01-02 15:04:05"}}</td>
+                                <td class="px-2 py-1.5 text-xs text-gray-500 font-mono whitespace-nowrap" title="{{.Timestamp.Format "2006-01-02 15:04:05 MST"}}">{{.Timestamp.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-2 py-1.5 text-xs text-gray-300 font-mono">{{.Source}}</td>
                                 <td class="px-2 py-1.5 text-xs text-gray-300 font-mono">{{.Key}}</td>
                                 <td class="px-2 py-1.5 text-xs text-gray-300 font-mono">{{if .Value}}{{.Value}}{{else}}<span class="text-gray-600">(removed)</span>{{end}}</td>
@@ -117,9 +117,9 @@
             </div>
 
             <details class="bg-rose-50 dark:bg-rose-950/20 border border-rose-900/40 rounded-xl p-5">
-                <summary class="text-sm font-medium text-rose-700 dark:text-rose-300 uppercase tracking-wider cursor-pointer">Danger zone — forget operator</summary>
+                <summary class="text-sm font-medium text-rose-700 dark:text-rose-300 cursor-pointer">Danger zone — forget operator</summary>
                 <p class="mt-3 text-xs text-gray-400">Removes every profile field + notes for this operator. The dispatcher will treat their next chat turn as a fresh operator (no <code>&lt;operator_profile&gt;</code> block in the system prompt). Audit row recorded.</p>
-                <form method="POST" action="/ui/memory/operators/{{.Card.OperatorID}}" class="mt-3 flex items-end gap-3" data-confirm="Forget all profile data for {{.Card.OperatorID}}?">
+                <form method="POST" action="/ui/memory/operators/{{.Card.OperatorID}}" class="mt-3 flex items-end gap-3" data-confirm="Delete the profile of {{.Card.OperatorID}} and every channel identity linked to it? This cannot be undone.">
                     <input type="hidden" name="action" value="forget" />
                     <label class="flex-1 block">
                         <span class="text-xs text-gray-500 font-mono">rationale</span>

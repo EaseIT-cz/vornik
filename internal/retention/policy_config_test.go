@@ -48,7 +48,7 @@ func TestPolicyFromConfig_CopiesEveryWindow(t *testing.T) {
 			rc := v.(config.RetentionConfig)
 			// ToolAuditFloorDays reaches the Policy only through
 			// ResolveToolAuditFloor, which the caller passes in.
-			return DefaultsFromConfig(rc, rc.ToolAuditFloorDays, "")
+			return DefaultsFromConfig(rc, rc.ToolAuditFloorDays)
 		})
 	})
 	t.Run("project", func(t *testing.T) {
@@ -65,7 +65,7 @@ func TestPolicyFromConfig_CopiesEveryWindow(t *testing.T) {
 // default at the purge, positive is the window.
 func TestResolve_CarriesGraphQuarantineDays(t *testing.T) {
 	for _, days := range []int{-1, 0, 45} {
-		got := Resolve("p", ProjectOverrides(registry.ProjectRetention{}), DefaultsFromConfig(config.RetentionConfig{GraphQuarantineDays: days}, ToolAuditFloorDays, ""))
+		got := Resolve("p", ProjectOverrides(registry.ProjectRetention{}), DefaultsFromConfig(config.RetentionConfig{GraphQuarantineDays: days}, ToolAuditFloorDays))
 		if got.GraphQuarantineDays != days {
 			t.Errorf("graph_quarantine_days %d resolved to %d", days, got.GraphQuarantineDays)
 		}

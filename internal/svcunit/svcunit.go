@@ -7,6 +7,7 @@ package svcunit
 
 import (
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -29,9 +30,17 @@ func Detect() Commands {
 	return FromCgroup(string(b))
 }
 
+// shownUnit is the unit names a command may carry: systemd's charset for unit
+// names, less the backslash, which a shell would eat, and a leading "-",
+// which systemctl would read as an option. The operator pastes the command
+// into a shell, so any other name is refused, never escaped (GitHub #1176
+// D3-F3). The length is systemd's 255 less ".service".
+var shownUnit = regexp.MustCompile(`^[A-Za-z0-9:_.@][A-Za-z0-9:_.@-]{0,246}$`)
+
 // FromCgroup derives the commands from a /proc/self/cgroup body (v1 or v2):
 // the last path element ending in .service is the unit, and a path through
-// a user manager (user@<uid>.service) makes it a user unit.
+// a user manager (user@<uid>.service) makes it a user unit. A unit name
+// shownUnit refuses gives the fallback commands, as no unit does.
 func FromCgroup(cgroup string) Commands {
 	for _, line := range strings.Split(cgroup, "\n") {
 		parts := strings.SplitN(line, ":", 3)
@@ -44,6 +53,9 @@ func FromCgroup(cgroup string) Commands {
 			unit, ok := strings.CutSuffix(elems[i], ".service")
 			if !ok || unit == "" || strings.HasPrefix(elems[i], "user@") {
 				continue
+			}
+			if !shownUnit.MatchString(unit) {
+				return commands(fallbackUnit, false)
 			}
 			return commands(unit, !strings.Contains(path, "/user@"))
 		}

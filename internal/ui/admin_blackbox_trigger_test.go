@@ -298,11 +298,19 @@ func TestAdminBlackBoxTriggerDetail_ActionErrorRoundTrip(t *testing.T) {
 	_ = repo.Insert(context.Background(), openTrigger("ht-4"))
 	s := NewServer(WithHealingTriggerRepository(repo))
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet,
-		"/ui/admin/blackbox/triggers/ht-4?action_error=architect+failed", nil)
+	// A signed redirect (the shape a POST handler sends) still renders.
+	req := httptest.NewRequest(http.MethodGet, s.blackboxTriggerDetailURL("ht-4", "architect failed"), nil)
 	s.AdminBlackBoxTriggerDetail(rec, req, "ht-4")
 	if !strings.Contains(rec.Body.String(), "architect failed") {
-		t.Error("action_error banner should render")
+		t.Error("signed action_error banner should render")
+	}
+	// The same sentence, unsigned, renders nothing: a link cannot plant it.
+	plain := httptest.NewRecorder()
+	plainReq := httptest.NewRequest(http.MethodGet,
+		"/ui/admin/blackbox/triggers/ht-4?action_error=architect+failed", nil)
+	s.AdminBlackBoxTriggerDetail(plain, plainReq, "ht-4")
+	if strings.Contains(plain.Body.String(), "architect failed") {
+		t.Error("unsigned action_error banner should not render")
 	}
 }
 
@@ -311,8 +319,7 @@ func TestAdminBlackBoxTriggerDetail_ActionErrorEscapesHTML(t *testing.T) {
 	_ = repo.Insert(context.Background(), openTrigger("ht-xss"))
 	s := NewServer(WithHealingTriggerRepository(repo))
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet,
-		"/ui/admin/blackbox/triggers/ht-xss?action_error=%3Cscript%3Ealert(1)%3C/script%3E", nil)
+	req := httptest.NewRequest(http.MethodGet, s.blackboxTriggerDetailURL("ht-xss", `<script>alert(1)</script>`), nil)
 	s.AdminBlackBoxTriggerDetail(rec, req, "ht-xss")
 	body := rec.Body.String()
 	if strings.Contains(body, "<script>alert(1)</script>") {
@@ -324,11 +331,12 @@ func TestAdminBlackBoxTriggerDetail_ActionErrorEscapesHTML(t *testing.T) {
 }
 
 func TestBlackboxTriggerDetailURL_EscapesPathAndQuery(t *testing.T) {
-	got := blackboxTriggerDetailURL("hb/../x", `bad"><script>alert(1)</script>`)
+	s := NewServer()
+	got := s.blackboxTriggerDetailURL("hb/../x", `bad"><script>alert(1)</script>`)
 	if strings.Contains(got, "hb/../x") || strings.Contains(got, "<script>") || strings.Contains(got, `bad"`) {
 		t.Fatalf("unsafe redirect URL: %q", got)
 	}
-	if !strings.Contains(got, "/hb%2F..%2Fx?") || !strings.Contains(got, "action_error=") {
+	if !strings.Contains(got, "/hb%2F..%2Fx?") || !strings.Contains(got, "notice=") {
 		t.Fatalf("encoded URL missing expected parts: %q", got)
 	}
 }
@@ -400,8 +408,8 @@ func TestAdminBlackBoxTriggerDismiss_AlreadyTerminal(t *testing.T) {
 		t.Fatalf("status: %d, want 303 with error", rec.Code)
 	}
 	loc := rec.Header().Get("Location")
-	if !strings.Contains(loc, "action_error=") {
-		t.Errorf("redirect should carry action_error: %q", loc)
+	if !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=trigger+already+resolved+or+not+found") {
+		t.Errorf("redirect should carry a signed action_error: %q", loc)
 	}
 }
 
@@ -588,7 +596,7 @@ func TestAdminBlackBoxTriggerGenerateCandidate_ProducerFails(t *testing.T) {
 		t.Fatalf("status: %d, want 303", rec.Code)
 	}
 	loc := rec.Header().Get("Location")
-	if !strings.Contains(loc, "/ui/admin/blackbox/triggers/ht-8") || !strings.Contains(loc, "action_error=") {
+	if !strings.Contains(loc, "/ui/admin/blackbox/triggers/ht-8") || !strings.Contains(loc, "kind=action_error") {
 		t.Errorf("redirect should land back on the trigger with action_error: %q", loc)
 	}
 	// Trigger must stay open — no MarkGenerated call.
@@ -705,7 +713,7 @@ func TestAdminBlackBoxTriggerGenerateCandidate_AlreadyTerminal(t *testing.T) {
 	if perr != nil {
 		t.Fatalf("Location %q is not a URL: %v", loc, perr)
 	}
-	if !strings.Contains(u.Query().Get("action_error"), "already resolved") {
+	if u.Query().Get("kind") != "action_error" || !strings.Contains(u.Query().Get("notice"), "already resolved") {
 		t.Errorf("redirect should explain the trigger is resolved: %q", loc)
 	}
 }

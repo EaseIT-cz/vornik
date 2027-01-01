@@ -45,8 +45,8 @@ func TestShippedWorkflows_PublisherSuccessIsGated(t *testing.T) {
 	}
 
 	// The guard is on the corpus, not on finding a publisher: since
-	// 2026-11-28 the product ships no publisher step (PageDrop is host-local,
-	// https://docs.vornik.io, Amendment 2026-11-28), and this rule stays
+	// 2026-11-28 the product ships no publisher step (that service is host-local,
+	// the publishing design, Amendment 2026-11-28), and this rule stays
 	// for the next one (review 56a4 F1).
 	parsed := 0
 	for _, entry := range entries {

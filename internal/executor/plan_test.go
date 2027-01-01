@@ -4,12 +4,14 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"vornik.io/vornik/internal/agenttools"
 )
 
 // A role that narrows to three tools still gets the universal read-only
 // baseline: the allowlist bounds what an agent may DO, not what it may learn.
 func TestWithAlwaysGrantedTools_AddsTheBaselineToANarrowedRole(t *testing.T) {
-	got := withAlwaysGrantedTools([]string{"file_read", "run_shell"})
+	got := agenttools.Allowlist{Role: []string{"file_read", "run_shell"}}.Container()
 
 	for _, want := range []string{"file_read", "run_shell", "memory_search", "skill_fetch"} {
 		if !slices.Contains(got, want) {
@@ -24,7 +26,7 @@ func TestWithAlwaysGrantedTools_AddsTheBaselineToANarrowedRole(t *testing.T) {
 }
 
 func TestWithAlwaysGrantedTools_DoesNotDuplicateADeclaredTool(t *testing.T) {
-	got := withAlwaysGrantedTools([]string{"memory_search", "file_read"})
+	got := agenttools.Allowlist{Role: []string{"memory_search", "file_read"}}.Container()
 
 	n := 0
 	for _, t2 := range got {
@@ -38,9 +40,11 @@ func TestWithAlwaysGrantedTools_DoesNotDuplicateADeclaredTool(t *testing.T) {
 	}
 }
 
+// A role that lists nothing gets the four defaults and the baseline.
 func TestWithAlwaysGrantedTools_HandlesAnEmptyAllowlist(t *testing.T) {
-	if got := withAlwaysGrantedTools(nil); len(got) != 2 {
-		t.Errorf("got %v, want just the baseline", got)
+	want := []string{"file_read", "file_write", "run_shell", "current_time", "memory_search", "skill_fetch"}
+	if got := (agenttools.Allowlist{}).Container(); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

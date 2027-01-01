@@ -29,7 +29,7 @@ func TestBuildBlockCaption(t *testing.T) {
 func stubBot(baseURL string, operators ...int64) *Bot {
 	allowed := make(map[int64]UserAccess, len(operators))
 	for _, id := range operators {
-		allowed[id] = UserAccess{}
+		allowed[id] = UserAccess{Allowed: true, Projects: []string{"*"}}
 	}
 	return &Bot{
 		baseURL:    baseURL,

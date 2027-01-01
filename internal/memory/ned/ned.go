@@ -132,7 +132,7 @@ type UsageRecorder interface {
 // PricingTable mirrors *pricing.Table.CostUSD so production wires directly
 // with no adapter and tests can supply their own.
 type PricingTable interface {
-	CostUSD(model string, promptTokens, completionTokens int) float64
+	CostUSDWithCache(model string, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens int) float64
 }
 
 // Gate runs the pre-commit NED screen. Extractor and Resolver are required;
@@ -353,33 +353,45 @@ func (g *Gate) recordExtract(ctx context.Context, projectID string, m *graph.Ext
 	if m == nil {
 		return
 	}
-	g.record(ctx, projectID, RoleExtractor, m.Model, m.PromptTokens, m.CompletionTokens)
+	g.record(ctx, projectID, RoleExtractor, m.Model, m.PromptTokens, m.CompletionTokens, m.ProviderCostUSD, m.Recipient, m.CacheCreationTokens, m.CacheReadTokens, m.CacheHit)
 }
 
 func (g *Gate) recordResolve(ctx context.Context, projectID string, m *graph.ResolveMetrics) {
 	if m == nil {
 		return
 	}
-	g.record(ctx, projectID, RoleResolver, m.Model, m.PromptTokens, m.CompletionTokens)
+	// The resolver has no response cache, so a resolve call is always paid.
+	g.record(ctx, projectID, RoleResolver, m.Model, m.PromptTokens, m.CompletionTokens, m.ProviderCostUSD, m.Recipient, m.CacheCreationTokens, m.CacheReadTokens, false)
 }
 
 // record writes one task_llm_usage row for a billed stage. Mirrors
 // graph.Pipeline.recordStageUsage and LLMReranker.recordUsage: a
-// zero-token call (the resolver short-circuits ~70% without an LLM call)
+// zero-token call (a match that needs no model)
 // records nothing rather than polluting the dashboard with empty rows;
 // errors are swallowed because failing to bill is a dashboard-fidelity
 // issue, never a reason to fail the gate.
-func (g *Gate) record(ctx context.Context, projectID, role, model string, prompt, completion int) {
+func (g *Gate) record(ctx context.Context, projectID, role, model string, prompt, completion int, providerCost *float64, recipient string, cacheCreationTokens, cacheReadTokens int, cacheHit bool) {
 	if projectID == "" {
 		return
+	}
+	// A response-cache hit never reached a provider: record it as a
+	// zero-token hit, mirroring graph.Pipeline.recordStageUsage, so the
+	// row stays visible without billing would-have-been tokens.
+	if cacheHit {
+		prompt, completion = 0, 0
 	}
 	// RoleOverride: the gate bills under two roles (extractor, resolver) from one
 	// component. TaskID stays nil — a chat deposit is tied to no task.
 	g.Spend.Record(ctx, llmspend.Input{
-		ProjectID:        projectID,
-		Model:            model,
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
-		RoleOverride:     role,
+		ProjectID:           projectID,
+		Model:               model,
+		PromptTokens:        prompt,
+		CompletionTokens:    completion,
+		CacheHit:            cacheHit,
+		RoleOverride:        role,
+		ProviderCostUSD:     providerCost,
+		Recipient:           recipient,
+		CacheCreationTokens: cacheCreationTokens,
+		CacheReadTokens:     cacheReadTokens,
 	})
 }

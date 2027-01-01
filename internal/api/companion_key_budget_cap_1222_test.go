@@ -35,9 +35,17 @@ func budgetCapRig(t *testing.T) (*Server, *memAPIKeyRepo, *stubAdminAuditRepo, h
 	audit := &stubAdminAuditRepo{}
 	srv.adminAuditRepo = audit
 	srv.llmUsageRepo = stubUsageRepo{spend: 12.5}
+	srv.featureIdentityRepo = anaOwnsHerKey{} // a member reads the spend of their own key only (#1407)
 	cfg := &config.Config{}
 	cfg.API.AuthEnabled = true
 	return srv, keyRepo, audit, NewRouter(srv, cfg).Handler()
+}
+
+// anaOwnsHerKey binds akey-ana to the account the test session names.
+type anaOwnsHerKey struct{ persistence.IdentityRepository }
+
+func (anaOwnsHerKey) ListUsers(context.Context) ([]persistence.UserAdminView, error) {
+	return []persistence.UserAdminView{{UserID: "ana", Identities: []persistence.UserIdentityRef{{Channel: "api_key", ExternalID: "akey-ana"}}}}, nil
 }
 
 func seedCappedCompanionKey(t *testing.T, repo *memAPIKeyRepo, project, id string) string {
@@ -56,8 +64,8 @@ func sessionPut(h http.Handler, path, body string) *httptest.ResponseRecorder {
 	r.Header.Set("Origin", "http://localhost:8080")
 	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "ana-session"})
-	r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: consoleTok})
-	r.Header.Set("X-Vornik-CSRF", consoleTok)
+	r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: authsession.CSRFToken("ana-session")})
+	r.Header.Set("X-Vornik-CSRF", authsession.CSRFToken("ana-session"))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 	return rec
@@ -193,5 +201,34 @@ func TestKeyBudgetCap1222_FailedSpendReadOmitsTheSpend(t *testing.T) {
 	seedCappedCompanionKey(t, repo, "companion-ana", "akey-ana")
 	rec := sessionPut(h, "/api/v1/projects/companion-ana/keys/akey-ana/budget", `{"budgetCapUsd": 30}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "budgetSpentUsd")
+}
+
+// GitHub #1407: a project member reads what their own key spent and not what a
+// colleague's key spent, in the list and in the answer to a cap change.
+func TestCredentialUse1407_TheAPIAnswersOwnSpendOnly(t *testing.T) {
+	_, repo, _, h := budgetCapRig(t)
+	seedCappedCompanionKey(t, repo, "companion-ana", "akey-ana")
+	seedCappedCompanionKey(t, repo, "companion-ana", "akey-other")
+	r := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/v1/companion/keys?projectId=companion-ana", nil)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "ana-session"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var list companionKeyListResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Len(t, list.Keys, 2)
+	for _, k := range list.Keys {
+		if k.ID == "akey-ana" {
+			require.NotNil(t, k.BudgetSpentUSD, "their own key's spend is missing")
+		} else {
+			require.Nil(t, k.BudgetSpentUSD, "a colleague's spend is shown")
+			require.NotNil(t, k.BudgetCapUSD, "the cap stays")
+		}
+	}
+	// Until #1714 the answer hid the spend but changed the colleague's cap.
+	rec = sessionPut(h, "/api/v1/projects/companion-ana/keys/akey-other/budget", `{"budgetCapUsd": 40}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), "budgetSpentUsd")
 }

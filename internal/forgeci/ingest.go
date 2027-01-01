@@ -23,6 +23,7 @@ import (
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Run is what an ingress hands in: the reference a webhook carried.
@@ -582,7 +583,7 @@ func displayCIWorkflow(out *persistence.ForgeCIOutcome) string {
 func sanitiseCIText(s string) string {
 	s = strings.TrimSpace(strings.NewReplacer("`", "", "\n", " ", "\r", " ").Replace(s))
 	if len(s) > maxCITextChars {
-		s = s[:maxCITextChars] + "…"
+		s = textutil.TruncateBytes(s, maxCITextChars) + "…"
 	}
 	return s
 }

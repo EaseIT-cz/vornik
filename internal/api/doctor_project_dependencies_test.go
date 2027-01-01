@@ -141,3 +141,16 @@ func TestProjectDependencies_UnreadableMarkerIsError(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// GitHub #1324: the doctor reads the checkout only, and said OK while every
+// task of a project that starts from origin failed for want of its modules.
+func TestProjectDependencies1324_SaysThatOriginWasNotRead(t *testing.T) {
+	h := &DoctorHandlers{}
+	plans := []projectdeps.Plan{{Entry: projectdeps.Entry{Ecosystem: projectdeps.EcosystemGo}, Key: "go-linux-amd64-abc", Materialised: true}}
+	h.SetDependencyInventory(inventory(ProjectDependencyStatus{ProjectID: "mission", Upstream: true, Plans: plans}, ProjectDependencyStatus{ProjectID: "plain", Plans: plans}))
+
+	got := h.checkProjectDependencies()
+	if got.Status != "OK" || !strings.Contains(got.Message, "tasks of mission may start from") || !strings.Contains(got.Message, "vornikctl deps status") {
+		t.Fatalf("%q %s", got.Status, got.Message)
+	}
+}

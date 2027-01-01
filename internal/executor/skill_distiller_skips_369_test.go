@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -10,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/secrets"
 )
 
 // GitHub #369 (comment 2026-10-14; outcome-quality LLD §S8.11 row D): after
@@ -100,5 +102,35 @@ func TestMaybeDistillSkill_ExactNameLookupFailureStillProposes(t *testing.T) {
 	drafts, _ := inner.ListDrafts(context.Background(), 0)
 	if len(drafts) != 1 {
 		t.Fatalf("drafts = %d, want 1", len(drafts))
+	}
+}
+
+// GitHub #1746 (security audit #1697, lane 05 F4): the distiller stored what
+// the model wrote, a credential included; its only control was a line of the
+// prompt. A draft that holds one is not stored, and says so.
+func TestMaybeDistillSkill_ASecretIsNotStored_Issue1746(t *testing.T) {
+	repo := newDistillSkillRepo(t)
+	e, m := distill369Executor(t, repo)
+	det, err := secrets.NewMultiDetector(secrets.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.secretsDetector = det
+	// Across the 64 KiB cut too: the cut must not leave part of a credential.
+	secret := "ghp_" + strings.Repeat("aB3dE6", 6)
+	for _, body := range []string{"use " + secret, strings.Repeat("x ", skillDistillBodyCap/2-10) + secret} {
+		e.distillerLLM = fakeDistillLLM{content: `{"skip":false,"name":"lesson-1746","description":"when","body":"` + body + `"}`}
+		e.maybeDistillSkill(context.Background(), distill369Task(), "a result")
+	}
+	if drafts, _ := repo.ListDrafts(context.Background(), 0); len(drafts) != 0 {
+		t.Fatalf("stored %d drafts holding a credential", len(drafts))
+	}
+	if got := testutil.ToFloat64(m.SkillDistillSkippedTotal.WithLabelValues("secret")); got != 2 {
+		t.Fatalf("skill_distill_skipped_total{reason=secret} = %v, want 2", got)
+	}
+	e.distillerLLM = fakeDistillLLM{content: distill369Candidate}
+	e.maybeDistillSkill(context.Background(), distill369Task(), "a result")
+	if drafts, _ := repo.ListDrafts(context.Background(), 0); len(drafts) != 1 {
+		t.Fatalf("an ordinary draft was not stored: %d", len(drafts))
 	}
 }

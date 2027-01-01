@@ -13,6 +13,7 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/ctxerr"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/skills"
 )
 
 func skillBodyHash(s string) string {
@@ -149,6 +150,14 @@ func (e *Executor) maybeDistillSkill(ctx context.Context, task *persistence.Task
 		e.distillSkipped(task, "incomplete_candidate", nil)
 		return
 	}
+	// The secrets checkpoint every skill writer shares (GitHub #1746), on the
+	// whole body: the cut below could leave part of a credential.
+	if why, byType := skills.SecretRefusal(e.secretsDetector, &persistence.Skill{Name: cand.Name,
+		Description: cand.Description, Body: cand.Body, Domain: cand.Domain, Roles: cand.Roles}); why != "" {
+		e.recordRedactionEvents(ctx, task.ProjectID, task.ID, "", skills.CheckpointSkill, byType)
+		e.distillSkipped(task, "secret", errors.New(why))
+		return
+	}
 	if len(cand.Body) > skillDistillBodyCap {
 		cand.Body = cand.Body[:skillDistillBodyCap]
 	}
@@ -246,7 +255,7 @@ func (e *Executor) maybeDistillSkill(ctx context.Context, task *persistence.Task
 func (e *Executor) distillSkipped(task *persistence.Task, reason string, err error) {
 	ev := e.logger.Info()
 	switch reason {
-	case "unparseable", "incomplete_candidate", "persist_error":
+	case "unparseable", "incomplete_candidate", "persist_error", "secret":
 		ev = e.logger.Warn()
 	}
 	ev.Err(err).Str("task_id", task.ID).Str("project_id", task.ProjectID).

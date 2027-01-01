@@ -51,7 +51,10 @@ const (
 	ReasonSetupIncomplete Reason = "SETUP_INCOMPLETE"
 	ReasonRateLimited     Reason = "RATE_LIMITED"
 	ReasonBudgetExceeded  Reason = "BUDGET_EXCEEDED"
-	ReasonInternal        Reason = "INTERNAL_ERROR"
+	// ReasonMissionRefused refuses a mission's task: the mission is stopped,
+	// at a limit, or no longer held by the turn that asked (GitHub #1230).
+	ReasonMissionRefused Reason = "MISSION_REFUSED"
+	ReasonInternal       Reason = "INTERNAL_ERROR"
 )
 
 // Error wraps a Reason with a human-readable message. Callers
@@ -165,6 +168,20 @@ type Params struct {
 	// `api_key:<id>` rather than dropping the attribution on the floor: a
 	// caller that supplied a key has already told us who it was.
 	Actor actor.Actor
+
+	// MissionID and MissionTurn say which mission's turn creates the task
+	// (GitHub #1230). The insert is refused when that turn no longer holds
+	// the mission.
+	MissionID   string
+	MissionTurn int64
+	// MissionOpenLimit is the project's limit on the mission's open tasks.
+	MissionOpenLimit int
+	// OutsideSources and OutsideTexts are stored with a mission's task
+	// (persistence.Task).
+	OutsideSources []persistence.MissionSource
+	OutsideTexts   []persistence.OutsideText
+	// AwaitApproval creates the task AWAITING_APPROVAL instead of QUEUED.
+	AwaitApproval bool
 }
 
 // Creator bundles the dependencies the shared core needs. Both
@@ -331,7 +348,7 @@ func (c *Creator) Create(ctx context.Context, p Params) (*persistence.Task, erro
 			}
 		}
 		if project != nil {
-			if missing := missingRoles(wf, c.projectRegistry.GetSwarm(project.SwarmID)); len(missing) > 0 {
+			if missing := MissingRoles(wf, c.projectRegistry.GetSwarm(project.SwarmID)); len(missing) > 0 {
 				return nil, &Error{
 					Reason: ReasonWorkflowIncompat,
 					Message: fmt.Sprintf(
@@ -450,6 +467,14 @@ func (c *Creator) Create(ctx context.Context, p Params) (*persistence.Task, erro
 		CreatedByAPIKeyID: ptrIfNonEmpty(p.CreatedByAPIKeyID),
 		CreatedByActor:    ptrIfNonEmpty(resolveActor(p).String()),
 		GoalOrigin:        p.GoalOrigin,
+		MissionID:         ptrIfNonEmpty(p.MissionID),
+		MissionTurn:       p.MissionTurn,
+		MissionOpenLimit:  p.MissionOpenLimit,
+		OutsideSources:    p.OutsideSources,
+		OutsideTexts:      p.OutsideTexts,
+	}
+	if p.AwaitApproval {
+		task.Status = persistence.TaskStatusAwaitingApproval
 	}
 
 	// Atomic hard-cap reservation (trading-hardening §1): claim this task's
@@ -471,6 +496,9 @@ func (c *Creator) Create(ctx context.Context, p Params) (*persistence.Task, erro
 	}
 
 	if err := c.taskRepo.Create(ctx, task); err != nil {
+		if serr := budget.Release(ctx, c.reservRepo, task.ID); serr != nil {
+			c.logger.Warn().Err(serr).Str("project_id", p.ProjectID).Msg("taskcreate: no task was created; its budget reservation stays until the stale sweep")
+		}
 		// Lost-race idempotency recovery: a parallel call may have
 		// just inserted the same key. Return its task.
 		if errors.Is(err, persistence.ErrDuplicateKey) && idempotencyKey != "" {
@@ -479,11 +507,17 @@ func (c *Creator) Create(ctx context.Context, p Params) (*persistence.Task, erro
 				return existing, nil
 			}
 		}
+		for _, refused := range []error{persistence.ErrMissionFenced, persistence.ErrMissionStopped,
+			persistence.ErrMissionTaskCap, persistence.ErrMissionDailyLimit} {
+			if errors.Is(err, refused) {
+				return nil, &Error{Reason: ReasonMissionRefused, Message: refused.Error(), Cause: err}
+			}
+		}
 		c.logger.Error().Err(err).Str("project_id", p.ProjectID).Msg("taskcreate: persistence Create failed")
 		return nil, &Error{Reason: ReasonInternal, Message: "failed to persist task", Cause: err}
 	}
 
-	if c.queue != nil {
+	if c.queue != nil && !p.AwaitApproval {
 		if err := c.queue.Enqueue(task.ID, p.ProjectID, priority); err != nil {
 			c.logger.Error().Err(err).Str("project_id", p.ProjectID).Msg("taskcreate: queue enqueue failed")
 			return nil, &Error{Reason: ReasonInternal, Message: "failed to enqueue task", Cause: err}
@@ -586,13 +620,13 @@ func buildPayload(p Params) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// missingRoles returns the set of roles the workflow requires that
+// MissingRoles returns the set of roles the workflow requires that
 // the swarm doesn't supply. Mirrors the doctor check's
 // missingRolesForWorkflow exactly so the form's compatibility
 // gate matches what doctor reports. Returns nil when the swarm or
 // workflow is missing — registry validation catches those at load
 // time; we don't want to double-report here.
-func missingRoles(wf *registry.Workflow, swarm *registry.Swarm) []string {
+func MissingRoles(wf *registry.Workflow, swarm *registry.Swarm) []string {
 	if wf == nil || swarm == nil {
 		return nil
 	}

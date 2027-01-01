@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Discloser supplies the EU AI Act Art 50(1) notice for authored artifacts.
@@ -587,7 +588,7 @@ func sanitiseWorkflowName(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		s = textutil.TruncateBytes(s, 200) + "…"
 	}
 	if strings.TrimSpace(s) == "" {
 		return "a CI workflow"

@@ -87,7 +87,7 @@ func TestSetYAMLListItemField_Errors(t *testing.T) {
 		t.Fatal("scalar at list key must error")
 	}
 	// Unsupported value type.
-	if _, err := SetYAMLListItemField(base, "roles", "name", "planner", "model", 3.14); err == nil {
+	if _, err := SetYAMLListItemField(base, "roles", "name", "planner", "model", struct{}{}); err == nil {
 		t.Fatal("unsupported value type must error")
 	}
 }

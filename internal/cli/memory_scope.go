@@ -11,9 +11,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/storage"
 )
 
 // `vornikctl memory scope {list,retag}` — operator surface for the
@@ -77,7 +74,7 @@ func runMemoryScopeList(cmd *cobra.Command, args []string) error {
 	// which is a process-global. Calling connectMemoryDB AND
 	// openVornikDB would re-register the flag and panic; one or
 	// the other is the right shape per command.
-	db, err := openVornikDB(ctx)
+	db, err := openVornikDB(ctx, "memory scope")
 	if err != nil {
 		return err
 	}
@@ -155,7 +152,8 @@ Defaults: --from is empty (NULL / uncategorized chunks). Pass --from=X
 to migrate a specific scope; pass --source-name-like to narrow.
 
 Always runs against the live daemon's chunk store.
-Use --dry-run to preview row counts before commit.`,
+Use --dry-run to preview row counts before commit. The change writes one row
+to the admin audit log.`,
 	RunE: runMemoryScopeRetag,
 }
 
@@ -179,7 +177,7 @@ func runMemoryScopeRetag(cmd *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	db, err := openVornikDB(ctx)
+	db, err := openVornikDB(ctx, "memory scope")
 	if err != nil {
 		return err
 	}
@@ -227,12 +225,8 @@ func runMemoryScopeRetag(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if !memoryScopeRetagYes {
-		fmt.Print("\nProceed? [y/N] ")
-		var ans string
-		_, _ = fmt.Fscanln(os.Stdin, &ans)
-		ans = strings.ToLower(strings.TrimSpace(ans))
-		if ans != "y" && ans != "yes" {
-			return fmt.Errorf("aborted")
+		if err := confirmYes("\nProceed?"); err != nil {
+			return err
 		}
 	}
 
@@ -242,7 +236,12 @@ func runMemoryScopeRetag(cmd *cobra.Command, args []string) error {
 		"UPDATE project_memory_chunks SET repo_scope = $%d WHERE %s",
 		len(updateParams), whereSQL,
 	)
-	res, err := db.ExecContext(ctx, updateSQL, updateParams...)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("retag: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, updateSQL, updateParams...)
 	if err != nil {
 		return fmt.Errorf("retag: %w", err)
 	}
@@ -250,25 +249,30 @@ func runMemoryScopeRetag(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("rows-affected: %w", err)
 	}
+	if err := auditMemoryChange(ctx, tx, "memory.scope_retag", memoryScopeRetagProject, map[string]any{
+		"from": memoryScopeRetagFrom, "to": memoryScopeRetagTo, "source_name_like": memoryScopeRetagPattern, "retagged": rows,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("retag: %w", err)
+	}
 	fmt.Printf("Retagged %d chunks.\n", rows)
 	return nil
 }
 
-// openVornikDB opens a direct *sql.DB connection for the scope
-// subcommands' raw SQL queries (chunk-aggregate + bulk UPDATE).
-// Mirrors connectMemoryDB's dial logic but returns the DB handle
-// rather than wrapping it in memory.Repository — the scope ops
-// don't fit the repository's per-chunk methods.
-func openVornikDB(ctx context.Context) (*sql.DB, error) {
-	cfg, _, err := config.Load()
+// openVornikDB opens the PostgreSQL database; feature is named when the
+// installation runs on another one.
+func openVornikDB(ctx context.Context, feature string) (*sql.DB, error) {
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db, err := requirePostgresDB(backend, "memory scope")
+	db, err := requirePostgresDB(backend, feature)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err

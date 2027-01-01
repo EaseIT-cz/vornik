@@ -10,8 +10,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/persistence"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newOperatorAlert(t *testing.T, ch *fakeChannel, cfg OperatorAlertConfig, enabled bool) (*OperatorAlertNotifier, *fakeChannel) {
@@ -337,4 +341,77 @@ func TestSendOperator_ReportsFailure(t *testing.T) {
 	if err := none.SendOperator(context.Background(), "x", "y"); !errors.Is(err, ErrOperatorAlertUnavailable) {
 		t.Fatalf("nil = %v", err)
 	}
+}
+
+// GitHub #1166: an alert about one project goes to that project's operators.
+// The configured session is only the fallback, and may be empty, so an alert
+// sent to it alone would have reached nobody on such an install.
+func TestSendProjectOperator_RoutesToTheProjectsOperators(t *testing.T) {
+	ch := &fakeChannel{name: "telegram"}
+	n, tg := newOperatorAlertR(t, ch, fakeRecipients{"trader": {"11", "22"}}, OperatorAlertConfig{Channel: "telegram"}, true)
+	if err := n.SendProjectOperator(context.Background(), "trader", "broker down", "detail"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tg.sent) != 2 || tg.sent[0].SessionID != "11" || tg.sent[1].SessionID != "22" {
+		t.Fatalf("want one alert to each of the project's operators, got %+v", tg.sent)
+	}
+	if err := n.SendProjectOperator(context.Background(), "other", "x", ""); !errors.Is(err, ErrOperatorAlertUnavailable) {
+		t.Fatalf("a project with no recipient and no fallback must report it, got %v", err)
+	}
+
+	n2, tg2 := newOperatorAlertR(t, &fakeChannel{name: "telegram"}, fakeRecipients{}, OperatorAlertConfig{Channel: "telegram", Session: "555"}, true)
+	if err := n2.SendProjectOperator(context.Background(), "trader", "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(tg2.sent) != 1 || tg2.sent[0].SessionID != "555" {
+		t.Fatalf("want the fallback session, got %+v", tg2.sent)
+	}
+}
+
+// GitHub #1377: the alert about a mission's job obeys that mission's switch
+// "Needs you"; every other task is told as before.
+func TestOperatorAlert1377_ObeysTheMissionsSwitch(t *testing.T) {
+	ch := &fakeChannel{name: "telegram"}
+	n, tg := newOperatorAlert(t, ch, OperatorAlertConfig{Channel: "telegram", Session: "555"}, true)
+	n.SetNeedsYou(func(_ context.Context, id string) (bool, error) {
+		if id == "msn_unread" {
+			return false, errors.New("the database is away")
+		}
+		return id != "msn_off", nil
+	})
+	skipped := operatorAlertTotal.WithLabelValues("steering", "switched_off")
+	before := testutil.ToFloat64(skipped)
+	for mission, want := range map[string]int{"": 1, "msn_on": 1, "msn_off": 0, "msn_unread": 1} {
+		tg.sent = nil
+		task := autonomyTask()
+		task.ID += mission // one task is told once
+		if mission != "" {
+			task.MissionID = &mission
+		}
+		n.NotifySteeringRequired(context.Background(), task, string(persistence.TaskStatusAwaitingInput))
+		if len(tg.sent) != want {
+			t.Errorf("mission %q: %d alerts, want %d", mission, len(tg.sent), want)
+		}
+	}
+	if got := testutil.ToFloat64(skipped) - before; got != 1 {
+		t.Errorf("counted %v skipped alerts, want 1", got)
+	}
+	if n.Channel() != "telegram" || (*OperatorAlertNotifier)(nil).Channel() != "" {
+		t.Error("the channel's name")
+	}
+}
+
+// A model wrote a mission's questions and reports, so the first one in a chat
+// carries the notice of the EU AI Act's Article 50; an alert of fixed wording
+// does not (found 2026-12-25 while #1377 and #1378 were merged).
+func TestOperatorAlert_AMissionsWordsCarryTheNotice(t *testing.T) {
+	n, ch := newOperatorAlert(t, &fakeChannel{name: "telegram"}, OperatorAlertConfig{Channel: "telegram", Session: "42"}, true)
+	require.NoError(t, n.SendProjectOperator(context.Background(), "garden", "Outage", "the model does not answer"))
+	require.NoError(t, n.SendProjectWritten(context.Background(), nil, "garden", "Mission msn_1 in project garden", "May I?", nil, nil))
+	sent := ch.sent
+	require.Len(t, sent, 2)
+	assert.Equal(t, "Outage\nthe model does not answer", sent[0].Text)
+	notice := aidisclosure.New(aidisclosure.Config{}, nil).Notice().Text
+	assert.True(t, strings.HasPrefix(sent[1].Text, notice), sent[1].Text)
+	assert.Contains(t, sent[1].Text, "May I?")
 }

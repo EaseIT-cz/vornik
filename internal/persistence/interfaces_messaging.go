@@ -43,6 +43,11 @@ type TaskWatcherRepository interface {
 	// GetWatchers returns all chat IDs watching a task.
 	GetWatchers(ctx context.Context, taskID string) ([]int64, error)
 
+	// WatchedTasks returns the id of every task that a chat still waits for.
+	// A task that has ended is among them when the daemon stopped before it
+	// told the chat (GitHub #1514).
+	WatchedTasks(ctx context.Context) ([]string, error)
+
 	// RemoveWatchers deletes all watchers for a task (after notification).
 	RemoveWatchers(ctx context.Context, taskID string) error
 }

@@ -82,7 +82,7 @@ func TestOperatorJournal_ResolveAuditsAndReturnsTheOutcome(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resolve: %d %s", rec.Code, rec.Body.String())
 	}
-	if len(fa.resolved) != 1 || fa.resolved[0] != "caj_1 keep vadim" {
+	if len(fa.resolved) != 1 || !strings.HasPrefix(fa.resolved[0], "caj_1 keep api_key_sha256:") {
 		t.Fatalf("engine calls = %v", fa.resolved)
 	}
 	var out map[string]any
@@ -94,7 +94,7 @@ func TestOperatorJournal_ResolveAuditsAndReturnsTheOutcome(t *testing.T) {
 	}
 	row := audit.rows[0]
 	if row.Action != "config_journal.resolve" || row.Target != "caj_1" || !strings.HasPrefix(row.Principal, "api_key_sha256:") ||
-		!strings.Contains(row.After, `"mode":"keep"`) || !strings.Contains(row.After, `"actor":"vadim"`) {
+		!strings.Contains(row.After, `"mode":"keep"`) || !strings.Contains(row.After, `"client_actor":"vadim"`) {
 		t.Fatalf("audit row = %+v", row)
 	}
 }
@@ -251,7 +251,7 @@ func TestOperatorJournal_KeptUnapprovedIsAuditedWithNote(t *testing.T) {
 		t.Fatalf("audit rows = %d", len(audit.rows))
 	}
 	after := audit.rows[0].After
-	for _, want := range []string{`"actor":"vadim"`, `"outcome":"kept_unapproved"`, `"proposal_status_before":"REJECTED"`,
+	for _, want := range []string{`"client_actor":"vadim"`, `"outcome":"kept_unapproved"`, `"proposal_status_before":"REJECTED"`,
 		`operator kept files of a REJECTED proposal`} {
 		if !strings.Contains(after, want) {
 			t.Errorf("audit After %s lacks %s", after, want)

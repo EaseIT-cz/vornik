@@ -167,6 +167,7 @@ func TestModelClient505_ProxyIgnored(t *testing.T) {
 	clients := map[string]*http.Client{
 		"NewClient default":         NewClient("https://example.invalid", "", "m").httpClient,
 		"Claude subscription":       NewClaudeSubscriptionClient("m").http,
+		"Anthropic API key":         NewAnthropicClient("https://example.invalid", "k", "m").http,
 		"Codex subscription":        NewCodexSubscriptionClient("m").http,
 		"Claude OAuth token client": newClaudeAuthManager(t.TempDir() + "/c.json").http,
 		"Codex OAuth token client":  newCodexAuthManager(t.TempDir() + "/c.json").httpClient,

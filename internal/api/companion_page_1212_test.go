@@ -42,8 +42,8 @@ func TestCompanionPage1212_AProjectUsersSessionMintsAndRevokesInItsProjectOnly(t
 		r.Header.Set("Origin", "http://localhost:8080")
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "ana-session"})
-		r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: consoleTok})
-		r.Header.Set("X-Vornik-CSRF", consoleTok)
+		r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: authsession.CSRFToken("ana-session")})
+		r.Header.Set("X-Vornik-CSRF", authsession.CSRFToken("ana-session"))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
 		return rec

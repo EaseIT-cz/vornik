@@ -52,6 +52,10 @@ type ReplaySafetyClassifier interface {
 	// and may therefore execute live during a counterfactual replay.
 	// called from api/mcp_counterfactual_gate.go:181
 	IsReplaySafe(toolName string) bool
+	// SetTools replaces the allow-list with the operator's
+	// blackbox.replay_safe_tools. Nil is the built-in list; an empty list
+	// lets no tool run.
+	SetTools(tools []string)
 }
 
 // LogForwarder is the CE-visible handle to the EE log-shipping router

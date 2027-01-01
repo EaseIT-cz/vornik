@@ -23,7 +23,8 @@ import (
 	"vornik.io/vornik/internal/authsession"
 )
 
-const consoleTok = "Zm9vYmFyYmF6cXV4LXRva2VuLXZhbHVlLTEyMzQ1Njc4OQ"
+// consoleTok is the CSRF token of the session "live-session".
+var consoleTok = authsession.CSRFToken("live-session")
 
 // consoleRequest builds the incident's request shape: a same-origin browser
 // POST carrying the session and csrf cookies, and nothing else.
@@ -338,12 +339,8 @@ func TestConsoleSender_TokenFieldEndingAtWindowEdge(t *testing.T) {
 		t.Fatalf("fixture is %d bytes, want exactly %d", len(body), csrfFormPeekLimit)
 	}
 	r := consoleRequest(t, "/ui/x", "application/x-www-form-urlencoded", body)
-	// This case needs a csrf cookie matching the long token.
-	r.Header.Del("Cookie")
-	r.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "live-session"})
-	r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: tok})
-	if res := serveConsole(t, r); res.code != http.StatusOK {
-		t.Fatalf("a complete first field ending at the window edge was refused: %d %q", res.code, res.message)
+	if got := peekFormCSRFToken(r); got != tok {
+		t.Fatalf("a complete first field ending at the window edge was read as %d bytes, want %d", len(got), len(tok))
 	}
 }
 

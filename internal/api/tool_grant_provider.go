@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
@@ -47,7 +48,7 @@ type ToolGrantProvider struct {
 	// it on the floor, leaving every execution_tool_grants row with an empty role.
 	// A privilege-request audit trail that cannot say WHO requested is not an
 	// audit trail (found by the agent-quality benchmark, 2026-08-14).
-	Ceiling func(ctx context.Context, taskID string) (role string, tools []string)
+	Ceiling func(ctx context.Context, taskID string) (role string, tools agenttools.Allowlist)
 }
 
 // Tools advertises grant_step_tools when the provider is wired.
@@ -135,7 +136,7 @@ func (p *ToolGrantProvider) Execute(ctx context.Context, projectID, qualifiedNam
 		return "", errors.New("cannot resolve which step to scope")
 	}
 
-	var ceiling []string
+	var ceiling agenttools.Allowlist
 	var role string
 	if p.Ceiling != nil {
 		role, ceiling = p.Ceiling(ctx, taskID)

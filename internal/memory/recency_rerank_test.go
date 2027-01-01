@@ -158,7 +158,7 @@ func TestOverFetchLimit_MatchesTheDesignTable(t *testing.T) {
 		{100, 100}, // never below the caller's own limit
 	}
 	for _, tc := range cases {
-		if got := overFetchLimit(tc.limit, cfg); got != tc.want {
+		if got := overFetchLimit(tc.limit, cfg, perArmCandidateCap); got != tc.want {
 			t.Errorf("overFetchLimit(%d) = %d, want %d", tc.limit, got, tc.want)
 		}
 	}
@@ -167,7 +167,7 @@ func TestOverFetchLimit_MatchesTheDesignTable(t *testing.T) {
 func TestOverFetchLimit_DisabledReturnsTheCallerLimit(t *testing.T) {
 	cfg := DefaultRecencyConfig()
 	cfg.SetEnabled(false)
-	if got := overFetchLimit(10, cfg); got != 10 {
+	if got := overFetchLimit(10, cfg, perArmCandidateCap); got != 10 {
 		t.Errorf("overFetchLimit(10) disabled = %d, want 10 — the switch must revert the "+
 			"over-fetch too, or 'byte-identical' is false", got)
 	}

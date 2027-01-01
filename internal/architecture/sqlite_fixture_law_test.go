@@ -111,7 +111,7 @@ func sqliteFixtureViolations(rel string, src []byte, n *sqliteFixtureCounts) ([]
 // 2026-10-12, #126). storage.Open/OpenReadOnly build their sqlite.Config with
 // no ConnectTimeout on purpose, so the caller's context is the bound: on
 // context.Background() that is the daemon's 5 s default, and
-// internal/storage's own TestSQLiteOpensWithSynchronousFull and
+// internal/storage's own TestSQLiteOpensWithSynchronousNormal and
 // TestOpenReadOnly_SQLiteDoesNotMigrate timed out at it under parallel load
 // (2026-10-04, 2026-10-07). A test's storage open must take a sanctioned
 // context: sqlitetest.Context(t) or internal/cli's sqliteOpenCtx(t), or an

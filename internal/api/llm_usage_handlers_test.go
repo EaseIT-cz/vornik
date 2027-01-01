@@ -161,6 +161,7 @@ func TestIngestLLMUsage_UpsertsWorkflowStepUsage(t *testing.T) {
 		"completion_tokens":45,
 		"cache_creation_tokens":12,
 		"cache_read_tokens":34,
+		"prompt_tokens_exclude_cache":true,
 		"iterations":2,
 		"cost_usd":0.0123
 	}`

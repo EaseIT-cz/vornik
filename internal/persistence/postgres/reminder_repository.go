@@ -85,7 +85,7 @@ func (r *ReminderRepository) Get(ctx context.Context, id string) (*persistence.R
 	return rem, nil
 }
 
-// List queries newest-first by fire_at with the given filters.
+// List queries by fire_at, oldest first unless the filter says otherwise.
 func (r *ReminderRepository) List(ctx context.Context, filter persistence.ReminderListFilter) ([]*persistence.Reminder, error) {
 	if filter.PageSize <= 0 {
 		filter.PageSize = 50
@@ -121,9 +121,25 @@ func (r *ReminderRepository) List(ctx context.Context, filter persistence.Remind
 	if len(conditions) > 0 {
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
+	limitPos := len(args) + 1
 	args = append(args, filter.PageSize)
+	offsetPos := 0
+	if filter.Offset > 0 {
+		offsetPos = len(args) + 1
+		args = append(args, filter.Offset)
+	}
+	order := "ASC"
+	if filter.NewestFirst {
+		order = "DESC"
+	}
+	// id breaks fire_at ties so equal times always come in one fixed
+	// order (#1613): paging by fire_at alone could skip or repeat rows.
+	// Bytewise, because the console joins several reads in Go's order.
 	q := `SELECT ` + reminderColumns + ` FROM dispatcher_reminders` + where +
-		` ORDER BY fire_at ASC LIMIT $` + fmt.Sprint(len(args))
+		` ORDER BY fire_at ` + order + `, id COLLATE "C" ` + order + ` LIMIT $` + fmt.Sprint(limitPos)
+	if offsetPos > 0 {
+		q += ` OFFSET $` + fmt.Sprint(offsetPos)
+	}
 
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -180,15 +196,32 @@ RETURNING ` + reminderColumns
 	return out, rows.Err()
 }
 
-// MarkFired confirms successful delivery. Refuses to flip
+// MarkSendStarted notes that a firing row's send is about to start (GitHub
+// #1354; see the interface).
+func (r *ReminderRepository) MarkSendStarted(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, `
+UPDATE dispatcher_reminders SET last_error = $2
+WHERE id = $1 AND status = 'firing'
+`, id, persistence.ReminderSendStarted)
+	if err != nil {
+		return fmt.Errorf("reminder_repository: mark_send_started: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return persistence.ErrNotFound
+	}
+	return nil
+}
+
+// MarkFired confirms successful delivery and clears the note of
+// MarkSendStarted. Refuses to flip
 // non-firing rows so a double-fire race surfaces as
 // ErrNotFound rather than a silent success.
 func (r *ReminderRepository) MarkFired(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `
 UPDATE dispatcher_reminders
-SET status = 'fired', fired_at = NOW(), error_count = 0
+SET status = 'fired', fired_at = NOW(), error_count = 0, last_error = NULLIF(last_error, $2)
 WHERE id = $1 AND status = 'firing'
-`, id)
+`, id, persistence.ReminderSendStarted)
 	if err != nil {
 		return fmt.Errorf("reminder_repository: mark_fired: %w", err)
 	}
@@ -450,6 +483,22 @@ WHERE id = $1 AND status = 'firing'
 // (RETURNING yields no rows) and gets (nil,false,nil) — never an
 // error, since "lost the race" is an expected outcome, not a fault.
 func (r *ReminderRepository) ClaimDelivery(ctx context.Context, taskID string) (*persistence.Reminder, bool, error) {
+	return r.claim(ctx, "", taskID)
+}
+
+// ClaimEnded claims the outcome of a task that ended without a notice, while
+// the task's row is still the one the caller read (GitHub #1258).
+func (r *ReminderRepository) ClaimEnded(ctx context.Context, taskID string, status persistence.TaskStatus, updatedAt time.Time) (*persistence.Reminder, bool, error) {
+	if status == "" {
+		return r.claim(ctx, ` AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = $1)`, taskID)
+	}
+	return r.claim(ctx, ` AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = $1 AND t.status IN (`+persistence.EndedTaskStatusesSQL+`)
+               AND t.status = $2 AND t.updated_at = $3)`, taskID, string(status), updatedAt)
+}
+
+// claim moves the row that waits for the task ($1, args[0]) to firing when
+// the extra condition holds too.
+func (r *ReminderRepository) claim(ctx context.Context, and string, args ...any) (*persistence.Reminder, bool, error) {
 	// fired_at is refreshed to NOW() here (not just at the initial
 	// firing/spawn) so a long-running task delivery gets a fresh
 	// FiringGrace window. Without this, a delivery that outlives
@@ -462,8 +511,8 @@ UPDATE dispatcher_reminders
 SET status = 'firing', fired_at = NOW()
 WHERE last_task_id = $1
   AND status = 'awaiting_task'
-  AND (last_delivered_task_id IS DISTINCT FROM $1)
-RETURNING `+reminderColumns, taskID)
+  AND (last_delivered_task_id IS DISTINCT FROM $1)`+and+`
+RETURNING `+reminderColumns, args...)
 	rem, err := scanReminder(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -478,19 +527,19 @@ RETURNING `+reminderColumns, taskID)
 // last_delivered_task_id and moves the row off firing — fired when
 // terminal (one-shot, or a recurring row past its RecurrenceUntil
 // bound), pending when not (recurring; fire_at was already armed at
-// MarkTaskSpawned time). Guarded on status='firing' so a duplicate
+// MarkTaskSpawned time; a non-nil nextFireAt replaces it). Guarded on status='firing' so a duplicate
 // finalize call (e.g. a retried webhook) surfaces as ErrNotFound
 // rather than silently double-stamping fired_at.
-func (r *ReminderRepository) FinalizeDelivery(ctx context.Context, id, taskID string, terminal bool) error {
+func (r *ReminderRepository) FinalizeDelivery(ctx context.Context, id, taskID string, terminal bool, nextFireAt *time.Time) error {
 	newStatus := "pending"
 	if terminal {
 		newStatus = "fired"
 	}
 	res, err := r.db.ExecContext(ctx, `
 UPDATE dispatcher_reminders
-SET status = $2, last_delivered_task_id = $3, fired_at = NOW()
+SET status = $2, last_delivered_task_id = $3, fired_at = NOW(), fire_at = COALESCE($4, fire_at)
 WHERE id = $1 AND status = 'firing'
-`, id, newStatus, taskID)
+`, id, newStatus, taskID, nullableTime(nextFireAt))
 	if err != nil {
 		return fmt.Errorf("reminder_repository: finalize_delivery: %w", err)
 	}
@@ -502,6 +551,37 @@ WHERE id = $1 AND status = 'firing'
 		return persistence.ErrNotFound
 	}
 	return nil
+}
+
+// ListAwaitingEnded returns the awaiting_task rows whose task has ended or no
+// longer exists (GitHub #1258). A plain read: ClaimEnded decides which
+// node delivers a row.
+func (r *ReminderRepository) ListAwaitingEnded(ctx context.Context, endedBefore time.Time, limit int) ([]*persistence.Reminder, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT `+reminderColumns+`
+FROM dispatcher_reminders
+WHERE status = 'awaiting_task'
+  AND (EXISTS (SELECT 1 FROM tasks t WHERE t.id = dispatcher_reminders.last_task_id
+               AND t.status IN (`+persistence.EndedTaskStatusesSQL+`) AND t.updated_at < $1)
+    OR (fired_at < $1 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = dispatcher_reminders.last_task_id)))
+ORDER BY fired_at ASC
+LIMIT $2`, endedBefore.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("reminder_repository: list_awaiting_ended: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*persistence.Reminder
+	for rows.Next() {
+		rem, err := scanReminder(rows)
+		if err != nil {
+			return nil, fmt.Errorf("reminder_repository: list_awaiting_ended scan: %w", err)
+		}
+		out = append(out, rem)
+	}
+	return out, rows.Err()
 }
 
 // ReclaimStuckFiring returns 'firing' rows whose fired_at < olderThan —

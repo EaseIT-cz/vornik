@@ -83,5 +83,39 @@ set +e; out="$("$SCAN" "$den" 2>&1)"; set -e
 case "$out" in *"3 files examined"*) rc=0 ;; *) rc=1 ;; esac
 expect "clean output names the files examined (got: $out)" 0 "$rc"
 
+# 6b. GitHub #1733 (audit #1697): a token in a binary file or in a file name
+#     was not seen, and the binary file was counted as examined.
+name_case() { # <desc> <dir> <want-rc>
+  set +e; out="$(CE_DENYLIST="$adeny" "$SCAN" "$2" 2>&1)"; expect "$1 (got: $out)" "$3" $?; set -e
+}
+bin="$TMP/bin"; mkdir -p "$bin"; printf 'PNG\000\001mcp.corp.example\000' >"$bin/logo.png"
+name_case "a token inside a binary file fails" "$bin" 1
+nam="$TMP/nam"; mkdir -p "$nam/docs"; echo x >"$nam/https://docs.vornik.io"
+name_case "a token in a file name fails" "$nam" 1
+nam2="$TMP/nam2"; mkdir -p "$nam2/corp.example"; echo x >"$nam2/corp.example/a.md"
+name_case "a token in a folder name fails" "$nam2" 1
+nam3="$TMP/nam3"; mkdir -p "$nam3"; echo x >"$nam3/author@corp.example.md"; printf 'a\000b' >"$nam3/x.bin"
+name_case "an allowed name passes" "$nam3" 0
+case "$out" in *"2 files examined"*"1 of them binary"*) rc=0 ;; *) rc=1 ;; esac
+expect "the clean line counts the binary files (got: $out)" 0 "$rc"
+
+# 7. A file under configs/ ships only when scripts/ce-config-files.txt names it,
+#    whatever it is called. Found at: production (GitHub #1352, 2026-12-25: an
+#    operator's trading workflows and strategy were public since 2026-09; a rule
+#    on their file names would miss the same text under another name).
+cfg="$TMP/cfg"; mkdir -p "$cfg/configs/workflows"; echo x >"$cfg/configs/workflows/known.md"
+list="$TMP/config-files.txt"; printf '%s\n' '# throwaway list' 'configs/workflows/known.md' >"$list"
+config_case() { # <desc> <want-rc>
+  set +e; CE_CONFIG_LIST="$list" "$SCAN" "$cfg" >"$TMP/out" 2>&1; expect "$1" "$2" $?; set -e
+}
+config_case "a listed config file passes" 0
+echo x >"$cfg/configs/workflows/swing-plan.md"
+config_case "a config file that is not listed fails" 1
+set +e; grep -q "configs/workflows/swing-plan.md" "$TMP/out"; expect "the refused file is named" 0 $?; set -e
+rm "$cfg/configs/workflows/swing-plan.md"; printf '%s\n' 'configs/workflows/known' >"$list"
+config_case "a part of a name does not count as listed" 1
+rm "$list"
+config_case "a missing list is an error, not a clean scan" 2
+
 echo "ce-leak-scan self-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

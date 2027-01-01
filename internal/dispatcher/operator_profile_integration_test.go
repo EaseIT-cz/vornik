@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // fakeOperatorProfileRepo serves a fixed profile (or error) on
@@ -33,6 +34,9 @@ func (f *fakeOperatorProfileRepo) Get(_ context.Context, operatorID string) (*pe
 	return f.profile, nil
 }
 
+func (f *fakeOperatorProfileRepo) SetKey(ctx context.Context, id, key, value string) error {
+	return repotest.SetProfileKey(ctx, f, id, key, value)
+}
 func (f *fakeOperatorProfileRepo) Upsert(_ context.Context, _ *persistence.OperatorProfile) error {
 	return nil
 }

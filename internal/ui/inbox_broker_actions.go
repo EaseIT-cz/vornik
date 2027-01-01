@@ -19,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/approval"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Broker write actions in /inbox — https://docs.vornik.io
@@ -123,7 +124,7 @@ func (s *Server) newBrokerActionCard(ctx context.Context, row *persistence.Broke
 	}
 	card := brokerActionCard{
 		ActionID: row.ActionID, ProjectID: row.ProjectID, TaskID: row.TaskID, APIKeyID: row.APIKeyID,
-		ActionKind: row.ActionKind, Tool: row.Tool, ArgsPretty: pretty, ArgsSHA256: row.ArgsSHA256,
+		ActionKind: row.ActionKind, Tool: row.Tool, ArgsPretty: textutil.EscapeControl(pretty), ArgsSHA256: row.ArgsSHA256,
 		Expires:   "expires in " + humanizeSince(time.Until(row.ExpiresAt)),
 		Age:       humanizeSince(time.Since(row.CreatedAt)) + " ago",
 		createdAt: row.CreatedAt,

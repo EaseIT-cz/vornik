@@ -42,7 +42,10 @@ var wrappedControls = map[string]bool{
 	"_partials.html#palette-input": true,
 	// The web chat composer: a borderless textarea inside the rounded
 	// composer box, which carries the boundary (web-chat-design.md §2.1).
-	"chat.html#prompt": true,
+	"chat.html#prompt":                      true,
+	"mission.html#answer-text":              true,
+	"fixit_doctor.html#fixit-text":          true,
+	"projects_new_wizard.html#wizard-input": true,
 }
 
 // stripNonMarkup blanks template comments, HTML comments and script bodies,

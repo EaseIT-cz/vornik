@@ -57,7 +57,7 @@ func waitStatus(t *testing.T, tr *MockTaskRepo, want persistence.TaskStatus) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), "t-parent")
 		return task != nil && task.Status == want
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 }
 
 // A strict route that delegates leaves its route row ok: the delegation

@@ -108,6 +108,22 @@ func TestDoctorCov_OrphanedWatchers_FixDeletes(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// GitHub #1532: one watcher removed made the check OK although another failed.
+// Found at: review, observed at unit (a failing delete cannot be staged higher).
+func TestDoctorCov_OrphanedWatchers_FixTellsAFailure_1532(t *testing.T) {
+	h, mock := doctorCovHandlers(t)
+	mock.MatchExpectationsInOrder(false)
+	mock.ExpectQuery("FROM task_watchers").WillReturnRows(sqlmock.NewRows([]string{"task_id", "chat_id", "status"}).
+		AddRow("t1", int64(42), "COMPLETED").AddRow("t2", int64(43), "FAILED"))
+	mock.ExpectExec("DELETE FROM task_watchers").WithArgs("t1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("DELETE FROM task_watchers").WithArgs("t2").WillReturnError(errors.New("locked"))
+	check := h.checkOrphanedWatchers(context.Background(), true)
+	assert.Equal(t, "ERROR", check.Status)
+	assert.Equal(t, 1, check.Fixed)
+	require.Len(t, check.Items, 1)
+	assert.Contains(t, check.Items[0], "t2")
+}
+
 // --- checkStuckExecutions ------------------------------------------
 
 func TestDoctorCov_StuckExecutions_NoneFound(t *testing.T) {

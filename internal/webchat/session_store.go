@@ -15,9 +15,8 @@ import (
 
 // SessionStore implements dispatcher.SessionStore for the web
 // chat channel. Each cookie-identified browser session has its
-// own history slice; the daemon's lifetime bounds the history.
-// On daemon restart the next prompt starts a fresh dispatcher
-// turn — no DB persistence, matching the GitHub channel.
+// own history slice, in memory and, with a persister (Postgres),
+// in the database, so a daemon restart keeps it.
 //
 // The store is bound to a single project per browser pageview.
 // The project comes from the URL (/ui/projects/<id>/chat), not
@@ -65,9 +64,8 @@ func (s *SessionStore) SetPersister(p *sessionstore.Persister) {
 }
 
 // NoProject is the AllowedProjects entry of a store bound to no project: a
-// value no project id takes (ids never hold a NUL), so the list is
-// non-empty, which every dispatcher tool reads as a restriction, and admits
-// no project (GitHub #496).
+// value no project id takes (ids never hold a NUL), so it admits no project
+// (GitHub #496). An empty list does the same since #1412.
 const NoProject = "\x00no-project"
 
 // pinnedProjects is the dispatcher allowlist of a store bound to projectID.
@@ -106,10 +104,9 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 		// Web chat is project-pinned at the URL; the dispatcher's tools
 		// are restricted to the URL's project, so a chatty prompt can't
 		// route create_task into, or read, a sibling project. Pinned
-		// before the registry-dependent early returns below: an empty
-		// list means "no restriction" to every tool, so a turn whose
-		// project the registry no longer holds (a reload between the
-		// handler's check and this load) must not fall open (GitHub #496;
+		// before the registry-dependent early returns below, so a turn
+		// whose project the registry no longer holds (a reload between the
+		// handler's check and this load) keeps its pin (GitHub #496;
 		// process-spawn-law design, "Amendment 2026-10-21 (#496)", V3).
 		AllowedProjects: pinnedProjects(s.projectID),
 	}
@@ -260,8 +257,8 @@ func (s *SessionStore) dropSession(sessionID string) {
 }
 
 // Reset drops a session's history. Used by the UI's "clear chat"
-// affordance; not auto-fired on logout because daemon-side state
-// already has no auth tie. Also wipes the persisted row so a
+// affordance. A logout does not call it: the stored chat stays the person's,
+// under a key that names them (web-chat-design.md §10). Also wipes the persisted row so a
 // replica can't replay the cleared conversation.
 func (s *SessionStore) Reset(sessionID string) {
 	s.mu.Lock()

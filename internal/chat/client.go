@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/ctxerr"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // maxChatResponseBytes caps upstream chat completion response size to guard
@@ -38,19 +39,10 @@ type Message struct {
 	ToolCalls  []ToolCall     `json:"-"`
 	ToolCallID string         `json:"-"`
 	Name       string         `json:"-"`
-	// CachePrefix marks this message as the end of a stable prefix
-	// segment for provider-native prompt-prefix caching. When the
-	// ChatRequest's CacheStrategy is non-off, sub-provider
-	// converters that support native caching (Bedrock,
-	// Anthropic via claude_subscription) insert the cache pragma
-	// after this message. Sub-providers without native support
-	// (OpenAI-compat, Vertex, Ollama) ignore the flag.
-	//
-	// Multiple messages may carry CachePrefix; the last one wins
-	// for providers that allow only one cache marker (Bedrock's
-	// CachePointBlock binds to a specific position in the system
-	// or message-content array).
-	CachePrefix bool `json:"-"`
+	// cacheMark puts cache_control on the last text block when this message is
+	// marshalled. Unexported, so a caller's request cannot set it: only a
+	// client whose server takes the field does (openrouter.go, GitHub #239).
+	cacheMark bool
 	// ReasoningContent carries the model's chain-of-thought text
 	// when the underlying provider exposes it as a separate
 	// content block (Bedrock's ContentBlockMemberReasoningContent
@@ -163,6 +155,12 @@ func (m Message) MarshalJSON() ([]byte, error) {
 		Name:       m.Name,
 	}
 	switch {
+	case m.cacheMark:
+		b, err := json.Marshal(cacheMarkedBlocks(m))
+		if err != nil {
+			return nil, fmt.Errorf("chat.Message: marshal marked blocks: %w", err)
+		}
+		w.Content = b
 	case len(m.Blocks) > 0:
 		b, err := json.Marshal(m.Blocks)
 		if err != nil {
@@ -291,9 +289,12 @@ type ChatRequest struct {
 	FrequencyPenalty  *float64 `json:"frequency_penalty,omitempty"`
 	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
 	// ReasoningEffort is the OpenAI-compatible reasoning field: none, low,
-	// medium or high (GitHub #869). The agent sends it through the proxy;
-	// the client writes it from the request context.
+	// medium, high, xhigh or max (GitHub #869, #1259). The agent sends it
+	// through the proxy; the client writes it from the request context.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// ReasoningBudgetTokens caps thinking, in tokens: llama.cpp's field, not
+	// OpenAI's, so it is sent only when configured (GitHub #1259).
+	ReasoningBudgetTokens int `json:"reasoning_budget_tokens,omitempty"`
 	// ChatTemplateKwargs carries a template variable for llama.cpp-style
 	// servers whose model's chat template reads one (enable_thinking,
 	// reasoning) instead of reasoning_effort (GitHub #869, design B4).
@@ -319,8 +320,7 @@ type ChatRequest struct {
 	// the outgoing request. When unset (default), the request is
 	// sent verbatim — backwards-compatible. When set, the
 	// router's per-sub-provider converter inserts the native cache
-	// pragma based on the strategy's Mode + per-Message
-	// CachePrefix flags.
+	// pragma.
 	//
 	// See https://docs.vornik.io
 	CacheStrategy *CacheStrategy `json:"cache_strategy,omitempty"`
@@ -333,6 +333,9 @@ type ChatRequest struct {
 	// field. Distinct from CacheStrategy — this steers auto-caching,
 	// it does not insert explicit cache_control/CachePoint pragmas.
 	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
+	// SessionID is OpenRouter's sticky-routing key. Only a client built
+	// WithOpenRouterCaching sends it (GitHub #239).
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // CacheStrategy carries the operator-level prompt-cache directives
@@ -340,30 +343,20 @@ type ChatRequest struct {
 // daemon-wide config bool — callers don't usually construct this
 // directly.
 type CacheStrategy struct {
-	// Mode is the cache-injection mode.
-	//
-	//   - "off"    — no annotations (default; same as nil
-	//                CacheStrategy).
-	//   - "prefix" — cache after every Message marked
-	//                CachePrefix=true. Caller-controlled.
-	//   - "auto"   — when no Message has CachePrefix=true, the
-	//                converter auto-marks the last system message
-	//                (the headline use-case: stable per-role
-	//                system prompts shared across an entire
-	//                project lifetime).
+	// Mode is "off" (the default) or "auto", which marks the last system
+	// message and, while tools are offered, the conversation. "prefix" is an
+	// old name for "auto" (GitHub #1330).
 	Mode string `json:"mode"`
-
-	// TTL is the requested cache TTL. Bedrock + Anthropic clamp
-	// to their max (5 min). Zero means use the provider default.
-	TTL time.Duration `json:"ttl,omitempty"`
 }
 
 // CacheMode constants. Use these instead of the bare strings so a
 // typo in caller code lands at compile time.
 const (
-	CacheModeOff    = "off"
-	CacheModePrefix = "prefix"
-	CacheModeAuto   = "auto"
+	CacheModeOff  = "off"
+	CacheModeAuto = "auto"
+	// cacheModePrefix was a mode that marked nothing, because no code ever
+	// chose a message for it. Configs and requests that name it still work.
+	cacheModePrefix = "prefix"
 )
 
 // ResponseFormat is the OpenAI-shape structured-output directive.
@@ -464,7 +457,15 @@ type ChatResponse struct {
 		// on prefill.
 		PromptTokensDetails struct {
 			CachedTokens int `json:"cached_tokens"`
+			// CacheWriteTokens is what the call wrote to the cache, inside
+			// prompt_tokens like the cached part (OpenRouter).
+			CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 		} `json:"prompt_tokens_details"`
+		// FreshPromptTokens is a vornik field of the OpenAI-shaped wire reply,
+		// where prompt_tokens is the whole input: the part of it no cache
+		// served. Inside the daemon it is nil and PromptTokens is that part
+		// (GitHub #1236, llm-caching-design.md Phase H).
+		FreshPromptTokens *int `json:"fresh_prompt_tokens,omitempty"`
 		// CompletionTokensDetails carries the reasoning token count where a
 		// provider reports one (OpenAI's spelling). Nil when it does not:
 		// Ollama Cloud returns the reasoning text and no count (measured
@@ -476,6 +477,12 @@ type ChatResponse struct {
 		// returned, set by the chat proxy for the agent, whatever the
 		// provider (a vornik field, GitHub #869).
 		ReasoningBytes int `json:"reasoning_bytes,omitempty"`
+		// ProviderCostUSD is what the provider said it charged for this call.
+		// Nil when it said nothing, which is not 0: a free model's 0 is a
+		// charge of 0 (GitHub #1240, ledger-completeness design). Set by the
+		// client that knows the provider's cost field, never by the wire; the
+		// chat proxy passes it on to an agent only.
+		ProviderCostUSD *float64 `json:"provider_cost_usd,omitempty"`
 	} `json:"usage"`
 	// ExtractionWarning is set by the Bedrock converter when one or
 	// more tool-call argument blocks failed to marshal. The response
@@ -493,6 +500,12 @@ type ChatResponse struct {
 	// (nonswarm-llm-fallback design §11.2(c), GitHub #620). Empty for a
 	// primary answer. Internal signal, never serialised.
 	FallbackFrom string `json:"-"`
+
+	// Recipient names who received the prompt: the tag of the client that made
+	// the call (recipientTag.sent). Model cannot name it, because a server may
+	// answer with any name (GitHub #819). Internal: it can hold a private
+	// host, so it is never serialised.
+	Recipient string `json:"-"`
 }
 
 // Error represents an API error response.
@@ -516,6 +529,12 @@ type GatewayError struct {
 	Status  int    // HTTP status code (e.g. 500, 502, 429)
 	Message string // parsed error.message from the response body, when present
 	Body    string // truncated raw response body, for diagnostics
+	// RetryAfter is the wait a 429 asked for, 0 when it gave none. The circuit
+	// breaker holds that long (openHold, GitHub #1252).
+	RetryAfter time.Duration
+
+	// refusal is what the full body says was refused (Body is cut).
+	refusal refusal
 
 	// cause is the provider error this was mapped from, when there is one
 	// (the Bedrock provider, #328). Nil for the HTTP provider's own
@@ -565,6 +584,11 @@ type Client struct {
 	model                 string
 	contextSize           int // context window tokens (sent as options.num_ctx); 0 = omit
 	maxTokens             int // max output tokens per call; 0 = omit (use provider default)
+	// reasoningCeiling is the highest level this provider takes ("" = all);
+	// noReasoningBudget says it has no thinking cap (GitHub #1259).
+	reasoningCeiling  string
+	noReasoningBudget bool
+
 	// authHeader/authPrefix control how the API key is carried on the wire.
 	// Empty authHeader falls back to "Authorization" with a "Bearer " prefix —
 	// the default OpenAI-compatible shape. Providers that expect a raw key in
@@ -579,6 +603,8 @@ type Client struct {
 	// auth header is always applied last, so an extra header can never
 	// override it.
 	extraHeaders map[string]string
+	// openRouterCaching: see WithOpenRouterCaching.
+	openRouterCaching bool
 	// modelListFilter, when non-nil, is applied to ListModels output
 	// (both the live-fetch and static-list paths). Returning false drops
 	// the model. OpenRouter passes a `:free` suffix predicate when
@@ -734,10 +760,12 @@ func (c *Client) applySampling(req *ChatRequest) {
 	if model == "" {
 		model = c.model
 	}
-	s, ok := c.sampling[model]
-	if !ok {
-		return
-	}
+	fillSampling(req, c.sampling[model])
+}
+
+// fillSampling copies each set field of s into the field the request leaves
+// nil, never sharing the pointer.
+func fillSampling(req *ChatRequest, s Sampling) {
 	fill := func(dst **float64, src *float64) {
 		if *dst == nil && src != nil {
 			v := *src
@@ -780,6 +808,18 @@ func WithReasoningTemplateVariables(vars map[string]string) ClientOption {
 	return func(c *Client) {
 		c.reasoningTemplateVars = vars
 	}
+}
+
+// WithReasoningCeiling sends a level above ceiling as ceiling, for a provider
+// whose documentation lists no higher one (GitHub #1259).
+func WithReasoningCeiling(ceiling string) ClientOption {
+	return func(c *Client) { c.reasoningCeiling = ceiling }
+}
+
+// WithoutReasoningBudget never sends the thinking cap, for a provider that
+// has no such field (GitHub #1259).
+func WithoutReasoningBudget() ClientOption {
+	return func(c *Client) { c.noReasoningBudget = true }
 }
 
 // reasoningTemplateKwargs is the chat_template_kwargs for the request's level
@@ -900,12 +940,12 @@ func (c *Client) contextOptions() map[string]any {
 
 // Complete sends a chat completion request without tools.
 func (c *Client) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return c.completeWithReasoning(ctx, ChatRequest{
+	return c.sent(c.completeWithReasoning(ctx, ChatRequest{
 		Model:     c.model,
 		Messages:  messages,
 		MaxTokens: EffectiveMaxTokens(ctx, c.maxTokens),
 		Options:   c.contextOptions(),
-	})
+	}))
 }
 
 // PingCompletion proves the configured endpoint+key can actually invoke the
@@ -928,53 +968,45 @@ func (c *Client) PingCompletion(ctx context.Context) error {
 
 // CompleteWithTools sends a chat completion request with tool definitions.
 func (c *Client) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return c.completeWithReasoning(ctx, ChatRequest{
+	return c.sent(c.completeWithReasoning(ctx, ChatRequest{
 		Model:     c.model,
 		Messages:  messages,
 		Tools:     tools,
 		MaxTokens: EffectiveMaxTokens(ctx, c.maxTokens),
 		Options:   c.contextOptions(),
-	})
+	}))
 }
 
 // completeWithReasoning sends a chat completion carrying the request's
-// reasoning level (GitHub #869). The field is always written from the
-// context, never a value already on req, so off is written "none" and an
-// unknown value never reaches the provider. A model that refuses the field is
-// retried once without it and remembered, so the role keeps working.
+// reasoning level and thinking cap (GitHub #869, #1259). A model that refuses
+// either is sent the request again with what it takes, and remembered
+// (reasoning_stepdown.go), so the role keeps working.
 func (c *Client) completeWithReasoning(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
-	requested := ReasoningEffortFromContext(ctx)
-	req.ReasoningEffort = openAIReasoningEffort(ctx)
+	requested, budget := ReasoningEffortFromContext(ctx), ReasoningBudgetFromContext(ctx)
 	req.ChatTemplateKwargs = c.reasoningTemplateKwargs(ctx)
-	if req.ReasoningEffort == "" {
-		return c.doComplete(ctx, req)
-	}
-	if reasoningRefused(c.endpoint, c.model) {
-		req.ReasoningEffort = ""
-		c.metrics.RecordReasoning(c.model, requested, ReasoningRefused)
-		return c.doComplete(ctx, req)
-	}
-	resp, err := c.doComplete(ctx, req)
-	// A template that refuses the level without its variable (#1015): checked
-	// before the field refusal below, because it names the variable and shows
-	// the field is accepted. The retry carries the variable, so it cannot
-	// recurse into this branch.
-	if variable, ok := c.learnTemplateConflict(err, requested, req.ChatTemplateKwargs); ok {
-		c.metrics.RecordReasoning(c.model, requested, ReasoningLearned)
-		req.ChatTemplateKwargs = map[string]any{variable: requested != ReasoningEffortOff}
-		return c.doComplete(ctx, req)
-	}
-	if !isReasoningRefusal(err) {
-		c.metrics.RecordReasoning(c.model, requested, ReasoningSent)
+	learned := false
+	for {
+		c.applyReasoning(&req, requested, budget)
+		resp, err := c.doComplete(ctx, req)
+		// A template that refuses the level without its variable (#1015):
+		// checked before the field refusal, because it names the variable and
+		// shows the field is accepted. The retry carries the variable, so it
+		// cannot recurse into this branch.
+		if variable, ok := c.learnTemplateConflict(err, requested, req.ChatTemplateKwargs); ok {
+			learned = true
+			req.ChatTemplateKwargs = map[string]any{variable: requested != ReasoningEffortOff}
+			continue
+		}
+		if c.learnReasoning(req, err) {
+			continue
+		}
+		applied := reasoningApplied(requested, req.ReasoningEffort)
+		if learned && applied == ReasoningSent {
+			applied = ReasoningLearned
+		}
+		c.metrics.RecordReasoning(c.model, requested, applied)
 		return resp, err
 	}
-	if rememberReasoningRefusal(c.endpoint, c.model) {
-		c.logger.Warn().Str("model", c.model).Str("reasoning", requested).
-			Msg("the model refused the reasoning field; retrying without it, and not sending it to this model again until restart. Remove the role's or model's reasoning setting for this model")
-	}
-	c.metrics.RecordReasoning(c.model, requested, ReasoningRefused)
-	req.ReasoningEffort = ""
-	return c.doComplete(ctx, req)
 }
 
 // doComplete executes a chat completion HTTP request.
@@ -1020,7 +1052,8 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 	if k := PromptCacheKeyFromContext(ctx); k != "" {
 		req.PromptCacheKey = k
 	}
-	c.prepareRequestForProvider(&req)
+	c.applyOpenRouterCaching(ctx, &req)
+	c.prepareRequestForProvider(ctx, &req)
 
 	// Enforce timeout via context so slow or chunked responses can't
 	// bypass http.Client.Timeout indefinitely.
@@ -1094,7 +1127,7 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 				Dur("duration", time.Since(start)).
 				Msg("chat completion exhausted gateway retries")
 			c.recordMetrics(start, statusLabel, nil)
-			return nil, &GatewayError{Status: rhe.StatusCode, Message: msg, Body: truncateLogString(rhe.Body, 512)}
+			return nil, &GatewayError{Status: rhe.StatusCode, Message: msg, Body: truncateLogString(rhe.Body, 512), RetryAfter: rhe.RetryAfter}
 		}
 		c.logger.Warn().
 			Err(err).
@@ -1155,6 +1188,7 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 			Status:  resp.StatusCode,
 			Message: msg,
 			Body:    truncateLogString(string(respBody), 512),
+			refusal: readRefusal(string(respBody)),
 		}
 	}
 
@@ -1168,6 +1202,7 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
 	normalizeCachedTokens(&chatResp)
+	chatResp.Usage.ProviderCostUSD = c.providerCost(respBody)
 	// Repair providers that flatten several tool invocations into one
 	// arguments string. minimax-m3 does this; the concatenation is not
 	// valid JSON, so the next request is rejected upstream with
@@ -1187,24 +1222,29 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 	return &chatResp, nil
 }
 
-func (c *Client) prepareRequestForProvider(req *ChatRequest) {
+func (c *Client) prepareRequestForProvider(ctx context.Context, req *ChatRequest) {
 	if req == nil {
 		return
 	}
 	// Every OpenAI-compatible request gets the model's sampling (#1041);
 	// only the thought-signature step is Vertex's (review 612d F1).
+	// What a proxied caller asked for goes first (#1277).
+	fillSampling(req, requestSampling(ctx))
 	c.applySampling(req)
-	if !c.isVertexOpenAICompat() {
+	req.Model = wireModel(ctx, req.Model)
+	if !c.isVertexOpenAICompat(req.Model) {
 		return
 	}
 	addMissingVertexThoughtSignatures(req.Messages)
 }
 
-func (c *Client) isVertexOpenAICompat() bool {
+// isVertexOpenAICompat judges by the model name the server is sent, which a
+// route's strip_prefix can make shorter than c.model (GitHub #819).
+func (c *Client) isVertexOpenAICompat(sentModel string) bool {
 	if strings.EqualFold(c.authHeader, "X-Goog-Api-Key") {
 		return true
 	}
-	model := strings.ToLower(c.model)
+	model := strings.ToLower(sentModel)
 	return strings.HasPrefix(model, "google/gemini-") || strings.HasPrefix(model, "gemini-")
 }
 
@@ -1254,32 +1294,41 @@ func truncateLogString(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "...(truncated)"
+	return textutil.TruncateBytes(s, limit) + "...(truncated)"
 }
 
-// normalizeCachedTokens folds the OpenAI-compatible spelling of cached input
-// tokens into the field the rest of the system reads.
-//
-// OpenAI and vLLM report usage.prompt_tokens_details.cached_tokens; Bedrock and
-// Anthropic report their own field, which this struct already carried. Only the
-// latter was parsed, so an OpenAI-compatible server's cache reporting was
-// dropped on the floor — and with it any chance to observe, cost-credit or
-// optimise against it.
-//
-// MEASURED 2026-08-16 on the self-hosted endpoint: an identical 3.6k-token
-// prefix answers in ~0.09s against ~0.26s for a unique one, so prefix caching
-// is demonstrably ACTIVE (~2.9x on a hit). That server does not populate
-// prompt_tokens_details at all, so this parse changes nothing there — the
-// caching is real and remains unreported at the source. It is fixed anyway
-// because the alternative is reading a field no OpenAI-compatible server sends,
-// which guarantees a zero forever and makes "no caching" indistinguishable from
-// "not measured".
-//
-// Never overwrites a value a provider already set: Bedrock/Anthropic populate
-// CacheReadTokens directly and must win.
+// normalizeCachedTokens brings an OpenAI-shaped reply to the daemon's own
+// rule: PromptTokens is fresh input, cached input is counted apart (GitHub
+// #1236). A self-hosted vLLM, OpenAI and others report the cached part as
+// prompt_tokens_details.cached_tokens, INSIDE prompt_tokens; left there it was
+// priced once as input and again as a cache read. A reply that carries only
+// the flat cache fields (a Bedrock or Anthropic gateway) counts them apart
+// already and is left alone. A vornik behind this one says its fresh part.
 func normalizeCachedTokens(resp *ChatResponse) {
-	if resp == nil || resp.Usage.CacheReadTokens != 0 {
+	if resp == nil {
 		return
 	}
-	resp.Usage.CacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
+	u := &resp.Usage
+	if u.FreshPromptTokens != nil {
+		u.PromptTokens = max(*u.FreshPromptTokens, 0)
+		u.FreshPromptTokens = nil
+	} else if d := u.PromptTokensDetails; d.CachedTokens > 0 || d.CacheWriteTokens > 0 {
+		u.PromptTokens, u.CacheReadTokens, u.CacheCreationTokens = splitCachedPrompt(u.PromptTokens, d.CachedTokens, d.CacheWriteTokens)
+	}
+	u.PromptTokensDetails.CachedTokens, u.PromptTokensDetails.CacheWriteTokens = 0, 0
+}
+
+// splitCachedPrompt splits a prompt count that includes what a cache served and
+// what the call wrote to it. Counts above the whole are clamped to it.
+func splitCachedPrompt(whole, cached, written int) (fresh, read, write int) {
+	read = min(max(cached, 0), whole)
+	write = min(max(written, 0), whole-read)
+	return whole - read - write, read, write
+}
+
+// InputTokens is the whole input of the call: fresh, written to the cache and
+// read from it. Use it wherever the SIZE of the prompt matters; PromptTokens
+// alone leaves out what a cache served.
+func (r *ChatResponse) InputTokens() int {
+	return r.Usage.PromptTokens + r.Usage.CacheCreationTokens + r.Usage.CacheReadTokens
 }

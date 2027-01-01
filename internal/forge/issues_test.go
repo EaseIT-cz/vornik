@@ -29,7 +29,7 @@ func TestIssueValidationAndClipping(t *testing.T) {
 	if err != nil || f.Page != 1 || f.PerPage != 30 || f.State != "open" {
 		t.Fatal(f, err)
 	}
-	for _, f := range []IssueFilter{{Page: 11}, {Page: -1}, {PerPage: 101}, {PerPage: -1}, {State: "bad"}, {Since: "bad"}, {Labels: []string{""}}} {
+	for _, f := range []IssueFilter{{Page: MaxIssuePages + 1}, {Page: -1}, {PerPage: 101}, {PerPage: -1}, {State: "bad"}, {Since: "bad"}, {Labels: []string{""}}} {
 		if _, err := f.Resolve(); err == nil {
 			t.Fatal(f)
 		}

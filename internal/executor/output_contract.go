@@ -36,6 +36,15 @@ func outputGlobSatisfied(workspaceDir, effectiveProjectDir, glob string, stepSta
 	return outputGlobMatch(workspaceDir, effectiveProjectDir, glob, stepStart) != ""
 }
 
+// contractRoot is the host folder that a contract's path lies beneath, and the
+// path in it: "project/" is the task's project folder, the rest the workspace.
+func contractRoot(workspaceDir, effectiveProjectDir, path string) (root, rel string) {
+	if inProject, ok := strings.CutPrefix(path, "project/"); ok {
+		return effectiveProjectDir, inProject
+	}
+	return workspaceDir, path
+}
+
 // outputGlobMatch is the first file matching glob that this step wrote, or ""
 // (GitHub #751: the review-actions check reads the file the contract matched,
 // by the same rule).
@@ -44,12 +53,7 @@ func outputGlobMatch(workspaceDir, effectiveProjectDir, glob string, stepStart t
 	if glob == "" || filepath.IsAbs(glob) || strings.Contains(glob, "..") {
 		return ""
 	}
-	root := workspaceDir
-	rel := glob
-	if strings.HasPrefix(glob, "project/") {
-		root = effectiveProjectDir
-		rel = strings.TrimPrefix(glob, "project/")
-	}
+	root, rel := contractRoot(workspaceDir, effectiveProjectDir, glob)
 	if root == "" {
 		return ""
 	}

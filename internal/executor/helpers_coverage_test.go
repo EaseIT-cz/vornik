@@ -46,7 +46,6 @@ func TestExtractTaskType_EmptyTaskOrPayload(t *testing.T) {
 // panic on a nil/zero arg.
 func TestExecutorOptionSetters(t *testing.T) {
 	opts := []Option{
-		WithWarmPool(nil),
 		WithToolAuditRepository(nil),
 		WithConversationalLifecycle(nil, nil, nil),
 		WithLLMUsageRepository(nil),

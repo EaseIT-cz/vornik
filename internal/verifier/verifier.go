@@ -19,9 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1767,19 +1765,12 @@ func resolveResumeFromFile(params map[string]any, projectDir string) string {
 	// symlink-resolves the existing prefix. resume_file is params-supplied, so
 	// the absolute reject matters. Any escape → abstain silently. A relative
 	// multi-segment path (e.g. ".autonomy/RESUME.md") is still allowed.
-	candidate, err := safepath.JoinUnderRel(projectDir, resumeFile)
-	if err != nil {
+	if _, err := safepath.JoinUnderRel(projectDir, resumeFile); err != nil {
 		return ""
 	}
-	f, err := os.Open(candidate)
+	// Missing, not a regular file or too large → abstain.
+	b, err := safepath.ReadFileIn(projectDir, resumeFile, int64(maxVerifierBodyBytes), false)
 	if err != nil {
-		// Missing file → abstain; don't block on a missing résumé.
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, int64(maxVerifierBodyBytes)+1))
-	if err != nil || len(b) > maxVerifierBodyBytes {
-		// Read error or file too large → abstain.
 		return ""
 	}
 	return string(b)

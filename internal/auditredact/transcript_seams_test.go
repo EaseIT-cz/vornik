@@ -257,7 +257,6 @@ func TestContentSeamDelegatesAndNilSafety(t *testing.T) {
 	got, err := sp.Get(ctx, h)
 	require.NoError(t, err)
 	require.NotContains(t, got.Body, aws395)
-	_, _ = sp.PruneUnreferenced(ctx)
 
 	tm := NewTaskMessages(&recordingMessages{}, nil, nil, nil)
 	require.NoError(t, tm.Insert(ctx, &persistence.TaskMessage{Content: "x"}))

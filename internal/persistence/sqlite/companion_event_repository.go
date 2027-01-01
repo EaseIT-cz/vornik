@@ -116,7 +116,7 @@ func scanCompanionSubscription(sc interface{ Scan(...any) error }) (*persistence
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(kinds), &s.Kinds); err != nil {
-		return nil, fmt.Errorf("%w: subscription %d kinds: %v", persistence.ErrMalformedSubscription, s.ID, err)
+		return nil, fmt.Errorf("%w: subscription %d kinds: %w", persistence.ErrMalformedSubscription, s.ID, err)
 	}
 	s.CreatedAt = created.Time
 	if delivered.Valid {
@@ -183,7 +183,8 @@ func (r *CompanionSubscriptionRepository) Upsert(ctx context.Context, s persiste
 
 // DeleteByKey implements persistence.CompanionSubscriptionRepository.
 func (r *CompanionSubscriptionRepository) DeleteByKey(ctx context.Context, apiKeyID string) (bool, error) {
-	return companionExecHit(r.db.ExecContext(ctx, `DELETE FROM companion_subscriptions WHERE api_key_id = ?`, apiKeyID))
+	hit, err := companionExecHit(r.db.ExecContext(ctx, `DELETE FROM companion_subscriptions WHERE api_key_id = ?`, apiKeyID))
+	return hit, flushed(ctx, r.db, err)
 }
 
 // DeletePending implements persistence.CompanionSubscriptionRepository.
@@ -235,9 +236,10 @@ func (r *CompanionSubscriptionRepository) MarkFailing(ctx context.Context, apiKe
 
 // SetState implements persistence.CompanionSubscriptionRepository.
 func (r *CompanionSubscriptionRepository) SetState(ctx context.Context, apiKeyID, from, to string) (bool, error) {
-	return companionExecHit(r.db.ExecContext(ctx, `UPDATE companion_subscriptions SET state = ?,
+	hit, err := companionExecHit(r.db.ExecContext(ctx, `UPDATE companion_subscriptions SET state = ?,
 		failing_since = CASE WHEN ? = 'active' THEN NULL ELSE failing_since END
 		WHERE api_key_id = ? AND state = ?`, to, to, apiKeyID, from))
+	return hit, flushed(ctx, r.db, err)
 }
 
 // UpdateKinds implements persistence.CompanionSubscriptionRepository.
@@ -246,8 +248,9 @@ func (r *CompanionSubscriptionRepository) UpdateKinds(ctx context.Context, apiKe
 	if err != nil {
 		return false, err
 	}
-	return companionExecHit(r.db.ExecContext(ctx, `UPDATE companion_subscriptions SET kinds = ?
+	hit, err := companionExecHit(r.db.ExecContext(ctx, `UPDATE companion_subscriptions SET kinds = ?
 		WHERE api_key_id = ?`, string(kindsJSON), apiKeyID))
+	return hit, flushed(ctx, r.db, err)
 }
 
 // HoldPendingURL implements persistence.CompanionSubscriptionRepository.

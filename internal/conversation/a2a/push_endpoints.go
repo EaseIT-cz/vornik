@@ -33,7 +33,7 @@ type pushConfigResponse struct {
 }
 
 // handlePushConfig dispatches the set (POST) / get (GET) of a task's webhook
-// config. Both verify the task belongs to the agent's project (404 otherwise,
+// config. Both verify the task is the agent's and the caller's (404 otherwise,
 // without leaking out-of-scope existence — mirrors the SSE handler).
 func (h *Handler) handlePushConfig(w http.ResponseWriter, r *http.Request, agent *PublishedAgent, taskID string) {
 	if h.PushConfigStore == nil {
@@ -99,7 +99,7 @@ func (h *Handler) handlePushConfigGet(w http.ResponseWriter, r *http.Request, ta
 }
 
 // taskInScope reports whether taskID exists AND belongs to the agent's
-// project. Reuses the SSE bridge's task lookup (streamDeps). Returns false
+// project and to the caller. Reuses the SSE bridge's task lookup (streamDeps). Returns false
 // (caller maps to 404/503) when the lookup isn't wired or the task is
 // out-of-scope — never leaks the existence of another project's task.
 func (h *Handler) taskInScope(ctx context.Context, agent *PublishedAgent, taskID string) bool {
@@ -110,10 +110,38 @@ func (h *Handler) taskInScope(ctx context.Context, agent *PublishedAgent, taskID
 	if err != nil || task == nil {
 		return false
 	}
-	return taskBelongsToAgent(task, agent)
+	return h.taskVisible(ctx, task, agent)
 }
 
-// taskBelongsToAgent is the one scope rule for a task reached through an A2A
+type callerKeyCtx struct{}
+
+// ContextWithCallerKey names the API key a request came with. The api package
+// sets it for a caller with a database key of its own, and leaves it out for
+// an operator. This package cannot read the identity itself (import cycle).
+func ContextWithCallerKey(ctx context.Context, keyID string) context.Context {
+	return context.WithValue(ctx, callerKeyCtx{}, keyID)
+}
+
+// taskVisible is the one answer to "may this caller see this task": the
+// agent's own (taskBelongsToAgent), and, for a caller with a key of its own,
+// one that key created (GitHub #1745). A task with no recorded key stays
+// visible to every caller of the workflow. A rotation moves a key's tasks to
+// the new key (persistence.RotationMoves), so a rotated caller keeps them; a
+// key made anew does not get them, and the log line says why.
+func (h *Handler) taskVisible(ctx context.Context, task *persistence.Task, agent *PublishedAgent) bool {
+	if !taskBelongsToAgent(task, agent) {
+		return false
+	}
+	caller, _ := ctx.Value(callerKeyCtx{}).(string)
+	if caller == "" || task.CreatedByAPIKeyID == nil || *task.CreatedByAPIKeyID == "" || *task.CreatedByAPIKeyID == caller {
+		return true
+	}
+	h.Logger.Info().Str("task_id", task.ID).Str("api_key_id", caller).Str("created_by_api_key_id", *task.CreatedByAPIKeyID).
+		Msg("a2a: a key asked for a task that another key created; answered not found")
+	return false
+}
+
+// taskBelongsToAgent is the scope rule for a task reached through an A2A
 // agent's routes: the task is in the agent's project AND ran the agent's
 // workflow. Project alone let a caller read a task of another workflow (one
 // with an answer policy, through one without), or any task of the project

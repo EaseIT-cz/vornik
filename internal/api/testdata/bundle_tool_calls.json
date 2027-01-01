@@ -160,7 +160,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 321,
+      "line": 327,
       "tool": "recall",
       "arguments": {
         "query": "q"
@@ -169,7 +169,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 330,
+      "line": 336,
       "tool": "remember",
       "arguments": {
         "content": "c"
@@ -178,26 +178,26 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 343,
+      "line": 349,
       "tool": "recall",
       "arguments": {
         "query": "q",
         "limit": 5
-      }
-    },
-    {
-      "bundle": "hermes",
-      "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 386,
-      "tool": "remember",
-      "arguments": {
-        "content": "c"
       }
     },
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
       "line": 394,
+      "tool": "remember",
+      "arguments": {
+        "content": "c"
+      }
+    },
+    {
+      "bundle": "hermes",
+      "file": "contrib/hermes-companion/memory_provider.py",
+      "line": 402,
       "tool": "recall",
       "arguments": {
         "query": "q",
@@ -207,7 +207,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 427,
+      "line": 435,
       "tool": "memory_correct",
       "arguments": {
         "chunk_ids": [
@@ -219,7 +219,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 495,
+      "line": 503,
       "tool": "recall",
       "arguments": {
         "query": "q",
@@ -229,7 +229,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 498,
+      "line": 506,
       "tool": "recent_memory",
       "arguments": {
         "limit": 20
@@ -238,7 +238,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 520,
+      "line": 528,
       "tool": "memory_list",
       "arguments": {
         "limit": 20,
@@ -249,7 +249,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 547,
+      "line": 555,
       "tool": "memory_list",
       "arguments": {
         "limit": 1
@@ -258,7 +258,7 @@
     {
       "bundle": "hermes",
       "file": "contrib/hermes-companion/memory_provider.py",
-      "line": 567,
+      "line": 575,
       "tool": "memory_correct",
       "arguments": {
         "chunk_ids": [
@@ -270,7 +270,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/memory-correct.md",
-      "line": 161,
+      "line": 169,
       "tool": "memory_correct",
       "arguments": {
         "chunk_ids": [
@@ -304,7 +304,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/remember.md",
-      "line": 120,
+      "line": 128,
       "tool": "remember",
       "arguments": {
         "content": "c",

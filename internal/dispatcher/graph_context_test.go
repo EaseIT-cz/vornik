@@ -74,7 +74,7 @@ func TestMemorySearch_AppendsGraphBlock(t *testing.T) {
 	}
 	te := graphTestExecutor(t, mem, g)
 
-	res := te.memorySearch(context.Background(), `{"query":"ACME"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"ACME"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "Knowledge-graph entities") {
 		t.Fatalf("expected KG block, got:\n%s", res.Content)
 	}
@@ -99,7 +99,7 @@ func TestMemorySearch_AppendsGraphBlock(t *testing.T) {
 func TestMemorySearch_NoGraphSearcher_ChunkOnly(t *testing.T) {
 	mem := &stubMemory{results: []memory.SearchResult{{ChunkID: "c1", SourceName: "r.md", Content: "x"}}}
 	te := graphTestExecutor(t, mem, nil)
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if strings.Contains(res.Content, "Knowledge-graph") {
 		t.Fatalf("KG block must not appear without a graph searcher:\n%s", res.Content)
 	}
@@ -109,7 +109,7 @@ func TestMemorySearch_EmptyGraph_NoBlock(t *testing.T) {
 	mem := &stubMemory{results: []memory.SearchResult{{ChunkID: "c1", SourceName: "r.md", Content: "x"}}}
 	g := &fakeGraphSearcher{entities: nil} // empty graph
 	te := graphTestExecutor(t, mem, g)
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if strings.Contains(res.Content, "Knowledge-graph") {
 		t.Fatalf("empty graph must not add a block:\n%s", res.Content)
 	}
@@ -119,7 +119,7 @@ func TestMemorySearch_GraphError_NonFatal(t *testing.T) {
 	mem := &stubMemory{results: []memory.SearchResult{{ChunkID: "c1", SourceName: "r.md", Content: "x"}}}
 	g := &fakeGraphSearcher{findErr: errors.New("boom")}
 	te := graphTestExecutor(t, mem, g)
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	// Chunk answer still returned; no KG block, no failure.
 	if !strings.Contains(res.Content, "r.md") || strings.Contains(res.Content, "Knowledge-graph") {
 		t.Fatalf("graph error should be silently skipped, got:\n%s", res.Content)

@@ -23,6 +23,8 @@ already have a project up and running — if you don't, start with
   Telegram and email.
 - **[Autonomy](autonomy.md)** — let a project create and run its own tasks on a
   schedule, with caps and approval gates that keep it in bounds.
+- **[Missions](missions.md)** — work on a goal for days or weeks: a mission starts tasks,
+  looks at the results, decides what comes next and asks you when it cannot go on.
 - **[Cross-project orchestration](cross-project.md)** — have one project's
   workflow call another, spawn new projects on demand, or delegate to a remote
   agent over the A2A protocol.

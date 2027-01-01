@@ -108,7 +108,7 @@ func TestRouteReply_ScopedUserDenied_NotifTrackerPath(t *testing.T) {
 
 	handled, err := bot.routeReplyToTask(context.Background(),
 		&Message{ChatID: 42, UserID: 777, Username: "scoped", Text: "cancel that trade"},
-		"task-ibkr-1", "ibkr-trader")
+		"task-ibkr-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestRouteReply_AuthorizedUser_NoRegression(t *testing.T) {
 
 	handled, err := bot.routeReplyToTask(context.Background(),
 		&Message{ChatID: 42, UserID: 777, Username: "owner", Text: "proceed"},
-		"task-ibkr-1", "ibkr-trader")
+		"task-ibkr-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}

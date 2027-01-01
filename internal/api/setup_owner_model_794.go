@@ -57,14 +57,16 @@ func OwnerModelProviderContent(content []byte, endpoint, model string) ([]byte, 
 // OwnerMemoryContent returns content with memory enabled on the owner's
 // embedding provider: the OpenAI-compatible endpoint, the model, the
 // dimension the probe returned, and the key behind keyName (a credential
-// store name, never the key). GitHub #807.
-func OwnerMemoryContent(content []byte, endpoint, model string, dimension int, keyName string) ([]byte, error) {
+// store name, never the key). GitHub #807. shorten is written false too, so a
+// model that needs no shortening clears it (#1191).
+func OwnerMemoryContent(content []byte, endpoint, model string, dimension int, shorten bool, keyName string) ([]byte, error) {
 	return setYAML(content,
 		yamlSet{"memory.enabled", true},
 		yamlSet{"memory.embedding_provider", ""},
 		yamlSet{"memory.embedding_endpoint", endpoint},
 		yamlSet{"memory.embedding_model", model},
 		yamlSet{"memory.embedding_dimension", dimension},
+		yamlSet{"memory.embedding_shorten", shorten},
 		yamlSet{"memory.embedding_api_key", "${" + keyName + "}"},
 	)
 }

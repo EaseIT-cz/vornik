@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,6 +121,138 @@ func TestExecutionsList_AutoRefreshGatedOnLiveRows(t *testing.T) {
 			t.Error("expected no hx-trigger once every listed execution is terminal (polling must stop)")
 		}
 	})
+}
+
+// TestExecutionsList_PagesPastTheFirstPage covers issue #1597: the
+// executions list previously ignored ?page= and always showed the
+// newest limit rows, so rows past the first page were unreachable.
+// Found at: UI (the level a user observes it at).
+func TestExecutionsList_PagesPastTheFirstPage(t *testing.T) {
+	all := make([]*persistence.Execution, 0, 11)
+	for i := 1; i <= 11; i++ {
+		all = append(all, &persistence.Execution{
+			ID: fmt.Sprintf("exec_%04d", i), TaskID: fmt.Sprintf("task_%04d", i),
+			ProjectID: "p1", WorkflowID: "wf", Status: persistence.ExecutionStatusCompleted,
+		})
+	}
+	render := func(target string) string {
+		execRepo := &mocks.MockExecutionRepository{
+			ListFunc: func(_ context.Context, f persistence.ExecutionFilter) ([]*persistence.Execution, error) {
+				start := f.Offset
+				if start > len(all) {
+					start = len(all)
+				}
+				end := start + f.PageSize
+				if end > len(all) {
+					end = len(all)
+				}
+				return all[start:end], nil
+			},
+			CountFunc: func(context.Context, persistence.ExecutionFilter) (int64, error) { return int64(len(all)), nil },
+			CountByStatusFunc: func(context.Context, string) (map[persistence.ExecutionStatus]int64, error) {
+				return map[persistence.ExecutionStatus]int64{persistence.ExecutionStatusCompleted: int64(len(all))}, nil
+			},
+		}
+		srv := NewServer(WithExecutionRepository(execRepo))
+		rec := httptest.NewRecorder()
+		srv.ExecutionsList(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec.Body.String()
+	}
+
+	page1 := render("/ui/executions?limit=10")
+	if !strings.Contains(page1, "Showing 1–10 of 11") {
+		t.Error("page 1: expected 'Showing 1–10 of 11 executions'")
+	}
+	if !strings.Contains(page1, `href="/ui/executions?limit=10&amp;page=2"`) && !strings.Contains(page1, `href="/ui/executions?page=2&amp;limit=10"`) {
+		t.Errorf("page 1: expected a Next link to page 2 with limit preserved; body has no page=2 link")
+	}
+	if strings.Contains(page1, `href="/ui/executions/exec_0011"`) {
+		t.Error("page 1: must not show the 11th execution")
+	}
+
+	page2 := render("/ui/executions?limit=10&page=2")
+	if !strings.Contains(page2, `href="/ui/executions/exec_0011"`) {
+		t.Error("page 2: expected the last execution (exec_0011)")
+	}
+	if strings.Contains(page2, `href="/ui/executions/exec_0001"`) {
+		t.Error("page 2: must not repeat page 1 rows")
+	}
+	if !strings.Contains(page2, "Showing 11–11 of 11") {
+		t.Error("page 2: expected 'Showing 11–11 of 11 executions'")
+	}
+	if !strings.Contains(page2, `rel="prev"`) {
+		t.Error("page 2: expected a Prev link")
+	}
+	if strings.Contains(page2, `rel="next"`) {
+		t.Error("page 2: must not offer a Next link (last page)")
+	}
+
+	// A status filter survives the pager link (Next URL built from the
+	// request query, not rebuilt from scratch).
+	filtered := render("/ui/executions?limit=10&status=COMPLETED")
+	if !strings.Contains(filtered, "status=COMPLETED") || !strings.Contains(filtered, "page=2") {
+		t.Error("filtered page 1: expected a Next link preserving status=COMPLETED and page=2")
+	}
+
+	// Out-of-range page clamps to the last page.
+	clamped := render("/ui/executions?limit=10&page=99")
+	if !strings.Contains(clamped, `href="/ui/executions/exec_0011"`) {
+		t.Error("page=99: expected clamping to the last page")
+	}
+
+	// Malformed page defaults to 1.
+	malformed := render("/ui/executions?limit=10&page=abc")
+	if !strings.Contains(malformed, `href="/ui/executions/exec_0001"`) || strings.Contains(malformed, `href="/ui/executions/exec_0011"`) {
+		t.Error("page=abc: expected page 1 rows")
+	}
+}
+
+// Without a total that can be trusted the pager names none, and older rows stay
+// reachable: when the count fails, and for a session limited to some projects,
+// whose count would include the projects of others (#1597).
+func TestExecutionsList_PagesWithoutATotal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		req  func(target string) *http.Request
+	}{
+		{"the count fails", func(u string) *http.Request { return httptest.NewRequest(http.MethodGet, u, nil) }},
+		{"a limited session", func(u string) *http.Request { return scopedRequest(http.MethodGet, u, "p1") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			limited := c.name == "a limited session"
+			repo := &mocks.MockExecutionRepository{
+				ListFunc: func(_ context.Context, f persistence.ExecutionFilter) ([]*persistence.Execution, error) {
+					if limited && (len(f.ProjectIDs) != 1 || f.ProjectIDs[0] != "p1") {
+						t.Errorf("the list is not limited to p1: %v", f.ProjectIDs)
+					}
+					var out []*persistence.Execution
+					for i := f.Offset; i < min(f.Offset+f.PageSize, 11); i++ {
+						out = append(out, &persistence.Execution{ID: fmt.Sprintf("exec_%04d", i+1), TaskID: "task_1", ProjectID: "p1", Status: persistence.ExecutionStatusCompleted})
+					}
+					return out, nil
+				},
+				CountFunc: func(context.Context, persistence.ExecutionFilter) (int64, error) {
+					if limited {
+						t.Error("a limited session must not count the rows of others")
+					}
+					return 0, errors.New("the database is slow")
+				},
+				CountByStatusFunc: func(context.Context, string) (map[persistence.ExecutionStatus]int64, error) { return nil, nil },
+			}
+			page := func(u string) string {
+				rec := httptest.NewRecorder()
+				NewServer(WithExecutionRepository(repo)).ExecutionsList(rec, c.req(u))
+				return rec.Body.String()
+			}
+			first, last := page("/ui/executions?limit=10"), page("/ui/executions?limit=10&page=2")
+			if !strings.Contains(first, `rel="next"`) || strings.Contains(first, "10 of ") {
+				t.Error("page 1 has a Next link and names no total")
+			}
+			if !strings.Contains(last, `href="/ui/executions/exec_0011"`) || strings.Contains(last, `rel="next"`) || !strings.Contains(last, `rel="prev"`) {
+				t.Error("page 2 shows the oldest row, a Prev link and no Next link")
+			}
+		})
+	}
 }
 
 func TestBuildExecutionPalette_NonZeroInOrder(t *testing.T) {

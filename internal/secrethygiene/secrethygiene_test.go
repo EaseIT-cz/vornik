@@ -170,6 +170,7 @@ func TestSecretFieldPaths_CoversTheKnownFields(t *testing.T) {
 		"database.password",
 		"chat.api_key",
 		"chat.router.http.api_key",
+		"chat.router.anthropic.api_key",
 		"runtime.agent_llm.api_key",
 		"telegram.bot_token",
 		"memory.embedding_api_key",

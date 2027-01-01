@@ -25,7 +25,7 @@ const (
 	graphColW  = 210 // horizontal gap between ranks
 	graphRowH  = 96  // vertical gap between nodes in a rank
 	graphNodeW = 150
-	graphNodeH = 54
+	graphNodeH = 62
 	graphPadX  = 40
 	graphPadY  = 30
 )

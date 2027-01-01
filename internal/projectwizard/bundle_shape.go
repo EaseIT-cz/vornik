@@ -29,14 +29,14 @@ func shapeCheckBundle(bundle *ComposedBundle) (bundleIDs, []string) {
 	ids.ProjectID = stringField(bundle.Project, "projectId")
 	if ids.ProjectID == "" {
 		errs = append(errs, "project.projectId is required")
-	} else if !isSafeProjectID(ids.ProjectID) {
+	} else if !IsSafeProjectID(ids.ProjectID) {
 		errs = append(errs, fmt.Sprintf("project.projectId %q is not a valid slug", ids.ProjectID))
 	}
 
 	ids.SwarmID = stringField(bundle.Swarm, "swarmId")
 	if ids.SwarmID == "" {
 		errs = append(errs, "swarm.swarmId is required")
-	} else if !isSafeProjectID(ids.SwarmID) {
+	} else if !IsSafeProjectID(ids.SwarmID) {
 		errs = append(errs, fmt.Sprintf("swarm.swarmId %q is not a valid slug", ids.SwarmID))
 	}
 
@@ -54,7 +54,7 @@ func shapeCheckBundle(bundle *ComposedBundle) (bundleIDs, []string) {
 			errs = append(errs, fmt.Sprintf("workflows[%d].workflowId is required", i))
 			continue
 		}
-		if !isSafeProjectID(id) {
+		if !IsSafeProjectID(id) {
 			errs = append(errs, fmt.Sprintf("workflows[%d].workflowId %q is not a valid slug", i, id))
 			continue
 		}

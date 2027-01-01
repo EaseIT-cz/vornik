@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -107,11 +108,49 @@ func TestS6_D3_ProjectCommandsCarryNoGitDirs(t *testing.T) {
 	t.Setenv("GIT_WORK_TREE", "/")
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor'='/tmp/x'")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+	t.Setenv("GIT_CONFIG_VALUE_0", "/tmp/x")
 	c := must(t, "project")(GitWorkspace(ctx, root, "status"))
-	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS"} {
 		if v, ok := envValue(c.Env(), k); ok {
 			t.Errorf("inherited %s=%q reached a project git command", k, v)
 		}
+	}
+	// The daemon sets GIT_CONFIG_COUNT itself (GitHub #1698); the inherited
+	// pairs must be gone, each variable present once and with its value.
+	seen := map[string]string{}
+	for _, kv := range c.Env() {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_CONFIG_COUNT") || strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {
+			if _, dup := seen[k]; dup {
+				t.Errorf("%s is set twice", k)
+			}
+			seen[k] = v
+		}
+	}
+	want := map[string]string{"GIT_CONFIG_COUNT": "3",
+		"GIT_CONFIG_KEY_0": "diff.ignoreSubmodules", "GIT_CONFIG_VALUE_0": "dirty",
+		"GIT_CONFIG_KEY_1": "submodule.recurse", "GIT_CONFIG_VALUE_1": "false",
+		"GIT_CONFIG_KEY_2": "core.fsmonitor", "GIT_CONFIG_VALUE_2": "false"}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("git config variables = %v, want %v", seen, want)
+	}
+}
+
+// GitHub #1698: commit-tree writes one commit object and nothing else.
+func TestNestedRepo1698_CommitTreeGrammar(t *testing.T) {
+	ctx := context.Background()
+	root := withRoot(t)
+	must(t, "commit-tree")(GitWorkspace(ctx, root, "-c", "user.name=a", "commit-tree", "abc", "-p", "def", "-m", "msg"))
+	must(t, "write-tree")(GitWorkspace(ctx, root, "write-tree"))
+	for _, args := range [][]string{
+		{"commit-tree", "abc"},
+		{"commit-tree", "-Skey", "-p", "def", "-m", "msg"},
+		{"commit-tree", "abc", "-p", "-Skey", "-m", "msg"},
+		{"commit-tree", "abc", "-p", "def", "-m", "msg", "-S"},
+		{"commit-tree", "abc", "-p", "def", "-F", "/etc/passwd"},
+	} {
+		c, err := GitWorkspace(ctx, root, args...)
+		refused(t, c, err, strings.Join(args, " "))
 	}
 }
 
@@ -325,5 +364,29 @@ func TestS6_D4_ComposeFromTheOperatorsHome(t *testing.T) {
 	}
 	if st, err := os.Stat(want); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("composed config mode: %v %v", st, err)
+	}
+}
+
+// GitHub #1698, companion review: the auth header set GIT_CONFIG_COUNT=1 over
+// the pins, so an authenticated push or fetch ran without them. Asked of git
+// itself, with the environment the command would get.
+func TestNestedRepo1698_AuthHeaderKeepsThePins(t *testing.T) {
+	ctx := context.Background()
+	root := withRoot(t)
+	c := must(t, "fetch")(GitWorkspace(ctx, root, "fetch", "origin"))
+	if err := c.WithGitHTTPAuthHeader("Authorization: x"); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.Command("git", "config", "--list")
+	git.Dir = t.TempDir()
+	git.Env = c.Env()
+	out, err := git.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git config: %v: %s", err, out)
+	}
+	for _, want := range []string{"http.extraheader=Authorization: x", "diff.ignoresubmodules=dirty", "submodule.recurse=false", "core.fsmonitor=false"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("git does not see %q in:\n%s", want, out)
+		}
 	}
 }

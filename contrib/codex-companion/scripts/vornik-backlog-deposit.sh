@@ -119,11 +119,14 @@ allowdup = os.environ["ALLOW_DUP"] == "1"
 SECRET_PATTERNS = [
     (r'AIza[0-9A-Za-z_\-]{35}',                 "Google API key"),
     (r'sk-[A-Za-z0-9]{20,}',                    "OpenAI-style secret key"),
+    (r'sk-(?:vornik-[A-Za-z0-9_.-]+\.|swarmd-[A-Za-z0-9_.-]+[.-])[A-Za-z0-9_-]{32}', "Vornik API key"),
+    (r'vo_(?:at|rt|tk)_[A-Za-z0-9_-]{43}', "Vornik connector token"),
     (r'ghp_[A-Za-z0-9]{36}',                    "GitHub personal access token"),
     (r'ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', "GitHub App installation token (stateless)"),
     (r'gh[pousr]_[A-Za-z0-9]{36,}',             "GitHub token"),
     (r'xox[baprs]-[A-Za-z0-9-]{10,}',           "Slack token"),
-    (r'-----BEGIN [A-Z ]*PRIVATE KEY-----',     "private key block"),
+    (r'[0-9]{6,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}', "Telegram bot token"),
+    (r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----', "private key block"),
     (r'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.', "JWT"),
     (r'(?i)\b(?:postgres|postgresql|mysql|mongodb)://[^\s:]+:[^\s@]+@', "connection string with password"),
 ]

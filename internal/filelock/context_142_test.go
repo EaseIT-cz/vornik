@@ -96,3 +96,23 @@ func TestWithExclusiveContext_TakesAFreeLockAndOneThatIsReleased(t *testing.T) {
 		t.Fatal("the released lock was never taken")
 	}
 }
+
+// GitHub #1367: a deletion must never run without the lock, neither while
+// another process has it nor where it cannot be taken at all.
+func TestExclusiveContext_NeverRunsWithoutTheLock(t *testing.T) {
+	held := filepath.Join(t.TempDir(), "held.lock")
+	holdLock(t, held)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	never := func() error { t.Error("fn ran without the lock"); return nil }
+	if err := ExclusiveContext(ctx, held, never); !errors.Is(err, ErrLockBusy) {
+		t.Errorf("held: %v", err)
+	}
+	if err := ExclusiveContext(context.Background(), filepath.Join(t.TempDir(), "absent", "x.lock"), never); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("cannot be opened: %v", err)
+	}
+	ran := false
+	if err := ExclusiveContext(context.Background(), filepath.Join(t.TempDir(), "free.lock"), func() error { ran = true; return nil }); err != nil || !ran {
+		t.Errorf("free: ran %v, %v", ran, err)
+	}
+}

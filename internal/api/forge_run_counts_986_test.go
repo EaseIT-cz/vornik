@@ -10,9 +10,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -39,8 +43,8 @@ func countsCall986(t *testing.T, s *Server, body string) (runCounts986, string) 
 
 func TestForgeRunCounts986_TheDaemonsOwnRowsByOperationAndStatus(t *testing.T) {
 	s, _, a := issueServer(t)
-	s.agentRoleAllowlistForTest = func(context.Context, string) ([]string, mcpGapReason) {
-		return []string{"forge_run_counts"}, mcpGapNone
+	s.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"forge_run_counts"}}, mcpGapNone
 	}
 	daemon := func(tool, repo, status string) *persistence.ToolAuditEntry {
 		return &persistence.ToolAuditEntry{TaskID: "t1", ToolName: tool,
@@ -95,8 +99,8 @@ func TestForgeRunCounts986_ARoleWithoutTheToolIsRefused(t *testing.T) {
 // complete count.
 func TestForgeRunCounts986_AHistoryPastTheBoundIsPartial(t *testing.T) {
 	s, _, a := issueServer(t)
-	s.agentRoleAllowlistForTest = func(context.Context, string) ([]string, mcpGapReason) {
-		return []string{"forge_run_counts"}, mcpGapNone
+	s.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"forge_run_counts"}}, mcpGapNone
 	}
 	for i := 0; i < 3*registry.MaxGroomingCap+16; i++ {
 		a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels",
@@ -112,12 +116,40 @@ func TestForgeRunCounts986_AHistoryPastTheBoundIsPartial(t *testing.T) {
 // refused with a reason that says to name one.
 func TestForgeRunCounts986_NoRepositoryAmongSeveralIsRefused(t *testing.T) {
 	s, _, _ := issueServer(t)
-	s.agentRoleAllowlistForTest = func(context.Context, string) ([]string, mcpGapReason) {
-		return []string{"forge_run_counts"}, mcpGapNone
+	s.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"forge_run_counts"}}, mcpGapNone
 	}
 	p := s.projectRegistry.GetProject("p")
 	p.Forge.Issues.Repos = []string{"o/r", "o/other"}
 	if _, refusal := countsCall986(t, s, `{"operation":"run_counts"}`); !strings.Contains(refusal, "name the repository") {
 		t.Fatalf("refusal = %q", refusal)
+	}
+}
+
+func TestForgeRunCounts1360_AuditFailureLogsCauseAndRefusesInPlainWords(t *testing.T) {
+	s, _, a := issueServer(t)
+	s.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"forge_run_counts"}}, mcpGapNone
+	}
+	a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels",
+		ToolInput: `{"operation":"add_labels","repo":"o/r"}`, ToolOutput: `{"status":"dry_run"}`})
+	var logs strings.Builder
+	s.logger = zerolog.New(&logs)
+	a.logErr = errors.New("counts audit exploded sentinel")
+	out, refusal := countsCall986(t, s, `{"operation":"run_counts","repo":"o/r"}`)
+	if refusal == "" || out.Repo != "" {
+		t.Fatalf("counts returned despite audit failure: %+v refusal %q", out, refusal)
+	}
+	if !strings.Contains(refusal, "could not record") || !strings.Contains(refusal, "nothing was changed") || !strings.Contains(refusal, "will not help") {
+		t.Fatalf("refusal not plain words: %q", refusal)
+	}
+	if strings.Contains(refusal, "counts audit exploded sentinel") || strings.Contains(refusal, "blocked") {
+		t.Fatalf("refusal leaks cause or old wording: %q", refusal)
+	}
+	line := logs.String()
+	for _, want := range []string{`"level":"error"`, `"task_id":"t1"`, `"execution_id":"e1"`, `"operation":"run_counts"`, `"repo":"o/r"`, `"issue":0`, `counts audit exploded sentinel`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("error log missing %s: %s", want, line)
+		}
 	}
 }

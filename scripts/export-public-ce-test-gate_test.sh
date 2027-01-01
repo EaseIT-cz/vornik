@@ -60,7 +60,7 @@ out=$(ce_check_publish_lanes 1 0 "$DSN" 2>&1); rc=$?
 if [ $rc -eq 0 ]; then ok "--publish with a DSN and tests on proceeds"; else bad "publish ok: rc=$rc out=$out"; fi
 
 : > "$tmp/log"; STUB_MODE=pass ce_run_lane unit "$tmp/tree" >/dev/null 2>&1; rc=$?
-if [ $rc -eq 0 ] && grep -q '^test -json \./\.\.\.$' "$tmp/log"; then ok "the unit lane runs the template's command"; else bad "unit pass: rc=$rc log=$(cat "$tmp/log")"; fi
+if [ $rc -eq 0 ] && grep -q '^test -json -timeout 30m \./\.\.\.$' "$tmp/log"; then ok "the unit lane runs the template's command"; else bad "unit pass: rc=$rc log=$(cat "$tmp/log")"; fi
 if ! grep -q VORNIK_PROD_SECRET "$tmp/log"; then ok "the operator's VORNIK_* environment does not reach the lane"; else bad "prod env leaked: $(cat "$tmp/log")"; fi
 STUB_MODE=fail ce_run_lane unit "$tmp/tree" >/dev/null 2>&1; rc=$?
 if [ $rc -ne 0 ]; then ok "a red unit lane fails"; else bad "unit fail: rc=$rc"; fi

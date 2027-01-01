@@ -49,6 +49,7 @@ func TestOrigin472_EachTableNamesItsSource(t *testing.T) {
 		{datasubject.TableKnowledgeEntities, map[string]any{"created_at": day}, "an entity extracted from ingested content on 2026-11-20"},
 		{datasubject.TableOperatorProfile, map[string]any{"created_at": day}, "the profile this assistant keeps about you, since 2026-11-20"},
 		{datasubject.TableUserIdentities, map[string]any{"created_at": day, "channel": "slack"}, "your identity on slack, since 2026-11-20"},
+		{datasubject.TableUsers, map[string]any{"created_at": day}, "the name on your account, first taken from your sign-in, since 2026-11-20"},
 	}
 	for _, c := range cases {
 		if got := origin(t, c.table, c.v); got != c.want {

@@ -79,7 +79,7 @@ func (r *CompanionOAuthRepository) ConsumeOAuthDeviceCode(ctx context.Context, d
 	}
 	switch {
 	case won == 1:
-		return d, nil
+		return d, flushCommits(ctx, r.db)
 	case d.Status == persistence.OAuthDeviceApproved && d.ConsumedAt != nil:
 		return d, persistence.ErrOAuthConsumed
 	}

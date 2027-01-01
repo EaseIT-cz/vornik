@@ -189,6 +189,9 @@ func (r *CorpusEpochRepository) GetEpoch(ctx context.Context, epochID string) (*
 	}
 	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 		return nil, sql.ErrNoRows
 	}
 	return scanCorpusEpoch(rows)

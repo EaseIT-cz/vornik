@@ -17,10 +17,10 @@ import (
 
 var reasoningLevels = []string{ReasoningEffortOff, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh}
 
-// The nine kinds the daemon registers today (container_chat.go, 2026-11-20).
+// The ten kinds the daemon registers today (container_chat.go, 2026-12-23).
 var registeredKinds = []string{
 	"http", "openrouter", "ollama_cloud", "vertex", "bedrock",
-	"claude-subscription", "codex-subscription", "claude-cli", "codex-cli",
+	"claude-subscription", "anthropic", "codex-subscription", "claude-cli", "codex-cli",
 }
 
 func TestReasoningTable_EveryKindMapsEveryLevel_869(t *testing.T) {

@@ -3,16 +3,21 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/report"
 )
 
@@ -33,7 +38,8 @@ GitHub issue URL you submit with your OWN account. Works with the daemon up
 (rich diagnostics) or down (offline static checks — e.g. an install failure).
 
 Nothing is posted automatically. The issue body is anonymized (secrets, emails,
-home paths, LAN IPs, and this machine's hostname are stripped); review it before
+paths, host names, addresses and URLs, and the names of your projects, swarms and
+workflows are replaced). It cannot know every name in free text: review it before
 you submit.`,
 	RunE: runReport,
 }
@@ -52,7 +58,11 @@ func runReport(_ *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	daemonUp, checks := collectDoctorForReport(ctx)
+	daemonUp, checks, configPath := collectDoctorForReport(ctx)
+	names, namesErr := installationNames(resolveConfigsDir(configPath))
+	if namesErr != nil {
+		fmt.Fprintf(os.Stderr, "Not every project, swarm and workflow name of this installation could be read (%v).\nLook for them in the text before you submit it.\n\n", namesErr)
+	}
 
 	host, _ := os.Hostname()
 	body, err := report.AnonymizeBody(report.BodyInput{
@@ -65,6 +75,7 @@ func runReport(_ *cobra.Command, _ []string) error {
 		DaemonUp:  daemonUp,
 		Checks:    checks,
 		Symptom:   reportSummary,
+		Names:     names,
 	})
 	if err != nil {
 		return err // static fail-closed message (never wraps the offending value)
@@ -111,18 +122,56 @@ func bundleSelector() string {
 	}
 }
 
-// collectDoctorForReport returns (daemonUp, checks). It tries the daemon's
+// installationNames reads what the public body must not name. Each file's name
+// counts even when the file does not load: a broken configuration is what many
+// reports are about. The error says that a name may be missing.
+func installationNames(dir string) (report.Names, error) {
+	if dir == "" {
+		return report.Names{}, errors.New("no configuration directory found on this machine")
+	}
+	files := func(sub string) ([]string, error) {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		var names []string
+		for _, e := range entries {
+			stem, _, _ := strings.Cut(e.Name(), ".")
+			if stem != "" && !e.IsDir() && !strings.EqualFold(stem, "readme") {
+				names = append(names, stem)
+			}
+		}
+		return names, err
+	}
+	var n report.Names
+	var errs [6]error
+	n.Projects, errs[0] = files("projects")
+	n.Swarms, errs[1] = files("swarms")
+	n.Workflows, errs[2] = files("workflows")
+	projects, err := registry.LoadProjects(dir)
+	errs[3] = err
+	for id, p := range projects {
+		n.Projects = append(n.Projects, id, p.DisplayName)
+	}
+	swarms, err := registry.LoadSwarms(dir)
+	errs[4] = err
+	n.Swarms = slices.AppendSeq(n.Swarms, maps.Keys(swarms))
+	workflows, err := registry.LoadWorkflows(dir)
+	errs[5] = err
+	n.Workflows = slices.AppendSeq(n.Workflows, maps.Keys(workflows))
+	return n, errors.Join(errs[:]...)
+}
+
+// collectDoctorForReport returns (daemonUp, checks, the config file that the
+// offline checks read). It tries the daemon's
 // /doctor; on any connection error (or --offline) it falls back to the offline
 // static checks — it NEVER hard-fails on a down daemon (install-time reporting
 // is the whole point).
-func collectDoctorForReport(ctx context.Context) (bool, []report.Check) {
+func collectDoctorForReport(ctx context.Context) (bool, []report.Check, string) {
 	if !reportOffline {
 		if checks, ok := onlineDoctorChecks(); ok {
-			return true, checks
+			return true, checks, ""
 		}
 	}
-	rep, _ := buildOfflineDoctorReport(ctx)
-	return false, toReportChecks(rep.Checks)
+	rep, configPath := buildOfflineDoctorReport(ctx)
+	return false, toReportChecks(rep.Checks), configPath
 }
 
 func onlineDoctorChecks() ([]report.Check, bool) {

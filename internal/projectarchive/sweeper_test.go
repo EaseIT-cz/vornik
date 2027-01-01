@@ -27,11 +27,17 @@ type stubDeleter struct {
 	// to distinguish from "nothing to evict".
 	cacheEvictionRan        bool
 	cachedEmbeddingsEvicted int
+
+	restricted    persistence.RestrictedRecords
+	restrictedAt  time.Time
+	restrictedErr error
+	confirmed     time.Time // what DeleteProjectData was told
 }
 
-func (s *stubDeleter) DeleteProjectData(_ context.Context, projectID string) (persistence.ProjectDataStats, error) {
+func (s *stubDeleter) DeleteProjectData(_ context.Context, projectID string, confirmed time.Time) (persistence.ProjectDataStats, error) {
 	s.mu.Lock()
 	s.called = append(s.called, projectID)
+	s.confirmed = confirmed
 	s.mu.Unlock()
 	if s.err != nil {
 		return persistence.ProjectDataStats{}, s.err
@@ -42,6 +48,14 @@ func (s *stubDeleter) DeleteProjectData(_ context.Context, projectID string) (pe
 		CacheEvictionRan:        s.cacheEvictionRan,
 		CachedEmbeddingsEvicted: s.cachedEmbeddingsEvicted,
 	}, nil
+}
+
+func (s *stubDeleter) RestrictedRecords(_ context.Context, _ string, since time.Time) (persistence.RestrictedRecords, error) {
+	held := s.restricted
+	if s.restrictedAt.After(since) {
+		held.NewPeople = held.People
+	}
+	return held, s.restrictedErr
 }
 
 // stubAudit collects rows so tests can assert the
@@ -145,6 +159,50 @@ func TestSweeper_UsesArtifactWiper(t *testing.T) {
 	}
 	if !strings.Contains(audit.rows[0].After, `"artifacts_count":7`) {
 		t.Errorf("audit row should carry the wiped artifact count; got %q", audit.rows[0].After)
+	}
+}
+
+// attachmentWiper records whether the rows were still there when it was asked
+// for the attachments.
+type attachmentWiper struct {
+	stubWiper
+	db         *stubDeleter
+	rowsExist  bool
+	attachErr  error
+	attachRuns int
+}
+
+func (w *attachmentWiper) DeleteAttachmentFiles(context.Context, string) (int, error) {
+	w.attachRuns++
+	w.rowsExist = len(w.db.called) == 0
+	return 2, w.attachErr
+}
+
+// GitHub #1423 (found at review, 2026-12-25): the e-mail attachments in a
+// project's own folder outlived the project. Only the rows name them, so they
+// go before the rows; a failure is reported as residue.
+func TestSweeper1423_RemovesAttachmentsBeforeTheRows(t *testing.T) {
+	for _, attachErr := range []error{nil, errors.New("read-only disk")} {
+		db, audit := &stubDeleter{}, &stubAudit{}
+		wiper := &attachmentWiper{db: db, attachErr: attachErr, stubWiper: stubWiper{count: 1}}
+		p := &registry.Project{ID: "doomed", Lifecycle: registry.ProjectLifecycle{Status: "archived",
+			ScheduledDeleteAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}}
+		sw := NewSweeper(Config{Registry: newTestRegistry(map[string]*registry.Project{"doomed": p}), DataDeleter: db,
+			ConfigDir: t.TempDir(), ArtifactWiper: wiper, AuditRepo: audit,
+			Reload: func(context.Context) error { return nil }, Logger: zerolog.Nop()})
+		_, residue, err := sw.deleteProject(context.Background(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wiper.attachRuns != 1 || !wiper.rowsExist {
+			t.Errorf("attachments removed %d time(s), rows still there: %v", wiper.attachRuns, wiper.rowsExist)
+		}
+		if (residue != nil) != (attachErr != nil) {
+			t.Errorf("residue %v for %v", residue, attachErr)
+		}
+		if !strings.Contains(audit.rows[0].After, `"artifacts_count":3`) {
+			t.Errorf("audit: %s", audit.rows[0].After)
+		}
 	}
 }
 
@@ -448,7 +506,7 @@ func TestDeleteProject_AuditRowRecordsTheCacheEviction(t *testing.T) {
 	audit := &stubAudit{}
 	s := newSweeperForDeleteTest(t, del, audit)
 
-	if _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
+	if _, _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
 		t.Fatalf("deleteProject: %v", err)
 	}
 	if len(audit.rows) != 1 {
@@ -471,7 +529,7 @@ func TestDeleteProject_AuditRowSaysWhenEvictionNeverRan(t *testing.T) {
 	audit := &stubAudit{}
 	s := newSweeperForDeleteTest(t, del, audit)
 
-	if _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
+	if _, _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
 		t.Fatalf("deleteProject: %v", err)
 	}
 	got := auditPayload(t, audit.rows[0])
@@ -549,7 +607,7 @@ func TestDeleteProject_NoWarningWhenTheEvictionRanAndFoundNothing(t *testing.T) 
 	s := newSweeperForDeleteTest(t, del, audit)
 	s.cfg.Logger = zerolog.New(&logs)
 
-	if _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
+	if _, _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
 		t.Fatalf("deleteProject: %v", err)
 	}
 	if strings.Contains(logs.String(), "NO embedding-cache eviction") {
@@ -571,7 +629,7 @@ func TestDeleteProject_WarnsWhenTheEvictionNeverRan(t *testing.T) {
 	s := newSweeperForDeleteTest(t, del, audit)
 	s.cfg.Logger = zerolog.New(&logs)
 
-	if _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
+	if _, _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
 		t.Fatalf("deleteProject: %v", err)
 	}
 	if !strings.Contains(logs.String(), "NO embedding-cache eviction") {

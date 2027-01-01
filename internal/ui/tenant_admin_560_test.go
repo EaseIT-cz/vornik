@@ -64,7 +64,7 @@ func TestTenantAdmin560_StoryDefaultViewer(t *testing.T) {
 
 // M1c D3: in managed hosting the API-key login is not offered off the
 // operations listener (404, no link); on the operations listener and
-// self-hosted it is (401 challenge, link shown).
+// self-hosted it is (sent on to the page that asks for the key, link shown).
 func TestKeyLogin560_NotOfferedOnPublicListener(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -82,7 +82,7 @@ func TestKeyLogin560_NotOfferedOnPublicListener(t *testing.T) {
 		srv.Handler().ServeHTTP(rec, req.WithContext(listener.With(req.Context(), tc.l)))
 		wantCode := http.StatusNotFound
 		if tc.offered {
-			wantCode = http.StatusUnauthorized
+			wantCode = http.StatusFound
 		}
 		if rec.Code != wantCode {
 			t.Errorf("%s: method=key answered %d, want %d", tc.name, rec.Code, wantCode)

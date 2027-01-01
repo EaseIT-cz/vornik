@@ -89,6 +89,23 @@ func TestBackupsCheck_1203(t *testing.T) {
 	}
 }
 
+// GitHub #944 (found at e2e-lane, a new install in a VM): before the timer's
+// first run at 03:30 the row warned, though nothing was wrong. Tested at the
+// check, over real files; CI installs no VM.
+func TestBackupsCheck_NewInstallWaitsForTheFirstRun_944(t *testing.T) {
+	dir, _ := backupFixture(t)
+	units := unitDir(t, true, true) // the link is made now
+	for _, tc := range []struct {
+		age    time.Duration
+		status string
+	}{{time.Hour, "OK"}, {27 * time.Hour, "WARNING"}} {
+		c := runBackupsCheck(dir, units, time.Now().Add(tc.age))
+		if c.Status != tc.status || !strings.Contains(c.Message, "vornikctl backup --scheduled") || !strings.Contains(c.Message, "0 scheduled archive(s) examined") {
+			t.Errorf("timer on for %s: %s %q, want %s and the command", tc.age, c.Status, c.Message, tc.status)
+		}
+	}
+}
+
 func TestBackupsCheck_UnreadableDirIsSkipped_1203(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {

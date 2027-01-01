@@ -44,7 +44,7 @@ func overviewServer(tasks []*persistence.Task, opts ...ServerOption) *Server {
 func renderOverview(t *testing.T, srv *Server) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	srv.Dashboard(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	srv.Dashboard(rec, withAuthOff(httptest.NewRequest(http.MethodGet, "/", nil)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview: %d", rec.Code)
 	}

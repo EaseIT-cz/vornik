@@ -27,6 +27,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/httpx/urlhost"
 	"vornik.io/vornik/internal/netguard"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -114,7 +115,8 @@ func (p *PushNotifier) NotifyTaskCompleted(ctx context.Context, task *persistenc
 	state := "completed"
 	if !success {
 		state = "failed"
-		if strings.Contains(strings.ToLower(message), "cancel") {
+		if task.Status == persistence.TaskStatusCancelled || task.Status == persistence.TaskStatusClosed ||
+			strings.Contains(strings.ToLower(message), "cancel") {
 			state = "canceled"
 		}
 	}
@@ -165,7 +167,7 @@ func (p *PushNotifier) push(ctx context.Context, task *persistence.Task, state s
 	for attempt := 0; attempt < 2; attempt++ {
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
 		if rerr != nil {
-			lastErr = rerr
+			lastErr = urlhost.RedactError(rerr)
 			break
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -175,7 +177,7 @@ func (p *PushNotifier) push(ctx context.Context, task *persistence.Task, state s
 		}
 		resp, derr := p.client.Do(req)
 		if derr != nil {
-			lastErr = derr
+			lastErr = urlhost.RedactError(derr) // the address can hold a token (#1404)
 			continue
 		}
 		_ = resp.Body.Close()

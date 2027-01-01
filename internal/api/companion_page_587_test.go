@@ -41,9 +41,9 @@ func TestCompanionPage587_TheOwnersSessionGrantsAndRevokes(t *testing.T) {
 		r.Header.Set("Origin", "https://acme.vornik.cloud")
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "owner-session"})
-		r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: consoleTok})
+		r.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: authsession.CSRFToken("owner-session")})
 		if withToken {
-			r.Header.Set("X-Vornik-CSRF", consoleTok)
+			r.Header.Set("X-Vornik-CSRF", authsession.CSRFToken("owner-session"))
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)

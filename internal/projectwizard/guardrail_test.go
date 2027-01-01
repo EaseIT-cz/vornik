@@ -1,6 +1,7 @@
 package projectwizard
 
 import (
+	"strings"
 	"testing"
 
 	"vornik.io/vornik/internal/config"
@@ -80,10 +81,21 @@ func TestApplyGuardrails_FillsRoleMaxTokensWhenZero(t *testing.T) {
 
 func TestApplyGuardrails_DisablesDelegationSilently(t *testing.T) {
 	mb := materializeValid(t)
-	mb.Swarm.Roles[0].Permissions.DelegationAllowed = true
+	yes := true
+	mb.Swarm.Roles[0].Permissions.DelegationAllowed = &yes
 	res := applyGuardrails(mb, ComposedPlan{}, nil, testBudgetDefaults(), "")
-	if mb.Swarm.Roles[0].Permissions.DelegationAllowed {
-		t.Error("delegation must be forced off for composed roles in v1")
+	for _, r := range mb.Swarm.Roles {
+		if !r.Permissions.DelegationDenied() {
+			t.Errorf("role %s: delegation must be stated off for composed roles in v1", r.Name)
+		}
+	}
+	// It must reach the file: the writer dropped every false (GitHub #1428).
+	out, err := registry.MarshalSwarmMarkdown(mb.Swarm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(out), "delegationAllowed: false"); n != len(mb.Swarm.Roles) {
+		t.Errorf("%d of %d roles say delegationAllowed: false in the file", n, len(mb.Swarm.Roles))
 	}
 	if len(res.Violations) != 0 {
 		t.Errorf("delegation-off is a fill, not a violation: %v", res.Violations)
@@ -150,7 +162,7 @@ func TestApplyGuardrails_DroppedApproval_Violation(t *testing.T) {
 	mb := materializeValid(t)
 	// Give the writer role an outward MCP tool and route straight to it
 	// with no approval step in between.
-	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pagedrop__pagedrop_publish_doc")
+	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pages__pages_publish_doc")
 	res := applyGuardrails(mb, ComposedPlan{}, nil, testBudgetDefaults(), "")
 	if !hasRule(res.Violations, guardrailRuleDroppedApproval) {
 		t.Errorf("expected dropped_approval violation, got %v", res.Violations)
@@ -159,7 +171,7 @@ func TestApplyGuardrails_DroppedApproval_Violation(t *testing.T) {
 
 func TestApplyGuardrails_ApprovalPresent_NoViolation(t *testing.T) {
 	mb := materializeValid(t)
-	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pagedrop__pagedrop_publish_doc")
+	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pages__pages_publish_doc")
 	// Insert an approval step ahead of "write".
 	mb.Workflows[0].Steps["gather"] = registry.WorkflowStep{Type: "agent", Role: "researcher", OnSuccess: "approve", OnFail: "failed"}
 	mb.Workflows[0].Steps["approve"] = registry.WorkflowStep{Type: "approval", OnSuccess: "write", OnFail: "failed"}
@@ -171,7 +183,7 @@ func TestApplyGuardrails_ApprovalPresent_NoViolation(t *testing.T) {
 
 func TestApplyGuardrails_ApprovalBypassRecorded_NoViolation(t *testing.T) {
 	mb := materializeValid(t)
-	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pagedrop__pagedrop_publish_doc")
+	mb.Swarm.Roles[1].Permissions.AllowedTools = append(mb.Swarm.Roles[1].Permissions.AllowedTools, "mcp__pages__pages_publish_doc")
 	plan := ComposedPlan{ApprovalsBypassed: []string{"publish step"}}
 	res := applyGuardrails(mb, plan, nil, testBudgetDefaults(), "")
 	if hasRule(res.Violations, guardrailRuleDroppedApproval) {
@@ -183,8 +195,8 @@ func TestApplyGuardrails_ReadOnlyMCPToolNotOutward(t *testing.T) {
 	if isOutwardMCPTool("mcp__scraper__web_fetch") {
 		t.Error("scraper web_fetch is read-only and must not be treated as outward")
 	}
-	if !isOutwardMCPTool("mcp__pagedrop__pagedrop_publish_doc") {
-		t.Error("pagedrop publish is an outward side effect")
+	if !isOutwardMCPTool("mcp__pages__pages_publish_doc") {
+		t.Error("pages publish is an outward side effect")
 	}
 	if isOutwardMCPTool("file_read") {
 		t.Error("non-mcp tool must never be flagged outward")

@@ -9,6 +9,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,7 +76,7 @@ func postMessages(ctx context.Context, t *testing.T, s *Server, body string) *ht
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
-	s.AnthropicMessages(rr, req)
+	s.AnthropicMessages(rr, asModelCaller(req))
 	return rr
 }
 
@@ -148,6 +149,49 @@ func TestMessages964_ThinkingBudgetsMapToEfforts(t *testing.T) {
 		if err != nil || req.ReasoningEffort != want {
 			t.Errorf("%s: effort %q err %v, want %q", thinking, req.ReasoningEffort, err, want)
 		}
+	}
+}
+
+// GitHub #1259: the client's budget is also the thinking cap, and its own
+// effort, when it names one, wins over the level read from the budget.
+func TestMessages1259_EffortAndCap(t *testing.T) {
+	for _, tc := range []struct {
+		fields, effort string
+		budget         int
+	}{
+		{`"thinking":{"type":"enabled","budget_tokens":2048}`, "low", 2048},
+		{`"thinking":{"type":"enabled","budget_tokens":31999}`, "high", 31999},
+		{`"thinking":{"type":"adaptive"},"output_config":{"effort":"max"}`, "max", 0},
+		{`"output_config":{"effort":"xhigh"}`, "xhigh", 0},
+		{`"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"xhigh"}`, "xhigh", 2048},
+		{`"thinking":{"type":"disabled"},"output_config":{"effort":"high"}`, "none", 0},
+		{`"output_config":{"format":{}}`, "", 0},
+		// An effort Vornik does not know leaves the level read from the budget.
+		{`"thinking":{"type":"enabled","budget_tokens":8192},"output_config":{"effort":"ultra"}`, "medium", 8192},
+	} {
+		req, err := anthropicChatRequest([]byte(`{"max_tokens":1,` + tc.fields + `,"messages":[{"role":"user","content":"x"}]}`))
+		if err != nil || req.ReasoningEffort != tc.effort || req.ReasoningBudgetTokens != tc.budget {
+			t.Errorf("%s: effort %q cap %d err %v, want %q %d", tc.fields, req.ReasoningEffort, req.ReasoningBudgetTokens, err, tc.effort, tc.budget)
+		}
+	}
+}
+
+// output_config is read for its effort alone, so its other members are logged
+// as ignored, once each (review of 4529caa3c).
+func TestMessages1259_IgnoredOutputConfigIsLogged(t *testing.T) {
+	ignoredFieldsMu.Lock()
+	ignoredFieldsLogged = map[string]bool{}
+	ignoredFieldsMu.Unlock()
+	var log bytes.Buffer
+	d := anthropicDialect{&Server{logger: zerolog.New(&log)}}
+	for range 2 {
+		d.decode(httptest.NewRecorder(), []byte(`{"max_tokens":1,"output_config":{"effort":"high","format":{"type":"json_schema"}},"messages":[{"role":"user","content":"x"}]}`))
+	}
+	if n := strings.Count(log.String(), `"field":"format"`); n != 1 {
+		t.Errorf("output_config.format logged %d times, want 1: %s", n, log.String())
+	}
+	if strings.Contains(log.String(), "effort") {
+		t.Errorf("effort is read, not ignored: %s", log.String())
 	}
 }
 
@@ -383,7 +427,7 @@ func TestMessages964_CrossProjectRequestsAreRefused(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(messagesStreamBody)).WithContext(scoped)
 	req.Header.Set("X-Vornik-Project-ID", "project-b")
 	rr := httptest.NewRecorder()
-	s.AnthropicMessages(rr, req)
+	s.AnthropicMessages(rr, asModelCaller(req))
 	if rr.Code != http.StatusForbidden || strings.Contains(rr.Body.String(), "event: ") {
 		t.Errorf("status %d body %q", rr.Code, rr.Body.String())
 	}
@@ -403,7 +447,7 @@ func TestMessages964_CountTokensEstimatesWithoutAProviderCall(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens",
 		strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"abcdefghijklmnop"}]}`))
 	rr := httptest.NewRecorder()
-	NewServer(WithChatProvider(stub)).AnthropicCountTokens(rr, req)
+	NewServer(WithChatProvider(stub)).AnthropicCountTokens(rr, asModelCaller(req))
 	var m map[string]int
 	if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil || rr.Code != http.StatusOK || m["input_tokens"] != 4 {
 		t.Errorf("status %d body %s", rr.Code, rr.Body.String())
@@ -523,7 +567,7 @@ func TestMessages964_CountTokensRefusesAForeignProject(t *testing.T) {
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`)).WithContext(scoped)
 	req.Header.Set("X-Vornik-Project-ID", "project-b")
 	rr := httptest.NewRecorder()
-	NewServer(WithChatProvider(&sseStub{model: "m"})).AnthropicCountTokens(rr, req)
+	NewServer(WithChatProvider(&sseStub{model: "m"})).AnthropicCountTokens(rr, asModelCaller(req))
 	if rr.Code != http.StatusForbidden || strings.Contains(rr.Body.String(), "input_tokens") {
 		t.Errorf("status %d body %s", rr.Code, rr.Body.String())
 	}

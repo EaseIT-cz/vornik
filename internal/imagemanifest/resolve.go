@@ -58,6 +58,12 @@ func CommitTag(tag, commit string) string {
 	return repo + ":" + commitTagPrefix + commit
 }
 
+// ReleaseTag returns the reference a release publishes a registry image under.
+func ReleaseTag(tag, release string) string {
+	repo, _, _ := strings.Cut(tag, ":")
+	return repo + ":" + release
+}
+
 // ResolveTarget works out what this host should be holding for one image.
 //
 // Order, and why:
@@ -66,7 +72,8 @@ func CommitTag(tag, commit string) string {
 //     and cluster images are published nowhere, and making their update path
 //     depend on GHCR would be a new outage surface for no benefit (§S2.7).
 //  2. The release record wins when it names this image: it is what the release
-//     DECLARED, it is per-architecture, and it needs no network round-trip.
+//     DECLARED. A record naming the release (GitHub #1246) is resolved through
+//     that release's tag; one that carries digests needs no network round-trip.
 //  3. Otherwise the commit-addressed tag. This is the CE path, where no record
 //     ships and the checkout's HEAD *is* a CE commit.
 //
@@ -80,10 +87,15 @@ func ResolveTarget(tag string, rec *ReleaseRecord, arch, headCommit string, look
 		return target, nil
 	}
 
+	ref := CommitTag(tag, headCommit)
 	if rec != nil {
 		for _, img := range rec.Images {
 			if img.Tag != tag {
 				continue
+			}
+			if rec.Release != "" {
+				ref = ReleaseTag(tag, rec.Release)
+				break
 			}
 			// The record answered about this image. An architecture it did not
 			// publish yields an empty digest — reported honestly rather than
@@ -101,13 +113,14 @@ func ResolveTarget(tag string, rec *ReleaseRecord, arch, headCommit string, look
 		return target, nil
 	}
 
-	digest, err := lookup(CommitTag(tag, headCommit))
+	target.ResolvedFrom = ref
+	digest, err := lookup(ref)
 	switch {
 	case err == nil:
 		target.RegistryReached = true
 		target.Digest = digest
 	case errors.Is(err, ErrReferenceAbsent):
-		// The registry answered: this commit was never published.
+		// The registry answered: this commit or release was never published.
 		target.RegistryReached = true
 	default:
 		// Could not consult it. RegistryReached stays false, which is what

@@ -24,7 +24,7 @@ func TestInbox_ListsWhatWaitsOnTheApproverDevice(t *testing.T) {
 	for i, kind := range []string{"widening_change", "credential_slot", "broker_action", "host_action", "device_enrollment"} {
 		rows = append(rows, persistence.AgentApprovalRequestRow{
 			ID: "apr_000000000000000" + string(rune('1'+i)), Namespace: "claudecode", Kind: kind,
-			Sentence: "Sentence for " + kind + ".", Status: "pending", Rendered: []byte(`{"body":"ARGUMENT-MARKER"}`),
+			Sentence: "Sentence for " + kind + ".\u202e", Status: "pending", Rendered: []byte(`{"body":"ARGUMENT-MARKER"}`),
 			CreatedAt: now.Add(-time.Duration(i+1) * time.Minute), ExpiresAt: now.Add(time.Hour),
 		})
 	}
@@ -36,7 +36,8 @@ func TestInbox_ListsWhatWaitsOnTheApproverDevice(t *testing.T) {
 		t.Fatal("no section for the approver device")
 	}
 	for _, r := range rows {
-		if !strings.Contains(body, r.Sentence) || !strings.Contains(body, `href="/ui/approve/`+r.ID+`"`) {
+		if !strings.Contains(body, strings.Replace(r.Sentence, "\u202e", `\u202e`, 1)) || // written out (GitHub #1736)
+			!strings.Contains(body, `href="/ui/approve/`+r.ID+`"`) {
 			t.Errorf("%s: sentence or link missing", r.Kind)
 		}
 	}

@@ -1,6 +1,6 @@
 {{/* project_setup_check.html — the per-check readiness panel.
      Rendered three ways, always from the same projectSetupCheckData
-     {ProjectID, Check}: inline inside project_setup.html's initial
+     {ProjectID, Check, MayEnterSecrets}: inline inside project_setup.html's initial
      SSR (no-JS fallback), as the response of the htmx-load lazy
      fetch that immediately follows, and as the response of every
      "Re-run" / secret-save / smoke-trigger action. The div's id
@@ -28,7 +28,7 @@
 
         {{if and .Check.Remediation (ne .Check.Status "green")}}
         <p class="text-xs text-amber-800 dark:text-amber-400">
-            {{.Check.Remediation}}
+            {{if and (eq .Check.Key "secrets") (not .MayEnterSecrets)}}An administrator, or the owner of a managed instance, enters the missing values.{{else}}{{.Check.Remediation}}{{end}}
             {{if .Check.FixHref}}<a href="{{.Check.FixHref}}" class="ml-1 text-brand-400 hover:text-brand-300">Fix →</a>{{end}}
         </p>
         {{end}}
@@ -49,7 +49,7 @@
 
         {{/* Inline masked-secret fix — one small form per still-red
              declared secret, posting straight back to this panel. */}}
-        {{if eq .Check.Key "secrets"}}
+        {{if and (eq .Check.Key "secrets") .MayEnterSecrets}}
         {{range .Check.Items}}
         {{if eq .Status "red"}}
         <form hx-post="/ui/projects/{{$.ProjectID}}/setup/secrets"

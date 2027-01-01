@@ -869,6 +869,34 @@ func TestProjectLoop_SkipsInitialEvalWhenRecent(t *testing.T) {
 			"this is the operator-restart-spam guard")
 }
 
+// GitHub #1540: the clock was an hour ahead and was put right. The last tick's
+// row then lay in the future, and after a restart or a reload the project waited
+// that hour as well as its interval; a year ahead stopped it for a year. Found at:
+// review.
+func TestProjectLoop_1540_ALastTickInTheFuture(t *testing.T) {
+	evals := &listMockEvalRepo{recent: []*persistence.AutonomyEvaluation{{ProjectID: "p1", CreatedAt: time.Now().Add(time.Hour)}}}
+	m := New(nil, &registry.Registry{}, &mockTaskRepo{}, nil, WithEvaluationRepository(evals))
+	project := &registry.Project{ID: "p1", Autonomy: registry.ProjectAutonomy{
+		Enabled: true, Goal: "test", PollInterval: "10ms", MaxTasksPerHour: 10}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	m.wg.Add(1)
+	go func() {
+		m.projectLoop(ctx, project)
+		close(done)
+	}()
+	// The project is not in the registry, so the loop ends at the tick after
+	// the first wait.
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the loop still waits for the time of the last row")
+	}
+}
+
 // listMockEvalRepo is captureEvalRepo plus a List() that returns
 // pre-seeded recent evals. Used to drive the new "is the last eval
 // recent enough to skip the initial fire?" gate.

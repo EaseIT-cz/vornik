@@ -37,6 +37,12 @@ const costQualityDetectorProposedBy = "cost-quality-detector"
 // proposal (Actionizer.RenderRoleEnv) — the only kind the guard canaries.
 const swarmRoleEnvChangeKind = "swarm_role_env"
 
+// CanaryReasonAlreadyRolledBack is the reason on a canary closed because its
+// proposal was already rolled back, by a guard tick that then crashed or by a
+// person: the row does not say which. The console compares it (#1491), and
+// stored rows carry this text, so do not reword it.
+const CanaryReasonAlreadyRolledBack = "proposal no longer APPLIED while under canary — rolled back by the guard (crash-recovery) or the operator; cooling down the knob (design §4.5 step 1 / F1)"
+
 // canaryQuality is the read-model seam the guard needs: a bounded, gauge-free
 // historical window read. Satisfied by *quality.Service (RefreshBetween); faked
 // in tests.
@@ -404,7 +410,7 @@ func (w *CanaryGuardWorker) evaluateOne(ctx context.Context, c *persistence.Cost
 		// canary without a real rollback, so no false trip state — only a
 		// labelling imprecision for the operator-initiated case. We do NOT
 		// re-evaluate data. This is what makes step 2+ crash-safe.
-		reason := "proposal no longer APPLIED while under canary — rolled back by the guard (crash-recovery) or the operator; cooling down the knob (design §4.5 step 1 / F1)"
+		reason := CanaryReasonAlreadyRolledBack
 		if ferr := w.finalize(ctx, c, persistence.CanaryStatusRegressed, reason, now); ferr == nil {
 			w.bestEffortMarkRegressed(ctx, c.ProposalID, reason)
 		}

@@ -105,3 +105,6 @@ func TestServer_CancelTask_CascadesToChildren(t *testing.T) {
 	assert.Equal(t, []string{"parent-1"}, spy.cascadeCalls,
 		"CancelTask must cascade the cancel to the task's children")
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*cancelNotifySpy) ClaimEndNotice(string) func(string) { return nil }

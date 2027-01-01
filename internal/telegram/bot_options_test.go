@@ -28,10 +28,6 @@ func (s *stubMemoryCorrector) RefuteByClaim(_ context.Context, _, _ string, _ in
 	return nil, nil
 }
 
-func (s *stubMemoryCorrector) InsertCorrection(_ context.Context, _, _, _ string) (string, error) {
-	return "", nil
-}
-
 func (s *stubMemoryCorrector) ForgetByID(_ context.Context, _, _ string) (*memory.RefutedChunk, error) {
 	return nil, nil
 }

@@ -36,11 +36,13 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/testutil/testenv"
 )
 
@@ -226,8 +228,9 @@ chat:
 	if err := os.WriteFile(filepath.Join(cfgDir, "vornik.env"), []byte(ceEnv), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A registry file the import must copy into EE's configs dir.
-	projYAML := "id: e2e-migrate-proj\ndisplay_name: E2E Migrate Project\n"
+	// A registry file the import must copy into EE's configs dir. Its unset
+	// variable is a required gap on every host.
+	projYAML := "id: e2e-migrate-proj\ndisplay_name: E2E Migrate Project\ndescription: ${E2E_NOT_SET}\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "configs", "projects", "e2e-migrate-proj.yaml"), []byte(projYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -272,8 +275,25 @@ chat:
 		t.Fatal("a refused run must write nothing")
 	}
 
-	// With --accept-gaps the import proceeds and the report still lists them.
-	cmd, out, errb := run("--accept-gaps")
+	// --accept-gaps does not cover a run-as user that does not exist (GitHub
+	// #1176): the secrets would be root's and the daemon could not read them.
+	if _, err := user.Lookup("vornik"); err != nil {
+		noUser, _, nErr := run("--accept-gaps")
+		if err := noUser.Run(); err == nil || !strings.Contains(nErr.String(), "does not exist") {
+			t.Fatalf("a missing run-as user must be refused: %v\nstderr:\n%s", err, nErr.String())
+		}
+		if _, err := os.Stat(outCfg); err == nil {
+			t.Fatal("a refused run must write nothing")
+		}
+	}
+
+	// With --accept-gaps, and a run-as user that exists, the import proceeds
+	// and the report still lists the gaps.
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, out, errb := run("--accept-gaps", "--run-as", me.Username)
 	if err := cmd.Run(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			t.Fatalf("migrate-ce exited %d\nstdout:\n%s\nstderr:\n%s", ee.ExitCode(), out.String(), errb.String())
@@ -282,7 +302,10 @@ chat:
 	}
 
 	// 1. EE-ready guidance printed (quiesce confirmed via the shim).
-	if !strings.Contains(out.String(), "[gap]") {
+	// The gap is the project's own, above: which other gaps there are depends
+	// on the runner. Since #1176 a runner whose user lingers has none (found at
+	// this lane, main CI run 51420899649, 2026-12-23).
+	if !strings.Contains(out.String(), "${E2E_NOT_SET} is set by no carried env file") {
 		t.Errorf("the accepted run must still list its gaps; got:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "enable --now vornik-enterprise") {
@@ -298,6 +321,12 @@ chat:
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("EE config missing %q:\n%s", want, cfg)
 		}
+	}
+	// The created key opens the operator commands: it stands in both lists
+	// (GitHub #1364: vornikctl doctor answered 403 with it).
+	apiKeys, adminKeys := config.GetYAMLStringList(cfg, "api.api_keys"), config.GetYAMLStringList(cfg, "admin.allowed_keys")
+	if len(apiKeys) != 1 || !slices.Contains(adminKeys, apiKeys[0]) || config.GetYAMLString(cfg, "admin.enabled") != "true" {
+		t.Errorf("the created key is no admin key: %d API keys, %d admin keys", len(apiKeys), len(adminKeys))
 	}
 
 	// 3. Secrets: database.env 0600 carrying the CE password.

@@ -78,7 +78,7 @@ func (f *failingAPIKeyRepo) RevokeByName(context.Context, string) error {
 
 func TestCreateAPIKey_RejectsWrongMethod(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/p/keys", nil)
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -90,7 +90,7 @@ func TestCreateAPIKey_RejectsMissingProjectID(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
 	// extractProjectID looks for /projects/<id>/ — a URL with no
 	// segment after "projects" returns "".
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(`{"name":"x"}`))
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(`{"name":"x"}`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -103,7 +103,7 @@ func TestCreateAPIKey_RejectsMissingProjectID(t *testing.T) {
 
 func TestCreateAPIKey_RejectsMalformedJSON(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/proj/keys", strings.NewReader(`{not json`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -121,7 +121,7 @@ func TestCreateAPIKey_RejectsOverlongName(t *testing.T) {
 	// off-by-one in the validation doesn't slip through.
 	longName := strings.Repeat("x", 129)
 	body := `{"name":"` + longName + `"}`
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/proj/keys", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -132,7 +132,7 @@ func TestCreateAPIKey_RejectsOverlongName(t *testing.T) {
 
 func TestCreateAPIKey_MapsRepoFailureTo500WithoutLeakingDetail(t *testing.T) {
 	s := newAPIKeyServer(&failingAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/proj/keys", strings.NewReader(`{"name":"x"}`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -151,7 +151,7 @@ func TestCreateAPIKey_MapsRepoFailureTo500WithoutLeakingDetail(t *testing.T) {
 
 func TestListAPIKeys_RejectsWrongMethod(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p/keys", nil)
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/projects/p/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -161,7 +161,7 @@ func TestListAPIKeys_RejectsWrongMethod(t *testing.T) {
 
 func TestListAPIKeys_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 	s := newAPIKeyServer(nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/proj/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
@@ -174,7 +174,7 @@ func TestListAPIKeys_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 
 func TestListAPIKeys_RejectsMissingProjectID(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -184,7 +184,7 @@ func TestListAPIKeys_RejectsMissingProjectID(t *testing.T) {
 
 func TestListAPIKeys_MapsRepoFailureTo500(t *testing.T) {
 	s := newAPIKeyServer(&failingAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/proj/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusInternalServerError {
@@ -199,7 +199,7 @@ func TestListAPIKeys_MapsRepoFailureTo500(t *testing.T) {
 
 func TestRotateAPIKey_RejectsWrongMethod(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p/keys/k1/rotate", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/p/keys/k1/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "k1")
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -209,7 +209,7 @@ func TestRotateAPIKey_RejectsWrongMethod(t *testing.T) {
 
 func TestRotateAPIKey_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 	s := newAPIKeyServer(nil)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p/keys/k1/rotate", nil)
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/projects/p/keys/k1/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "k1")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -219,7 +219,7 @@ func TestRotateAPIKey_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 
 func TestRotateAPIKey_RejectsBlankKeyID(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj/keys//rotate", nil)
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/projects/proj/keys//rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "")
 	if rec.Code != http.StatusBadRequest {
@@ -230,7 +230,7 @@ func TestRotateAPIKey_RejectsBlankKeyID(t *testing.T) {
 func TestRotateAPIKey_RejectsNotFound(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj/keys/no-such-key/rotate", nil)
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/projects/proj/keys/no-such-key/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "no-such-key")
 	if rec.Code != http.StatusNotFound {
@@ -240,7 +240,7 @@ func TestRotateAPIKey_RejectsNotFound(t *testing.T) {
 
 func TestRotateAPIKey_MapsListFailureTo500(t *testing.T) {
 	s := newAPIKeyServer(&failingAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj/keys/k1/rotate", nil)
+	req := newAuthOffRequest(http.MethodPost, "/api/v1/projects/proj/keys/k1/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "k1")
 	if rec.Code != http.StatusInternalServerError {
@@ -252,7 +252,7 @@ func TestRotateAPIKey_MapsListFailureTo500(t *testing.T) {
 
 func TestRevokeAPIKey_RejectsWrongMethod(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p/keys/k1/revoke", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/p/keys/k1/revoke", nil)
 	rec := httptest.NewRecorder()
 	s.RevokeAPIKey(rec, req, "k1")
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -262,7 +262,7 @@ func TestRevokeAPIKey_RejectsWrongMethod(t *testing.T) {
 
 func TestRevokeAPIKey_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 	s := newAPIKeyServer(nil)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/p/keys/k1", nil)
+	req := newAuthOffRequest(http.MethodDelete, "/api/v1/projects/p/keys/k1", nil)
 	rec := httptest.NewRecorder()
 	s.RevokeAPIKey(rec, req, "k1")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -272,7 +272,7 @@ func TestRevokeAPIKey_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 
 func TestRevokeAPIKey_RejectsBlankKeyID(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/proj/keys/", nil)
+	req := newAuthOffRequest(http.MethodDelete, "/api/v1/projects/proj/keys/", nil)
 	rec := httptest.NewRecorder()
 	s.RevokeAPIKey(rec, req, "")
 	if rec.Code != http.StatusBadRequest {
@@ -283,7 +283,7 @@ func TestRevokeAPIKey_RejectsBlankKeyID(t *testing.T) {
 func TestRevokeAPIKey_RejectsNotFound(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/proj/keys/missing", nil)
+	req := newAuthOffRequest(http.MethodDelete, "/api/v1/projects/proj/keys/missing", nil)
 	rec := httptest.NewRecorder()
 	s.RevokeAPIKey(rec, req, "missing")
 	if rec.Code != http.StatusNotFound {
@@ -295,7 +295,7 @@ func TestRevokeAPIKey_RejectsNotFound(t *testing.T) {
 
 func TestUpdateAllowPush_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 	s := newAPIKeyServer(nil)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/p/keys/k1/allow-push",
+	req := newAuthOffRequest(http.MethodPut, "/api/v1/projects/p/keys/k1/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
 	s.UpdateAllowPushHandler(rec, req, "k1")
@@ -306,7 +306,7 @@ func TestUpdateAllowPush_ReturnsServiceUnavailableWhenRepoNil(t *testing.T) {
 
 func TestUpdateAllowPush_RejectsBlankKeyID(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/proj/keys//allow-push",
+	req := newAuthOffRequest(http.MethodPut, "/api/v1/projects/proj/keys//allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
 	s.UpdateAllowPushHandler(rec, req, "")
@@ -317,7 +317,7 @@ func TestUpdateAllowPush_RejectsBlankKeyID(t *testing.T) {
 
 func TestUpdateAllowPush_MapsListFailureTo500(t *testing.T) {
 	s := newAPIKeyServer(&failingAPIKeyRepo{})
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/proj/keys/k1/allow-push",
+	req := newAuthOffRequest(http.MethodPut, "/api/v1/projects/proj/keys/k1/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
 	s.UpdateAllowPushHandler(rec, req, "k1")
@@ -346,7 +346,7 @@ func TestUpdateAllowPush_MapsUpdateFailureTo500(t *testing.T) {
 	})
 	spy := &allowPushUpdateFailRepo{memAPIKeyRepo: inner}
 	s := newAPIKeyServer(spy)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/proj/keys/k1/allow-push",
+	req := newAuthOffRequest(http.MethodPut, "/api/v1/projects/proj/keys/k1/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
 	s.UpdateAllowPushHandler(rec, req, "k1")

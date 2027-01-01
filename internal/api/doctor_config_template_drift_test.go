@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vornik.io/vornik/internal/configdrift"
 )
 
 // config_template_drift (drift design, third amendment; issue #61(a)): a CE
@@ -226,5 +228,26 @@ func TestConfigTemplateDrift_FullStampShortRevisionIsCurrent(t *testing.T) {
 	got := driftHandler(dir, "de573c9bedb3").checkConfigTemplateDrift()
 	if strings.Contains(got.Message, "stale") || !strings.Contains(strings.Join(got.Items, "\n"), "workflows/w.md") {
 		t.Fatalf("%s %q %v", got.Status, got.Message, got.Items)
+	}
+}
+
+// Found at e2e-lane (a package install, 2026-12-26): the package's postinstall
+// stamps the release's name, not a commit, so a fresh install's own baseline
+// read as stale.
+func TestBaselineCurrency_APackageStampsItsVersion(t *testing.T) {
+	for _, tc := range []struct {
+		stamp, version string
+		want           bool
+	}{
+		{"2027.1.0", "2027.1.0", true},
+		{"2026.12.7", "2027.1.0", false}, // the postinstall did not deploy the new tree
+		{"unstamped", "unstamped", false},
+	} {
+		h := driftHandler(t.TempDir(), "275bfdd6602c")
+		h.server = &Server{buildVersion: tc.version}
+		got, why := h.baselineCurrency(&configdrift.Report{Baseline: configdrift.BaselinePresent, Stamp: tc.stamp})
+		if got != tc.want {
+			t.Errorf("stamp %q on version %q: current = %v (%s), want %v", tc.stamp, tc.version, got, why, tc.want)
+		}
 	}
 }

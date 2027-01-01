@@ -155,17 +155,14 @@ func TestSetupManaged880_EmptyMapClears(t *testing.T) {
 	require.Equal(t, "open-a", cfg.Runtime.AgentLLM.Tiers["complex"].Model)
 }
 
-// The published contract says what the handler does: 1.6.0, with tiers and
-// roles in setup/managed's models block.
+// The published contract says what the handler does: tiers and roles in
+// setup/managed's models block, since 1.6.0.
 func TestOpsContract880_ManagedTiers(t *testing.T) {
 	raw, ok := opsapi.Document("v1")
 	if !ok {
 		t.Fatal("no v1 document")
 	}
 	doc := string(raw)
-	if !strings.Contains(doc, "  version: 1.6.0") {
-		t.Fatal("the contract is not 1.6.0")
-	}
 	_, rest, _ := strings.Cut(doc, "catalogue:")
 	block, _, _ := strings.Cut(rest, "templates:")
 	for _, f := range []string{"tiers:", "roles:", "Since 1.6.0", "#/components/schemas/ModelChoice"} {

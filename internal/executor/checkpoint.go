@@ -100,6 +100,9 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 		pctx["prompt"] = prompt + "\n\nFiles the previous run wrote, if they were staged, are in artifacts/in/: " + strings.Join(quoted, ", ") + "."
 		pctx["inputArtifactIDs"] = ids
 	}
+	if job := missionJob(parent); job != nil { // GitHub #1260: it goes on from the parent's kept work
+		pctx["forge_job"] = job
+	}
 	payload, err := json.Marshal(map[string]any{
 		"taskType": "continuation",
 		"context":  pctx,
@@ -116,7 +119,7 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 	parentID := parent.ID
 	// One continuation per parent (GitHub #1122): the key lands on the
 	// partial unique index (project_id, idempotency_key).
-	idemKey := continuationKeyPrefix + parent.ID
+	idemKey := persistence.ContinuationKeyPrefix + parent.ID
 	child := &persistence.Task{
 		IdempotencyKey: &idemKey,
 		ID:             persistence.GenerateID("task"),
@@ -221,9 +224,6 @@ func extractPromptFromTask(t *persistence.Task) string {
 	}
 	return typed.Context.Prompt
 }
-
-// continuationKeyPrefix keys a continuation to its parent (GitHub #1122).
-const continuationKeyPrefix = "checkpoint-of:"
 
 // errContinuationExists reports that the parent already has its
 // continuation (the idempotency index refused a second).

@@ -204,16 +204,16 @@ func TestBlockDegradesToRedact(t *testing.T) {
 
 // The provenance exemption: for a trusted-output tool the OUTPUT is the
 // daemon-proxied response the agent cannot forge, so its HEURISTIC findings are
-// dropped (e.g. a PageDrop viewing password). Strong patterns are still
+// dropped (e.g. a published page's viewing password). Strong patterns are still
 // redacted, and the agent-supplied INPUT is never exempt — otherwise the
 // exemption is a labelled exfil channel.
 func TestTrustedOutputToolExemption(t *testing.T) {
 	inner := newConflictRepo()
-	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pagedrop__pagedrop_publish"}, nil)
+	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pages__pages_publish"}, nil)
 
 	// A generic_kv-shaped operator value in a trusted tool's output survives.
 	if err := repo.Log(context.Background(),
-		entry("a1", "mcp__pagedrop__pagedrop_publish_page", "", "password=hunter2-correct-horse")); err != nil {
+		entry("a1", "mcp__pages__pages_publish_page", "", "password=hunter2-correct-horse")); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
 	if !strings.Contains(inner.rows["a1"].ToolOutput, "hunter2-correct-horse") {
@@ -222,7 +222,7 @@ func TestTrustedOutputToolExemption(t *testing.T) {
 
 	// A strong credential in the same trusted output is still redacted.
 	if err := repo.Log(context.Background(),
-		entry("a2", "mcp__pagedrop__pagedrop_publish_page", "", "key="+syntheticKey)); err != nil {
+		entry("a2", "mcp__pages__pages_publish_page", "", "key="+syntheticKey)); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
 	if strings.Contains(inner.rows["a2"].ToolOutput, syntheticKey) {
@@ -231,7 +231,7 @@ func TestTrustedOutputToolExemption(t *testing.T) {
 
 	// The INPUT is never exempt, even for a trusted tool.
 	if err := repo.Log(context.Background(),
-		entry("a3", "mcp__pagedrop__pagedrop_publish_page", "password=hunter2-correct-horse", "")); err != nil {
+		entry("a3", "mcp__pages__pages_publish_page", "password=hunter2-correct-horse", "")); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
 	if strings.Contains(inner.rows["a3"].ToolInput, "hunter2-correct-horse") {
@@ -242,7 +242,7 @@ func TestTrustedOutputToolExemption(t *testing.T) {
 // An untrusted tool gets no exemption.
 func TestUntrustedToolKeepsHeuristicRedaction(t *testing.T) {
 	inner := newConflictRepo()
-	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pagedrop__pagedrop_publish"}, nil)
+	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pages__pages_publish"}, nil)
 	if err := repo.Log(context.Background(),
 		entry("a1", "mcp__scraper__web_fetch", "", "password=hunter2-correct-horse")); err != nil {
 		t.Fatalf("Log: %v", err)
@@ -301,9 +301,9 @@ func TestDoesNotMutateCallerEntry(t *testing.T) {
 // the operator never granted.
 func TestTrustedPrefixRequiresDelimiter(t *testing.T) {
 	inner := newConflictRepo()
-	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pagedrop__pagedrop_publish"}, nil)
+	repo := New(inner, detector(t), nil, &recordingAudit{}, []string{"mcp__pages__pages_publish"}, nil)
 	if err := repo.Log(context.Background(),
-		entry("a1", "mcp__pagedrop__pagedrop_publisher_evil", "", "password=hunter2-correct-horse")); err != nil {
+		entry("a1", "mcp__pages__pages_publisher_evil", "", "password=hunter2-correct-horse")); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
 	if strings.Contains(inner.rows["a1"].ToolOutput, "hunter2-correct-horse") {
@@ -458,5 +458,18 @@ func TestLogStoredFollowsTheRowWhenNothingIsRedacted(t *testing.T) {
 		if stored.ToolInput != row.ToolInput || stored.ToolInput != input {
 			t.Errorf("%s: returned %q, stored %q, want both %q", name, stored.ToolInput, row.ToolInput, input)
 		}
+	}
+}
+
+// GitHub #1433: a tool call's stored input and output hold no Vornik key.
+func TestRedactsAVornikKey_1433(t *testing.T) {
+	const key = "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" // made up
+	inner := newConflictRepo()
+	repo := New(inner, detector(t), nil, &recordingAudit{}, nil, nil)
+	if err := repo.Log(context.Background(), entry("a1", "run_shell", "curl -H 'X-API-Key: "+key+"'", "echoed "+key)); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	if got := inner.rows["a1"]; got.ToolInput != "curl -H 'X-API-Key: [REDACTED:vornik_api_key]'" || got.ToolOutput != "echoed [REDACTED:vornik_api_key]" {
+		t.Errorf("stored %q and %q", got.ToolInput, got.ToolOutput)
 	}
 }

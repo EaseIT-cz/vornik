@@ -25,7 +25,7 @@ var daemonInflightCmd = &cobra.Command{
 	Use:   "inflight",
 	Short: "Show in-flight chat-proxy requests; exit 2 when busy",
 	Long: `Show how many chat-proxy requests the daemon is serving right now, and
-whether a drain has started. Used by scripts/deploy-idle-gate.sh before a
+whether a drain has started or queued tasks are held. Used by scripts/deploy-idle-gate.sh before a
 restart. Requires an admin key.
 
 Exit codes: 0 when nothing is in flight, 2 when something is, 1 on any error.`,
@@ -48,6 +48,8 @@ type daemonInflight struct {
 	ChatProxy *int64 `json:"chat_proxy"`
 	Total     *int64 `json:"total"`
 	Draining  bool   `json:"draining"`
+	// TasksHeldUntil is set while the task drain (GitHub #1340) lasts.
+	TasksHeldUntil string `json:"tasks_held_until"`
 }
 
 // errDaemonBusy is exit code 2 with nothing more printed: the count is on
@@ -78,7 +80,11 @@ func runDaemonInflight(cmd *cobra.Command, _ []string) error {
 	if daemonInflightJSON {
 		_, _ = fmt.Fprintf(w, "%s\n", body)
 	} else {
-		_, _ = fmt.Fprintf(w, "in-flight chat-proxy requests: %d (draining: %t)\n", *out.ChatProxy, out.Draining)
+		held := ""
+		if out.TasksHeldUntil != "" {
+			held = "; queued tasks held until " + out.TasksHeldUntil
+		}
+		_, _ = fmt.Fprintf(w, "in-flight chat-proxy requests: %d (draining: %t%s)\n", *out.ChatProxy, out.Draining, held)
 	}
 	if *out.Total > 0 {
 		return errDaemonBusy

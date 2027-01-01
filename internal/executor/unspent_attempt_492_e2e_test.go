@@ -221,8 +221,9 @@ func TestHeldRetries492_FailedAttemptReleaseRetried_1055(t *testing.T) {
 		return busy
 	})
 
-	// 10 s against a 60 s lease: without the retry only lease recovery could
-	// requeue the task, and not before the lease ends.
+	// 40 s against a 60 s lease: without the retry only lease recovery could
+	// requeue the task, and not before the lease ends. It was 10 s until a busy
+	// CI machine needed 5.6 s for the run alone (GitHub #1517).
 	released := assert.Eventually(t, func() bool {
 		return requeuedAfterAnAttempt(
 			func() int { return countExecutions(t, execs, "task_492_a") },
@@ -231,7 +232,7 @@ func TestHeldRetries492_FailedAttemptReleaseRetried_1055(t *testing.T) {
 				require.NoError(t, err)
 				return got.Status
 			})
-	}, 10*time.Second, 2*time.Millisecond, "the failed attempt's release never landed")
+	}, 40*time.Second, 2*time.Millisecond, "the failed attempt's release never landed")
 	if !released {
 		logTaskStates1011(t, tasks, execs, ids, nil)
 		t.FailNow()

@@ -1,0 +1,23 @@
+# Vornik: install the dependencies that projects declare (GitHub #1365;
+# dependency provisioning design §8.15 and §8.16).
+#
+# Installed with vornik-deps.timer by install-timer.sh (the quickstart and the
+# updater), only when neither unit exists, and NOT turned on. It runs
+# `vornikctl deps install --all --prune`: what is missing for each project's lock files
+# is downloaded inside the project's agent image, checked against the hashes.
+# Trees that nothing needs for a week are removed (GitHub #1367).
+# Nobody reads a changed lock file first: read
+# docs/public/features/zero-egress.md, "Install by itself after every change",
+# before you turn it on with:
+#   systemctl --user enable --now vornik-deps.timer
+[Unit]
+Description=Vornik project dependencies
+After=vornik.service
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+# A hung download must not block the timer for good.
+TimeoutStartSec=1h
+ExecStart=/bin/bash -c '. "@CONFIG_DIR@/shell-env.sh" && exec "@BIN_DIR@/vornikctl" deps install --all --prune'

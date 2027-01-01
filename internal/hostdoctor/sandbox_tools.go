@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/imagemanifest"
@@ -44,6 +45,10 @@ func doctorScratchRoot() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("vornik-doctor-sandbox-%d", os.Getuid()))
 }
 
+// leftoverAge is far above any probe's time limit, so a stopped container that
+// old belongs to no doctor that still runs.
+const leftoverAge = time.Hour
+
 // realSandboxProbe builds a runner exactly as the daemon does (same
 // FromConfig, same pinned image) and runs every probe through it.
 func realSandboxProbe(ctx context.Context, env SandboxEnv) sandboxOutcome {
@@ -59,6 +64,9 @@ func realSandboxProbe(ctx context.Context, env SandboxEnv) sandboxOutcome {
 	if err != nil || len(tools) == 0 {
 		return sandboxOutcome{tools: tools, loadErr: err}
 	}
+	// Best effort: a doctor cut off mid-probe left its container (GitHub #1569).
+	// What cannot be removed now, the next doctor tries again.
+	_, _ = r.SweepStopped(ctx, leftoverAge)
 	return sandboxOutcome{tools: tools, results: probe.Run(ctx, r, env.Models)}
 }
 

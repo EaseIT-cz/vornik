@@ -165,6 +165,9 @@ api:
 		t.Fatalf("write config: %v", err)
 	}
 	t.Setenv("VORNIK_CONFIG", path)
+	// config.Load reads the secrets file of the person who runs the tests into the
+	// environment, and that password wins over the one in the file.
+	t.Setenv("VORNIK_DATABASE_PASSWORD", db.Password)
 	return path
 }
 

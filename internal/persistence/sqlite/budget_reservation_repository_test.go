@@ -90,6 +90,21 @@ func TestBudgetReservationRepository_Sweep(t *testing.T) {
 		t.Fatalf("reserve stale: %v", err)
 	}
 
+	// A task the operator closed settles too (GitHub #1287: CLOSED was
+	// missing, so its reservation was held until it went stale, 6 hours).
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO tasks (id, project_id, status, created_at, updated_at) VALUES (?, ?, 'CLOSED', ?, ?)`,
+		"closed-task", "p1", sqliteTimeStr(now), sqliteTimeStr(now),
+	); err != nil {
+		t.Fatalf("insert closed task: %v", err)
+	}
+	if _, err := repo.Reserve(ctx, persistence.ReserveRequest{
+		ProjectID: "p1", TaskID: "closed-task", EstimateUSD: 8,
+		DailyHardUSD: 1000, Now: now,
+	}); err != nil {
+		t.Fatalf("reserve closed: %v", err)
+	}
+
 	// Terminal-task reservation — fresh, but its task is COMPLETED.
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO tasks (id, project_id, status, created_at, updated_at) VALUES (?, ?, 'COMPLETED', ?, ?)`,
@@ -124,8 +139,8 @@ func TestBudgetReservationRepository_Sweep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if settled != 2 {
-		t.Fatalf("swept %d want 2 (stale + terminal)", settled)
+	if settled != 3 {
+		t.Fatalf("swept %d want 3 (stale + completed + closed)", settled)
 	}
 	if sum, _ := repo.UnsettledSumByProject(ctx, "p1"); sum != 4 {
 		t.Fatalf("post-sweep unsettled sum = %v want 4 (live task only)", sum)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -169,4 +171,51 @@ func (s *stubStepOutcomeRepo) TaintedStepsForTasks(context.Context, []string) ([
 
 func (s *stubStepOutcomeRepo) StepLatencyP95ByStep(context.Context, time.Time) ([]persistence.StepLatencyStat, error) {
 	return nil, nil
+}
+
+// GitHub #1538: a recipe that inserts a "verifier" step is used only when every
+// project running the workflow has that role. Incident: such a proposal was
+// filed, applied, and each task sent to the workflow failed.
+func TestRecipeCandidate_VerifierRoleMustExist_1538(t *testing.T) {
+	for role, want := range map[string]persistence.HealingCandidateClass{
+		"verifier": persistence.HealingCandidateVerifierInsertion,
+		"tester":   persistence.HealingCandidateRetryBudget,
+	} {
+		dir := t.TempDir()
+		for path, body := range map[string]string{
+			"workflows/demo.md": recipeGenDemoMD,
+			"projects/p.yaml":   "projectId: p\nswarmId: s\ndefaultWorkflowId: demo\n",
+			"swarms/s.md":       "---\nswarmId: s\nroles:\n" + roleYAML("coder") + roleYAML("reviewer") + roleYAML(role) + "---\n",
+		} {
+			full := filepath.Join(dir, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reg := registry.New()
+		if err := reg.Load(dir); err != nil {
+			t.Fatal(err)
+		}
+		s := NewServer(WithProjectRegistry(reg), WithWorkflowProposals(&stubProposalRepo{}),
+			WithExecutionStepOutcomeRepository(&stubStepOutcomeRepo{rows: []*persistence.ExecutionStepOutcome{
+				{ExecutionID: "e1", StepID: "impl", Outcome: string(stepoutcome.VerifierWarn)},
+				{ExecutionID: "e1", StepID: "impl", Outcome: string(stepoutcome.ParseError)},
+			}}))
+		trg := apiOpenTrigger("t-1")
+		trg.WorkflowID, trg.EvidenceExecutionIDs = "demo", []string{"e1"}
+		p, cand, ok := s.tryRecipeCandidate(context.Background(), trg)
+		if !ok || cand.CandidateClass != want {
+			t.Fatalf("role %s: ok %v, candidate %+v; want %s", role, ok, cand, want)
+		}
+		if p.BaseHash == "" || p.BaseHash != reg.GetWorkflow("demo").Hash() {
+			t.Fatalf("role %s: the proposal does not record the workflow it was written against", role)
+		}
+	}
+}
+
+func roleYAML(name string) string {
+	return "  - name: " + name + "\n    systemPrompt: x\n    model: m\n    runtime:\n      image: img\n"
 }

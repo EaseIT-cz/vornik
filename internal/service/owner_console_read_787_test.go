@@ -19,6 +19,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
@@ -88,6 +89,7 @@ func ownerDo(h http.Handler, method, path, cookie, bearer string) *httptest.Resp
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: "vornik_session", Value: cookie})
+		req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken(cookie))
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)

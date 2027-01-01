@@ -31,13 +31,11 @@ const (
 	// with it and the floor follows automatically.
 	rrfConstantK = 60
 
-	// perArmCandidateCap is the per-arm `LIMIT 20` the search CTEs apply
-	// before RRF fusion — i.e. before any Go-side factor exists. Note that
-	// rag-retrieval-and-graph-design.md §4.1-4.2 specifies a configurable
-	// candidate_pool_size defaulting to 50; that is NOT what shipped, and
-	// this slice deliberately follows the code rather than the design
-	// (§5.5 records the divergence). Read from repository.go :1534, :1546,
-	// :1597, :1612, :1692, :1710.
+	// perArmCandidateCap is how many chunks each search CTE keeps before
+	// RRF fusion — i.e. before any Go-side factor exists. It is the default
+	// of memory.search_candidates_per_arm, which can only raise it
+	// (GitHub #1318). The freshness floor stays derived from this number: a
+	// deeper pool lowers the dominance threshold, so the floor stays above it.
 	perArmCandidateCap = 20
 
 	// minFreshnessSafetyMargin puts the computed floor just ABOVE the
@@ -286,7 +284,7 @@ func computedMinFreshness(k, perArmCap int) float64 {
 //
 // The final LIMIT cannot be the caller's limit, or the re-rank only reorders a
 // set already chosen without it. But the candidate pool is capped inside the
-// CTEs at perArmCandidateCap per arm across two arms, so over-fetching past
+// CTEs at perArm rows per arm across two arms, so over-fetching past
 // that buys nothing — the rows do not exist.
 //
 // EFFECTIVE factor is min(L × factor, poolCap) / L, NOT the configured factor,
@@ -294,13 +292,13 @@ func computedMinFreshness(k, perArmCap int) float64 {
 // degenerates to a pure re-sort that can rescue nothing. §5.5 carries the
 // table; §5.7 logs the effective pool so a trace never reports 3× on a query
 // where the cap made it 1.
-func overFetchLimit(limit int, cfg RecencyConfig) int {
+func overFetchLimit(limit int, cfg RecencyConfig, perArm int) int {
 	if !cfg.applyDefaults().Enabled || limit <= 0 {
 		return limit
 	}
 	cfg = cfg.applyDefaults()
 	want := limit * cfg.OverFetchFactor
-	if poolCap := perArmCandidateCap * 2; want > poolCap {
+	if poolCap := perArm * 2; want > poolCap {
 		want = poolCap
 	}
 	// Never fewer than the caller asked for: a limit above the pool cap must
@@ -379,7 +377,7 @@ func recencyMultiplier(r SearchResult, cfg RecencyConfig, now time.Time) float64
 // min_freshness is recorded rather than assumed because it is COMPUTED from the
 // live k and pool depth (§5.3b), so a tuning session reading a literal from the
 // design would be reading the wrong number.
-func recencyTraceParams(cfg RecencyConfig, limit, reordered, topShift int, clipped bool) map[string]any {
+func recencyTraceParams(cfg RecencyConfig, fetched, reordered, topShift int, clipped bool) map[string]any {
 	cfg = cfg.applyDefaults()
 	return map[string]any{
 		"enabled":               cfg.Enabled,
@@ -387,7 +385,7 @@ func recencyTraceParams(cfg RecencyConfig, limit, reordered, topShift int, clipp
 		"min_freshness":         cfg.effectiveMinFreshness(),
 		"series_weight":         cfg.SeriesSupersededWeight,
 		"over_fetch_configured": cfg.OverFetchFactor,
-		"pool_size_effective":   overFetchLimit(limit, cfg),
+		"pool_size_effective":   fetched,
 		"pool_cap_clipped":      clipped,
 		"reordered_count":       reordered,
 		"top_shift":             topShift,

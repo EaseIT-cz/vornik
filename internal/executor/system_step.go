@@ -130,6 +130,7 @@ type SystemStepInput struct {
 	Execution *persistence.Execution
 	StepID    string
 	Step      *registry.WorkflowStep
+	Workflow  *registry.Workflow
 	// PrevResult carries the previous step's LastResult (JSON
 	// bytes). For the entrypoint step this is nil/empty.
 	PrevResult json.RawMessage
@@ -169,6 +170,9 @@ type PublishBlockedSignal struct {
 	Remediation  string `json:"remediation,omitempty"`
 	ArtifactID   string `json:"patch_artifact_id,omitempty"`
 	ArtifactName string `json:"patch_artifact,omitempty"`
+	// StepOnly says that the work is right and only the way out was closed: an
+	// answer lets the step of a mission's task try again (GitHub #1297).
+	StepOnly bool `json:"step_only,omitempty"`
 }
 
 // AsPublishBlocked reports whether a system-step result requests the

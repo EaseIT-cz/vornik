@@ -127,7 +127,18 @@ func projectPermissionDiff(op Op, before []byte) (PermissionDiff, bool) {
 	if pid == "" {
 		pid = strings.TrimSuffix(path.Base(op.Path), path.Ext(op.Path))
 	}
-	return PermissionDiff{Subject: "project " + pid + " permissions.allowedTools", Gains: gains, Loses: loses}, true
+	d := PermissionDiff{Subject: "project " + pid + " permissions.allowedTools", Gains: gains, Loses: loses}
+	// The list narrows every role of the project (GitHub #1275), and an empty
+	// one narrows nothing: removing it gives tools back, starting it takes
+	// them away.
+	switch {
+	case len(at) == 0:
+		d.Gains, d.Loses = []string{"every tool its roles list (the project no longer narrows them)"}, nil
+	case len(bt) == 0:
+		sort.Strings(at)
+		d.Gains, d.Loses = nil, []string{"every tool of its roles that is not one of: " + strings.Join(at, ",")}
+	}
+	return d, true
 }
 
 func setDiff(before, after []string) (gains, loses []string) {

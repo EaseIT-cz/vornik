@@ -38,6 +38,10 @@ type fakeArtifactEraser struct {
 	err     error
 }
 
+func (*fakeArtifactEraser) EraseDocument(context.Context, string) (ArtifactErasureCounts, string, error) {
+	return ArtifactErasureCounts{}, "", nil
+}
+
 func (f *fakeArtifactEraser) EraseArtifact(_ context.Context, artifactID string) (ArtifactErasureCounts, error) {
 	if f.err != nil {
 		return ArtifactErasureCounts{}, f.err

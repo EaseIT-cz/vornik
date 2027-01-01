@@ -132,7 +132,7 @@ func (f *fakeArtifactRepo) List(_ context.Context, filter persistence.ArtifactFi
 
 // TestHandleLeadHandoffFinalization_NotifierFiresWithDefaultMessage —
 // when result.json doesn't carry a top-level "message" field, the
-// finalizer falls back to the awaiting-input default text.
+// finalizer falls back to the default text.
 func TestHandleLeadHandoffFinalization_NotifierFiresWithDefaultMessage(t *testing.T) {
 	notifier := &recordingNotifier{}
 	ar := &fakeArtifactRepo{}
@@ -144,15 +144,15 @@ func TestHandleLeadHandoffFinalization_NotifierFiresWithDefaultMessage(t *testin
 		logger:       zerolog.Nop(),
 	}
 
-	task := &persistence.Task{ID: "t-f1", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t-f1", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "x-f1", TaskID: task.ID}
 	// result without "message" key → finalizer uses default.
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "container-1", []byte(`{"other":"field"}`))
 
 	require.Len(t, notifier.calls, 1)
-	assert.True(t, notifier.calls[0].success, "handoff notifications use success=true (the task is healthy, just waiting)")
+	assert.True(t, notifier.calls[0].success, "a proposal to close is a finished task")
 	assert.Equal(t, "t-f1", notifier.calls[0].taskID)
-	assert.Contains(t, notifier.calls[0].message, "AWAITING_INPUT")
+	assert.Contains(t, notifier.calls[0].message, "recommends closing")
 	// sweepPendingOutcomes runs via the stub; absence of a panic is the
 	// observable signal here (the stub's SweepPending is no-op when no
 	// pending rows exist). The notifier was wired, so verify the call.
@@ -161,8 +161,8 @@ func TestHandleLeadHandoffFinalization_NotifierFiresWithDefaultMessage(t *testin
 // TestHandleLeadHandoffFinalization_NotifierFiresWithResultMessage —
 // when result.json carries a non-empty "message", that text is
 // used as the notification body instead of the default. This is
-// the path the lead uses to deliver checkpoint context to
-// Telegram/email.
+// the lead's own words about a finished task; a question takes the
+// steering path (GitHub #1250).
 func TestHandleLeadHandoffFinalization_NotifierFiresWithResultMessage(t *testing.T) {
 	notifier := &recordingNotifier{}
 	ar := &fakeArtifactRepo{}
@@ -174,7 +174,7 @@ func TestHandleLeadHandoffFinalization_NotifierFiresWithResultMessage(t *testing
 		logger:       zerolog.Nop(),
 	}
 
-	task := &persistence.Task{ID: "t-f2", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t-f2", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "x-f2", TaskID: task.ID}
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "c1", []byte(`{"message":"please review the draft"}`))
 
@@ -194,7 +194,7 @@ func TestHandleLeadHandoffFinalization_NoNotifier(t *testing.T) {
 		outcomeRepo:  outcomes,
 		logger:       zerolog.Nop(),
 	}
-	task := &persistence.Task{ID: "t-f3"}
+	task := &persistence.Task{ID: "t-f3", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "x-f3", TaskID: task.ID}
 	require.NotPanics(t, func() {
 		e.handleLeadHandoffFinalization(context.Background(), task, exec, "", nil)
@@ -218,11 +218,11 @@ func TestHandleLeadHandoffFinalization_GarbledResult(t *testing.T) {
 		outcomeRepo:  outcomes,
 		logger:       zerolog.Nop(),
 	}
-	task := &persistence.Task{ID: "t-f4"}
+	task := &persistence.Task{ID: "t-f4", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "x-f4", TaskID: task.ID}
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "", []byte("not json {{{"))
 	require.Len(t, notifier.calls, 1)
-	assert.Contains(t, notifier.calls[0].message, "AWAITING_INPUT",
+	assert.Contains(t, notifier.calls[0].message, "recommends closing",
 		"garbled result.json must fall through to the default notification text")
 }
 

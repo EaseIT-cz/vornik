@@ -22,7 +22,7 @@ func TestOAuthConsent1032_TheScopeIsChosenWhenTheKeyIsCreated(t *testing.T) {
 	client := e.register()
 	b := e.browser()
 	b.cookies[authsession.SessionCookieName] = "tok-alice"
-	b.cookies[authsession.CSRFCookieName] = "csrf-alice-0123456789"
+	b.cookies[authsession.CSRFCookieName] = authsession.CSRFToken("tok-alice")
 	approve := func(scope string, wantEditable bool) string {
 		flow := b.start(client)
 		page := b.get(oauthConsentPath + "?flow=" + flow).Body.String()
@@ -58,7 +58,7 @@ func TestOAuthConsent1032_ATooLongScopeIsRefused(t *testing.T) {
 	client := e.register()
 	b := e.browser()
 	b.cookies[authsession.SessionCookieName] = "tok-alice"
-	b.cookies[authsession.CSRFCookieName] = "csrf-alice-0123456789"
+	b.cookies[authsession.CSRFCookieName] = authsession.CSRFToken("tok-alice")
 	flow := b.start(client)
 	rec := b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "repo_scope": {strings.Repeat("x", 513)}}, origin673)
 	if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {

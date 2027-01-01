@@ -54,7 +54,7 @@ models:
   nvidia.nemotron-super-3-120b:   { input: 0.20, output: 0.85 }
 
   # OpenAI GPT-OSS
-  openai.gpt-oss-20b-1:0:   { input: 0.08, output: 0.20 }
+  openai.gpt-oss-20b-1:0:   { input: 0.07, output: 0.30 }  # AWS price list, us-east-1, 2026-12-28
   openai.gpt-oss-120b-1:0:  { input: 0.15, output: 0.60 }
 
   # Moonshot (thinking variants bill hidden reasoning tokens under
@@ -88,6 +88,10 @@ models:
   #     self-hosted entries this is deliberate: the metric reflects what the
   #     workload WOULD cost on a metered API, instead of understating spend
   #     just because it happens to run on owned hardware.
+  #     `notional: true` marks a price nobody charges, so the spend page can keep
+  #     it apart from money spent (GitHub #1240). A model served from this
+  #     machine or a private address needs no mark; one at a public address does.
+  #     `notional: false` is for a local relay to a paid provider.
   # Where the same model is served by both, the two keys now legitimately carry
   # different numbers — see the deepseek-v4-flash block below.
   # Researched 2026-07-13 (OpenRouter), revised 2026-09-17 (Ollama Cloud);
@@ -145,8 +149,8 @@ models:
   # Both keys, because Lookup is EXACT-MATCH with no prefix fallback: the model
   # is "vllm/qwen3.8:27b" through LiteLLM and "Qwen/Qwen3.8-27B-FP8" direct,
   # and the transport can change without the hardware doing so.
-  "vllm/qwen3.8:27b":       { input: 0.35, output: 2.75, cache_read: 0.035 }
-  "Qwen/Qwen3.8-27B-FP8":   { input: 0.35, output: 2.75, cache_read: 0.035 }
+  "vllm/qwen3.8:27b":       { input: 0.35, output: 2.75, cache_read: 0.035, notional: true }
+  "Qwen/Qwen3.8-27B-FP8":   { input: 0.35, output: 2.75, cache_read: 0.035, notional: true }
   "deepseek-v3.1:671b":    { input: 0.25, output: 0.95 } # openrouter.ai/deepseek/deepseek-chat-v3.1
   "deepseek-v3.2":         { input: 0.62, output: 1.85 } # matches deepseek.v3.2 (Bedrock)
   # deepseek-v4-flash — operator-supplied vendor rates (2026-08-22), replacing
@@ -182,7 +186,7 @@ models:
   # all five spellings of one model agree; today's OpenRouter cross-check on the
   # matching tag (openrouter.ai/deepseek/deepseek-v4-flash-0731) reads 0.08/0.18,
   # close enough to leave the operator's number in place.
-  "DeepSeek-V4-Flash-0731":    { input: 0.065, output: 0.18 }
+  "DeepSeek-V4-Flash-0731":    { input: 0.065, output: 0.18, notional: true }
   "deepseek-v4-pro":       { input: 0.66, output: 1.98, cache_read: 0.022 } # ollama.com/pricing (was 0.44/0.87 via OpenRouter)
   "deepseek-v4-pro:0813":  { input: 0.66, output: 1.98, cache_read: 0.022 } # tagged spelling — live in models list, previously unpriced
   "devstral-2:123b":       { input: 0.40, output: 2.00 } # openrouter.ai/mistralai/devstral-2512
@@ -221,7 +225,9 @@ models:
   "qwen3.5:27b":           { input: 0.20, output: 1.56 } # openrouter.ai/qwen/qwen3.5-27b
   "qwen3.5:9b":            { input: 0.10, output: 0.15 } # openrouter.ai/qwen/qwen3.5-9b
   "qwen3.6:35b":           { input: 0.14, output: 1.00 } # openrouter.ai/qwen/qwen3.6-35b-a3b
-  "qwen/qwen4-35b-a3b":    { input: 0.024, output: 0.144, cache_read: 0.0012 } # openrouter.ai/qwen/qwen4-35b-a3b, read 2026-12-13; a self-hosted Qwen4-35B-A3B served under another name needs its own entry at this rate
+  "qwen/qwen4-35b-a3b":    { input: 0.024, output: 0.144, cache_read: 0.0012 } # openrouter.ai/qwen/qwen4-35b-a3b, read 2026-12-24; a self-hosted Qwen4-35B-A3B served under another name needs its own entry at this rate
+  "meta/muse-glimmer-30b": { input: 0.30, output: 1.20, cache_read: 0.04 } # openrouter.ai/meta/muse-glimmer-30b, read 2026-12-24
+  "meta/muse-glimmer-1.5": { input: 0.30, output: 1.20, cache_read: 0.04 } # openrouter.ai/meta/muse-glimmer-1.5, read 2026-12-24; a self-hosted Glimmer 1.5 served under another name needs its own entry at this rate
   "qwen3-vl:8b":           { input: 0.12, output: 0.46 } # openrouter.ai/qwen/qwen3-vl-8b-instruct
   # Embedding models — served via /api/embeddings, not chat completions.
   # "output" doesn't apply (no completion tokens); left at 0.
@@ -320,12 +326,14 @@ models:
   # to gpt-5.2 so the cost dashboard doesn't under-count.
 
   # Older-gen GPT-5 baseline (still billed for legacy deployments):
-  gpt-5:       { input: 0.625, output: 5.00 }
+  # Standard rates from the vendor's model pages, read 2026-12-25 (these three
+  # rows carried half of them until then).
+  gpt-5:       { input: 1.25,  output: 10.00, cache_read: 0.125 }
   gpt-5-codex: { input: 1.25,  output: 10.00 }
 
   # Reasoning / research:
-  o3-deep-research:      { input: 5.00, output: 20.00 }
-  o4-mini-deep-research: { input: 1.00, output: 4.00 }
+  o3-deep-research:      { input: 10.00, output: 40.00, cache_read: 2.50 }
+  o4-mini-deep-research: { input: 2.00,  output: 8.00,  cache_read: 0.50 }
 
   # Realtime text (audio tier billed separately):
   gpt-realtime-1.5-text: { input: 4.00, output: 16.00 }

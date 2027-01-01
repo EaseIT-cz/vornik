@@ -28,6 +28,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/actor"
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -56,6 +57,9 @@ type actorRow struct {
 	// Label is what the UI prints. Under suppression this is a positional
 	// placeholder rather than the identity.
 	Label string
+	// owner is Actor kept through suppression, so a reader still finds their own
+	// row; unexported, so no template can print it.
+	owner string
 	// Kind drives the badge; "system" rows are shown and visually distinct
 	// rather than hidden, because hiding machine work makes human usage look
 	// larger than it is (§5).
@@ -133,7 +137,7 @@ type adoptionStats struct {
 	Keys []keyRow
 
 	// KeysTotal is how many credentials the board found before the 20-row cap,
-	// and KeysHidden how many the cap dropped.
+	// and KeysHidden how many of the rows the reader may see the cap dropped.
 	//
 	// The board truncated silently. §5's rule is that a panel states what it
 	// does not cover, and that applies to the ROW COUNT as much as to the
@@ -490,6 +494,7 @@ func (b *adoptionBuckets) rank(s *adoptionStats) {
 		if s.Rows[i].Unattributed {
 			continue // names nobody; nothing to suppress
 		}
+		s.Rows[i].owner = s.Rows[i].Actor
 		if s.IdentitiesSuppressed {
 			s.Rows[i].Actor = ""
 			s.Rows[i].Label = suppressedLabel(i, s.Rows[i].IsSystem)
@@ -520,7 +525,10 @@ type AdoptionData struct {
 	AllAccess       bool
 	Notice          string
 	Stats           adoptionStats
-	Capabilities    capabilityStats
+	// OwnRowsOnly: the reader is no administrator, so the two tables hold their
+	// own rows and say so (#1407).
+	OwnRowsOnly  bool
+	Capabilities capabilityStats
 }
 
 // InsightsAdoption serves GET /ui/insights/adoption.
@@ -552,7 +560,10 @@ func (s *Server) InsightsAdoption(w http.ResponseWriter, r *http.Request) {
 
 	since := time.Now().AddDate(0, 0, -adoptionDays)
 	s.collectKeyActivity(ctx, &data.Stats, queryIDs, data.AllowedProjects, since)
+	use := s.credentialUse(r)
+	data.OwnRowsOnly = !use.All
 	s.resolveEphemeralKeys(ctx, &data.Stats, concreteProjects(queryIDs, data.AllowedProjects))
+	data.Stats.showRows(use)
 	data.Capabilities = s.collectCapabilities(ctx, since, queryIDs)
 	data.Stats.Activity.ChatTurns, data.Stats.Activity.ChatTurnsCounted = countActivity(ctx, s.logger, "chat_turns", s.chatAudit, queryIDs, since)
 	data.Stats.Activity.ToolCalls, data.Stats.Activity.ToolCallsCounted = countActivity(ctx, s.logger, "tool_calls", s.auditRepo, queryIDs, since)
@@ -896,7 +907,6 @@ const systemKeyIDPrefix = "key_"
 
 func (s *Server) resolveEphemeralKeys(ctx context.Context, st *adoptionStats, projects []string) {
 	if s.apiKeyRepo == nil {
-		st.Keys = limitKeyRows(st.Keys, 20)
 		return
 	}
 	// Key id -> name, for every key the caller can see. One pass per project
@@ -1065,15 +1075,35 @@ func (s *Server) resolveEphemeralKeys(ctx context.Context, st *adoptionStats, pr
 		}
 		return a.KeyID < b.KeyID
 	})
+}
+
+// showRows keeps the rows the reader may see (#1407), then caps the credential
+// table at 20. The rows of others go before the cap, so it cannot cut the
+// reader's own; the tile keeps counting every credential.
+func (st *adoptionStats) showRows(use api.CredentialUse) {
 	st.KeysTotal = len(st.Keys)
-	st.Keys = limitKeyRows(st.Keys, 20)
-	st.KeysHidden = st.KeysTotal - len(st.Keys)
 	st.KeysWithActivity = 0
+	keys := make([]keyRow, 0, len(st.Keys))
 	for _, r := range st.Keys {
 		if !r.NoMeasuredActivity {
 			st.KeysWithActivity++
 		}
+		if use.All || (!r.Ephemeral && use.Sees(r.KeyID)) {
+			keys = append(keys, r)
+		}
 	}
+	st.Keys = limitKeyRows(keys, 20)
+	st.KeysHidden = len(keys) - len(st.Keys)
+	if use.All {
+		return
+	}
+	rows := make([]actorRow, 0, len(st.Rows))
+	for _, r := range st.Rows {
+		if use.Sees(r.owner) {
+			rows = append(rows, r)
+		}
+	}
+	st.Rows = rows
 }
 
 func limitKeyRows(rows []keyRow, limit int) []keyRow {

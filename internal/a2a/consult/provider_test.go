@@ -104,7 +104,7 @@ func TestProvider_Owns(t *testing.T) {
 	if !p.Owns("mcp__consult__vornik_architecture") {
 		t.Error("should own mcp__consult__ names")
 	}
-	if p.Owns("mcp__pagedrop__publish") || p.Owns("memory_search") {
+	if p.Owns("mcp__pages__publish") || p.Owns("memory_search") {
 		t.Error("must not own non-consult names")
 	}
 }

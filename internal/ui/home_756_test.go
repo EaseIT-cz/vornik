@@ -21,7 +21,7 @@ import (
 
 var engineeringTiles = []string{"Memory pipeline", "Judge · last 24h", "Autonomy · next eval", "Model Leaderboard", `data-tile="learning"`, `id="response-cache-card"`}
 
-func homeExecRepo(done int64, recent []*persistence.Execution, seen *persistence.ExecutionFilter) *mocks.MockExecutionRepository {
+func homeExecRepo(done int64, seen *persistence.ExecutionFilter) *mocks.MockExecutionRepository {
 	return &mocks.MockExecutionRepository{
 		CountFunc: func(_ context.Context, f persistence.ExecutionFilter) (int64, error) {
 			if seen != nil {
@@ -29,18 +29,14 @@ func homeExecRepo(done int64, recent []*persistence.Execution, seen *persistence
 			}
 			return done, nil
 		},
-		ListFunc: func(context.Context, persistence.ExecutionFilter) ([]*persistence.Execution, error) {
-			return recent, nil
-		},
 	}
 }
 
 func TestHome_756_IsTheDoorsNotTheTiles(t *testing.T) {
-	recent := []*persistence.Execution{{ID: "e1", TaskID: "task-abc", ProjectID: "p1", Status: persistence.ExecutionStatusCompleted}}
 	srv := overviewServer(overviewTasks(map[persistence.TaskStatus]int{persistence.TaskStatusAwaitingApproval: 1}),
-		WithExecutionRepository(homeExecRepo(14, recent, nil)), WithActiveChatSource(&fakeActiveChatSource{count: 3}))
+		WithExecutionRepository(homeExecRepo(14, nil)), WithActiveChatSource(&fakeActiveChatSource{count: 3}))
 	body := renderOverview(t, srv)
-	for _, want := range []string{`data-block="greeting"`, `action="/ui/ask"`, `name="q"`, `data-block="needs-you"`, `data-block="stats"`, `data-block="recent"`, "14 jobs", `href="/ui/tasks/task-abc"`} {
+	for _, want := range []string{`data-block="greeting"`, `action="/ui/ask"`, `name="q"`, `data-block="needs-you"`, `data-block="stats"`, `data-block="recent"`, "14 jobs"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("home lacks %s", want)
 		}
@@ -59,7 +55,7 @@ func TestHome_756_IsTheDoorsNotTheTiles(t *testing.T) {
 // midnight (§14.2): the filter the home page hands the repository.
 func TestHome_756_DoneTodayCountsSinceLocalMidnight(t *testing.T) {
 	var seen persistence.ExecutionFilter
-	srv := overviewServer(nil, WithExecutionRepository(homeExecRepo(3, nil, &seen)))
+	srv := overviewServer(nil, WithExecutionRepository(homeExecRepo(3, &seen)))
 	// Take midnight before the request so a date rollover cannot flake it.
 	before := time.Now()
 	renderOverview(t, srv)

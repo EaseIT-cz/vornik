@@ -68,6 +68,7 @@ func reviewRoutes(t *testing.T, extra map[string]func(http.ResponseWriter, *http
 		"POST " + proj + "/merge_requests/1/notes":       answer(201, []byte(`{"id":1}`)),
 		"POST " + proj + "/merge_requests/1/approve":     answer(201, apiFixture(t, "approve_ok")),
 		"POST " + proj + "/merge_requests/1/unapprove":   answer(201, apiFixture(t, "unapprove_ok")),
+		"GET " + proj + "/merge_requests/1/approvals":    answer(200, apiFixture(t, "approve_ok")),
 	}
 	for k, v := range extra {
 		r[k] = v

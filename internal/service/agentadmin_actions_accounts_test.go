@@ -94,7 +94,7 @@ func TestCredentialSentence_RotationReadFromTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte("v")); err != nil {
+	if _, err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte("v")); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

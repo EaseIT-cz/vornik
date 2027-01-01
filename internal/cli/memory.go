@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -11,14 +12,16 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/textutil"
 )
 
 var (
 	memoryReassignFrom   string
 	memoryReassignTo     string
 	memoryReassignDryRun bool
+	memoryReassignNew    bool
 )
 
 var memoryCmd = &cobra.Command{
@@ -32,7 +35,12 @@ var memoryReassignCmd = &cobra.Command{
 	Short: "Move memory chunks from one project to another",
 	Long: `Move all project_memory_chunks rows from --from to --to in a single
 transaction, handling the (project_id, content_hash) unique constraint by
-dropping source rows whose hashes already exist at the destination.
+dropping source rows whose hashes already exist at the destination. A
+duplicate that a person's restriction covers (GDPR Art 18) is not dropped: it
+stays in --from.
+
+--to must be a project of this installation; --allow-unknown takes one whose
+file is not there yet. The move writes one row to the admin audit log.
 
 Example:
   vornikctl memory reassign --from old-project --to new-project
@@ -77,6 +85,7 @@ func init() {
 	memoryReassignCmd.Flags().StringVar(&memoryReassignFrom, "from", "", "source project ID (required)")
 	memoryReassignCmd.Flags().StringVar(&memoryReassignTo, "to", "", "destination project ID (required)")
 	memoryReassignCmd.Flags().BoolVar(&memoryReassignDryRun, "dry-run", false, "Report what would change without writing")
+	memoryReassignCmd.Flags().BoolVar(&memoryReassignNew, "allow-unknown", false, "Move to a project that has no file on this installation yet")
 	_ = memoryReassignCmd.MarkFlagRequired("from")
 	_ = memoryReassignCmd.MarkFlagRequired("to")
 
@@ -128,7 +137,7 @@ func runMemorySearch(cmd *cobra.Command, args []string) error {
 	for i, r := range parsed.Results {
 		snippet := r.Content
 		if len(snippet) > 240 {
-			snippet = snippet[:237] + "..."
+			snippet = textutil.TruncateBytes(snippet, 237) + "..."
 		}
 		fmt.Printf("%d. score=%.4f source=%s task=%s\n   %s\n\n", i+1, r.Score, r.SourceName, r.TaskID, snippet)
 	}
@@ -196,15 +205,20 @@ func runMemoryReassign(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--from and --to must differ")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, configPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if !memoryReassignNew {
+		if err := requireKnownProject(configPath, memoryReassignTo); err != nil {
+			return err
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -218,7 +232,13 @@ func runMemoryReassign(cmd *cobra.Command, args []string) error {
 	var (
 		sourceCount    int
 		collisionCount int
+		heldCount      int
 	)
+	const duplicate = `EXISTS (
+		      SELECT 1 FROM project_memory_chunks d
+		      WHERE d.project_id = $2 AND d.content_hash = s.content_hash
+		  )`
+	notRestricted := persistence.ChunkNotRestrictedSQL("s.id")
 	if err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM project_memory_chunks WHERE project_id = $1`,
 		memoryReassignFrom,
@@ -226,21 +246,21 @@ func runMemoryReassign(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("count source rows: %w", err)
 	}
 	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM project_memory_chunks s
-		WHERE s.project_id = $1
-		  AND EXISTS (
-		      SELECT 1 FROM project_memory_chunks d
-		      WHERE d.project_id = $2 AND d.content_hash = s.content_hash
-		  )`,
+		SELECT COUNT(*) FILTER (WHERE `+notRestricted+`), COUNT(*) FILTER (WHERE NOT (`+notRestricted+`))
+		FROM project_memory_chunks s
+		WHERE s.project_id = $1 AND `+duplicate,
 		memoryReassignFrom, memoryReassignTo,
-	).Scan(&collisionCount); err != nil {
+	).Scan(&collisionCount, &heldCount); err != nil {
 		return fmt.Errorf("count collisions: %w", err)
 	}
 
-	toMove := sourceCount - collisionCount
+	toMove := sourceCount - collisionCount - heldCount
 
 	fmt.Printf("source project %q:            %d rows\n", memoryReassignFrom, sourceCount)
 	fmt.Printf("collisions at %q (drop):      %d rows\n", memoryReassignTo, collisionCount)
+	if heldCount > 0 {
+		fmt.Printf("duplicates that stay (restricted):     %d rows\n", heldCount)
+	}
 	fmt.Printf("rows to move:                  %d\n", toMove)
 
 	if memoryReassignDryRun {
@@ -259,36 +279,91 @@ func runMemoryReassign(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 1. Drop source rows whose hash already exists at the destination.
-	//    The embed queue references project_memory_chunks.id via ON DELETE
-	//    CASCADE, so this cleans up any pending jobs for dropped rows too.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM project_memory_chunks s
-		WHERE s.project_id = $1
-		  AND EXISTS (
-		      SELECT 1 FROM project_memory_chunks d
-		      WHERE d.project_id = $2 AND d.content_hash = s.content_hash
-		  )`,
-		memoryReassignFrom, memoryReassignTo,
-	); err != nil {
-		return fmt.Errorf("delete collisions: %w", err)
-	}
-
-	// 2. Reassign the rest.
-	res, err := tx.ExecContext(ctx,
-		`UPDATE project_memory_chunks SET project_id = $1 WHERE project_id = $2`,
-		memoryReassignTo, memoryReassignFrom,
-	)
+	affected, dropped, err := moveChunks(ctx, tx, duplicate, memoryReassignFrom, memoryReassignTo)
 	if err != nil {
-		return fmt.Errorf("update project_id: %w", err)
+		return err
 	}
-	affected, _ := res.RowsAffected()
+	if err := auditMemoryChange(ctx, tx, "memory.reassign", memoryReassignFrom, map[string]any{
+		"to": memoryReassignTo, "moved": affected, "duplicates_deleted": dropped,
+	}); err != nil {
+		return err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 
 	fmt.Printf("\nreassigned %d rows from %q to %q (%d duplicates dropped)\n",
-		affected, memoryReassignFrom, memoryReassignTo, collisionCount)
+		affected, memoryReassignFrom, memoryReassignTo, dropped)
 	return nil
+}
+
+// requireKnownProject refuses a project that no file of this installation
+// describes: a typing error would move the memory out of everybody's reach.
+func requireKnownProject(configPath, id string) error {
+	dir := resolveConfigsDir(configPath)
+	projects, err := registry.LoadProjects(dir)
+	if err != nil {
+		return fmt.Errorf("read the projects of this installation: %w", err)
+	}
+	if projects[id] == nil {
+		return fmt.Errorf("there is no project %q among the %d in %s: nothing was moved. Check the name, or pass --allow-unknown if its file comes later", id, len(projects), dir)
+	}
+	return nil
+}
+
+// moveChunks drops the chunks of from that to already holds and moves the others,
+// each with what names it. A link says that a chunk is about a person: one left at
+// a dropped chunk led nowhere, so an erasure missed the same text at to. A waiting
+// embedding left at from went with that project's deletion (GitHub #1494).
+func moveChunks(ctx context.Context, tx *sql.Tx, duplicate, from, to string) (moved, dropped int64, err error) {
+	notRestricted := persistence.ChunkNotRestrictedSQL("s.id")
+	for _, step := range []struct {
+		what, sql string
+		rows      *int64
+	}{
+		{what: "copy the links of the duplicates", sql: `
+			INSERT INTO data_subject_links (subject_id, table_name, row_id, project_id, source, confidence, exclusivity, created_at)
+			SELECT l.subject_id, l.table_name, d.id, $2, l.source, l.confidence,
+			       CASE WHEN EXISTS (SELECT 1 FROM data_subject_links o WHERE o.table_name = l.table_name
+			            AND o.row_id IN (s.id, d.id) AND o.subject_id <> l.subject_id)
+			       THEN 'shared' ELSE l.exclusivity END, l.created_at
+			  FROM project_memory_chunks s
+			  JOIN project_memory_chunks d ON d.project_id = $2 AND d.content_hash = s.content_hash
+			  JOIN data_subject_links l ON l.table_name = 'project_memory_chunks' AND l.row_id = s.id
+			 WHERE s.project_id = $1 AND ` + notRestricted + `
+			ON CONFLICT (subject_id, table_name, row_id) DO NOTHING`},
+		{what: "delete the links of the duplicates", sql: `
+			DELETE FROM data_subject_links l USING project_memory_chunks s
+			 WHERE l.table_name = 'project_memory_chunks' AND l.row_id = s.id
+			   AND s.project_id = $1 AND ` + duplicate + ` AND ` + notRestricted},
+		// Their waiting jobs go with them (ON DELETE CASCADE).
+		{what: "delete the duplicates", rows: &dropped, sql: `
+			DELETE FROM project_memory_chunks s
+			 WHERE s.project_id = $1 AND ` + duplicate + ` AND ` + notRestricted},
+		{what: "move the links", sql: `
+			UPDATE data_subject_links l SET project_id = $2 FROM project_memory_chunks s
+			 WHERE l.table_name = 'project_memory_chunks' AND l.row_id = s.id AND l.project_id IS NOT NULL
+			   AND s.project_id = $1 AND NOT ` + duplicate},
+		{what: "move the waiting embeddings", sql: `
+			UPDATE memory_embed_queue q SET project_id = $2 FROM project_memory_chunks s
+			 WHERE q.chunk_id = s.id AND s.project_id = $1 AND NOT ` + duplicate},
+		{what: "move the failed embeddings", sql: `
+			UPDATE memory_embed_dlq q SET project_id = $2 FROM project_memory_chunks s
+			 WHERE q.chunk_id = s.id AND s.project_id = $1 AND NOT ` + duplicate},
+		// Without the restricted duplicates, which stay.
+		{what: "move the rows", rows: &moved, sql: `
+			UPDATE project_memory_chunks s SET project_id = $2 WHERE s.project_id = $1 AND NOT ` + duplicate},
+	} {
+		res, err := tx.ExecContext(ctx, step.sql, from, to)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", step.what, err)
+		}
+		if step.rows != nil {
+			if *step.rows, err = res.RowsAffected(); err != nil {
+				return 0, 0, fmt.Errorf("%s: %w", step.what, err)
+			}
+		}
+	}
+	return moved, dropped, nil
 }

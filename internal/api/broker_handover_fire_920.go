@@ -74,14 +74,17 @@ func (s *Server) FireHandover(ctx context.Context, source *persistence.Task, exe
 	if err != nil {
 		return "", refuseHandOver("inputs", err.Error())
 	}
+	idemKey := "handover:" + source.ID + ":" + target.ID
 	if key != nil {
-		if err := s.checkCompanionKeyBudget(ctx, key); err != nil {
+		release, err := s.checkCompanionKeyBudget(ctx, key, project.ID, idemKey)
+		if err != nil {
 			return "", refuseHandOver("budget", err.Error())
 		}
+		defer release()
 	}
 	task, err := s.createBrokerTask(ctx, brokerTaskParams{wf: target, project: project, inputs: validated, key: key,
 		taskType: target.ID, source: persistence.TaskCreationSourceHandover,
-		idemKey: "handover:" + source.ID + ":" + target.ID,
+		idemKey: idemKey,
 		extra: map[string]any{
 			"handed_over_from": map[string]any{"project": source.ProjectID, "workflow": wf.ID, "task": source.ID},
 			"handover_depth":   depth,

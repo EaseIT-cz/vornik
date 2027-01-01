@@ -714,11 +714,15 @@ func (w *Wizard) recordUsage(ctx context.Context, resp *chat.ChatResponse, sessi
 	// nothing to attribute to. RoleOverride because the wizard bills under a
 	// per-turn role.
 	w.Spend.Record(ctx, llmspend.Input{
-		Model:            firstNonEmpty(resp.Model, w.Model),
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
-		StepID:           sessionID,
-		RoleOverride:     role,
+		Model:               firstNonEmpty(resp.Model, w.Model),
+		PromptTokens:        prompt,
+		CompletionTokens:    completion,
+		CacheCreationTokens: resp.Usage.CacheCreationTokens,
+		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
+		StepID:              sessionID,
+		RoleOverride:        role,
 	})
 }
 
@@ -818,7 +822,7 @@ func parseEnvelope(raw string) (*Envelope, error) {
 	env, err := unmarshalEnvelope(raw)
 	if err != nil {
 		// Prose-wrapped JSON: recover the first balanced object.
-		if obj, ok := firstJSONObject(raw); ok {
+		if obj, ok := chat.FirstJSONObject(raw); ok {
 			if env2, err2 := unmarshalEnvelope(obj); err2 == nil {
 				env = env2
 				err = nil
@@ -852,46 +856,6 @@ func unmarshalEnvelope(s string) (*Envelope, error) {
 		return nil, err
 	}
 	return &env, nil
-}
-
-// firstJSONObject returns the first balanced {...} object in s,
-// respecting string literals and escapes so braces inside strings don't
-// throw off the depth count. Returns ("", false) when there's no
-// complete object.
-func firstJSONObject(s string) (string, bool) {
-	start := strings.IndexByte(s, '{')
-	if start < 0 {
-		return "", false
-	}
-	depth := 0
-	inStr := false
-	escaped := false
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		if inStr {
-			switch {
-			case escaped:
-				escaped = false
-			case c == '\\':
-				escaped = true
-			case c == '"':
-				inStr = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inStr = true
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return s[start : i+1], true
-			}
-		}
-	}
-	return "", false
 }
 
 // decodeTranscript handles the empty-blob case explicitly — a

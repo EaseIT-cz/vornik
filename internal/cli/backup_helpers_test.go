@@ -205,7 +205,7 @@ func TestTrimTS(t *testing.T) {
 	if trimTS("") != "" || trimTS("open") != "open" {
 		t.Fatalf("trimTS should preserve empty/open")
 	}
-	if got := trimTS("2026-05-14T12:34:56Z"); got != "2026-05-14 12:34" {
+	if got := trimTS("2026-05-14T12:34:56Z"); got != "2026-05-14 12:34 UTC" {
 		t.Fatalf("trimTS RFC3339 = %q", got)
 	}
 	if got := trimTS("not-time"); got != "not-time" {

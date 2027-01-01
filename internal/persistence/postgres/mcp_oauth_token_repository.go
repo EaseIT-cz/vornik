@@ -35,7 +35,7 @@ func NewMCPOAuthTokenRepository(db persistence.DBTX) *MCPOAuthTokenRepository {
 var _ persistence.MCPOAuthTokenRepository = (*MCPOAuthTokenRepository)(nil)
 
 const mcpOAuthColumns = `project_id, server_name, resource, client_id, access_token,
-	refresh_token, expires_at, scopes, redirect_uri, connected_by, needs_reconnect, connected_at, updated_at, owner_user_id`
+	refresh_token, expires_at, scopes, redirect_uri, connected_by, needs_reconnect, connected_at, updated_at, owner_user_id, token_endpoint`
 
 // ownerArg is the owner_user_id value of an account: NULL for the shared one
 // (""), matched by `owner_user_id IS NOT DISTINCT FROM $n` (GitHub #571 U3b,
@@ -90,7 +90,7 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 		}
 		if _, err := x.ExecContext(ctx,
 			`INSERT INTO mcp_oauth_tokens (`+mcpOAuthColumns+`)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		 ON CONFLICT `+ownerConflict(tok.OwnerUserID)+` DO UPDATE SET
 		     resource        = EXCLUDED.resource,
 		     client_id       = EXCLUDED.client_id,
@@ -101,10 +101,11 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 		     redirect_uri    = EXCLUDED.redirect_uri,
 		     connected_by    = EXCLUDED.connected_by,
 		     needs_reconnect = EXCLUDED.needs_reconnect,
-		     updated_at      = EXCLUDED.updated_at`,
+		     updated_at      = EXCLUDED.updated_at,
+		     token_endpoint  = EXCLUDED.token_endpoint`,
 			tok.ProjectID, tok.ServerName, tok.Resource, tok.ClientID, tok.AccessToken,
 			tok.RefreshToken, utcPtr(tok.ExpiresAt), tok.Scopes, tok.RedirectURI, tok.ConnectedBy,
-			tok.NeedsReconnect, connectedAt, now, ownerArg(tok.OwnerUserID),
+			tok.NeedsReconnect, connectedAt, now, ownerArg(tok.OwnerUserID), tok.TokenEndpoint,
 		); err != nil {
 			return err
 		}
@@ -144,10 +145,12 @@ func (r *MCPOAuthTokenRepository) SwapRefreshToken(ctx context.Context, usedRefr
 		        expires_at      = $3,
 		        scopes          = $4,
 		        needs_reconnect = FALSE,
-		        updated_at      = $5
+		        updated_at      = $5,
+		        token_endpoint  = $10
 		  WHERE project_id = $6 AND server_name = $7 AND refresh_token = $8 AND owner_user_id IS NOT DISTINCT FROM $9`,
 		next.AccessToken, next.RefreshToken, utcPtr(next.ExpiresAt), next.Scopes,
 		time.Now().UTC(), next.ProjectID, next.ServerName, usedRefreshToken, ownerArg(next.OwnerUserID),
+		next.TokenEndpoint,
 	)
 	if err != nil {
 		return false, fmt.Errorf("postgres: mcp_oauth_tokens swap: %w", err)
@@ -305,7 +308,7 @@ func scanMCPOAuthToken(row rowScanner) (*persistence.MCPOAuthToken, error) {
 	if err := row.Scan(
 		&tok.ProjectID, &tok.ServerName, &tok.Resource, &tok.ClientID, &tok.AccessToken,
 		&tok.RefreshToken, &expiresAt, &tok.Scopes, &tok.RedirectURI, &tok.ConnectedBy,
-		&tok.NeedsReconnect, &tok.ConnectedAt, &tok.UpdatedAt, &owner,
+		&tok.NeedsReconnect, &tok.ConnectedAt, &tok.UpdatedAt, &owner, &tok.TokenEndpoint,
 	); err != nil {
 		return nil, err
 	}

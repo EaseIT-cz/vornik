@@ -17,7 +17,7 @@ type HealthConfig struct {
 	Window       time.Duration // rolling failure window
 	MinSamples   int           // don't trip below this many failures in-window
 	FailureRate  float64       // trip at/above this failure fraction (inclusive)
-	OpenCooldown time.Duration // OPEN → HALF_OPEN after this
+	OpenCooldown time.Duration // OPEN → HALF_OPEN after this; a usage limit holds longer (openHold)
 }
 
 // DefaultHealthConfig returns the §5 defaults.
@@ -103,6 +103,9 @@ type Breaker struct {
 	ring     []breakerSample
 	state    CircuitState
 	openedAt time.Time
+	// cooldown is how long this opening lasts before the probe: OpenCooldown,
+	// or longer after a usage limit (openHold, GitHub #1252).
+	cooldown time.Duration
 	// consecutive counts failures since the last success. It exists because
 	// the rolling window CANNOT see a slow model: samples are stamped at call
 	// completion and evicted by age, so a model slower than
@@ -141,7 +144,7 @@ func (b *Breaker) Allow() (permitted, probe bool, state CircuitState) {
 	case CircuitClosed:
 		return true, false, CircuitClosed
 	case CircuitOpen:
-		if b.now().Sub(b.openedAt) >= b.cfg.OpenCooldown {
+		if b.now().Sub(b.openedAt) >= b.cooldown {
 			b.state = CircuitHalfOpen
 			return true, true, CircuitHalfOpen // this caller probes
 		}
@@ -171,14 +174,19 @@ func (b *Breaker) OpenSince() time.Time {
 // HalfOpenAt returns the breaker's state and, when it is OPEN, the moment
 // the cooldown ends and the next Allow may probe, read together under the
 // lock. For any other state the time is zero. Read by the retry hold
-// (permanent-failure design §8.8.2 D1), which waits for that moment.
+// (permanent-failure design §8.8.2 D1), which waits for that moment. It is
+// never more than one cooldown from now, also when the clock stepped back.
 func (b *Breaker) HalfOpenAt() (time.Time, CircuitState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.state != CircuitOpen {
 		return time.Time{}, b.state
 	}
-	return b.openedAt.Add(b.cfg.OpenCooldown), b.state
+	at := b.openedAt.Add(b.cooldown)
+	if limit := b.now().Add(b.cooldown); at.After(limit) {
+		at = limit
+	}
+	return at, b.state
 }
 
 // Snapshot returns the breaker's current state label and OPEN timestamp
@@ -189,12 +197,46 @@ func (b *Breaker) Snapshot() (state string, openedAt time.Time) {
 	return b.state.Label(), b.openedAt
 }
 
-// Record folds a call outcome into the breaker and returns the resulting
+// openLocked opens the circuit now, until the first probe after hold, which
+// is at least OpenCooldown.
+func (b *Breaker) openLocked(hold time.Duration, reason string) {
+	b.state = CircuitOpen
+	b.openedAt = b.now()
+	b.cooldown = max(hold, b.cfg.OpenCooldown)
+	b.tripReason = reason
+}
+
+// ReleaseProbe gives back a probe permit whose call never reached the model,
+// so nothing was learned: the circuit is OPEN again for one OpenCooldown.
+// Without it the circuit stays HALF_OPEN and rejects every call until the
+// daemon restarts (GitHub #1252). A no-op in any other state.
+func (b *Breaker) ReleaseProbe() CircuitState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == CircuitHalfOpen {
+		b.openLocked(0, b.tripReason)
+	}
+	return b.state
+}
+
+// RecordErr folds a call's error into the breaker: an upstream infra failure
+// counts as a failure, anything else as a success (§5.3). A failure that opens
+// the circuit also says for how long (openHold).
+func (b *Breaker) RecordErr(err error, probe bool) (state CircuitState, tripped, changed bool) {
+	return b.record(!IsUpstreamInfraError(err), probe, openHold(err))
+}
+
+// Record is RecordErr for a caller that has only the outcome.
+func (b *Breaker) Record(ok, probe bool) (state CircuitState, tripped, changed bool) {
+	return b.record(ok, probe, 0)
+}
+
+// record folds a call outcome into the breaker and returns the resulting
 // state, whether this call just tripped the circuit OPEN (for the trips
 // counter), and whether the state changed at all (for the edge-triggered
 // alert hook). A probe call resolves HALF_OPEN → CLOSED (ok) or OPEN (fail); a
 // normal closed-state call appends to the window and may trip.
-func (b *Breaker) Record(ok, probe bool) (state CircuitState, tripped, changed bool) {
+func (b *Breaker) record(ok, probe bool, hold time.Duration) (state CircuitState, tripped, changed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	prev := b.state
@@ -208,9 +250,7 @@ func (b *Breaker) Record(ok, probe bool) (state CircuitState, tripped, changed b
 			b.consecutive = 0
 			return CircuitClosed, false, prev != CircuitClosed
 		}
-		b.state = CircuitOpen
-		b.openedAt = b.now()
-		b.tripReason = TripReasonProbeFailed
+		b.openLocked(hold, TripReasonProbeFailed)
 		return CircuitOpen, true, prev != CircuitOpen // re-open counts as a trip
 	}
 	// Normal (closed-state) outcome.
@@ -224,16 +264,16 @@ func (b *Breaker) Record(ok, probe bool) (state CircuitState, tripped, changed b
 	if b.state == CircuitClosed && !ok {
 		// Rate first, so a breach that satisfies both reports the rule that
 		// has always described it.
+		reason := ""
 		switch {
 		case b.breachedLocked():
-			b.tripReason = TripReasonRate
+			reason = TripReasonRate
 		case b.cfg.MinSamples > 0 && b.consecutive >= b.cfg.MinSamples:
-			b.tripReason = TripReasonConsecutive
+			reason = TripReasonConsecutive
 		default:
 			return b.state, false, false
 		}
-		b.state = CircuitOpen
-		b.openedAt = b.now()
+		b.openLocked(hold, reason)
 		return CircuitOpen, true, true
 	}
 	return b.state, false, false

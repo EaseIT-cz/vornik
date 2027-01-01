@@ -33,10 +33,6 @@ const (
 	// mistyped into someone ELSE's valid code is an incident, and shrinking
 	// the alphabet costs entropy that the TTL already makes irrelevant.
 	linkCodeAlphabet = "ACDEFGHJKMNPQRTUVWXYZ2346789"
-
-	// linkCodeTTL is the design's 10 minutes: long enough to alt-tab and
-	// paste, short enough that a code seen over someone's shoulder is moot.
-	linkCodeTTL = LinkCodeTTL
 )
 
 // ErrLinkCodeInvalid is the ONLY error a redemption failure produces.
@@ -73,6 +69,21 @@ func (a *Accounts) WithLinkCodes(codes persistence.LinkCodeRepository) *Accounts
 	return a
 }
 
+// WithLinkCodeTTL gives the lifetime of a code (identity.link_code_ttl).
+func (a *Accounts) WithLinkCodeTTL(ttl func() time.Duration) *Accounts {
+	a.linkCodeTTL = ttl
+	return a
+}
+
+// LinkCodeTTL is how long a code issued now stays redeemable. The pages and
+// the API quote it, so what they say is what the service enforces.
+func (a *Accounts) LinkCodeTTL() time.Duration {
+	if a == nil || a.linkCodeTTL == nil {
+		return DefaultLinkCodeTTL
+	}
+	return a.linkCodeTTL()
+}
+
 // IssueLinkCode mints a code for userID and returns the RAW code, which is
 // the only time it exists outside the caller: the store receives its sha256
 // and nothing else.
@@ -99,7 +110,7 @@ func (a *Accounts) IssueLinkCode(ctx context.Context, userID string, actor Actor
 		CodeHash:  hashLinkCode(code),
 		UserID:    userID,
 		CreatedAt: now,
-		ExpiresAt: now.Add(linkCodeTTL),
+		ExpiresAt: now.Add(a.LinkCodeTTL()),
 	}
 	// The audit is written BEFORE the code exists, not after. The two stores
 	// are separate repositories with no shared transaction, so one of the
@@ -393,14 +404,9 @@ func (a *Accounts) WithProfileLinker(l ProfileLinker) *Accounts {
 // pointing at a channel identity they may later unlink.
 func AccountOperatorID(userID string) string { return "account:" + userID }
 
-// LinkCodeTTL is how long a code stays redeemable, exported because the HTTP
-// and UI layers both have to tell a human how long they have.
-//
-// It was mirrored as a second constant in internal/api, which is one copy of
-// a number that can drift from the one the service enforces — and the drift
-// would show as a page promising ten minutes for a code the service expired
-// in five. One source, read by everyone who quotes it.
-const LinkCodeTTL = 10 * time.Minute
+// DefaultLinkCodeTTL is the design's 10 minutes: long enough to alt-tab and
+// paste, short enough that a code seen over someone's shoulder is moot.
+const DefaultLinkCodeTTL = 10 * time.Minute
 
 // LinkCodeID is the panel's handle on a code it issued: the first 16 hex
 // characters of the code's sha256.

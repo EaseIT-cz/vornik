@@ -47,19 +47,32 @@ the span): $ARGUMENTS
 > prompt closed it, the heredoc was left unterminated, and the echoed remainder
 > still ended with this file's own "What just happened" instructions. It is now
 > a FENCED block, which ends at a closing fence line and not at a backtick, so
-> backticks in a prompt are safe. The marker stays as the second line of
-> defence — a line consisting of three backticks in the prompt would still
-> close the fence.
+> backticks in a prompt are safe. A line of three backticks in the prompt still
+> closes the fence: the command then prints `error: the arguments were cut` and
+> no end marker.
+>
+> The shell may print a warning `here-document ... delimited by end-of-file
+> (wanted 'this warning is expected ...')`. It is expected: the arguments are
+> the last thing in the block, and no line in them can end it (GitHub #1723).
 
 ```!
+[ -n "${BASH_VERSION:-}${ZSH_VERSION:-}" ] || { echo "error: this command needs bash or zsh"; exit 1; }
 printf 'VORNIK_UPLOAD_BEGIN\n'
 ARGS_FILE="$(mktemp "${TMPDIR:-/tmp}/vornik-upload-args.XXXXXX")"
 trap 'rm -f "$ARGS_FILE"' EXIT
-cat >"$ARGS_FILE" <<'VORNIK_UPLOAD_ARGS_EOF'
-$ARGUMENTS
-VORNIK_UPLOAD_ARGS_EOF
+{
+VORNIK_TEXT="$(cat)"
+if [ "${VORNIK_TEXT%VORNIK_ARGS_END}" = "$VORNIK_TEXT" ]; then
+echo "error: the arguments were cut (a line of three backticks ends this block); nothing was sent"
+else
+printf '%s\n' "${VORNIK_TEXT%VORNIK_ARGS_END}" >"$ARGS_FILE"
 VORNIK_URL_OPTION='${user_config.vornik_url}' python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upload_cmd.py" "$ARGS_FILE"
 printf 'VORNIK_UPLOAD_END\n'
+fi
+} <<'this warning is expected: the text below is data,
+and no line of it can end this block'
+$ARGUMENTS
+VORNIK_ARGS_END
 ```
 
 ## What just happened

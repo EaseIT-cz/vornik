@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/quality"
+	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/stepoutcome"
 )
 
@@ -229,6 +231,10 @@ type Workflow struct {
 	// proposes them is not a broker workflow; MCP and API writes stay in
 	// broker.proposes.
 	Proposes []BrokerProposal `yaml:"proposes,omitempty" since:"2026.12.1"`
+	// Deliverables names the output files meant for a person (GitHub #401;
+	// scheduled-notifications design §12). Read it through
+	// internal/deliverables, which also decides for child tasks.
+	Deliverables []string `yaml:"deliverables,omitempty" since:"2027.1.0" doc:"The output files meant for the person who gets the result, as file names or globs without a folder, such as triage-report.md or deliverable.*. Only these are attached to or listed in a message; the others stay with the task, and the message says how many there are. When no file matches, none is sent and the message says so. The list also covers the tasks this workflow delegates to. Absent means every output file is delivered."`
 }
 
 // WorkflowA2A is the per-workflow A2A protocol surface
@@ -357,10 +363,9 @@ type WorkflowStep struct {
 	// Prompt is the instruction given to the agent
 	Prompt string `yaml:"prompt" doc:"The instruction given to the agent for this step."`
 	// MaxToolIterations lowers, never raises, the tool-call budget the step's
-	// role would get (VORNIK_MAX_TOOL_ITERATIONS); zero means unset. A warm
-	// role's running container cannot take it (GitHub #953,
-	// dynamic-tool-budget-design.md §15).
-	MaxToolIterations int `yaml:"maxToolIterations,omitempty" doc:"Lowers, but never raises, the step role's tool-call budget, in tool calls; zero or unset leaves the role's configured budget unchanged. A warm role container cannot apply the per-step limit."`
+	// role would get (VORNIK_MAX_TOOL_ITERATIONS); zero means unset
+	// (GitHub #953, dynamic-tool-budget-design.md §15).
+	MaxToolIterations int `yaml:"maxToolIterations,omitempty" doc:"Lowers, but never raises, the step role's tool-call budget, in tool calls; zero or unset leaves the role's configured budget unchanged."`
 	// OnSuccess is the next step to transition to on success
 	OnSuccess string `yaml:"on_success" doc:"Names the next step to transition to when the step succeeds."`
 	// OnFail is the step to transition to when the agent fails.
@@ -429,6 +434,14 @@ type WorkflowStep struct {
 	CheckConclusion string   `yaml:"check_conclusion,omitempty" doc:"Conclusion of the check run: empty for neutral, or from_verdict to fail it when a blocking finding is kept."`
 	Gather          []string `yaml:"gather,omitempty" doc:"Names the earlier steps whose messages a context.gather step re-emits for the next agent."`
 
+	// DescriptionFrom, on forge.open_change_request, names the step that wrote
+	// the draft's title and text (GitHub #1300; missions design 10.15).
+	DescriptionFrom string `yaml:"description_from,omitempty" since:"2027.1.0" doc:"On a forge.open_change_request step, names the step whose result holds change_request.title and change_request.text. The draft that a mission's task opens then has that title and text, with secrets masked and without working links or mentions. Without it, or when one of the two is missing, the draft names the issue only. Other change requests ignore it."`
+
+	// IndependentOf names the steps whose work this step checks (GitHub #1306;
+	// missions design 10.19). The doctor check independent_checkers reads it.
+	IndependentOf []string `yaml:"independent_of,omitempty" since:"2027.1.0" doc:"On an agent step that checks other steps' work, names those agent steps. The step's role should then run a model of another family than theirs, fallbacks included; vornikctl doctor warns when it does not. It does not stop a run."`
+
 	// DelegatedWorkflow pins the workflow that `delegatedTasks` emitted by THIS
 	// step run under, when a delegation spec doesn't set its own. It makes
 	// subtask routing deterministic instead of trusting the LLM to emit the
@@ -453,9 +466,14 @@ type WorkflowStep struct {
 	// file require_output_glob matched is a review that must open with a
 	// "Verdict:" line and a numbered "## Actions" list, or "No action:
 	// ship.", within its first 150 words. Refused like the output contract:
-	// one corrective retry, then on_fail. Set by the companion review
-	// workflows, whose prompts state the format.
-	RequireReviewActions bool `yaml:"require_review_actions,omitempty" since:"2026.11.7" doc:"Requires the review file matched by require_output_glob to open with a Verdict: line and a numbered ## Actions list, or No action: ship., within its first 150 words. A violation receives one corrective retry, then follows on_fail."`
+	// one corrective retry, then on_fail; length alone never costs the
+	// review (#1628). Set by the companion review workflows, whose prompts state the format.
+	RequireReviewActions bool `yaml:"require_review_actions,omitempty" since:"2026.11.7" doc:"Requires the review file matched by require_output_glob to open with a Verdict: line and a numbered ## Actions list, or No action: ship., within its first 150 words. A violation receives one corrective retry, then follows on_fail; a list that is complete and in its place but too long is accepted after that retry."`
+
+	// RequireCSV (GitHub #1372, missions design 10.28) names CSV files whose
+	// form the daemon checks after an agent step. Refused like the output
+	// contract: one corrective retry, then on_fail.
+	RequireCSV []WorkflowCSV `yaml:"require_csv,omitempty" since:"2027.1.0" doc:"On an agent step, CSV files whose form the daemon checks after the step. A file that is missing, larger than 4 MB or not as declared fails the step with a schema violation; the agent gets one corrective retry, then on_fail applies. A value that begins with =, +, - or @ is refused too, because a spreadsheet would run it as a formula."`
 
 	// RequireTools declares a TOOL contract for an agent step: after an
 	// otherwise-successful run, each named tool must have at least one
@@ -567,11 +585,12 @@ type WorkflowStep struct {
 	// workflow's expected inputs); values can contain
 	// ${outputs.<step>.<field>} references that the executor
 	// interpolates at step entry.
-	Payload map[string]any `yaml:"payload,omitempty" doc:"Typed input passed to the callee task, with arbitrary string keys matched to the callee workflow's expected inputs. Values may contain ${outputs.<step>.<field>} references, which the executor interpolates when the step starts."`
-	// Expect declares the result envelope schema the caller
-	// requires. Required when Type == "call_project"; the
-	// schema name must exist in the schema_registry.
+	Payload map[string]any `yaml:"payload,omitempty" doc:"Input for the called task. The field prompt becomes its task text; all other fields follow as JSON. Values may contain ${outputs.<step>.<field>} references, which the executor interpolates when the step starts."`
+	// Expect declares the result envelope schema the caller requires. Without
+	// one, any JSON object is an answer (GitHub #1312).
 	Expect WorkflowCallExpect `yaml:"expect,omitempty"`
+	// Files names outputs of earlier steps the called task gets as input files.
+	Files []string `yaml:"files,omitempty" since:"2027.1.0" doc:"On a call_project step: names of files that earlier steps wrote to artifacts/out/. The called task gets copies in artifacts/in/. At most 10 files and 5 MB together; a file no step wrote fails the step."`
 
 	// CancelOnTimeout, when true, instructs the timeout
 	// scanner to cascade-cancel the callee task in addition
@@ -701,7 +720,7 @@ func (s WorkflowStep) HasExternalSideEffects() bool {
 // resolves the CPC as rejected and fires the caller's
 // on_fail branch.
 type WorkflowCallExpect struct {
-	Schema string `yaml:"schema,omitempty" doc:"On a call_project step: id of a schema in the schema registry the callee's result must match. A mismatch rejects the call and takes the caller's on_fail."`
+	Schema string `yaml:"schema,omitempty" doc:"On a call_project step: id of the schema the result must name in its schema field, and match when the schema registry holds it. A mismatch rejects the call and takes the caller's on_fail. Unset accepts any result that is a JSON object."`
 }
 
 // --- spawn_project step fields (Phase B of inter-project
@@ -711,6 +730,30 @@ type WorkflowCallExpect struct {
 // call_project fields so existing YAML shape stays uniform.
 // They're all omitempty so a workflow that doesn't use
 // spawn_project parses unchanged.
+
+// checkCallFiles says what is wrong with a step's files, "" when nothing is.
+func checkCallFiles(step *WorkflowStep) string {
+	if len(step.Files) == 0 {
+		return ""
+	}
+	if step.Type != "call_project" {
+		return "only a call_project step sends files"
+	}
+	if len(step.Files) > 10 {
+		return fmt.Sprintf("at most 10 files, got %d", len(step.Files))
+	}
+	seen := map[string]bool{}
+	for _, name := range step.Files {
+		if clean, err := safepath.CleanFileName(name); err != nil || clean != name {
+			return fmt.Sprintf("%q must be the plain name of a file in artifacts/out/", name)
+		}
+		if seen[name] {
+			return fmt.Sprintf("%q is named twice", name)
+		}
+		seen[name] = true
+	}
+	return ""
+}
 
 // WorkflowInitialTask describes the optional seed task created
 // in a newly-spawned project. Lets the spawning workflow drop
@@ -727,7 +770,7 @@ type WorkflowCallExpect struct {
 // add ${outputs.x.y} resolution).
 type WorkflowInitialTask struct {
 	Workflow string         `yaml:"workflow,omitempty" doc:"Workflow, in the spawned project, that its first task runs. Empty uses that project's defaultWorkflowId."`
-	Payload  map[string]any `yaml:"payload,omitempty" doc:"JSON body the spawned project's first task starts with, passed through as written."`
+	Payload  map[string]any `yaml:"payload,omitempty" doc:"Input for the spawned project's first task. The field prompt becomes its task text; all other fields follow as JSON."`
 }
 
 // WorkflowGate defines a conditional transition
@@ -776,7 +819,7 @@ type WorkflowTerminal struct {
 	// Status is the final status: "COMPLETED", "FAILED", "CANCELLED"
 	Status string `yaml:"status" doc:"The terminal's final status: COMPLETED, FAILED, or CANCELLED."`
 	// Message is an optional message for the terminal state
-	Message string `yaml:"message" doc:"An optional message attached to the terminal state."`
+	Message string `yaml:"message" doc:"What the terminal says about the way the task ended. A FAILED terminal's message starts the task's error. A COMPLETED terminal's message is shown on the task page, in the task's API answer (endMessage) and in the companion result (end_message); the companion result leaves it out for a broker workflow or project and for a broker-project or agent-admin key. With recovery: true it also opens the completion notice. Write a fixed text that is true on every route to the end: values are not substituted."`
 	// Recovery marks a COMPLETED terminal that is an INTENTIONAL
 	// graceful-recovery exit reached via an on_fail route (e.g.
 	// dev-pipeline's `checkpoint`: a hard step failure routes to a
@@ -801,6 +844,11 @@ func (e WorkflowValidationError) Error() string {
 
 // Validate validates a Workflow struct
 func (w *Workflow) Validate(filename string) error {
+	for _, glob := range w.Deliverables {
+		if problem := deliverableProblem(glob); problem != "" {
+			return WorkflowValidationError{File: filename, Field: "deliverables", Message: problem}
+		}
+	}
 	if err := validateContextInputs(w.ContextInputs); err != nil {
 		return fmt.Errorf("%s: context_inputs: %w", filename, err)
 	}
@@ -931,6 +979,33 @@ func (w *Workflow) Validate(filename string) error {
 			}
 		}
 
+		if from := step.DescriptionFrom; from != "" {
+			if _, ok := w.Steps[from]; !ok || from == stepID || step.Handler != "forge.open_change_request" {
+				return WorkflowValidationError{
+					File:    filename,
+					Field:   fmt.Sprintf("steps.%s.description_from", stepID),
+					Message: fmt.Sprintf("%q must be another step of this workflow, and only a forge.open_change_request step can name it", from),
+				}
+			}
+		}
+
+		for _, c := range step.RequireCSV {
+			if problem := c.problem(step.Type); problem != "" {
+				return WorkflowValidationError{File: filename, Field: fmt.Sprintf("steps.%s.require_csv", stepID), Message: problem}
+			}
+		}
+
+		for _, checked := range step.IndependentOf {
+			other, ok := w.Steps[checked]
+			if !ok || checked == stepID || step.Type != "agent" || other.Type != "agent" {
+				return WorkflowValidationError{
+					File:    filename,
+					Field:   fmt.Sprintf("steps.%s.independent_of", stepID),
+					Message: fmt.Sprintf("%q must be another agent step of this workflow, and only an agent step can name it", checked),
+				}
+			}
+		}
+
 		// spawn_project steps require template. Params is optional
 		// (some templates have no parameters); initial_task is
 		// optional (spawned project can be created idle).
@@ -944,8 +1019,8 @@ func (w *Workflow) Validate(filename string) error {
 			}
 		}
 
-		// call_project steps require target_project, target_workflow,
-		// and expect.schema. Payload + on_fail are optional but
+		// call_project steps require target_project and target_workflow.
+		// Payload, expect.schema and on_fail are optional; on_fail is
 		// strongly recommended (LLD §6.1).
 		if step.Type == "call_project" {
 			if step.TargetProject == "" {
@@ -962,13 +1037,9 @@ func (w *Workflow) Validate(filename string) error {
 					Message: "target_workflow is required for call_project steps",
 				}
 			}
-			if step.Expect.Schema == "" {
-				return WorkflowValidationError{
-					File:    filename,
-					Field:   fmt.Sprintf("steps.%s.expect.schema", stepID),
-					Message: "expect.schema is required for call_project steps (the result envelope JSON-Schema id)",
-				}
-			}
+		}
+		if msg := checkCallFiles(&step); msg != "" {
+			return WorkflowValidationError{File: filename, Field: fmt.Sprintf("steps.%s.files", stepID), Message: msg}
 		}
 
 		// Plan steps require on_success
@@ -1574,8 +1645,9 @@ func (w *Workflow) validateReachability(filename string) error {
 }
 
 // stepSuccessors returns the forward-transition targets of a step: the
-// ordinary on_success / on_fail / gate edges, PLUS a `parallel` step's
-// `join` edge (a parallel step has no on_success — without this its join
+// ordinary on_success / on_fail / gate / on_outcome edges (on_outcome since
+// GitHub #1239: a step behind it alone was refused as unreachable), PLUS a
+// `parallel` step's `join` edge (it has no on_success — without this its join
 // consumer would be mis-read as unreachable and cycle/fan-out walks would
 // skip through it). Shared by reachableFrom, stepsReachableAfterOrigins, and
 // validateCumulativeFanOut so all graph walkers follow the same rule
@@ -1588,16 +1660,9 @@ func (w *Workflow) stepSuccessors(step WorkflowStep) []string {
 		}
 		return out
 	}
-	if step.OnSuccess != "" {
-		out = append(out, step.OnSuccess)
-	}
+	out = successEdges(step)
 	if step.OnFail != "" {
 		out = append(out, step.OnFail)
-	}
-	for _, gate := range step.Gates {
-		if gate.Target != "" {
-			out = append(out, gate.Target)
-		}
 	}
 	return out
 }
@@ -1933,8 +1998,10 @@ var stepTypesGrantingOnlyDeclaredRoles = map[string]struct{}{
 // running one of these does not make a workflow network-capable. Only add a
 // handler together with that test (GitHub #633: text.readability).
 var networkFreeSystemHandlers = map[string]struct{}{
-	"text.readability":      {},
-	"grooming.check_ledger": {}, // GitHub #1113: reads only the run's own artifacts
+	"text.readability":        {},
+	"grooming.check_ledger":   {}, // GitHub #1113: reads only the run's own artifacts
+	"grooming.publish_report": {}, // GitHub #1336: the run's own artifacts
+	"grooming.next_page":      {}, // GitHub #1239: the run's own artifacts and audit rows
 }
 
 // WorkflowIsNetworkIncapable reports whether wf, run by swarm, provably
@@ -2119,6 +2186,21 @@ var contextInputOwnedKeys = map[string]bool{
 
 var contextInputName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 
+// deliverableProblem says what is wrong with one deliverables entry. Stored
+// files have no folder, so an entry with one would never match.
+func deliverableProblem(glob string) string {
+	if strings.TrimSpace(glob) == "" || strings.TrimSpace(glob) != glob {
+		return fmt.Sprintf("%q is empty or has spaces around it", glob)
+	}
+	if strings.Contains(glob, "/") {
+		return fmt.Sprintf("%q names a folder: give the file name alone, as in report.md", glob)
+	}
+	if _, err := filepath.Match(glob, "probe"); err != nil {
+		return fmt.Sprintf("%q is not a valid glob (%v)", glob, err)
+	}
+	return ""
+}
+
 // validateContextInputs checks a workflow's context_inputs (GitHub #1219).
 func validateContextInputs(keys []string) error {
 	if len(keys) > 16 {
@@ -2137,4 +2219,71 @@ func validateContextInputs(keys []string) error {
 		seen[k] = true
 	}
 	return nil
+}
+
+// WorkflowCSV is one CSV file that an agent step keeps in a declared form.
+type WorkflowCSV struct {
+	File    string   `yaml:"file" since:"2027.1.0" doc:"The file's path. One that starts with project/ lies in the task's project folder, any other in the step's workspace. No wildcard."`
+	Columns []string `yaml:"columns" since:"2027.1.0" doc:"The column names. The first line of the file must be exactly these, in this order, and every other line must have as many fields."`
+	Filled  []string `yaml:"filled,omitempty" since:"2027.1.0" doc:"Those of the columns that may not be empty in any line."`
+	// KeepLinesBy, OwnColumns and Quote: missions design 10.28.1.
+	KeepLinesBy string            `yaml:"keep_lines_by,omitempty" since:"2027.1.0" doc:"The column that names a line. A line that the file held before the task must be, by that name, in this file or in another file of the list that has this key; else the step fails and names what is missing. Only for a file under project/."`
+	OwnColumns  map[string]string `yaml:"own_columns,omitempty" since:"2027.1.0" doc:"Columns that belong to a person, each with the value that a task writes into a new line. A line with another value there keeps it and stays in the file. Needs keep_lines_by."`
+	OpenedPage  string            `yaml:"opened_page,omitempty" since:"2027.1.0" doc:"The column with the address of a page. When a line's name was in none of the files with keep_lines_by before the task, the agent must have opened that page with web_fetch in this step. Needs keep_lines_by."`
+	Quote       *WorkflowCSVQuote `yaml:"quote,omitempty" since:"2027.1.0" doc:"Checks a copied sentence: in each line that is new, or whose sentence, page or date of the check changed, the agent must have opened the page with web_fetch in this step, and the sentence must stand on it. Needs keep_lines_by."`
+}
+
+// WorkflowCSVQuote names the columns of a sentence that was copied from a page.
+type WorkflowCSVQuote struct {
+	Text    string `yaml:"text" since:"2027.1.0" doc:"The column with the sentence."`
+	Page    string `yaml:"page" since:"2027.1.0" doc:"The column with the address of the page."`
+	Checked string `yaml:"checked" since:"2027.1.0" doc:"The column with the date of the last check."`
+}
+
+// problem says why the rule cannot hold, or "".
+func (c WorkflowCSV) problem(stepType string) string {
+	switch {
+	case stepType != "agent":
+		return "only an agent step can have it"
+	case strings.TrimSpace(c.File) == "" || filepath.IsAbs(c.File) || strings.Contains(c.File, "..") || strings.HasSuffix(c.File, "/") || strings.ContainsAny(c.File, "*?["):
+		return fmt.Sprintf("file %q must be the relative path of one file, without .. and wildcards", c.File)
+	case len(c.Columns) == 0:
+		return fmt.Sprintf("%s: name at least one column", c.File)
+	}
+	for i, name := range c.Columns {
+		if strings.TrimSpace(name) == "" || slices.Contains(c.Columns[:i], name) {
+			return fmt.Sprintf("%s: column %d is empty or named twice", c.File, i+1)
+		}
+	}
+	for _, name := range c.Filled {
+		if !slices.Contains(c.Columns, name) {
+			return fmt.Sprintf("%s: filled names %q, which is not one of the columns", c.File, name)
+		}
+	}
+	switch {
+	case c.KeepLinesBy == "" && (len(c.OwnColumns) > 0 || c.Quote != nil || c.OpenedPage != ""):
+		return c.File + ": own_columns, opened_page and quote need keep_lines_by"
+	case c.KeepLinesBy == "":
+		return ""
+	case !strings.HasPrefix(c.File, "project/"):
+		return c.File + ": keep_lines_by is for a file under project/, any other is new in each task"
+	case !slices.Contains(c.Filled, c.KeepLinesBy):
+		return fmt.Sprintf("%s: keep_lines_by names %q, which is not one of filled", c.File, c.KeepLinesBy)
+	}
+	if c.OpenedPage != "" && !slices.Contains(c.Filled, c.OpenedPage) {
+		return fmt.Sprintf("%s: opened_page names %q, which is not one of filled", c.File, c.OpenedPage)
+	}
+	for name := range c.OwnColumns {
+		if !slices.Contains(c.Columns, name) {
+			return fmt.Sprintf("%s: own_columns names %q, which is not one of the columns", c.File, name)
+		}
+	}
+	if q := c.Quote; q != nil {
+		for _, name := range []string{q.Text, q.Page, q.Checked} {
+			if !slices.Contains(c.Filled, name) {
+				return fmt.Sprintf("%s: quote names %q, which is not one of filled", c.File, name)
+			}
+		}
+	}
+	return ""
 }

@@ -36,13 +36,14 @@
 <button type="submit">Create the project {{$.Connector.Name}} in {{$.Choice.Namespace}}</button></form></div>
 {{else if .Refused}}<div class="card"><p class="err">{{.Refused}}</p></div>
 {{else}}<div class="card">
-<p class="summary">{{.Sentence}}</p>
+<p class="summary">{{shown .Sentence}}</p>
 <form method="post" action="/ui/approve/connectors/{{$.Connector.Name}}">
 <input type="hidden" name="namespace" value="{{$.Choice.Namespace}}"><input type="hidden" name="project" value="{{$.Choice.Project}}"><input type="hidden" name="account" value="{{$.Choice.Account}}">
 {{range $k, $v := $.Choice.Variables}}<input type="hidden" name="var_{{$k}}" value="{{$v}}">{{end}}
 <input type="hidden" name="shown" value="{{.Shown}}">
 {{range .Credentials}}<p><label>{{.Name}} <input type="password" name="credential_{{.Name}}" autocomplete="off"></label></p>
 {{if .Stored}}<p class="mut">Already stored: leave it blank to keep it.</p>{{end}}{{end}}
+{{if .Credentials}}<p class="mut">Entering it pauses all standing approvals of this assistant until you confirm them on the Standing approvals page.</p>{{end}}
 <button class="ok" type="submit">Approve and connect</button>
 </form>
 {{if .SignInAfter}}<p class="mut">This approval installs it. You then sign in at the provider, come back here, see which account you signed in to, and approve exactly the tools listed above in a second step.</p>
@@ -54,7 +55,7 @@
 {{range .SignIn}}<form method="post" action="/ui/approve/connectors/{{$.Connector.Name}}/signin">
 <input type="hidden" name="namespace" value="{{$.Choice.Namespace}}"><input type="hidden" name="project" value="{{$.Choice.Project}}"><input type="hidden" name="account" value="{{$.Choice.Account}}">
 <input type="hidden" name="server" value="{{.}}"><button type="submit">Sign in for {{.}}</button></form>{{end}}
-{{if .Ready}}<p class="summary">{{.Sentence}}</p>
+{{if .Ready}}<p class="summary">{{shown .Sentence}}</p>
 <form method="post" action="/ui/approve/connectors/{{$.Connector.Name}}/finish">
 <input type="hidden" name="namespace" value="{{$.Choice.Namespace}}"><input type="hidden" name="project" value="{{$.Choice.Project}}"><input type="hidden" name="account" value="{{$.Choice.Account}}">
 <input type="hidden" name="shown" value="{{.Shown}}"><button class="ok" type="submit">Approve the tools and connect</button></form>{{end}}
@@ -65,13 +66,14 @@
 {{template "nav" "connectors"}}
 <h1>{{.Connector.Title}}</h1>
 {{with .Outcome}}
-{{if .Refused}}<div class="card"><p class="err">Not installed: {{.Refused}}</p>{{with .Sentence}}<p>What it would install now: {{.}}</p>{{end}}
+{{if .Refused}}<div class="card"><p class="err">Not installed: {{.Refused}}</p>{{with shown .Sentence}}<p>What it would install now: {{.}}</p>{{end}}
 <a class="act" href="/ui/approve/connectors/{{$.Connector.Name}}">Review it again</a></div>
 {{else}}<div class="card">
 {{if .Failed}}<p class="err">Installed, but the {{.Failed}} step did not complete: {{.FailedWhy}}</p>
 {{if eq .Failed "sign-in"}}<p><a class="ref" href="/ui/approve/connectors/{{$.Connector.Name}}?namespace={{$.Choice.Namespace}}&amp;project={{$.Choice.Project}}&amp;account={{$.Choice.Account}}">Open this connector again</a> to sign in.</p>
 {{else}}<p>Ask your assistant ({{$.Choice.Namespace}}) to request the credential again; you approve it on the Approvals page.</p>{{end}}
 {{else}}<p class="flash">Installed and connected.</p>{{end}}
+{{with .Paused}}{{template "pausedGrants" .}}{{end}}
 {{range .Checks}}<p>Connection check for {{.Server}}: <strong>{{.Code}}</strong>{{if ne .Code "ok"}}. It stays installed; re-enter the key here, or ask your assistant to test it again.{{end}}</p>{{end}}
 <p class="mut">Your assistant ({{$.Choice.Namespace}}) sees it in its setup and can run it now.</p>
 </div>{{end}}

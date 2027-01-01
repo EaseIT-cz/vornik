@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -91,7 +92,7 @@ func WireSSE(d *SSEDeps) {
 // handleTaskStream serves the GET /a2a/v1/agents/<p>/<wf>/tasks/<id>
 // endpoint as SSE. The handler:
 //
-//  1. Verifies the task belongs to the agent's project.
+//  1. Verifies the task is the agent's and the caller's (taskVisible).
 //  2. Looks up the latest execution; replays buffered events.
 //  3. Subscribes to live events and translates each into an
 //     A2A SSE frame.
@@ -110,7 +111,7 @@ func (h *Handler) handleTaskStream(w http.ResponseWriter, r *http.Request, agent
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "task "+taskID+" not found")
 		return
 	}
-	if !taskBelongsToAgent(task, agent) {
+	if !h.taskVisible(r.Context(), task, agent) {
 		// Don't leak existence of out-of-scope tasks — same code
 		// path as "not found". The workflow must match too, so the
 		// answer policy taken from agent below is the task's own (#614).
@@ -297,7 +298,7 @@ func buildAnswerFromArtifacts(ctx context.Context, taskID string) []byte {
 	var single []byte
 	count := 0
 	for _, a := range arts {
-		if a == nil || a.ArtifactClass != persistence.ArtifactClassOutput || isTranscriptArtifactName(a.Name) {
+		if a == nil || a.ArtifactClass != persistence.ArtifactClassOutput || executor.IsTranscriptArtifact(a.Name) {
 			continue
 		}
 		if budget <= 0 {
@@ -336,14 +337,6 @@ func buildAnswerFromArtifacts(ctx context.Context, taskID string) []byte {
 		return nil
 	}
 	return payload
-}
-
-// isTranscriptArtifactName mirrors executor.IsTranscriptArtifact's rule
-// (…-response.md are step transcripts, not the deliverable) without importing
-// the executor package. Kept minimal; the canonical rule lives in
-// internal/executor/artifacts.go.
-func isTranscriptArtifactName(name string) bool {
-	return strings.HasSuffix(name, "-response.md")
 }
 
 // executionWaitTimeout bounds how long the SSE stream waits for a just-

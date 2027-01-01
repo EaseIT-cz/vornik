@@ -260,11 +260,10 @@ func TestScan_CustomPatternAppended(t *testing.T) {
 }
 
 // TestRedact_SkipsMalformedRanges — Redact is defensive against
-// hand-constructed Findings: a range whose End exceeds len(text), an
-// inverted range (End<Start), or an out-of-order finding (Start before
-// the cursor) is skipped rather than panicking or corrupting output.
-// Scan-emitted findings never take these branches, but callers may pass
-// findings through filters that reorder/trim them.
+// hand-constructed Findings: a range whose End exceeds len(text) or an
+// inverted range (End<Start) is skipped rather than panicking. Findings
+// out of order are all applied: until #1419 the later one was skipped and
+// its text stayed. Scan-emitted findings never take these branches.
 func TestRedact_SkipsMalformedRanges(t *testing.T) {
 	body := []byte("0123456789")
 
@@ -276,13 +275,12 @@ func TestRedact_SkipsMalformedRanges(t *testing.T) {
 	assert.Equal(t, "0123456789",
 		string(Redact(body, []Finding{{Type: "x", Start: 5, End: 2}})))
 
-	// Out-of-order: the second finding starts before the cursor left by
-	// the first, so it's skipped; only the first is applied.
+	// Out-of-order: both are applied.
 	got := string(Redact(body, []Finding{
 		{Type: "a", Start: 4, End: 6},
 		{Type: "b", Start: 1, End: 3},
 	}))
-	assert.Equal(t, "0123[REDACTED:a]6789", got)
+	assert.Equal(t, "0[REDACTED:b]3[REDACTED:a]6789", got)
 }
 
 // TestRedact_MultipleValidRangesInOrder — the happy path with two

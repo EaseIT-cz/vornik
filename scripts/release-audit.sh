@@ -14,9 +14,17 @@
 #   (Gap 6, the EE mirror's sync PR, is retired with the mirror: EaseIT-cz
 #   migration design §6.)
 #   Gap 7 — from 2026.12.3 (GitHub #1099), the release carries the agent
-#           image's signed digests (vornik-agent-digests.txt and .asc), and the
-#           tag still names them: a CE re-run that pushed the tag again after
+#           image's signed digests (vornik-agent-digests.txt and .asc), the
+#           signature is the release key's, as every daemon checks it (since
+#           2026-12-25 the audit does too; before, the file only had to be
+#           there), and the tag still names them: a CE re-run that pushed the tag again after
 #           signing is reported, naming the platform.
+#   Gap 9 — from 2026.12.8 (GitHub #1246), the image record inside the package
+#           and the signed digests describe one release: the record names the
+#           release and no other digest, and each signed image's version label
+#           is the tag, which is what doctor's image_freshness compares.
+#           2026.12.7 shipped the digests of a development build.
+#           (Gap 8 of the packaging design is not checked here.)
 #
 # It also checks the CE publish token's recorded expiry (migration plan T6.6).
 #
@@ -25,6 +33,14 @@
 #        scripts/release-audit.sh --ce-prs        (community PRs waiting on us)
 #        scripts/release-audit.sh --agent-digests <tag> <file>
 #                                   (Gap 7's comparison alone, for its test)
+#        scripts/release-audit.sh --digests-signature <tag> <dir with the signed pair>
+#                                   (the signature alone, for its test)
+#        scripts/release-audit.sh --public-digests <tag> <dir with the signed pair>
+#                                   (the Community copy alone, for its test)
+#        scripts/release-audit.sh --image-record <tag> <package.deb> [<signed digests file>]
+#                                   (Gap 9; without the signed file, the record
+#                                    alone: the release job runs that before it
+#                                    publishes)
 set -uo pipefail
 
 EE="${RELEASE_AUDIT_EE_REPO:-EaseIT-cz/vornik}"
@@ -110,7 +126,31 @@ check_ce_prs() {
 # Gap 7 (GitHub #1099): the first release that carries the signed agent
 # digests; older releases are not audited for them.
 AGENT_DIGESTS_SINCE=2026.12.3
+# GitHub #1291: the first release whose daemon reads the digests from the Community release.
+PUBLIC_DIGESTS_SINCE=2027.1.0
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | sed -n 1p)" = "$2" ]; }
+
+# The key that the daemon checks the same file against (internal/agentimage).
+RELEASE_KEY="$(dirname "$0")/../internal/agentimage/vornik-release.asc"
+
+# check_digests_signature <tag> <dir with the signed pair>: the signature must be
+# the release key's over exactly this file. What cannot be checked is a problem,
+# never a pass. It answers 1 when the file must not be believed.
+check_digests_signature() {
+	local tag="$1" dir="$2" ring said ok=1
+	ring="$(mktemp -d)"
+	if ! said="$({ gpg --homedir "$ring" --batch --output "$ring/release.gpg" --dearmor "$RELEASE_KEY" &&
+		command -v gpgv; } 2>&1)"; then
+		bad "could NOT CHECK the signature of \`$tag\`'s agent digests (gpg, gpgv or the release key): $(tail -n 1 <<<"$said")"
+	elif said="$(gpgv --homedir "$ring" --keyring "$ring/release.gpg" "$dir/vornik-agent-digests.txt.asc" "$dir/vornik-agent-digests.txt" 2>&1)"; then
+		note "- the agent digests of \`$tag\` are signed by the release key"
+		ok=0
+	else
+		bad "the signature of \`$tag\`'s agent digests is NOT the release key's, so every installation refuses the file: $(tail -n 1 <<<"$said")"
+	fi
+	rm -rf "$ring"
+	return "$ok"
+}
 
 # check_agent_digests <tag> <file>: the signed lines must equal what the
 # registry reports for the tag now (the shared read-back, never a local store).
@@ -127,6 +167,87 @@ check_agent_digests() {
 	local moved
 	moved="$(diff <(printf '%s\n' "$now") "$file" | sed -n 's/^< [0-9a-f]*  //p' | tr '\n' ' ')"
 	bad "the agent image tag \`$IMAGE:$tag\` moved after its digests were signed (now differs for: $moved) — a CE re-run pushed it again; consumers pull the signed digests"
+}
+
+# Gap 9 (GitHub #1246): the first release whose package names the release
+# instead of a digest. Earlier packages have the defect and cannot change.
+IMAGE_RECORD_SINCE=2026.12.8
+
+# check_image_record <tag> <package.deb> [<signed digests file>]. The record is
+# read out of the package, never from the build tree. A package, record or
+# label that cannot be read is a problem, never a pass.
+check_image_record() {
+	local tag="$1" deb="$2" signed="${3:-}" name record found line arch hex label auth before=$problems
+	name="$(basename "$deb")"
+	if ! record="$(set -o pipefail; ar p "$deb" data.tar.gz 2>/dev/null | tar -xzO ./usr/share/vornik-enterprise/images.json 2>/dev/null)" || [ -z "$record" ]; then
+		bad "could not read the image record out of \`$name\`"
+		return 0
+	fi
+	if ! found="$(python3 -c '
+import json, sys
+tag, signed_path, agent = sys.argv[1:4]
+signed = {}
+if signed_path:
+    for line in open(signed_path):
+        digest, _, name = line.strip().partition("  ")
+        signed[name] = "sha256:" + digest
+record = json.load(sys.stdin)
+if record.get("release") != tag:
+    print("names release %r, not %r" % (record.get("release"), tag))
+if record.get("record_source") != "release":
+    print("has record_source %r, not %r" % (record.get("record_source"), "release"))
+images = record.get("images") or []
+if not any(str(i.get("tag", "")).startswith(agent + ":") for i in images):
+    print("does not list the agent image")
+for image in images:
+    for arch, digest in sorted((image.get("digests") or {}).items()):
+        want = signed.get("vornik-agent@%s/linux-%s" % (tag, arch))
+        if not signed_path:
+            print("carries a digest for linux-%s (%s), which the package cannot know" % (arch, digest))
+        elif digest != want:
+            print("names %s for linux-%s, the signed digests name %s" % (digest, arch, want))
+' "$tag" "$signed" "$IMAGE" <<<"$record" 2>&1)"; then
+		bad "could not check the image record of \`$name\`: $(tail -n 1 <<<"$found")"
+		return 0
+	fi
+	while IFS= read -r line; do
+		[ -z "$line" ] || bad "the image record of \`$name\` $line"
+	done <<<"$found"
+	if [ -n "$signed" ]; then
+		# An anonymous read, as in release-image-digests.sh (#1116).
+		auth="$(mktemp)"
+		printf '{"auths":{}}' > "$auth"
+		for arch in amd64 arm64; do
+			hex="$(sed -n "s#^\([0-9a-f]\{64\}\)  vornik-agent@$tag/linux-$arch\$#\1#p" "$signed")"
+			if [ -z "$hex" ]; then
+				bad "the signed digests of \`$tag\` name no linux-$arch image"
+			elif ! label="$(set -o pipefail; REGISTRY_AUTH_FILE="${REGISTRY_AUTH_FILE:-$auth}" skopeo inspect --config "docker://$IMAGE@sha256:$hex" 2>/dev/null |
+				python3 -c 'import json,sys; print(json.load(sys.stdin)["config"].get("Labels", {}).get("org.opencontainers.image.version", ""))' 2>/dev/null)"; then
+				bad "could not read the version label of the signed linux-$arch image of \`$tag\`"
+			elif [ "$label" != "$tag" ]; then
+				bad "the signed linux-$arch image of \`$tag\` is labelled version '$label' — doctor's image_freshness will call it outdated"
+			fi
+		done
+		rm -f "$auth"
+	fi
+	[ "$problems" -ne "$before" ] || note "- the image record in \`$name\` names \`$tag\`$([ -z "$signed" ] || echo ', and so do both signed images')"
+}
+
+# check_public_digests <tag> <dir with the signed pair>: the Community release
+# carries the same two files (GitHub #1291). Every installation reads them
+# there; without them no daemon replaces an old agent image.
+check_public_digests() {
+	local tag="$1" dir="$2" f
+	version_ge "${tag#v}" "$PUBLIC_DIGESTS_SINCE" || return 0
+	mkdir -p "$dir/public"
+	if ! gh release download "$tag" -R "$CE" -p vornik-agent-digests.txt -p vornik-agent-digests.txt.asc -D "$dir/public" >/dev/null 2>&1; then
+		bad "$CE's release \`$tag\` has no signed agent digests, so no installation can update its agent image — attach them: gh workflow run release.yaml --ref main -f agent_digests=true -f tag=${tag#v}"
+		return 0
+	fi
+	for f in vornik-agent-digests.txt vornik-agent-digests.txt.asc; do
+		cmp -s "$dir/$f" "$dir/public/$f" || { bad "\`$f\` of \`$tag\` differs between $EE and $CE"; return 0; }
+	done
+	note "- $CE's release \`$tag\` carries the same signed agent digests"
 }
 
 # agent_digests_job_running <tag>: the release workflow for the tag is still
@@ -147,6 +268,30 @@ sys.exit(0 if any(r.get("headBranch") == tag and r.get("status") in ("queued", "
 if [ "${1:-}" = "--agent-digests" ]; then
 	[ "$#" -eq 3 ] || { echo "usage: release-audit.sh --agent-digests <tag> <file>" >&2; exit 2; }
 	check_agent_digests "$2" "$3"
+	[ "$problems" -eq 0 ] || exit 1
+	exit 0
+fi
+
+if [ "${1:-}" = "--digests-signature" ]; then
+	[ "$#" -eq 3 ] || { echo "usage: release-audit.sh --digests-signature <tag> <dir with the signed pair>" >&2; exit 2; }
+	check_digests_signature "$2" "$3"
+	exit
+fi
+
+if [ "${1:-}" = "--public-digests" ]; then
+	[ "$#" -eq 3 ] || { echo "usage: release-audit.sh --public-digests <tag> <dir with the signed pair>" >&2; exit 2; }
+	check_public_digests "$2" "$3"
+	[ "$problems" -eq 0 ]
+	exit
+fi
+if [ "${1:-}" = "--image-record" ]; then
+	{ [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || { echo "usage: release-audit.sh --image-record <tag> <package.deb> [<signed digests file>]" >&2; exit 2; }
+	[[ "$2" =~ ^[0-9] ]] || { echo "release-audit: not a release tag: '$2'" >&2; exit 2; }
+	if ! version_ge "$2" "$IMAGE_RECORD_SINCE"; then
+		note "- the image record of \`$2\` is NOT CHECKED: packages before $IMAGE_RECORD_SINCE name another build's digests (#1246)"
+		exit 0
+	fi
+	check_image_record "$2" "$3" "${4:-}"
 	[ "$problems" -eq 0 ] || exit 1
 	exit 0
 fi
@@ -238,7 +383,22 @@ except Exception: print('unknown')" "$tag" 2>/dev/null)
 		dl="$(mktemp -d)"
 		if gh release download "$tag" -R "$EE" -p vornik-agent-digests.txt -p vornik-agent-digests.txt.asc -D "$dl" >/dev/null 2>&1 \
 			&& [ -s "$dl/vornik-agent-digests.txt" ] && [ -s "$dl/vornik-agent-digests.txt.asc" ]; then
+			# The comparisons below read the file, whoever signed it: they
+			# say what else is wrong. A bad signature already fails the audit.
+			check_digests_signature "$tag" "$dl"
 			check_agent_digests "${tag#v}" "$dl/vornik-agent-digests.txt"
+			check_public_digests "$tag" "$dl"
+			# --- Gap 9: the package's record (GitHub #1246) --------------
+			# The amd64 package alone: one hook writes one record for both,
+			# and the release job checked both before publishing.
+			deb="vornik-enterprise_${tag#v}_linux_amd64.deb"
+			if ! version_ge "${tag#v}" "$IMAGE_RECORD_SINCE"; then
+				note "- the image record of \`$tag\` is NOT CHECKED: packages before $IMAGE_RECORD_SINCE name another build's digests (#1246)"
+			elif gh release download "$tag" -R "$EE" -p "$deb" -D "$dl" >/dev/null 2>&1; then
+				check_image_record "${tag#v}" "$dl/$deb" "$dl/vornik-agent-digests.txt"
+			else
+				bad "could not download \`$deb\` from \`$tag\` to check its image record"
+			fi
 		elif [ "$found" -eq 0 ]; then
 			note "- signed agent digests for \`$tag\` PENDING — the agent image is not in the registry yet"
 		elif agent_digests_job_running "$tag"; then

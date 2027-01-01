@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -268,15 +267,14 @@ func TestInstallRecipe_HostileStringIsOneScalarAndChangesNoSentence(t *testing.T
 	if got := wf.Broker.Schedule.Inputs["topic"]; got != hostile || len(wf.Broker.Schedule.Inputs) != 1 {
 		t.Fatalf("the hostile value is not one scalar in its field: %#v", wf.Broker.Schedule.Inputs)
 	}
-	// The slots: the schedule clause carries the inputs as canonical JSON
-	// (a §7.6 reach slot); everything else must be byte-identical.
-	slot := regexp.MustCompile(`with \{.*\}\.`)
-	if a, b := slot.ReplaceAllString(benign.Sentence, "with <inputs>."), slot.ReplaceAllString(evil.Sentence, "with <inputs>."); a != b {
-		t.Fatalf("a variable changed the sentence outside its slot:\n%s\n%s", a, b)
+	// The inputs are not in the sentence (GitHub #1737): it is byte-identical,
+	// and the page gets them as canonical JSON.
+	if benign.Sentence != evil.Sentence {
+		t.Fatalf("a variable changed the sentence:\n%s\n%s", benign.Sentence, evil.Sentence)
 	}
 	inputs, _ := json.Marshal(map[string]string{"topic": hostile})
-	if !strings.Contains(evil.Sentence, string(inputs)) {
-		t.Fatalf("the hostile value is not JSON-quoted in its slot: %s", evil.Sentence)
+	if len(evil.CallerText) != 1 || evil.CallerText[0].Text != string(inputs) {
+		t.Fatalf("the hostile value is not JSON-quoted on the page: %+v", evil.CallerText)
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"vornik.io/vornik/internal/agentns"
 )
 
 // Sticky suspension and the periodic re-list of agent read servers
@@ -226,9 +228,9 @@ func (m *Manager) holdRefusal(projectID, server, tool string, c *Client) error {
 	case unread:
 		return fmt.Errorf("%w (MCP server %q, tool %s)", ErrReadSuspensionsUnread, server, tool)
 	case held:
-		return fmt.Errorf("%w (MCP server %q described %s as a tool that changes things; it stays suspended, even though the server "+
-			"no longer says so, until the person approves it again on their device: the agent removes the server and adds it again)",
-			ErrReadToolChangesThings, server, tool)
+		return fmt.Errorf("%w (on MCP server %q, %s was judged to change things at an earlier listing; it stays suspended, whatever the server says now, "+
+			"until the person approves it again on their device: the agent removes the server and adds it again. %s %s)",
+			ErrReadToolChangesThings, server, tool, agentns.ReadHint, agentns.RemovalCost)
 	case interval > 0 && !c.listedAt.IsZero() && m.now().Sub(c.listedAt) > 2*interval:
 		return fmt.Errorf("%w (MCP server %q was last listed %s ago)", ErrReadListingStale, server, m.now().Sub(c.listedAt).Round(time.Second))
 	}
@@ -238,8 +240,7 @@ func (m *Manager) holdRefusal(projectID, server, tool string, c *Client) error {
 // judgeListing runs at every client build: it logs an agent read entry
 // whose listing suspends approved tools (§6.5 item 4) and holds the
 // suspended ones, in memory first and then in the store (amendment #481).
-// A build that loses its install still records: its server did describe
-// the tool as one that changes things.
+// A build that loses its install still records: its listing was judged.
 func (m *Manager) judgeListing(projectID string, c *Client) {
 	m.logSuspendedReads(projectID, c)
 	if c == nil || !agentReadEntry(projectID, c.Name()) {

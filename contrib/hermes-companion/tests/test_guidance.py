@@ -54,6 +54,13 @@ class StandingRulesTest(unittest.TestCase):
         self.assertEqual(section({}), "")
         self.assertEqual(op.initializes, 0)
 
+    def test_the_skill_index_is_left_out(self):
+        # GitHub #1280: it names skill_get, which this plugin does not have,
+        # and it was cut partway.
+        text = RULES + "\n\n## Vornik skills\n\nread it with `skill_get` and its id:\n- `builtin:x`: y"
+        out = guidance.Rules(lambda: client(FakeOpener(instructions=text)))({})
+        self.assertEqual(out, RULES)
+
     def test_text_over_the_section_bound_is_cut_at_a_line(self):
         long = "\n".join("rule %d: %s" % (i, "x" * 80) for i in range(200))
         out = guidance.Rules(lambda: client(FakeOpener(instructions=long)))({})

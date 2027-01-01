@@ -6,6 +6,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/mcpauth"
 )
 
 // GitHub #1216: the daemon's templates see the scraper from the LIVE
@@ -19,6 +20,34 @@ func TestTemplateDaemonFactsReadsTheLiveList_1216(t *testing.T) {
 	c.daemonMCPLive.Store(&live)
 	if !c.templateDaemonFacts().Scraper {
 		t.Fatal("the reloaded list has the scraper, but the fact says none")
+	}
+}
+
+// GitHub #1711: the doctor's scraper_token counts an entry whose secret is not
+// set as one that sends no token; the daemon refuses such an entry.
+func TestScraperEntryForDoctor_1711(t *testing.T) {
+	c := &Container{Config: &config.Config{}, Logger: zerolog.Nop()}
+	if c.scraperEntryForDoctor() != nil {
+		t.Fatal("an entry with no scraper configured")
+	}
+	entry := config.MCPServerConfig{Name: "scraper", Transport: "sse", URL: "http://127.0.0.1:8787/sse"}
+	sends := func() string {
+		live := []config.MCPServerConfig{entry}
+		c.daemonMCPLive.Store(&live)
+		c.daemonMCPServerConfigs()
+		return c.scraperEntryForDoctor().AuthHeaders["Authorization"]
+	}
+	if sends() != "" {
+		t.Fatal("an entry without auth sends a token")
+	}
+	entry.Auth = mcpauth.Auth{Mode: mcpauth.ModeStatic, ValueFrom: "secret://SCRAPER_AUTH_TOKEN", ValuePrefix: "Bearer "}
+	t.Setenv("SCRAPER_AUTH_TOKEN", "")
+	if sends() != "" {
+		t.Fatal("an entry whose secret is not set sends a token")
+	}
+	t.Setenv("SCRAPER_AUTH_TOKEN", "tok")
+	if sends() != "Bearer tok" { // GitHub #1766: the doctor asks with the token itself
+		t.Fatal("an entry whose secret is set does not send it")
 	}
 }
 

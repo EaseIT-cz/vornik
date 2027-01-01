@@ -79,7 +79,7 @@ func ollamaChatAs(t *testing.T, s *Server, model string) string {
 	t.Helper()
 	body := bytes.NewBufferString(`{"model":"` + model + `","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, httptest.NewRequest(http.MethodPost, "/api/chat", body))
+	s.OllamaChat(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/chat", body)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var resp ollamaChatResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
@@ -95,7 +95,7 @@ func TestClientRouting1228_OllamaChatServesAListedModelFromItsProvider(t *testin
 
 	body := bytes.NewBufferString(`{"model":"qwen4","stream":false,"prompt":"hi"}`)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, httptest.NewRequest(http.MethodPost, "/api/generate", body))
+	s.OllamaGenerate(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/generate", body)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.Contains(t, rr.Body.String(), "http:qwen4")
 }
@@ -107,7 +107,7 @@ func chatCompletionsAs(t *testing.T, s *Server, model string, key *persistence.A
 		req = req.WithContext(context.WithValue(req.Context(), identityKey, &auth.Identity{Extra: map[string]any{auth.ExtraDBKeyRow: key}}))
 	}
 	rec := httptest.NewRecorder()
-	s.ChatCompletions(rec, req)
+	s.ChatCompletions(rec, asModelCaller(req))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	return rec.Body.String()
 }
@@ -116,7 +116,8 @@ func TestClientRouting1228_OpenAIProxyForAClientNotForAnAgent(t *testing.T) {
 	s := server1228(t)
 	assert.Contains(t, chatCompletionsAs(t, s, "mimo-v2.6-flash", &persistence.APIKey{ID: "k1", Name: "open-webui"}), "ollama_cloud:mimo-v2.6-flash")
 	// An agent's key: routing exactly as before (review 310a B3).
-	agent := &persistence.APIKey{ID: "k2", Name: "agent:task_20261221000000_abcdef0123456789"}
+	s.projectRegistry = registryOfModel1756("p1", "mimo-v2.6-flash")
+	agent := &persistence.APIKey{ID: "k2", ProjectID: "p1", Name: "agent:task_20261221000000_abcdef0123456789"}
 	require.True(t, isAgentKeyRow(agent), "the fixture is not an agent key")
 	assert.Contains(t, chatCompletionsAs(t, s, "mimo-v2.6-flash", agent), "bedrock:mimo-v2.6-flash")
 }

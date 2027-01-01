@@ -83,8 +83,10 @@ func TestRetentionCLI_SQLiteApplyPrunesTaskWithItsChildren(t *testing.T) {
 	}
 	for path, body := range map[string]string{
 		"projects/" + project + ".yaml": "projectId: " + project + "\ndisplayName: " + project + "\nswarmId: s\ndefaultWorkflowId: w\n",
-		"swarms/s.md":                   "---\nswarmId: s\nroles:\n  - name: worker\n    runtime:\n      image: test-image\n---\n",
-		"workflows/w.md":                "---\nworkflowId: w\nentrypoint: run\nsteps:\n  run:\n    type: agent\n    role: worker\n    prompt: \"do work\"\n    on_success: done\nterminals:\n  done:\n    status: COMPLETED\n---\n",
+		// Another project's fault stopped retention for all (GitHub #1551).
+		"projects/broken.yaml": "projectId: broken\ndisplayName: b\nswarmId: s\ndefaultWorkflowId: missing\n",
+		"swarms/s.md":          "---\nswarmId: s\nroles:\n  - name: worker\n    runtime:\n      image: test-image\n---\n",
+		"workflows/w.md":       "---\nworkflowId: w\nentrypoint: run\nsteps:\n  run:\n    type: agent\n    role: worker\n    prompt: \"do work\"\n    on_success: done\nterminals:\n  done:\n    status: COMPLETED\n---\n",
 	} {
 		if err := os.WriteFile(filepath.Join(configs, path), []byte(body), 0o644); err != nil {
 			t.Fatal(err)

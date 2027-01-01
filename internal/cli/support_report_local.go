@@ -187,7 +187,7 @@ func (d offlineDoctorRunner) Run(ctx context.Context) (any, error) {
 // because config.Load() also applies VORNIK_* environment overrides: a test
 // that let it run would collect from whatever database the developer's shell
 // points at — on the reference host, the production one.
-var loadSupportConfig = config.Load
+var loadSupportConfig = loadConfig
 
 func collectLocalBundle(ctx context.Context, detector secrets.Detector, opts supportReportOptions, prov collectionProvenance) (*supportbundle.Result, error) {
 	cfg, cfgPath, err := loadSupportConfig()

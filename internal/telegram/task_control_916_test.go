@@ -19,7 +19,7 @@ func TestInbox_HintNamesStatus_916(t *testing.T) {
 			return []*persistence.Task{{ID: "task-a", Payload: []byte(`{"context":{"prompt":"draft"}}`)}}, nil
 		},
 	}
-	got, err := makeBotWithTaskRepo(t, repo).renderInbox(context.Background(), 0)
+	got, err := makeBotWithTaskRepo(t, repo).renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestTaskControl_StoreErrorIsNotQuoted_916(t *testing.T) {
 	}
 	bot := makeBotWithTaskRepo(t, repo)
 	for name, out := range map[string]string{
-		"/tasks":  bot.handleTasksCmd(context.Background(), 0, []string{"/tasks"}),
+		"/tasks":  bot.handleTasksCmd(context.Background(), 0, 0, []string{"/tasks"}),
 		"/retry":  bot.handleRetryCmd(context.Background(), 0, []string{"/retry", "t1"}),
 		"/cancel": bot.handleCancelCmd(context.Background(), 0, []string{"/cancel", "t1"}),
 	} {

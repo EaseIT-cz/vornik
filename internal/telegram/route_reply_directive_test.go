@@ -96,7 +96,7 @@ func runRouteReply(t *testing.T, taskStatus persistence.TaskStatus) (*routeCallT
 
 	handled, err := bot.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Username: "vadim", Text: "create the missing test file — coverage is wrong"},
-		"task-route-1", "test-project")
+		"task-route-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}

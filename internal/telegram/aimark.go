@@ -48,12 +48,3 @@ func (b *Bot) recordAIAudio(ctx context.Context, audio []byte) {
 	}
 	_, _, _ = m.New(ctx, audio, "telegram_voice", "")
 }
-
-// editText is the text an edit actually sends: Telegram's 4096-character
-// limit, cut as editMessageText cuts it.
-func editText(text string) string {
-	if len(text) > 4096 {
-		return text[:4093] + "..."
-	}
-	return text
-}

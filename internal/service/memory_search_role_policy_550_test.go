@@ -8,6 +8,7 @@ package service
 // default workflow).
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -15,6 +16,47 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
+
+type workflowMap map[string]*registry.Workflow
+
+func (m workflowMap) GetWorkflow(id string) *registry.Workflow { return m[id] }
+
+// GitHub #1765 (found at: review): the lookup knew neither the planned role of a
+// plan step nor a parallel branch's own workflow, which is in no registry. The
+// first gave a role with a stricter policy the lead's, the second refused
+// every search.
+func TestResolveMemorySearchRolePolicy_1765_PlannedRoleAndBranch(t *testing.T) {
+	pol := &registry.MemorySearchPolicy{RepoScope: "github.com/x/y"}
+	getSwarm := func(string) (*registry.Swarm, error) {
+		return &registry.Swarm{Roles: []registry.SwarmRole{{Name: "lead"}, {Name: "consultant", MemorySearch: pol}}}, nil
+	}
+	wfs := workflowMap{"w": {ID: "w", Steps: map[string]registry.WorkflowStep{"plan": {Type: "plan", Role: "lead"}}}}
+	plan, branch := "plan", "branch"
+	own, err := json.Marshal(&registry.Workflow{ID: "parallel-branch:consultant", Entrypoint: "branch",
+		Steps: map[string]registry.WorkflowStep{"branch": {Type: "agent", Role: "consultant"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		exec *persistence.Execution
+		want *registry.MemorySearchPolicy
+	}{
+		"the lead of a plan step": {&persistence.Execution{ProjectID: "p", WorkflowID: "w", CurrentStepID: &plan}, nil},
+		"a planned role": {&persistence.Execution{ProjectID: "p", WorkflowID: "w", CurrentStepID: &plan,
+			StateSnapshot: []byte(`{"planSteps":["lead","consultant"],"planIndex":1}`)}, pol},
+		"a parallel branch": {&persistence.Execution{ProjectID: "p", WorkflowID: "parallel-branch:consultant",
+			CurrentStepID: &branch, WorkflowSnapshot: own}, pol},
+	} {
+		if got, err := resolveMemorySearchRolePolicy(tc.exec, wfs, getSwarm); err != nil || got != tc.want {
+			t.Errorf("%s: got %+v, %v; want %+v", name, got, err, tc.want)
+		}
+	}
+	// A saved state that cannot be read names no role: refused, not the lead's.
+	if _, err := resolveMemorySearchRolePolicy(&persistence.Execution{ProjectID: "p", WorkflowID: "w", CurrentStepID: &plan,
+		StateSnapshot: []byte(`{"planSteps":`)}, wfs, getSwarm); err == nil {
+		t.Error("an unreadable state: want an error")
+	}
+}
 
 func TestResolveMemorySearchRolePolicy(t *testing.T) {
 	pol := &registry.MemorySearchPolicy{RepoScope: "github.com/x/y", Authority: "provenance"}
@@ -26,7 +68,7 @@ func TestResolveMemorySearchRolePolicy(t *testing.T) {
 		"vornik-architecture": {ID: "vornik-architecture", Steps: map[string]registry.WorkflowStep{"answer": {Role: "consultant"}}},
 		"default":             {ID: "default", Steps: map[string]registry.WorkflowStep{"answer": {Role: "reviewer"}}},
 	}
-	getWF := func(id string) *registry.Workflow { return workflows[id] }
+	getWF := workflowMap(workflows)
 	getSwarm := func(projectID string) (*registry.Swarm, error) {
 		if projectID != "p" {
 			return nil, errors.New("unknown project")

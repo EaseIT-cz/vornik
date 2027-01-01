@@ -46,7 +46,7 @@ func TestCallProjectCov_LineageWalkFailed(t *testing.T) {
 
 	parent := "parent-task"
 	task := &persistence.Task{ID: "t1", ProjectID: "marketing", ParentTaskID: &parent}
-	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "LINEAGE_WALK_FAILED") {
 		t.Fatalf("expected LINEAGE_WALK_FAILED, got %v", err)
 	}
@@ -74,7 +74,7 @@ func TestCallProjectCov_TimeoutParsedAndMetrics(t *testing.T) {
 	step.CancelOnTimeout = true
 
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
-	result, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", step, nil)
+	result, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", step, nil, nil)
 	if err != nil {
 		t.Fatalf("handleCallProjectStep: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestCallProjectCov_CreateCPCError(t *testing.T) {
 	}
 	e, tr := newCallProjectExecutor(resolver, cpc)
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
-	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "create CPC row") {
 		t.Fatalf("expected create-CPC error, got %v", err)
 	}
@@ -136,7 +136,7 @@ func TestCallProjectCov_CalleeTaskCreateError(t *testing.T) {
 	e.taskRepo = &callProjectCov_taskCreateErrRepo{MockTaskRepo: NewMockTaskRepo()}
 
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
-	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "create callee task") {
 		t.Fatalf("expected callee-task-create error, got %v", err)
 	}
@@ -172,7 +172,7 @@ func TestCallProjectCov_SetCalleeTaskIDErrorContinues(t *testing.T) {
 	e, _ := newCallProjectExecutor(resolver, cpc)
 
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
-	result, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil)
+	result, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "e1"}, "s1", makeCallStep(), nil, nil)
 	if err != nil {
 		t.Fatalf("step should succeed despite SetCalleeTaskID error: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestCallProjectCov_LookupExecutionIDForTaskGuards(t *testing.T) {
 // own depth guard reads it without re-walking. Round-trips through
 // readCarriedCallDepth (the cross-boundary backstop).
 func TestCallProjectCov_BuildCalleePayloadCarriesDepth(t *testing.T) {
-	body := buildCalleePayload([]byte(`{"brief":"x"}`), 4)
+	body := buildCalleePayload("caller", nil, []byte(`{"brief":"x"}`), nil, 4)
 	got := readCarriedCallDepth(&persistence.Task{Payload: body})
 	if got != 4 {
 		t.Errorf("carried call depth = %d, want 4", got)

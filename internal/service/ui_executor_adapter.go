@@ -12,6 +12,7 @@ import (
 	"context"
 
 	"vornik.io/vornik/internal/executor"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // uiExecutorAdapter implements ui.ExecutorInterface over the
@@ -46,13 +47,14 @@ func (a uiExecutorAdapter) RetryFromStep(ctx context.Context, executionID, stepI
 	return a.e.RetryFromStep(ctx, executionID, stepID)
 }
 
-// ResumeTask is the task-driven inverse of Pause — added 2026-05-26
-// to fix the operator-observed "Resume creates a new execution
-// while the paused one sits parked" bug. The UI's resume handler
-// calls this first, falling back to a fresh dispatch only when no
-// resumable execution exists.
-func (a uiExecutorAdapter) ResumeTask(taskID string) error {
-	return a.e.ResumeTask(taskID)
+// ResumeTask keeps the one part of the result that the page shows: what the
+// task became.
+func (a uiExecutorAdapter) ResumeTask(taskID string) (persistence.TaskStatus, error) {
+	st, err := a.e.ResumeTask(taskID)
+	if err != nil {
+		return "", err
+	}
+	return st.TaskStatus, nil
 }
 
 func (a uiExecutorAdapter) NotifyChildTerminal(ctx context.Context, childTaskID string) {
@@ -68,6 +70,10 @@ func (a uiExecutorAdapter) CancelIfActive(taskID string) (bool, error) {
 
 func (a uiExecutorAdapter) CancelChildren(ctx context.Context, parentTaskID string) {
 	a.e.CancelChildren(ctx, parentTaskID)
+}
+
+func (a uiExecutorAdapter) ClaimEndNotice(taskID string) func(string) {
+	return a.e.ClaimEndNotice(taskID)
 }
 
 // No TaskLogs forward (GitHub #294, 2026-10-08): it ran podman logs for

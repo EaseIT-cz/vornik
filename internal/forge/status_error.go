@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // PermanentError is returned by a forge provider when the remote's response
@@ -118,11 +119,35 @@ func looksRateLimited(header http.Header) bool {
 }
 
 // NewStatusError builds the right error for a forge HTTP failure: a
-// *PermanentError when the status can never succeed, otherwise a plain error
-// with the same message shape callers logged before.
+// *PermanentError when the status can never succeed, one that AsRateLimited
+// knows when the forge asked to wait, otherwise a plain error. The message has
+// the shape callers logged before.
 func NewStatusError(op string, status int, header http.Header, detail string) error {
 	if StatusIsPermanent(status, header) {
 		return &PermanentError{Status: status, Op: op, Detail: detail}
 	}
-	return fmt.Errorf("%s HTTP %d: %s", op, status, detail)
+	err := fmt.Errorf("%s HTTP %d: %s", op, status, detail)
+	if IsRateLimited(status, header) {
+		now := time.Now()
+		wait, _ := RetryAfter(header, now)
+		return &rateLimitError{error: err, until: now.Add(wait)}
+	}
+	return err
+}
+
+// rateLimitError is a call that cannot succeed before until: the forge said
+// so, or the credential's gate did not send it for that reason.
+type rateLimitError struct {
+	error
+	until time.Time
+}
+
+// AsRateLimited reports from when on the call that err ended can succeed.
+// Like AsPermanent it reads the type, never the text (GitHub #1381).
+func AsRateLimited(err error) (until time.Time, ok bool) {
+	var limited *rateLimitError
+	if errors.As(err, &limited) {
+		return limited.until, true
+	}
+	return time.Time{}, false
 }

@@ -137,7 +137,7 @@
                                 <td class="px-4 py-2"><a href="/ui/projects/{{.ProjectID}}/keys" class="text-accent-300 hover:underline">{{.ProjectID}}</a></td>
                                 <td class="px-4 py-2">{{.ClientName}} <span class="font-mono text-gray-500">{{.ClientID}}</span></td>
                                 <td class="px-4 py-2 font-mono">{{.KeyPrefix}}</td>
-                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04 MST"}}{{else}}—{{end}}</td>
                             </tr>
                         {{end}}
                         </tbody>

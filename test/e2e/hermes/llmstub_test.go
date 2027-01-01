@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,5 +181,42 @@ func TestLLMStub_HoldBlocksTheFirstAnswerUntilReleased(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the held answer never came after release")
+	}
+}
+
+// A client that streams sees the answer arrive word by word and gets the
+// token count of the script's owner (GitHub #1381: the console's chat).
+func TestLLMStub_StreamsAnAnswerInParts(t *testing.T) {
+	srv := httptest.NewServer(&LLMStub{Final: "one two three", Usage: StubUsage{Prompt: 40, Completion: 3}})
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"count"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, parts := "", 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		var chunk struct {
+			Choices []struct{ Delta struct{ Content string } }
+		}
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || json.Unmarshal([]byte(data), &chunk) != nil {
+			continue
+		}
+		if c := chunk.Choices[0].Delta.Content; c != "" {
+			text += c
+			parts++
+		}
+	}
+	if text != "one two three" || parts != 3 {
+		t.Errorf("got %q in %d parts, want the answer in 3", text, parts)
+	}
+	if !strings.Contains(string(raw), `"total_tokens":43`) || !strings.HasSuffix(string(raw), "data: [DONE]\n\n") {
+		t.Errorf("the stream has no token count or no end:\n%s", raw)
 	}
 }

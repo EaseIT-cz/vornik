@@ -17,12 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 	"vornik.io/vornik/internal/ctxerr"
+	"vornik.io/vornik/internal/httpx/urlhost"
 	"vornik.io/vornik/internal/requestguard"
 
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/spawn"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // ErrClientNotReading marks a stdio client whose response reader has exited:
@@ -157,7 +159,7 @@ func connectHTTPClient(cfg ServerConfig) *http.Client {
 // defaultStdioTimeout bounds a stdio request when the server sets no
 // timeout_seconds. Stdio calls had no bound until 2026-10-12 (GitHub #142).
 // Measured over 2026-09-12..10-12 on the deployed daemon's two stdio servers
-// (1,143 calls): google-workspace max 4.4s, pagedrop max 0.74s; 120s is 27x
+// (1,143 calls): google-workspace max 4.4s, a publishing server max 0.74s; 120s is 27x
 // the slowest and leaves headroom for servers never measured
 // (mcp-transport-design, "A stdio tool call is bounded").
 const defaultStdioTimeout = 120 * time.Second
@@ -378,10 +380,10 @@ func (c *Client) shouldRefreshAndRetry(err error) bool {
 // Close shuts down the connection.
 //
 // Stdio teardown kills the whole PROCESS GROUP, not just the direct
-// child. Launchers like tsx (pagedrop) and npx fork a grandchild that
+// child. Launchers like tsx and npx fork a grandchild that
 // inherits our stdio pipes; killing only the wrapper left that
 // grandchild alive holding the stderr write end, so cmd.Wait() blocked
-// on pipe EOF indefinitely — the 2026-07-15 pagedrop registry hang
+// on pipe EOF indefinitely — the 2026-07-15 registry hang
 // (refreshOne wedged in Close, /ui/mcp badge stuck at "not yet
 // refreshed", one orphaned node process leaked per refresh attempt).
 // startStdio puts the child in its own process group (Setpgid) so the
@@ -788,7 +790,7 @@ func (c *Client) notify(method string, params any) error {
 		ctx := context.Background()
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL, bytes.NewReader(data))
 		if err != nil {
-			return err
+			return urlhost.RedactError(err)
 		}
 		if err := c.setStreamableHeaders(ctx, httpReq); err != nil {
 			// Fire-and-forget, like the Do error below: a lifecycle
@@ -806,7 +808,7 @@ func (c *Client) notify(method string, params any) error {
 		resp, err := c.httpClient.Do(httpReq)
 		if err != nil {
 			// Fire-and-forget: a missing ack must not fail Connect.
-			c.logger.Debug().Str("server", c.config.Name).Err(err).Msg("mcp: streamable-http notify failed")
+			c.logger.Debug().Str("server", c.config.Name).Err(urlhost.RedactError(err)).Msg("mcp: streamable-http notify failed")
 			return nil
 		}
 		if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
@@ -907,7 +909,7 @@ func (c *Client) callSSE(ctx context.Context, method string, params any) (json.R
 	url := strings.TrimSuffix(c.config.URL, "/sse") + "/message"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(data)))
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", urlhost.RedactError(err))
 	}
 	c.setBaseHeaders(httpReq)
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -939,7 +941,7 @@ func (c *Client) callSSE(ctx context.Context, method string, params any) (json.R
 	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("sse request: %w", err)
+		return nil, fmt.Errorf("sse request: %w", urlhost.RedactError(err)) // the path can hold a token (#1404)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -976,7 +978,7 @@ func (c *Client) callSSE(ctx context.Context, method string, params any) (json.R
 		// a fixed-shape, status-only error to the caller.
 		logBody := string(body)
 		if len(logBody) > 2048 {
-			logBody = logBody[:2048] + "…"
+			logBody = textutil.TruncateBytes(logBody, 2048) + "…"
 		}
 		c.logger.Warn().
 			Str("server", c.config.Name).
@@ -1150,7 +1152,7 @@ func (c *Client) mcpHTTPStatusError(resp *http.Response, body []byte, method str
 	}
 	logBody := string(body)
 	if len(logBody) > 2048 {
-		logBody = logBody[:2048] + "…"
+		logBody = textutil.TruncateBytes(logBody, 2048) + "…"
 	}
 	c.logger.Warn().Str("server", c.config.Name).Str("tool", method).
 		Int("status", resp.StatusCode).Str("body", logBody).
@@ -1177,7 +1179,7 @@ func (c *Client) callStreamableHTTP(ctx context.Context, method string, params a
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL, bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", urlhost.RedactError(err))
 	}
 	if err := c.setStreamableHeaders(ctx, httpReq); err != nil {
 		return nil, err
@@ -1188,7 +1190,7 @@ func (c *Client) callStreamableHTTP(ctx context.Context, method string, params a
 	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("streamable-http request: %w", err)
+		return nil, fmt.Errorf("streamable-http request: %w", urlhost.RedactError(err)) // the path can hold a token (#1404)
 	}
 	defer func() { _ = resp.Body.Close() }()
 

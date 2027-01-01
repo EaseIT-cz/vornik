@@ -21,6 +21,7 @@ import (
 	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 )
 
@@ -78,6 +79,7 @@ func gateGet(h http.Handler, path, bearer, cookie string) *httptest.ResponseReco
 	}
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: "vornik_session", Value: cookie})
+		req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken(cookie))
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

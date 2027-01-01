@@ -2,6 +2,8 @@ package registry
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,17 +11,43 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"vornik.io/vornik/internal/agenttools"
+	"vornik.io/vornik/internal/atomicfile"
+	"vornik.io/vornik/internal/configlock"
 )
 
+// afterPatchRead runs between a project file's read and its write (tests).
+var afterPatchRead = func() {}
+
 // SetProjectAutonomyEnabled updates the autonomy.enabled field for a project
-// in memory and on disk. If the config directory is unset (e.g. in tests),
-// only the in-memory update is performed. Disk write errors are returned but
-// the in-memory update is always applied.
+// on disk and in memory. If the config directory is unset (e.g. in tests),
+// only the in-memory update is performed. A disk error is returned, and the
+// in-memory update is applied all the same, with one exception: on a daemon
+// that is not the config writer, switching ON is refused and changes nothing
+// (GitHub #1425). Switching OFF always pauses this daemon, because the circuit
+// breaker relies on it; the error then says that nothing was saved.
 func (r *Registry) SetProjectAutonomyEnabled(projectID string, enabled bool) error {
-	r.mu.Lock()
-	project, exists := r.projects[projectID]
+	r.mu.RLock()
+	_, exists := r.projects[projectID]
+	configDir := r.configDir
+	r.mu.RUnlock()
 	if !exists {
-		r.mu.Unlock()
+		return fmt.Errorf("project %q not found", projectID)
+	}
+
+	var saveErr error
+	if configDir != "" {
+		saveErr = patchProjectAutonomyEnabled(configDir, projectID, enabled)
+		if enabled && errors.Is(saveErr, configlock.ErrNotConfigWriter) {
+			return saveErr
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	project, exists := r.projects[projectID]
+	if !exists { // removed by a reload since
 		return fmt.Errorf("project %q not found", projectID)
 	}
 	// Copy-on-write rather than mutating in place. GetProject /
@@ -32,22 +60,25 @@ func (r *Registry) SetProjectAutonomyEnabled(projectID string, enabled bool) err
 	updated := *project
 	updated.Autonomy.Enabled = enabled
 	r.projects[projectID] = &updated
-	configDir := r.configDir
-	r.mu.Unlock()
-
-	if configDir == "" {
-		return nil
-	}
-	return patchProjectAutonomyEnabled(configDir, projectID, enabled)
+	return saveErr
 }
 
 // patchProjectAutonomyEnabled finds the YAML file for projectID inside
-// configDir/projects/ and updates the autonomy.enabled field in place.
+// configDir/projects/ and updates the autonomy.enabled field in place. It
+// holds the config-write lock from the read to the write, so an edit made
+// from the console in between is not lost (GitHub #1223); no caller may hold
+// that lock. A daemon that is not the config writer is refused (GitHub #1425).
 func patchProjectAutonomyEnabled(configDir, projectID string, enabled bool) error {
+	unlock, err := configlock.LockAsWriter(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	path, data, err := findProjectFile(configDir, projectID)
 	if err != nil {
 		return err
 	}
+	afterPatchRead()
 	patched, err := patchYAMLAutonomyEnabled(data, enabled)
 	if err != nil {
 		return fmt.Errorf("failed to patch %s: %w", path, err)
@@ -57,12 +88,19 @@ func patchProjectAutonomyEnabled(configDir, projectID string, enabled bool) erro
 
 // SubscribeProjectToMCPServer writes PatchProjectAddMCPSubscription to the
 // project's file (GitHub #1216). changed is false when the project already
-// names server; the caller reloads.
+// names server; the caller reloads. It takes the config-write lock as
+// patchProjectAutonomyEnabled does.
 func SubscribeProjectToMCPServer(configDir, projectID, server string, allowedTools []string) (bool, error) {
+	unlock, err := configlock.LockAsWriter(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	path, data, err := findProjectFile(configDir, projectID)
 	if err != nil {
 		return false, err
 	}
+	afterPatchRead()
 	patched, changed, err := PatchProjectAddMCPSubscription(data, server, allowedTools)
 	if err != nil || !changed {
 		return false, err
@@ -124,9 +162,7 @@ func writePatchedProject(path string, patched []byte) error {
 	if err := yaml.Unmarshal(patched, &roundtrip); err != nil {
 		return fmt.Errorf("patched YAML for %s failed round-trip validation (not written): %w", path, err)
 	}
-	// 0o600 — project YAML can carry LLM/MCP/webhook secrets;
-	// only the daemon needs read access.
-	return os.WriteFile(path, patched, 0o600)
+	return atomicfile.Write(path, patched)
 }
 
 // preserveBlockScalars walks a yaml.Node tree and explicitly marks multi-line
@@ -171,7 +207,14 @@ func preserveBlockScalars(node *yaml.Node) {
 // As of 2026-05-17 the patcher only accepts `.md` swarm paths.
 // The frontmatter is patched in place; the body section is
 // preserved byte-for-byte.
+//
+// It takes the config-write lock as patchProjectAutonomyEnabled does.
 func PatchSwarmAddDispatcherRole(swarmPath, model string) error {
+	unlock, err := configlock.LockAsWriter(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if swarmPath == "" {
 		return fmt.Errorf("swarmPath is empty")
 	}
@@ -201,9 +244,7 @@ func PatchSwarmAddDispatcherRole(swarmPath, model string) error {
 	if _, err := ParseSwarmMarkdown(reassembled, filepath.Base(swarmPath)); err != nil {
 		return fmt.Errorf("patched SWARM.md failed round-trip parse (not written): %w", err)
 	}
-	// 0o600 — SWARM.md frontmatter can reference role-model API
-	// gateway tokens; the daemon owns the file.
-	return os.WriteFile(swarmPath, reassembled, 0o600)
+	return atomicfile.Write(swarmPath, reassembled)
 }
 
 // assembleMarkdown rebuilds a SWARM.md / WORKFLOW.md file from a
@@ -576,6 +617,7 @@ func PatchProjectAddMCPSubscription(data []byte, server string, allowedTools []s
 		{Kind: yaml.ScalarNode, Value: "name", Tag: "!!str"}, {Kind: yaml.ScalarNode, Value: server, Tag: "!!str"},
 		{Kind: yaml.ScalarNode, Value: "allowed_tools", Tag: "!!str"}, tools,
 	}})
+	AllowMCPToolsInProjectList(root, server, allowedTools)
 	out, err := marshalYAML(&doc, detectYAMLIndent(data))
 	if err != nil {
 		return nil, false, err
@@ -583,11 +625,39 @@ func PatchProjectAddMCPSubscription(data []byte, server string, allowedTools []s
 	return out, true, nil
 }
 
+// AllowMCPToolsInProjectList adds a server's tools to the project file's
+// permissions.allowedTools, and reports whether it changed. That list narrows
+// every role (GitHub #1275), so a subscription without this would reach none.
+// A project without the list restricts nothing and is left as it is.
+func AllowMCPToolsInProjectList(root *yaml.Node, server string, tools []string) bool {
+	perms := yamlMappingValue(root, "permissions")
+	if perms == nil || perms.Kind != yaml.MappingNode {
+		return false
+	}
+	list := yamlMappingValue(perms, "allowedTools")
+	if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
+		return false
+	}
+	var have []string
+	for _, n := range list.Content {
+		have = append(have, n.Value)
+	}
+	changed := false
+	for _, t := range tools {
+		if name := "mcp__" + server + "__" + t; !agenttools.AllowlistAdmits(have, name) {
+			list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: name, Tag: "!!str"})
+			have = append(have, name)
+			changed = true
+		}
+	}
+	return changed
+}
+
 // ScraperReadOnlyTools are the bundled scraper's tools a project is
 // subscribed to by default (GitHub #1216, operator decision 2026-12-21):
 // reads only. web_screenshot takes a host path and web_submit writes forms.
 // The shipped templates render the same list; a test pins the two together.
-var ScraperReadOnlyTools = []string{"web_fetch", "web_search", "ical_events", "encode_image"}
+var ScraperReadOnlyTools = []string{"web_fetch", "ical_events", "encode_image"}
 
 // Project copies (GitHub #1225): one repoint over the reference keys
 // ProjectFileWorkflowRefs reads, and one over the step keys

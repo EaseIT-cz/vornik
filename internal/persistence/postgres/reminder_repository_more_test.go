@@ -234,7 +234,7 @@ func TestReminder_MarkFired_NoRowsReturnsErrNotFound(t *testing.T) {
 	repo := NewReminderRepository(db)
 
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE dispatcher_reminders")).
-		WithArgs("rem_x").
+		WithArgs("rem_x", persistence.ReminderSendStarted).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	if err := repo.MarkFired(context.Background(), "rem_x"); !errors.Is(err, persistence.ErrNotFound) {

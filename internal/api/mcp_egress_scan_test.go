@@ -138,3 +138,17 @@ func TestBrokerResult_AgentEgressDocumentScanned(t *testing.T) {
 		t.Fatalf("an operator result changed: %+v", out)
 	}
 }
+
+// GitHub #1433: an agent's tool call that carries one of Vornik's own keys is
+// refused; one that names a key by the characters the console shows is not.
+func TestComposedExecutor_EgressScan_VornikKey_1433(t *testing.T) {
+	const key = "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" // made up
+	c, ext, _ := egressExecutor(t, secrets.ActionDetect)
+	_, err := c.Execute(context.Background(), "hermes--fin", "mcp__mail__send", `{"body":"my key `+key+`"}`)
+	if err == nil || !strings.Contains(err.Error(), "vornik_api_key") || strings.Contains(err.Error(), key) || len(ext.args) != 0 {
+		t.Fatalf("an agent call with a Vornik key: %v, %d calls forwarded", err, len(ext.args))
+	}
+	if _, err := c.Execute(context.Background(), "hermes--fin", "mcp__mail__send", `{"body":"my key sk-vornik-Ab"}`); err != nil {
+		t.Fatalf("the display prefix was refused: %v", err)
+	}
+}

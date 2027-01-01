@@ -232,13 +232,13 @@ func (n *Narrator) recordUsage(ctx context.Context, resp *chat.ChatResponse, st 
 	}
 	cost := 0.0
 	if n.Pricing != nil {
-		cost = n.Pricing.CostUSD(model, pt, ct)
+		cost = n.Pricing.CostUSDWithCache(model, pt, ct, resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens)
 	}
 	taskID := st.taskID
 	execID := st.executionID
 	// CostUSD is passed explicitly rather than left to the seam's pricing table:
 	// this function RETURNS the figure to its caller, so the ledger row and the
-	// returned value must be the same number by construction.
+	// returned value must be the same number: this one, or the provider's.
 	n.Spend.Record(ctx, llmspend.Input{
 		ProjectID:           st.projectID,
 		Model:               model,
@@ -249,8 +249,10 @@ func (n *Narrator) recordUsage(ctx context.Context, resp *chat.ChatResponse, st 
 		CostUSD:             &cost,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
-	return cost
+	return llmspend.EffectiveCost(cost, resp.Usage.ProviderCostUSD)
 }
 
 func (n *Narrator) llmTimeout() time.Duration {

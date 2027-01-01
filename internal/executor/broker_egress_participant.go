@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,8 @@ import (
 
 	"vornik.io/vornik/internal/pipeline"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/safepath"
+	"vornik.io/vornik/internal/stepid"
 )
 
 // brokerEgressParticipant judges a broker workflow's answer at the step that
@@ -23,7 +24,8 @@ import (
 // answer with the same validator, and its content guards stay there.
 func (e *Executor) brokerEgressParticipant(_ context.Context, in *StepOutcome) pipeline.Verdict {
 	wf := e.brokerWorkflowOf(in)
-	if wf == nil || !slices.Contains(wf.AnswerSteps(), in.StepID) {
+	// A retry runs under a suffixed id; its answer is judged too (GitHub #1357).
+	if wf == nil || !slices.Contains(wf.AnswerSteps(), stepid.StripRetrySuffix(in.StepID)) {
 		return pipeline.Verdict{}
 	}
 	name := wf.Broker.Egress.Output
@@ -37,7 +39,7 @@ func (e *Executor) brokerEgressParticipant(_ context.Context, in *StepOutcome) p
 		return pipeline.Verdict{Refused: true, Reason: fmt.Sprintf(
 			"schema violation: the workflow's answer %s was not written during step %q. Write it before finishing.", shown, in.StepID)}
 	}
-	body, err := readCapped(path, wf.Broker.Egress.EffectiveMaxBytes()+1)
+	body, err := safepath.ReadFileIn(in.WorkspaceDir, filepath.Join("artifacts", "out", name), int64(wf.Broker.Egress.EffectiveMaxBytes())+1, true)
 	if err != nil {
 		return pipeline.Verdict{Refused: true, Reason: fmt.Sprintf(
 			"schema violation: the workflow's answer %s could not be read: write it again before finishing.", shown)}
@@ -65,13 +67,4 @@ func (e *Executor) brokerWorkflowOf(in *StepOutcome) *registry.Workflow {
 		return nil
 	}
 	return wf
-}
-
-func readCapped(path string, limit int) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
-	return io.ReadAll(io.LimitReader(f, int64(limit)))
 }

@@ -60,7 +60,7 @@ func summaryOf(c *Change) string {
 		if len(c.Slot.UsedBy) > 0 {
 			s += ", used by " + strings.Join(c.Slot.UsedBy, " and ")
 		}
-		s += ". Your assistant never sees it."
+		s += ". Your assistant never sees it. " + keyPausesAll
 		if r := c.accounts[slotRotationKey]; r != "" {
 			s += " " + r
 		}
@@ -104,7 +104,7 @@ func withheldPlain(c *Change) string {
 	if len(c.Withheld) == 0 {
 		return ""
 	}
-	return " It also offers tools that change things; those are not included."
+	return " It also offers tools that may change things; those are not included."
 }
 
 // remoteModelSummary is §18.7's remote-model phrase (design §18.6 item 2):
@@ -164,7 +164,7 @@ func workflowSummary(c *Change) string {
 		}
 	}
 	if c.reach != nil && c.reach.Schedule != "" {
-		s += " It will run by itself " + scheduleWords(c.reach.Schedule) + "."
+		s += " It will run by itself " + scheduleWords(c.reach.Schedule) + "." + notifyWords(c.reach.Schedule)
 	}
 	return s
 }
@@ -188,7 +188,7 @@ func recipeSummary(c *Change) string {
 	}
 	s += " It returns " + c.recipe.Returns + "."
 	if c.reach != nil && c.reach.Schedule != "" {
-		s += " It will run by itself " + scheduleWords(c.reach.Schedule) + "."
+		s += " It will run by itself " + scheduleWords(c.reach.Schedule) + "." + notifyWords(c.reach.Schedule)
 	}
 	return s
 }
@@ -216,6 +216,9 @@ func riskOf(st *State, c *Change) (string, []string) {
 		}
 		if c.reach.Schedule != "" {
 			medium = append(medium, "it runs by itself "+scheduleWords(c.reach.Schedule))
+			if url, credential := notifyOf(c.reach.Schedule); credential != "" {
+				medium = append(medium, SendsCredential(credential, url))
+			}
 		}
 	}
 	if c.Slot != nil {
@@ -320,4 +323,37 @@ func scheduleWords(sig string) string {
 		w += " (" + s.Timezone + ")"
 	}
 	return w
+}
+
+// notifyOf is the push address and the credential's name in a schedule
+// signature, "" for none.
+func notifyOf(sig string) (url, credential string) {
+	var s struct {
+		Notify struct {
+			URL       string `json:"url"`
+			TokenFrom string `json:"token_from"`
+		} `json:"notify"`
+	}
+	if json.Unmarshal([]byte(sig), &s) != nil {
+		return "", ""
+	}
+	return s.Notify.URL, refName(s.Notify.TokenFrom)
+}
+
+// notifyWords says that each run tells another address, and that a stored
+// credential goes with it (GitHub #1705: the phone's first text said neither).
+func notifyWords(sig string) string {
+	url, credential := notifyOf(sig)
+	switch {
+	case url == "":
+		return ""
+	case credential == "":
+		return " Each run tells " + hostOf(url) + " when it ends or needs you."
+	}
+	return fmt.Sprintf(" Each run tells %s when it ends or needs you, and sends your stored credential %s there.", hostOf(url), credential)
+}
+
+// SendsCredential is the approval's reason line for a push with a bearer.
+func SendsCredential(credential, url string) string {
+	return fmt.Sprintf("it sends your stored credential %s to %s", credential, hostOf(url))
 }

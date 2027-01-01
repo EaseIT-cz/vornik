@@ -323,7 +323,7 @@ func TestHV_AutonomyCircuitOpen_BelowEightTerminal(t *testing.T) {
 	for i := 0; i < 7; i++ {
 		tasks = append(tasks, mkTerminal(fmt.Sprintf("f%d", i), persistence.TaskStatusFailed, time.Duration(i)*time.Minute))
 	}
-	_, open := autonomyCircuitOpen(tasks)
+	_, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	assert.False(t, open, "7 terminal tasks is below the 8-task floor — circuit stays closed")
 }
 
@@ -336,7 +336,7 @@ func TestHV_AutonomyCircuitOpen_OpensAtThreshold(t *testing.T) {
 		tasks = append(tasks, mkTerminal(fmt.Sprintf("f%d", i), persistence.TaskStatusFailed, time.Duration(i)*time.Minute))
 	}
 	tasks = append(tasks, mkTerminal("c0", persistence.TaskStatusCompleted, 30*time.Minute))
-	reason, open := autonomyCircuitOpen(tasks)
+	reason, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	assert.True(t, open, "7 failed + 1 completed (8 terminal) must open the circuit")
 	assert.Contains(t, reason, "completion ratio too low")
 }
@@ -350,7 +350,7 @@ func TestHV_AutonomyCircuitOpen_HealthyRatioStaysClosed(t *testing.T) {
 		tasks = append(tasks, mkTerminal(fmt.Sprintf("f%d", i), persistence.TaskStatusFailed, time.Duration(i)*time.Minute))
 		tasks = append(tasks, mkTerminal(fmt.Sprintf("c%d", i), persistence.TaskStatusCompleted, time.Duration(i)*time.Minute))
 	}
-	_, open := autonomyCircuitOpen(tasks)
+	_, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	assert.False(t, open, "4 fail / 4 complete is below the 6-failure floor — stays closed")
 }
 
@@ -364,7 +364,7 @@ func TestHV_AutonomyCircuitOpen_IgnoresNonAutonomousTerminal(t *testing.T) {
 		tk.CreationSource = persistence.TaskCreationSourceUser
 		tasks = append(tasks, tk)
 	}
-	_, open := autonomyCircuitOpen(tasks)
+	_, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	assert.False(t, open, "non-autonomous failures must not open the autonomy circuit")
 }
 

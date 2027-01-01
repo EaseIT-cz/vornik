@@ -1,9 +1,9 @@
 ---
 sources:
     - path: internal/cli/blackbox.go
-      sha256: a3ab2f66a79f53977a42f9e7de67d4c0a7b2f05f837902a8be56adc7a0ec7ad9
+      sha256: e60d27a12934bc14854fd3630086245e9a0358bd19e199bebe0e8038eafc92df
     - path: internal/enterprise/blackbox/engine/sideeffects.go
-      sha256: e7661d65ea2a5326fe7035ab7c1e391d4430670c397ddb19467a6d2eb238a135
+      sha256: 5edd2e1d37f607361e1d6f9313b848336ad7ec9d004f1055d587443821b9a53d
 ---
 # Autonomy Black Box
 
@@ -115,10 +115,17 @@ Inspect the live allow-list:
 vornikctl blackbox sideeffects
 ```
 
-Operators tune it with the `blackbox.replay_safe_tools` config key followed by a
-daemon reload. Because the policy is deny-by-default, you opt a tool *into* live
-replay (a safe, explicit edit) rather than having to remember to deny a
-dangerous one — a newly added tool is stubbed until you decide otherwise.
+To change it, set `blackbox.replay_safe_tools` in `config.yaml` and run
+`vornikctl config reload`. Your list replaces the built-in one, so write down
+every tool you want. Without the key the built-in list is in force. An empty list
+(`[]`) lets no tool run. A name may be short (`broker_get_orders`) or full
+(`mcp__broker__get_orders`).
+
+The list decides about the MCP tools, which a replay calls through the daemon. The
+tools inside the agent container work in the replay's own workspace.
+
+Because the policy is deny-by-default, a newly added MCP tool is stubbed until you
+put it on the list.
 
 ## Scorecard
 

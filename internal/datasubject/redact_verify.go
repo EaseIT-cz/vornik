@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
@@ -94,12 +95,32 @@ func VerifyRedaction(ids []string, output string) error {
 	return nil
 }
 
-// liveIdentifiers drops blank entries. A blank identifier is contained in every
-// string, so treating it as real would defer every chunk forever.
+// Searchable reports whether texts can be searched for id. Blank, punctuation,
+// one Latin letter and a number of fewer than five digits are in everybody's
+// texts ("step 1", "port 42"), so masking by them would damage other people's
+// records (GitHub #1521). Such an id still finds the rows stored under it.
+func Searchable(id string) bool {
+	alnum := []rune(alnumOnly(normaliseForRedaction(id)))
+	digits := 0
+	for _, r := range alnum {
+		if unicode.IsDigit(r) {
+			digits++
+		}
+	}
+	switch len(alnum) {
+	case 0:
+		return false
+	case 1:
+		return digits == 0 && !unicode.Is(unicode.Latin, alnum[0]) // a one-character name, as in Chinese
+	}
+	return digits < len(alnum) || digits >= 5
+}
+
+// liveIdentifiers keeps the identifiers a text can be searched for.
 func liveIdentifiers(ids []string) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if strings.TrimSpace(id) != "" {
+		if Searchable(id) {
 			out = append(out, id)
 		}
 	}
@@ -114,7 +135,7 @@ func identifierSurvives(id string, variants []string) bool {
 	}
 	alnum := alnumOnly(needle)
 	for _, v := range variants {
-		if strings.Contains(v, needle) {
+		if len(alnum) >= minAlnumIdentifierLen && strings.Contains(v, needle) {
 			return true
 		}
 		// The punctuation-stripped comparison is what catches `jane at example dot
@@ -131,8 +152,8 @@ func identifierSurvives(id string, variants []string) bool {
 	return false
 }
 
-// containsWord reports whether needle appears in haystack delimited by
-// non-alphanumerics, so a 2-3 character identifier matches "Jo" but not "job".
+// containsWord reports whether needle appears in haystack as its own word, so a
+// 2-3 character identifier matches "Jo" but not "job".
 func containsWord(haystack, needle string) bool {
 	for i := 0; ; {
 		j := strings.Index(haystack[i:], needle)
@@ -140,22 +161,72 @@ func containsWord(haystack, needle string) bool {
 			return false
 		}
 		start := i + j
-		end := start + len(needle)
-		beforeOK := start == 0 || !isAlnumByteBoundary(haystack, start-1)
-		afterOK := end == len(haystack) || !isAlnumByteBoundary(haystack, end)
-		if beforeOK && afterOK {
+		if onWordBoundary(haystack, start, start+len(needle)) {
 			return true
 		}
-		i = start + 1
-		if i >= len(haystack) {
-			return false
-		}
+		_, size := utf8.DecodeRuneInString(haystack[start:])
+		i = start + size
 	}
 }
 
-func isAlnumByteBoundary(s string, i int) bool {
-	r := rune(s[i])
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
+// namesWhole reports whether one of the variants names id as whole words. It is
+// the test before a text is removed WHOLE, so it must not match inside other
+// words: identifierSurvives may, because its "yes" only leaves a text for a
+// person to look at (GitHub #1521). A separator of the identifier may be any
+// punctuation or none in the text ("jan_novák", "JanNovák"), and one of four or
+// more characters may be broken by punctuation but not by a space: "Petr a
+// Pavel" is not Petra.
+func namesWhole(id string, variants []string) bool {
+	needle := []rune(strings.TrimFunc(normaliseForRedaction(id), func(r rune) bool { return !isWordRune(r) }))
+	if len(needle) == 0 {
+		return false
+	}
+	alnum := alnumOnly(string(needle))
+	broken := utf8.RuneCountInString(alnum) >= minAlnumIdentifierLen
+	// "JanNovák1988": the digits are not part of the name.
+	plain := !strings.ContainsFunc(string(needle), func(r rune) bool { return unicode.IsDigit(r) || r == '@' })
+	for _, v := range variants {
+		text := []rune(v)
+		for i, r := range text {
+			if r != needle[0] {
+				continue
+			}
+			end, ok := matchesAt(text, i, needle, broken)
+			if !ok {
+				continue
+			}
+			s, e := len(string(text[:i])), len(string(text[:end]))
+			if onWordBoundary(v, s, e) || broken && plain && digitsAround(text, i, end) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchesAt matches needle at text[i:] and returns the end of the match.
+func matchesAt(text []rune, i int, needle []rune, broken bool) (int, bool) {
+	separated := false
+	for _, n := range needle {
+		if !isWordRune(n) {
+			separated = true
+			continue
+		}
+		for i < len(text) && !isWordRune(text[i]) && (separated || broken && !unicode.IsSpace(text[i])) {
+			i++
+		}
+		if i == len(text) || text[i] != n {
+			return 0, false
+		}
+		i++
+		separated = false
+	}
+	return i, true
+}
+
+// digitsAround reports that nothing but digits touches text[start:end].
+func digitsAround(text []rune, start, end int) bool {
+	return (start == 0 || !unicode.IsLetter(text[start-1])) && (end == len(text) || !unicode.IsLetter(text[end]))
 }
 
 // obfuscations maps the word-and-bracket spellings of email punctuation back to the

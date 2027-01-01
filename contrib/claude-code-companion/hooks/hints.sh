@@ -158,8 +158,8 @@ if [[ "$MODE" == session ]]; then
   [[ "$CURRENT" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || CURRENT=""
   command -v curl >/dev/null 2>&1 || exit 0
   URL="${VORNIK_URL:-${CLAUDE_PLUGIN_OPTION_VORNIK_URL:-http://localhost:8080}}"
-  VORNIK_UA="vornik-companion/0.56.3 (claude-code)"
-  [[ "$CLIENT" == codex ]] && VORNIK_UA="vornik-companion/0.45.8 (codex)"
+  VORNIK_UA="vornik-companion/0.56.9 (claude-code)"
+  [[ "$CLIENT" == codex ]] && VORNIK_UA="vornik-companion/0.48.9 (codex)"
   NOW="$(date +%s 2>/dev/null)" || exit 0
 
   # 1. Fetch the catalogue and the mask.

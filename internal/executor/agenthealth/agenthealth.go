@@ -103,11 +103,13 @@ func (r *Registry) ModelHealthSnapshot() []chat.ModelHealthSnapshot {
 			return true
 		}
 		state, openedAt := b.Snapshot()
+		retryAt, _ := b.HalfOpenAt()
 		snap := chat.ModelHealthSnapshot{
 			Route:     "agent",
 			Model:     model,
 			State:     state,
 			OpenSince: openedAt,
+			RetryAt:   retryAt,
 		}
 		if state != chat.CircuitClosed.Label() {
 			snap.TripReason = b.TripReason()
@@ -149,11 +151,13 @@ func (r *Registry) Gate(model string) (permitted, probe bool, reject error) {
 	permitted, probe, state := b.Allow()
 	r.setGauge(model, state)
 	if !permitted {
+		retryAt, _ := b.HalfOpenAt()
 		return false, false, &chat.ModelUnhealthyError{
 			Route:     "agent",
 			Model:     model,
 			State:     state.Label(),
 			OpenSince: b.OpenSince(),
+			RetryAt:   retryAt,
 		}
 	}
 	return true, probe, nil
@@ -181,11 +185,11 @@ func (r *Registry) Record(model string, probe bool, err error) {
 		return
 	}
 	if chat.IsModelUnhealthyFailure(err) {
-		return // abstain
+		r.Abstain(model, probe)
+		return
 	}
-	ok := !chat.IsUpstreamInfraError(err)
 	b := r.breakerFor(model)
-	newState, tripped, _ := b.Record(ok, probe)
+	newState, tripped, _ := b.RecordErr(err, probe)
 	r.setGauge(model, newState)
 	if tripped {
 		// TripReason is read after Record releases its lock. A concurrent
@@ -200,6 +204,16 @@ func (r *Registry) Record(model string, probe bool, err error) {
 			Str("trip_reason", reason).Str("remedy", chat.TripReasonRemedy(reason)).
 			Msg("agent model circuit opened: agent steps on this model fail over to the role's modelFallback until a probe succeeds")
 	}
+}
+
+// Abstain ends a permitted call that says nothing about the model: it was
+// rejected by the chat breaker, or its container never started. It casts no
+// vote, and a probe gives its permit back (chat.Breaker.ReleaseProbe).
+func (r *Registry) Abstain(model string, probe bool) {
+	if r == nil || !r.cfg.Enabled || model == "" || !probe {
+		return
+	}
+	r.setGauge(model, r.breakerFor(model).ReleaseProbe())
 }
 
 func (r *Registry) setGauge(model string, s chat.CircuitState) {
@@ -237,19 +251,24 @@ const (
 // ok is false — no hold — when the registry is nil or disabled, when err is
 // not a MODEL_UNHEALTHY failure (chat.IsModelUnhealthyFailure, the shared
 // predicate), when the model's circuit is CLOSED now, or when the answer is
-// not after now. The time is read from the breaker as it stands, never from
-// the error's OpenSince, which a failed probe may have overtaken. Every
-// answer is clamped to at most one OpenCooldown from now. It never creates
-// a breaker.
+// not after now. For this registry's own circuit the time is read from the
+// breaker as it stands, not from the error, which a failed probe may have
+// overtaken; it is one cooldown at most, and a usage limit's cooldown is up to
+// an hour (GitHub #1252). A chat route's circuit is not readable here, so its
+// typed error's RetryAt is used. Every other answer is one OpenCooldown. It
+// never creates a breaker.
 func (r *Registry) NextAdmission(err error) (at time.Time, basis string, ok bool) {
 	if r == nil || !r.cfg.Enabled || !chat.IsModelUnhealthyFailure(err) {
 		return time.Time{}, "", false
 	}
 	now := r.cfg.Now()
-	limit := now.Add(r.cfg.Health.OpenCooldown)
-	at, basis = limit, AdmissionBackoff
+	at, basis = now.Add(r.cfg.Health.OpenCooldown), AdmissionBackoff
 	var mue *chat.ModelUnhealthyError
-	if errors.As(err, &mue) && mue.Route == "agent" {
+	typed := errors.As(err, &mue)
+	if typed && mue.Route != "agent" && mue.RetryAt.After(now) {
+		at, basis = mue.RetryAt, AdmissionHalfOpenAt
+	}
+	if typed && mue.Route == "agent" {
 		if v, found := r.reg.Load(mue.Model); found {
 			if b, isBreaker := v.(*chat.Breaker); isBreaker {
 				halfOpen, state := b.HalfOpenAt()
@@ -263,9 +282,6 @@ func (r *Registry) NextAdmission(err error) (at time.Time, basis string, ok bool
 				}
 			}
 		}
-	}
-	if at.After(limit) {
-		at = limit
 	}
 	if !at.After(now) {
 		return time.Time{}, "", false

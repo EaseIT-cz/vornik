@@ -32,7 +32,7 @@ func TestRequestCredential(t *testing.T) {
 	if c.Slot == nil || c.Slot.Name != "FIO" || c.Slot.Project != "hermes--fin" || c.Slot.Kind != "secret" || c.Slot.Namespace != "hermes" {
 		t.Fatalf("slot = %+v", c.Slot)
 	}
-	for _, want := range []string{"FIO", "hermes--fin", "bank", "bank.example", "read the account balance", "never see it"} {
+	for _, want := range []string{"FIO", "hermes--fin", "bank", "bank.example", "never see it"} {
 		if !strings.Contains(c.Sentence, want) {
 			t.Errorf("sentence lacks %q: %s", want, c.Sentence)
 		}

@@ -317,6 +317,12 @@ func TestAgentQueryAPI_G6B_PathVariantsCannotEvadeTheGate(t *testing.T) {
 		"/posts?foo=bar", // query smuggled into the path field
 		"/posts#frag",    // fragment
 		" /posts ",       // padding
+		"/./posts",       // "." segments: a server drops them (GitHub #1524)
+		"/posts/.",
+		"/posts;x=1", // a parameter of the segment: some servers drop it
+		"/;x/posts",
+		"/abc/../posts", // resolved by a server
+		`/abc\..\posts`, // read as "/" by some
 	} {
 		t.Run(path, func(t *testing.T) {
 			gw := &fakeQueryGateway{resp: apigateway.Response{Body: "ok"}}

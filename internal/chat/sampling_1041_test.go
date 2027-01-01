@@ -64,7 +64,7 @@ func TestSampling_CallerWinsAndRequestModelDecides_1041(t *testing.T) {
 	for _, clientModel := range []string{"qwen4", "some-other-default"} {
 		c := NewClient("http://unused", "k", clientModel, WithSampling(cfg))
 		req := ChatRequest{Model: "qwen4", Temperature: f(0.2)}
-		c.prepareRequestForProvider(&req)
+		c.prepareRequestForProvider(context.Background(), &req)
 		if *req.Temperature != 0.2 || req.TopP == nil || *req.TopP != 0.8 {
 			t.Errorf("client %s: temperature %v top_p %v, want the caller's 0.2 and the model's 0.8", clientModel, *req.Temperature, req.TopP)
 		}
@@ -88,14 +88,14 @@ func TestSampling_NoAliasingAndFallbackTwin_1041(t *testing.T) {
 	cfg := map[string]Sampling{"primary": {Temperature: f(0.7)}, "twin": {Temperature: f(0.3)}}
 	c := NewClient("http://unused", "k", "primary", WithSampling(cfg))
 	req := ChatRequest{Model: "primary"}
-	c.prepareRequestForProvider(&req)
+	c.prepareRequestForProvider(context.Background(), &req)
 	*req.Temperature = 1.9
 	if *cfg["primary"].Temperature != 0.7 {
 		t.Fatalf("mutating a request changed the configured temperature to %v", *cfg["primary"].Temperature)
 	}
 	twin := c.WithModel("twin").(*Client)
 	treq := ChatRequest{Model: twin.model}
-	twin.prepareRequestForProvider(&treq)
+	twin.prepareRequestForProvider(context.Background(), &treq)
 	if treq.Temperature == nil || *treq.Temperature != 0.3 {
 		t.Fatalf("fallback twin: temperature %v, want the twin's 0.3", treq.Temperature)
 	}

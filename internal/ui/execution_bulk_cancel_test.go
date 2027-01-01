@@ -100,3 +100,20 @@ func TestExecutionBulkCancel_MethodNotAllowed(t *testing.T) {
 		t.Fatalf("GET: got %d, want 405", rec.Code)
 	}
 }
+
+// GitHub #1541: a selected execution that had ended cancelled the newer run of
+// its task, and its own FAILED or COMPLETED became CANCELLED.
+func TestCancelExecution1541_AnEndedOneIsLeftAlone(t *testing.T) {
+	for _, st := range []persistence.ExecutionStatus{persistence.ExecutionStatusFailed, persistence.ExecutionStatusCompleted} {
+		execRepo, taskRepo, cancelled := execCancelRig(map[string]persistence.ExecutionStatus{"e1": st})
+		srv := NewServer(WithExecutionRepository(execRepo), WithTaskRepository(taskRepo))
+		rec := httptest.NewRecorder()
+		srv.ExecutionCancel(rec, httptest.NewRequest(http.MethodPost, "/ui/executions/e1/cancel", nil), "e1")
+		if *cancelled != 0 {
+			t.Errorf("%s: the execution was rewritten", st)
+		}
+		if loc := rec.Header().Get("Location"); !strings.HasSuffix(loc, "?notice=exec-not-cancelled") {
+			t.Errorf("%s: nothing says that nothing was cancelled: %q", st, loc)
+		}
+	}
+}

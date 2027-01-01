@@ -117,7 +117,7 @@ func (r *ChatMemoryWriteConfirmationRepository) Delete(ctx context.Context, chan
 	if err != nil {
 		return fmt.Errorf("sqlite: chat_memory_write_confirmations delete: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // DeleteExpired sweeps rows at or past expires_at. String comparison is correct because every

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
@@ -20,6 +21,10 @@ import (
 // that clears itself after a TTL unless renewed; the gate then reads the
 // count after the bit. SIGTERM (SetDraining(true)) makes the drain permanent.
 // see LLD § https://docs.vornik.io §9
+//
+// The task drain (GitHub #1340) is a second lease of the same type: while it
+// is set the scheduler starts no queued task, so the gate's wait for 0 running
+// tasks ends on a daemon whose queue is never empty (§15).
 
 const (
 	defaultOperatorDrainTTL = 300 * time.Second
@@ -31,9 +36,11 @@ const (
 // the drain permanent.
 var errDrainShuttingDown = errors.New("the daemon is shutting down; the drain cannot be cleared")
 
-// drainState is the writer side of the drain bit (s.draining). All writers
-// hold drainMu; readers on the hot path read the atomic bit only.
+// drainState is one drain: its bit and the lease that clears it. All writers
+// hold drainMu; readers on the hot path read the atomic bit only. Server embeds
+// the chat drain, so a bare s.draining is that one; the other is s.taskDrain.
 type drainState struct {
+	draining      atomic.Bool
 	drainMu       sync.Mutex
 	drainSince    time.Time   // when the bit was set; zero when clear
 	drainExpires  time.Time   // operator-drain deadline; zero when none
@@ -61,17 +68,17 @@ type DrainState struct {
 
 // WithDrainClock replaces the drain's clock (tests of the shutdown grace).
 func WithDrainClock(now func() time.Time) ServerOption {
-	return func(s *Server) { s.drainNow = now }
+	return func(s *Server) { s.drainNow, s.taskDrain.drainNow = now, now }
 }
 
-func (s *Server) drainClock() time.Time {
+func (s *drainState) drainClock() time.Time {
 	if s.drainNow != nil {
 		return s.drainNow()
 	}
 	return time.Now()
 }
 
-func (s *Server) stopDrainTimerLocked() {
+func (s *drainState) stopDrainTimerLocked() {
 	if s.drainTimer != nil {
 		s.drainTimer.Stop()
 		s.drainTimer = nil
@@ -79,7 +86,7 @@ func (s *Server) stopDrainTimerLocked() {
 	s.drainExpires = time.Time{}
 }
 
-func (s *Server) drainSnapshotLocked() DrainState {
+func (s *drainState) drainSnapshotLocked() DrainState {
 	return DrainState{
 		Draining:     s.draining.Load(),
 		ShuttingDown: s.drainShutdown,
@@ -88,10 +95,11 @@ func (s *Server) drainSnapshotLocked() DrainState {
 	}
 }
 
-// BeginOperatorDrain sets the drain bit as a lease of ttl. Idempotent: a call
-// while drained renews the deadline (the latest call wins) and keeps Since.
-// Once SIGTERM has made the drain permanent it changes nothing.
-func (s *Server) BeginOperatorDrain(ttl time.Duration) (DrainState, error) {
+// beginLease sets the bit as a lease of ttl. Idempotent: a call while the bit
+// is set renews the deadline (the latest call wins) and keeps Since. Once
+// SIGTERM has made the drain permanent it changes nothing. expired runs, with
+// no lock held, when the lease runs out unrenewed.
+func (s *drainState) beginLease(ttl time.Duration, expired func(since time.Time)) (DrainState, error) {
 	if ttl <= 0 || ttl > maxOperatorDrainTTL {
 		return DrainState{}, errors.New("ttl out of range")
 	}
@@ -113,13 +121,17 @@ func (s *Server) BeginOperatorDrain(ttl time.Duration) (DrainState, error) {
 	if after == nil {
 		after = time.AfterFunc
 	}
-	s.drainTimer = after(ttl, func() { s.expireOperatorDrain(gen) })
+	s.drainTimer = after(ttl, func() {
+		if since, ok := s.expireLease(gen); ok {
+			expired(since)
+		}
+	})
 	return s.drainSnapshotLocked(), nil
 }
 
-// EndOperatorDrain clears an operator drain. Idempotent on a daemon that is
-// not drained; refused once SIGTERM has made the drain permanent.
-func (s *Server) EndOperatorDrain() error {
+// endLease clears the bit. Idempotent; refused once SIGTERM has made the
+// drain permanent.
+func (s *drainState) endLease() error {
 	s.drainMu.Lock()
 	defer s.drainMu.Unlock()
 	if s.drainShutdown {
@@ -132,25 +144,57 @@ func (s *Server) EndOperatorDrain() error {
 	return nil
 }
 
-// expireOperatorDrain clears the bit when the lease armed at generation gen
-// is still the current one. A renewal, an undrain or SIGTERM after it was
-// armed bumped the generation (or set drainShutdown), so it does nothing.
-func (s *Server) expireOperatorDrain(gen uint64) {
+// expireLease clears the bit when the lease armed at generation gen is still
+// the current one, and returns when it had been set. A renewal, an undrain or
+// SIGTERM after it was armed bumped the generation (or set drainShutdown), so
+// it does nothing.
+func (s *drainState) expireLease(gen uint64) (time.Time, bool) {
 	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
 	if gen != s.drainGen || s.drainShutdown || !s.draining.Load() {
-		s.drainMu.Unlock()
-		return
+		return time.Time{}, false
 	}
 	since := s.drainSince
 	s.drainGen++
-	s.drainTimer = nil
-	s.drainExpires = time.Time{}
+	s.stopDrainTimerLocked()
 	s.drainSince = time.Time{}
 	s.draining.Store(false)
-	s.drainMu.Unlock()
+	return since, true
+}
 
-	s.logger.Warn().Time("drained_since", since).
-		Msg("operator drain expired; accepting chat-proxy requests again")
+// leaseSnapshot is the drain's state now.
+func (s *drainState) leaseSnapshot() DrainState {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	return s.drainSnapshotLocked()
+}
+
+// BeginOperatorDrain sets (or renews) the chat drain for ttl.
+func (s *Server) BeginOperatorDrain(ttl time.Duration) (DrainState, error) {
+	return s.beginLease(ttl, func(since time.Time) {
+		s.drainExpired(since, "daemon.drain.expired", "operator drain expired; accepting chat-proxy requests again")
+	})
+}
+
+// EndOperatorDrain clears an operator drain. Idempotent on a daemon that is
+// not drained; refused once SIGTERM has made the drain permanent.
+func (s *Server) EndOperatorDrain() error { return s.endLease() }
+
+// BeginTaskDrain sets (or renews) the task drain for ttl: the scheduler starts
+// no queued task until it is cleared or runs out (GitHub #1340).
+func (s *Server) BeginTaskDrain(ttl time.Duration) (DrainState, error) {
+	return s.taskDrain.beginLease(ttl, func(since time.Time) {
+		s.drainExpired(since, "daemon.task_drain.expired", "task drain expired; starting queued tasks again")
+	})
+}
+
+// TaskStartsHeld reports whether the task drain is set. The scheduler reads
+// it around every lease (service.initScheduler wires it).
+func (s *Server) TaskStartsHeld() bool { return s.taskDrain.draining.Load() }
+
+// drainExpired logs and audits a lease that ran out unrenewed.
+func (s *Server) drainExpired(since time.Time, action, msg string) {
+	s.logger.Warn().Time("drained_since", since).Msg(msg)
 	if s.adminAuditRepo != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -158,7 +202,7 @@ func (s *Server) expireOperatorDrain(gen uint64) {
 		_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
 			Principal: "daemon",
 			Source:    "daemon",
-			Action:    "daemon.drain.expired",
+			Action:    action,
 			After:     string(after),
 		})
 	}
@@ -171,7 +215,7 @@ func (s *Server) DrainedFor() time.Duration {
 	return s.drainedForLocked()
 }
 
-func (s *Server) drainedForLocked() time.Duration {
+func (s *drainState) drainedForLocked() time.Duration {
 	if !s.draining.Load() || s.drainSince.IsZero() {
 		return 0
 	}
@@ -258,13 +302,7 @@ func parseDrainTTL(r *http.Request) (time.Duration, bool) {
 // operator drain, DELETE clears it. Admin-class only, in both editions,
 // through the one admin-class predicate (isAdminClassRequest).
 func (s *Server) DaemonDrain(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
-		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST to drain or DELETE to undrain")
-		return
-	}
-	if !s.isAdminClassRequest(r) {
-		respondError(w, http.StatusForbidden, "ADMIN_SCOPE_REQUIRED",
-			"draining the daemon needs an admin-class key (admin.allowed_keys, with admin.enabled) or an admin session")
+	if !s.drainCallAllowed(w, r) {
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -272,7 +310,7 @@ func (s *Server) DaemonDrain(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusConflict, "SHUTTING_DOWN", err.Error())
 			return
 		}
-		s.logger.Info().Str("principal", drainPrincipal(r)).Msg("operator drain cleared")
+		s.logger.Info().Str("principal", adminRecordName(r.Context())).Msg("operator drain cleared")
 		s.auditDrain(r, "daemon.undrain", map[string]any{"draining": false})
 		respondJSON(w, http.StatusOK, s.drainResponse(DrainState{}))
 		return
@@ -289,7 +327,7 @@ func (s *Server) DaemonDrain(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := s.drainResponse(st)
 	if !st.ShuttingDown {
-		s.logger.Info().Str("principal", drainPrincipal(r)).Dur("ttl", ttl).
+		s.logger.Info().Str("principal", adminRecordName(r.Context())).Dur("ttl", ttl).
 			Time("expires_at", st.ExpiresAt).Int64("in_flight", resp.Total).
 			Msg("operator drain set: refusing new chat-proxy requests")
 		s.auditDrain(r, "daemon.drain", map[string]any{
@@ -301,14 +339,65 @@ func (s *Server) DaemonDrain(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, resp)
 }
 
-// drainPrincipal names who drained, never with a bearer secret: a session
-// admin by user ID (as assistActor does), a key by its principal (review
-// f072 #3).
-func drainPrincipal(r *http.Request) string {
-	if p := RequestPrincipal(r.Context()); p != "" {
-		return p
+// drainCallAllowed is the one check both drain endpoints make: POST or DELETE,
+// from an admin-class caller. It has answered the request when it is false.
+func (s *Server) drainCallAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST to drain or DELETE to undrain")
+		return false
 	}
-	return "anonymous-admin"
+	if !s.isAdminClassRequest(r) {
+		respondError(w, http.StatusForbidden, "ADMIN_SCOPE_REQUIRED",
+			"draining the daemon needs an admin-class key (admin.allowed_keys, with admin.enabled) or an admin session")
+		return false
+	}
+	return true
+}
+
+// daemonTaskDrainResponse is the body of POST and DELETE
+// /api/v1/daemon/drain/tasks.
+type daemonTaskDrainResponse struct {
+	TasksHeld bool   `json:"tasks_held"`
+	Since     string `json:"since,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// DaemonTaskDrain serves /api/v1/daemon/drain/tasks (GitHub #1340): POST sets
+// or renews the task drain, DELETE clears it. Admin-class only, as the chat
+// drain.
+// see LLD § https://docs.vornik.io §15
+func (s *Server) DaemonTaskDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.drainCallAllowed(w, r) {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		// SIGTERM never makes this lease permanent, so ending it cannot fail.
+		_ = s.taskDrain.endLease()
+		s.logger.Info().Str("principal", adminRecordName(r.Context())).Msg("task drain cleared: starting queued tasks again")
+		s.auditDrain(r, "daemon.task_undrain", map[string]any{"tasks_held": false})
+		respondJSON(w, http.StatusOK, daemonTaskDrainResponse{})
+		return
+	}
+	ttl, ok := parseDrainTTL(r)
+	if !ok {
+		respondError(w, http.StatusBadRequest, "INVALID_TTL", "ttl_seconds must be a whole number from 1 to 3600")
+		return
+	}
+	st, err := s.BeginTaskDrain(ttl)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "INVALID_TTL", err.Error())
+		return
+	}
+	resp := daemonTaskDrainResponse{
+		TasksHeld: st.Draining,
+		Since:     st.Since.UTC().Format(time.RFC3339),
+		ExpiresAt: st.ExpiresAt.UTC().Format(time.RFC3339),
+	}
+	s.logger.Info().Str("principal", adminRecordName(r.Context())).Dur("ttl", ttl).Time("expires_at", st.ExpiresAt).
+		Msg("task drain set: queued tasks stay queued, running tasks finish")
+	s.auditDrain(r, "daemon.task_drain", map[string]any{
+		"ttl_seconds": int64(ttl / time.Second), "expires_at": resp.ExpiresAt, "since": resp.Since})
+	respondJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) auditDrain(r *http.Request, action string, after map[string]any) {
@@ -321,7 +410,7 @@ func (s *Server) auditDrain(r *http.Request, action string, after map[string]any
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
-		Principal: drainPrincipal(r),
+		Principal: adminRecordName(r.Context()),
 		Source:    "api",
 		Action:    action,
 		After:     string(body),

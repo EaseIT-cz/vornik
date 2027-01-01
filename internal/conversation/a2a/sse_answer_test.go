@@ -166,7 +166,10 @@ func TestHandleTaskStream_ExcludesTranscriptArtifacts(t *testing.T) {
 	h, _ := newTestHandler()
 	h.LiveSubscriber = &fakeSubscriber{ch: ch}
 
-	transcript := &persistence.Artifact{ID: "t-1", Name: "expert-response.md", ArtifactClass: persistence.ArtifactClassOutput}
+	// The name as it is stored: since 2026-05-15 a date and a code follow the
+	// name, and the check for the plain ending let every transcript through
+	// (found 2026-12-25 with GitHub #401).
+	transcript := &persistence.Artifact{ID: "t-1", Name: "expert-response-20261225-ab12.md", ArtifactClass: persistence.ArtifactClassOutput}
 	wireSSEForTest(t, &SSEDeps{
 		Tasks:          taskLookupWithResult{envelope: nil},
 		Executions:     fakeExecLookup{exec: &persistence.Execution{ID: "e1", TaskID: "demo-task"}},

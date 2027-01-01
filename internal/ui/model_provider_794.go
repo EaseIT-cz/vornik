@@ -48,6 +48,12 @@ func WithOwnerMemoryProbe(p onboarding.MemoryValidatorInterface) ServerOption {
 	return func(s *Server) { s.ownerMemoryProbe = p }
 }
 
+// WithOwnerEmbeddedProjects wires the list behind the page's re-embed notice
+// (GitHub #1191).
+func WithOwnerEmbeddedProjects(list api.EmbeddedProjects) ServerOption {
+	return func(s *Server) { s.ownerEmbeddedProjects = list }
+}
+
 // WithOwnerModelProbe wires the model-provider page's probe.
 func WithOwnerModelProbe(p OwnerModelProbe) ServerOption {
 	return func(s *Server) { s.ownerModelProbe = p }
@@ -194,6 +200,13 @@ func (s *Server) modelProviderPost(w http.ResponseWriter, r *http.Request, data 
 	case reload.Level == "error":
 		data.Notice = reload.Message
 	}
+	if cfg := s.onboardingDetector.Config; mem != nil && cfg != nil {
+		notice := api.ReembedNotice(r.Context(), s.ownerEmbeddedProjects, cfg.Memory.EmbeddingModel, mem.model, api.ReembedAskOperator)
+		if mem.checked.Shortened {
+			notice = fmt.Sprintf("This embedding model's vectors are shortened to %d numbers, so search can be less exact. The user guide, Memory, \"Choosing an embedding model\", has our test of one Qwen3 model; OpenAI's models were not measured. ", mem.checked.ReturnedDimension) + notice
+		}
+		data.Notice = strings.TrimSpace(data.Notice + " " + notice)
+	}
 	return 0
 }
 
@@ -210,7 +223,8 @@ func writeOwnerModelConfig(writer *featuredoctor.FileConfigWriter, endpoint, mod
 		return "compose"
 	}
 	if mem != nil {
-		if out, err = api.OwnerMemoryContent(out, mem.endpoint, mem.model, mem.dimension, mem.keyName); err != nil {
+		dimension, shorten := api.EmbeddingWidthToSave(content, mem.model, mem.typed, mem.checked)
+		if out, err = api.OwnerMemoryContent(out, mem.endpoint, mem.model, dimension, shorten, mem.keyName); err != nil {
 			return "compose"
 		}
 	}
@@ -331,7 +345,8 @@ func (s *Server) RestartPendingCodes() []string {
 // design 18 amendment 2026-11-18 item 1).
 type ownerMemory struct {
 	endpoint, host, model string
-	dimension             int
+	typed                 int // the dimension the owner typed, 0 for none
+	checked               onboarding.MemoryValidationResult
 	keyName               string // credential-store name memory.embedding_api_key refers to
 	ownKey                string // a key the owner typed for embeddings, or "" (the chat key is used)
 }
@@ -380,16 +395,23 @@ func (s *Server) ownerMemoryFromForm(r *http.Request, data *ModelProviderData, c
 		return nil, http.StatusServiceUnavailable
 	}
 	res := s.ownerMemoryProbe.Validate(r.Context(), onboarding.MemoryConfigProposal{
-		Enabled: true, EmbeddingEndpoint: endpoint, EmbeddingAPIKey: key, EmbeddingModel: model, EmbeddingDimension: typed})
+		Enabled: true, EmbeddingEndpoint: endpoint, EmbeddingAPIKey: key, EmbeddingModel: model, EmbeddingDimension: typed,
+		MayShorten: true}) // the save writes the setting it needs (#1191)
+	for _, f := range res.Failures {
+		if f.Name == onboarding.FailureEmbeddingWidth { // GitHub #1191
+			data.Error = "Embeddings: " + f.Message + ". " + f.Remediation + " Nothing was changed."
+			return nil, http.StatusBadRequest
+		}
+	}
 	if !res.EmbeddingOK {
 		data.Error = "Embeddings: the provider check failed. Check the base URL, the key and the embedding model; nothing was changed."
 		return nil, http.StatusBadRequest
 	}
-	if typed != 0 && typed != res.ReturnedDimension {
+	if typed != 0 && typed != res.ReturnedDimension && !res.Shortened {
 		data.Error = fmt.Sprintf("Embeddings: the provider returns %d dimensions, not %d. Leave the dimension blank to take the provider's; nothing was changed.", res.ReturnedDimension, typed)
 		return nil, http.StatusBadRequest
 	}
-	m := &ownerMemory{endpoint: endpoint, host: host, model: model, dimension: res.ReturnedDimension, keyName: api.OwnerModelAPIKeyName}
+	m := &ownerMemory{endpoint: endpoint, host: host, model: model, typed: typed, checked: res, keyName: api.OwnerModelAPIKeyName}
 	if ownKey != "" {
 		m.keyName, m.ownKey = api.OwnerEmbeddingAPIKeyName, ownKey
 	}

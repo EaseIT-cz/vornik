@@ -100,3 +100,28 @@ func TestDoctorGauge581_APanickingReportCountsAsAnError(t *testing.T) {
 		t.Errorf("vornik_doctor_errors after a panic = %v; want 1", got)
 	}
 }
+
+// #1273: a check that waits for a dead server ends with the run's deadline,
+// and the time of the last report tells a stuck gauge from a quiet one.
+func TestDoctorGauge1273_ARunHasADeadlineAndLeavesItsTime(t *testing.T) {
+	doctorLastReportGauge.Set(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	bounded := make(chan bool, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runDoctorGaugeLoop(ctx, time.Hour, func(ctx context.Context) DoctorReport {
+			d, ok := ctx.Deadline()
+			bounded <- ok && time.Until(d) <= doctorGaugeTimeout
+			return DoctorReport{}
+		})
+	}()
+	if !<-bounded {
+		t.Error("the report runs without a deadline")
+	}
+	cancel()
+	<-done
+	if testutil.ToFloat64(doctorLastReportGauge) == 0 {
+		t.Error("vornik_doctor_last_report_timestamp_seconds was not set")
+	}
+}

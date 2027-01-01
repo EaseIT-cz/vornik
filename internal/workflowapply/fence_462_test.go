@@ -24,14 +24,14 @@ func (g *leaseGate) IsLeader() bool                                   { return !
 func TestApply462_FencedApplyWritesNothing(t *testing.T) {
 	repo := newStubProposalRepo()
 	_ = repo.Insert(context.Background(), approvedFixture("wpr-1", "research"))
-	writer := &stubWriter{files: map[string]string{"research": "prior genome"}}
+	writer := &stubWriter{files: map[string]string{"research": genome("research", "prior")}}
 	a := NewApplier(repo, writer, &stubReloader{}, ApplierConfig{LeaderGate: &leaseGate{lost: true}})
 
 	_, err := a.Apply(context.Background(), "wpr-1", "operator-x")
 	if !errors.Is(err, ErrWriterFenced) {
 		t.Fatalf("Apply = %v, want ErrWriterFenced", err)
 	}
-	if writer.files["research"] != "prior genome" {
+	if writer.files["research"] != genome("research", "prior") {
 		t.Fatalf("a daemon without the writer lease wrote the workflow: %q", writer.files["research"])
 	}
 	if p, _ := repo.Get(context.Background(), "wpr-1"); p.Status != "approved" {
@@ -57,7 +57,7 @@ func TestRollback462_FencedRollbackWritesNothing(t *testing.T) {
 func TestApply462_RefusedWhileTheConfigLockIsHeld(t *testing.T) {
 	repo := newStubProposalRepo()
 	_ = repo.Insert(context.Background(), approvedFixture("wpr-1", "research"))
-	writer := &stubWriter{files: map[string]string{"research": "prior genome"}}
+	writer := &stubWriter{files: map[string]string{"research": genome("research", "prior")}}
 	a := NewApplier(repo, writer, &stubReloader{}, ApplierConfig{})
 
 	unlock := configlock.Lock() // another config writer in this process
@@ -66,7 +66,7 @@ func TestApply462_RefusedWhileTheConfigLockIsHeld(t *testing.T) {
 	if !errors.Is(err, ErrConfigBusy) {
 		t.Fatalf("Apply = %v, want ErrConfigBusy", err)
 	}
-	if writer.files["research"] != "prior genome" {
+	if writer.files["research"] != genome("research", "prior") {
 		t.Fatalf("Apply wrote while another config writer held the lock: %q", writer.files["research"])
 	}
 	if _, err := a.Apply(context.Background(), "wpr-1", "operator-x"); err != nil {

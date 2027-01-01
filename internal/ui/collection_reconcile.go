@@ -22,15 +22,17 @@ import (
 // include the idKey field so a new element carries its identity.
 type collectionItem struct {
 	ID      string
+	Was     string // the idKey value it has in the file, when it was renamed
 	Patches []yamlPatch
 }
 
 // mappingItem is one desired entry of a reconciled mapping: the map key
 // that identifies it plus the field patches (rooted at the value mapping)
 // to apply. Unlike collectionItem the key is NOT patched into the value —
-// it IS the map key (rename = drop old key + add new).
+// it IS the map key.
 type mappingItem struct {
 	Key     string
+	Was     string // the key it has in the file, when it was renamed
 	Patches []yamlPatch
 }
 
@@ -82,8 +84,20 @@ func reconcileYAMLMapping(content []byte, mappingKey string, items []mappingItem
 	}
 
 	newContent := make([]*yaml.Node, 0, len(items)*2)
+	wanted := make(map[string]bool, len(items))
+	for _, it := range items {
+		wanted[it.Key] = true
+	}
 	for _, it := range items {
 		pair, ok := existing[it.Key]
+		if !ok && !wanted[it.Was] {
+			// Renamed: it keeps its node, and with it every setting that the
+			// form has no field for (GitHub #1497).
+			if pair, ok = existing[it.Was]; ok {
+				delete(existing, it.Was)
+				pair.key.Value = it.Key
+			}
+		}
 		if !ok {
 			pair = kv{
 				key: &yaml.Node{Kind: yaml.ScalarNode, Value: it.Key},
@@ -164,8 +178,16 @@ func reconcileYAMLSequence(content []byte, sequenceKey, idKey string, items []co
 	}
 
 	newContent := make([]*yaml.Node, 0, len(items))
+	wanted := make(map[string]bool, len(items))
+	for _, it := range items {
+		wanted[it.ID] = true
+	}
 	for _, it := range items {
 		elem := existing[it.ID]
+		if elem == nil && !wanted[it.Was] { // renamed, as in reconcileYAMLMapping
+			elem = existing[it.Was]
+			delete(existing, it.Was)
+		}
 		if elem == nil {
 			elem = &yaml.Node{Kind: yaml.MappingNode}
 		}

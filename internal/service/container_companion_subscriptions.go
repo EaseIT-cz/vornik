@@ -67,7 +67,13 @@ func (c *Container) subscriptionPhase(metrics *companionpush.Metrics) *companion
 	if !c.subscriptionsWired() || c.repos.APIKeys == nil {
 		return nil
 	}
+	var leader func() bool
+	if c.subscriptionElector = c.initWorkerElector("companion_subscriptions"); c.subscriptionElector != nil {
+		c.RegisterExtraElector(c.subscriptionElector)
+		leader = c.subscriptionElector.IsLeader
+	}
 	return &companionpush.SubscriptionConfig{
+		Leader: leader,
 		Subs:   c.repos.CompanionSubscriptions,
 		Events: c.repos.CompanionEvents,
 		Key:    c.repos.APIKeys.GetByID,
@@ -114,11 +120,26 @@ func (f subscriptionFiler) Withdraw(ctx context.Context, id string) {
 // a target. Its sentence and plain view come from typed fields only.
 func (s *agentAdminService) fileSubscriptionRequest(ctx context.Context, key *persistence.APIKey, t companionsub.Target) (string, string, error) {
 	sentence := companionsub.Sentence(key.AgentNamespace, t)
-	plain, err := json.Marshal(map[string]any{"plain": agentadmin.PlainView{
+	view := agentadmin.PlainView{
 		Summary: "Your assistant asks Vornik to send event notices to " + t.URL + ".",
 		Level:   agentadmin.LevelMedium,
 		Reasons: []string{"a new address receives the ids and states of your assistant's approvals, runs, write actions and connections"},
-	}})
+	}
+	if t.TokenFrom != "" {
+		// GitHub #1705: a connection's credential is not a push's bearer, and
+		// the phone's first text says that one is sent.
+		credential := t.TokenFrom[strings.LastIndex(t.TokenFrom, "/")+1:]
+		st, err := s.loadState(ctx, key.AgentNamespace, key.ProjectID)
+		if err != nil {
+			return "", "", err
+		}
+		if why := agentadmin.PushCredentialRefusal(st, credential); why != "" {
+			return "", "", &companionsub.Refusal{Code: companionsub.CodeBadCredential, Reason: why}
+		}
+		view.Summary = "Your assistant asks Vornik to send event notices, and your stored credential " + credential + " with each, to " + t.URL + "."
+		view.Reasons = append(view.Reasons, agentadmin.SendsCredential(credential, t.URL))
+	}
+	plain, err := json.Marshal(map[string]any{"plain": view})
 	if err != nil {
 		return "", "", err
 	}

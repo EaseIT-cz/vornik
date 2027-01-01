@@ -14,7 +14,7 @@
                         <svg class="h-5 w-5 text-brand-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2 8.5A2.5 2.5 0 014.5 6H9l2 2h8.5A2.5 2.5 0 0122 10.5V17a2.5 2.5 0 01-2.5 2.5h-15A2.5 2.5 0 012 17V8.5z"/></svg>
                     </div>
                     <div>
-                        <h1 class="text-xl font-semibold text-ink-100">{{if .Project.DisplayName}}{{.Project.DisplayName}}{{else}}{{.Project.ID}}{{end}}</h1>
+                        <h1 class="text-xl font-semibold text-ink-100 [overflow-wrap:anywhere]">{{if .Project.DisplayName}}{{.Project.DisplayName}}{{else}}{{.Project.ID}}{{end}}</h1>
                         <p class="text-ink-500 text-xs font-mono mt-0.5">{{.Project.ID}}</p>
                     </div>
                 </div>
@@ -104,6 +104,11 @@
                         {{if .Lifecycle.Reason}}
                         <p class="text-xs mt-1 opacity-90 italic">"{{.Lifecycle.Reason}}"</p>
                         {{end}}
+                        {{if .Lifecycle.Restricted}}
+                        <p class="text-xs mt-2 font-medium" data-testid="delete-restricted">
+                            {{.Lifecycle.Restricted}}. The deletion waits until the restriction is lifted, or until you confirm it with "Delete now".
+                        </p>
+                        {{end}}
                         {{if .Lifecycle.LastDeleteError}}
                         <p class="text-xs mt-2 font-medium" data-testid="delete-failed">
                             Deletion FAILED at <span class="font-mono">{{.Lifecycle.LastDeleteFailedAt}}</span>:
@@ -115,14 +120,22 @@
                             On deletion the sweeper removes the project YAML + PROJECT.md, the project's rows in every table the deletion list covers, and every artifact blob. Once gone, this can't be undone.
                         </p>
                     </div>
+                    {{if .Lifecycle.MayChange}}
                     <div class="flex flex-col items-stretch gap-2 min-w-[140px]">
                         <form method="post" action="/ui/projects/{{.Project.ID}}/unarchive" data-confirm="Restore {{.Project.ID}} to active? The grace period and reason will be cleared.">
                             <button type="submit" class="v-btn v-btn--primary w-full justify-center">Unarchive</button>
                         </form>
                         <form method="post" action="/ui/projects/{{.Project.ID}}/delete-now" data-confirm="Delete {{.Project.ID}} now? This wipes config, DB rows, and artifact blobs immediately. Cannot be undone.">
+                            {{if .Lifecycle.Restricted}}
+                            <label class="flex items-start gap-2 text-xs mb-2">
+                                <input type="checkbox" name="confirm_restricted" value="true" required>
+                                <span>Delete the records under a restriction too</span>
+                            </label>
+                            {{end}}
                             <button type="submit" class="v-btn v-btn--danger w-full justify-center">Delete now</button>
                         </form>
                     </div>
+                    {{end}}
                 </div>
             </div>
             {{end}}
@@ -192,6 +205,9 @@
                         <span class="text-xs text-ink-500 font-mono tabular-nums">{{.LastAutonomyAgoLabel}}</span>
                         {{end}}
                     </div>
+                    {{if .AutonomyStopped}}
+                    <p class="mb-3 text-xs text-amber-700 dark:text-amber-300" data-autonomy-stopped>No new autonomous task starts: {{.AutonomyStopped}}</p>
+                    {{end}}
                     {{if .Project.Autonomy.Observe}}
                     <div class="mb-3" data-observe-summary>
                         <dt class="text-xs text-ink-500 mb-1">Observe: {{.ObserveWouldStart7d}}{{if .ObserveWouldStart7dCapped}}+{{end}} would-start in 7 days</dt>
@@ -239,12 +255,9 @@
                      it" belongs with the task list, not the project
                      metadata grid. */}}
 
-                {{/* Project-level `permissions.allowedTools` is operator
-                     intent documentation only — the executor doesn't
-                     enforce it (see issue: display vs enforcement drift).
-                     Actual tool gating happens per role in the swarm
-                     panel below. Leaving this block out keeps the UI
-                     honest about what's enforced. */}}
+                {{/* Project-level `permissions.allowedTools` is not shown
+                     here: it narrows the roles' lists in the swarm panel
+                     below, and the project form edits it. */}}
             </div>
 
             {{/* 2026.5.8 / 2026.6.9 re-tier — Stack section decomposed into three
@@ -408,7 +421,7 @@
                         var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
                         txt.setAttribute('x', lx); txt.setAttribute('y', ly);
                         txt.setAttribute('text-anchor','middle'); txt.style.fill = strokeColor;
-                        txt.setAttribute('font-size','10'); txt.setAttribute('font-family','ui-monospace, monospace');
+                        txt.setAttribute('font-size','13'); txt.setAttribute('font-family','ui-monospace, monospace');
                         txt.textContent = label; svg.appendChild(txt);
                     }
                 }
@@ -662,7 +675,7 @@
                  Sits at the bottom of the page so an operator scrolling
                  the project detail hits it last — same convention as
                  GitHub's repository settings. -->
-            {{if not .Lifecycle.IsArchived}}
+            {{if and .Lifecycle.MayChange (not .Lifecycle.IsArchived)}}
             <div class="glass rounded-xl border border-rose-900/30 overflow-hidden">
                 <div class="px-5 py-3 border-b border-rose-900/30 flex items-center gap-2">
                     <svg class="h-4 w-4 text-rose-800 dark:text-rose-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M4.93 19h14.14a2 2 0 001.74-3l-7.07-12a2 2 0 00-3.48 0l-7.07 12a2 2 0 001.74 3z"/></svg>
@@ -708,7 +721,7 @@
             {{if .NeedsYou.Show}}
             <section data-section="needs-you" aria-labelledby="needs-you-h" class="glass rounded-xl border border-amber-500/40">
                 <h2 id="needs-you-h" class="px-5 py-3.5 border-b border-surface-600/60 text-sm font-semibold text-ink-200">Needs you</h2>
-                <div class="px-5 py-3 grid gap-4 sm:grid-cols-2">
+                <div class="px-5 py-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                     {{if or .NeedsYou.Waiting .NeedsYou.WaitingMore}}
                     <div>
                         <h3 class="text-xs font-medium text-ink-400 mb-1">Waiting on a person</h3>
@@ -822,7 +835,7 @@
                                 <td class="px-5 py-3 whitespace-nowrap">{{template "taskOriginBadge" .CreationSource}}</td>
                                 <td class="px-5 py-3 whitespace-nowrap text-sm text-ink-400 tabular-nums">{{.Priority}}</td>
                                 <td class="px-5 py-3 whitespace-nowrap text-sm text-ink-400 tabular-nums">{{.Attempt}}/{{.MaxAttempts}}</td>
-                                <td class="px-5 py-3 whitespace-nowrap text-sm text-ink-500">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+                                <td class="px-5 py-3 whitespace-nowrap text-sm text-ink-500">{{.CreatedAt.Format "2006-01-02 15:04 MST"}}</td>
                             </tr>
                             {{end}}
                         </tbody>
@@ -945,7 +958,7 @@
                         <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 ring-1 ring-amber-300 dark:bg-amber-900/40 dark:text-amber-300 dark:ring-0" title="{{.Trading.BrokerError}}">broker offline</span>
                         {{end}}
                         {{if not .Trading.FetchedAt.IsZero}}
-                        <span class="text-ink-600">as of {{.Trading.FetchedAt.Format "15:04:05 UTC"}}</span>
+                        <span class="text-ink-600">as of {{.Trading.FetchedAt.Format "15:04:05 MST"}}</span>
                         {{end}}
                     </div>
                 </div>
@@ -955,7 +968,7 @@
                      dedicated /ui/trading page. */}}
                 {{if gt .Trading.PerfWindowDays 0}}
                 <div class="px-5 py-4 border-b border-surface-600/60">
-                    <h3 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-3">Performance <span class="text-ink-600 normal-case font-normal">· last {{.Trading.PerfWindowDays}}d</span></h3>
+                    <h3 class="text-xs font-medium text-ink-400 mb-3">Performance <span class="text-ink-600 normal-case font-normal">· last {{.Trading.PerfWindowDays}}d</span></h3>
                     {{if eq .Trading.Perf.Trades 0}}
                     <p class="text-xs text-ink-500">No closed round-trips in the last {{.Trading.PerfWindowDays}} days.</p>
                     {{else}}
@@ -984,7 +997,7 @@
                 <div class="px-5 py-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                     {{/* CAPS column. "0" caps mean unlimited so we render — / unlimited; non-zero caps render configured value + current usage. Order-rate rows show usage as N / cap with a small bar. */}}
                     <div>
-                        <h3 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-3">Caps &amp; current usage</h3>
+                        <h3 class="text-xs font-medium text-ink-400 mb-3">Caps &amp; current usage</h3>
                         <dl class="space-y-2 text-xs">
                             <div class="flex items-center justify-between">
                                 <dt class="text-ink-400">Daily turnover (UTC {{.Trading.TodayUTC}})</dt>
@@ -1027,7 +1040,7 @@
 
                     {{/* PORTFOLIO column. Rendered when /caps returned a portfolio block; otherwise an explanatory note. */}}
                     <div>
-                        <h3 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-3">Portfolio</h3>
+                        <h3 class="text-xs font-medium text-ink-400 mb-3">Portfolio</h3>
                         {{if .Trading.PortfolioReachable}}
                         <dl class="space-y-2 text-xs">
                             <div class="flex items-center justify-between">
@@ -1173,7 +1186,7 @@
                          /ui/projects/{id}/safety page. */}}
                     {{if .Trading.SafetyEvents}}
                     <div class="mt-4 border-t border-surface-600/40 pt-4">
-                        <h4 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-2">Recent safety events</h4>
+                        <h4 class="text-xs font-medium text-ink-400 mb-2">Recent safety events</h4>
                         <div class="overflow-x-auto">
                             <table class="min-w-full text-xs">
                                 <thead><tr class="border-b border-surface-600/60">
@@ -1185,7 +1198,7 @@
                                 <tbody class="divide-y divide-surface-600/30">
                                     {{range .Trading.SafetyEvents}}
                                     <tr class="hover:bg-surface-700/40">
-                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.RecordedAt.Format "Jan 2 15:04:05"}}</td>
+                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.RecordedAt.Format "Jan 2 15:04:05 MST"}}</td>
                                         <td class="px-3 py-1">
                                             {{if eq .SeverityClass "outcome-bad"}}
                                             <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-rose-500/10 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 ring-1 ring-rose-800/50 font-mono">{{.Kind}}</span>
@@ -1214,7 +1227,7 @@
                          constant from trading_panel.go. */}}
                     {{if .Trading.RecentOrders}}
                     <div class="mt-4 border-t border-surface-600/40 pt-4">
-                        <h4 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-2">Recent orders</h4>
+                        <h4 class="text-xs font-medium text-ink-400 mb-2">Recent orders</h4>
                         <div class="overflow-x-auto">
                             <table class="min-w-full text-xs">
                                 <thead><tr class="border-b border-surface-600/60">
@@ -1231,7 +1244,7 @@
                                 <tbody class="divide-y divide-surface-600/30">
                                     {{range .Trading.RecentOrders}}
                                     <tr class="hover:bg-surface-700/40">
-                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.SubmittedAt.Format "Jan 2 15:04:05"}}</td>
+                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.SubmittedAt.Format "Jan 2 15:04:05 MST"}}</td>
                                         <td class="px-3 py-1 font-mono text-ink-200">{{.Symbol}}</td>
                                         <td class="px-3 py-1 font-mono font-semibold {{.ActionClass}}">{{.Action}}</td>
                                         <td class="px-3 py-1 font-mono text-ink-400">{{.OrderType}}</td>
@@ -1265,7 +1278,7 @@
                          here rather than the submitted limit. */}}
                     {{if .Trading.RecentFills}}
                     <div class="mt-4 border-t border-surface-600/40 pt-4">
-                        <h4 class="text-xs font-medium text-ink-400 uppercase tracking-wider mb-2">Recent fills</h4>
+                        <h4 class="text-xs font-medium text-ink-400 mb-2">Recent fills</h4>
                         <div class="overflow-x-auto">
                             <table class="min-w-full text-xs">
                                 <thead><tr class="border-b border-surface-600/60">
@@ -1280,7 +1293,7 @@
                                 <tbody class="divide-y divide-surface-600/30">
                                     {{range .Trading.RecentFills}}
                                     <tr class="hover:bg-surface-700/40">
-                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.FilledAt.Format "Jan 2 15:04:05"}}</td>
+                                        <td class="px-3 py-1 text-xs text-ink-500 whitespace-nowrap">{{.FilledAt.Format "Jan 2 15:04:05 MST"}}</td>
                                         <td class="px-3 py-1 font-mono text-ink-200">{{.Symbol}}</td>
                                         <td class="px-3 py-1 font-mono tabular-nums text-ink-200 text-right">{{printf "%.4g" .Qty}}</td>
                                         <td class="px-3 py-1 font-mono tabular-nums text-ink-300 text-right">{{fmtUSD .Price}}</td>
@@ -1426,7 +1439,7 @@
                                 </td>
                                 <td class="px-4 py-2 font-mono text-xs text-ink-300">{{printf "%.2f" .Confidence}}</td>
                                 <td class="px-4 py-2 text-xs text-ink-400 max-w-md" title="{{.Summary}}">{{if .Summary}}{{.Summary}}{{else}}<span class="text-ink-600">—</span>{{end}}</td>
-                                <td class="px-4 py-2 text-xs text-ink-500 whitespace-nowrap">{{.RecordedAt.Format "Jan 2 15:04"}}</td>
+                                <td class="px-4 py-2 text-xs text-ink-500 whitespace-nowrap">{{.RecordedAt.Format "Jan 2 15:04 MST"}}</td>
                             </tr>
                             {{end}}
                         </tbody>
@@ -1528,7 +1541,7 @@
                         </div>
                         <div>
                             <dt class="text-ink-500 uppercase tracking-wider text-xs">artifacts</dt>
-                            <dd class="text-ink-200 font-mono tabular-nums">{{.RetentionPreview.Artifacts}}{{if gt .RetentionPreview.ArtifactFiles 0}} <span class="text-ink-500">({{.RetentionPreview.ArtifactFiles}} files)</span>{{end}}</dd>
+                            <dd class="text-ink-200 font-mono tabular-nums">{{.RetentionPreview.Artifacts}}{{if .RetentionPreview.FilesUnknown}} <span class="text-ink-500">(files not counted: the file storage did not answer)</span>{{else if gt .RetentionPreview.ArtifactFiles 0}} <span class="text-ink-500">({{.RetentionPreview.ArtifactFiles}} files)</span>{{end}}</dd>
                         </div>
                         {{if gt .RetentionPreview.TaskMessages 0}}
                         <div>
@@ -1543,6 +1556,11 @@
                         </div>
                         {{end}}
                     </dl>
+                    {{if .RetentionPreview.Restricted}}
+                    <p class="mt-3 text-xs text-ink-400" data-testid="retention-restricted">
+                        Kept past their window, because a person's restriction (GDPR Art 18) covers them:{{range $table, $n := .RetentionPreview.Restricted}} <span class="font-mono whitespace-nowrap">{{$table}} {{$n}}</span>{{end}}
+                    </p>
+                    {{end}}
                     <p class="mt-3 text-xs text-ink-500">
                         Sweep runs on the daemon's interval. To trigger immediately, run
                         <code class="text-ink-400">vornikctl retention --project {{.Project.ID}} --apply</code>.
@@ -1572,7 +1590,7 @@
                                 <h3 class="text-sm font-semibold text-ink-100">{{.Name}}</h3>
                             </div>
                             <div class="flex items-center gap-1.5">
-                                <span class="text-xs px-1.5 py-0.5 rounded-full {{if eq .RuntimePolicy "warm"}}bg-orange-900/50 text-orange-700 dark:text-orange-300 ring-1 ring-orange-700/30{{else}}bg-surface-700 text-ink-400{{end}}">{{if .RuntimePolicy}}{{.RuntimePolicy}}{{else}}ephemeral{{end}}</span>
+                                <span class="text-xs px-1.5 py-0.5 rounded-full bg-surface-700 text-ink-400">{{if .RuntimePolicy}}{{.RuntimePolicy}}{{else}}ephemeral{{end}}</span>
                                 <span class="text-xs text-ink-500">×{{.Count}}</span>
                             </div>
                         </div>
@@ -1582,13 +1600,13 @@
                         <div class="mt-2 flex flex-wrap gap-1">
                             {{if .Runtime.CPU}}<span class="text-xs text-ink-500 bg-surface-800 px-1.5 py-0.5 rounded">CPU: {{.Runtime.CPU}}</span>{{end}}
                             {{if .Runtime.Memory}}<span class="text-xs text-ink-500 bg-surface-800 px-1.5 py-0.5 rounded">Mem: {{.Runtime.Memory}}</span>{{end}}
-                            {{if .Permissions.DelegationAllowed}}<span class="text-xs text-blue-800 dark:text-blue-400 bg-blue-900/20 px-1.5 py-0.5 rounded ring-1 ring-blue-800/30">delegates</span>{{end}}
+                            {{if and .Permissions.DelegationAllowed (not .Permissions.DelegationDenied)}}<span class="text-xs text-blue-800 dark:text-blue-400 bg-blue-900/20 px-1.5 py-0.5 rounded ring-1 ring-blue-800/30">delegates</span>{{end}}
                         </div>
                         {{/* Tools enforced for this role — sourced from the
                              swarm YAML's permissions.allowedTools and
                              checked by the agent container at dispatch time.
-                             This is the authoritative list; the project
-                             block above is operator intent only. */}}
+                             The project's own list, when set, narrows
+                             it further. */}}
                         {{if .Permissions.AllowedTools}}
                         <div class="mt-2 pt-2 border-t border-surface-600/60">
                             <div class="text-xs text-ink-500 mb-1">Tools ({{len .Permissions.AllowedTools}})</div>

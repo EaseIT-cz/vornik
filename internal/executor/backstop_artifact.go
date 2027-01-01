@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/safepath"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/verifier"
 )
 
@@ -211,7 +212,7 @@ func truncForStub(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…(truncated)"
+	return textutil.TruncateBytes(s, n) + "…(truncated)"
 }
 
 // buildStubBody renders the stub artifact's markdown body. Format

@@ -12,6 +12,10 @@ import (
 // ownership. Community edition by operator decision (2026-09-13 plan §2);
 // federated login (OIDC/SSO) stays Enterprise under auth.providers.
 //
+// It has no gate: the identity core always runs, and identity.enabled, which
+// this feature once set, has no effect (GitHub #1472). So `doctor feature
+// enable identity` writes nothing and only verifies.
+//
 // Prereq: the identity tables are present on the ACTIVE store — the
 // SQLite branch shipped them only with this feature (plan §2, review R1),
 // so a daemon whose storage predates the parity work reports the gap by
@@ -20,12 +24,11 @@ func identityFeature() Feature {
 	return Feature{
 		ID:      "identity",
 		Title:   "User accounts and channel/key→account mapping",
-		Summary: "One account resolver for every door: web sessions, Telegram and Slack senders, and API keys map to the same user, so revoking access revokes it everywhere and adaptation data carries a person.",
+		Summary: "Always on; there is nothing to enable. One account resolver for every door: web sessions, Telegram and Slack senders, and API keys map to the same user, so revoking access revokes it everywhere and adaptation data carries a person.",
 		LLDRef:  "https://docs.vornik.io",
 		DocRef:  "docs/public/features/identity.md",
 		Edition: version.EditionCommunity,
 		Apply:   ReloadHot,
-		Gates:   []Gate{{Key: "identity.enabled", EnableTo: true}},
 		Prereqs: []Prereq{
 			{
 				Name:  "identity tables present on the active store",

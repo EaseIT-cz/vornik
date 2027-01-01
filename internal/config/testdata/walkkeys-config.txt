@@ -83,6 +83,7 @@ runtime.allow_host_userns
 runtime.run_as_user
 runtime.default_network
 runtime.image_timeout
+runtime.agent_image_update
 runtime.agent_memory_limit
 runtime.agent_read_only_root
 runtime.agent_pids_limit
@@ -96,6 +97,7 @@ runtime.agent_llm.tool_result_max_bytes
 runtime.agent_llm.model_limits[].max_tokens
 runtime.agent_llm.model_limits[].context_size
 runtime.agent_llm.model_limits[].reasoning
+runtime.agent_llm.model_limits[].reasoning_budget_tokens
 runtime.agent_llm.model_limits[].reasoning_template_variable
 runtime.agent_llm.model_limits[].sampling.temperature
 runtime.agent_llm.model_limits[].sampling.top_p
@@ -117,6 +119,7 @@ runtime.warm_pool.enabled
 runtime.warm_pool.idle_timeout
 runtime.warm_pool.max_per_role
 runtime.project_workspace_path
+runtime.project_workspace_shared
 runtime.dependency_cache_path
 runtime.delegation_depth_limit
 runtime.delegation_fanout_limit
@@ -263,6 +266,11 @@ chat.router.claude_subscription.model
 chat.router.claude_subscription.max_tokens
 chat.router.claude_subscription.thinking_budget
 chat.router.claude_subscription.user_agent
+chat.router.anthropic.enabled
+chat.router.anthropic.api_key
+chat.router.anthropic.endpoint
+chat.router.anthropic.model
+chat.router.anthropic.max_tokens
 chat.router.codex_cli.enabled
 chat.router.codex_cli.binary
 chat.router.codex_cli.model
@@ -276,6 +284,12 @@ chat.router.http.endpoint
 chat.router.http.api_key
 chat.router.http.model
 chat.router.http.max_tokens
+chat.router.endpoints[].endpoint
+chat.router.endpoints[].api_key
+chat.router.endpoints[].model
+chat.router.endpoints[].max_tokens
+chat.router.endpoints[].queue_depth
+chat.router.endpoints[].queue_timeout_ms
 chat.router.vertex.enabled
 chat.router.vertex.api_key
 chat.router.vertex.project_id
@@ -304,6 +318,7 @@ chat.router.bedrock.max_tokens
 chat.router.routes[].prefix
 chat.router.routes[].suffix
 chat.router.routes[].kind
+chat.router.routes[].strip_prefix
 chat.router.routes[].queue_depth
 chat.router.routes[].queue_timeout_ms
 chat.router.health.enabled
@@ -352,6 +367,8 @@ telegram.web_ui_base_url
 memory.enabled
 memory.embedding_provider
 memory.public_source_prefixes
+memory.search_candidates_per_arm
+memory.recall_hint_without_reranker
 memory.sufficiency.enabled
 memory.sufficiency.min_high_rel
 memory.sufficiency.score_floor
@@ -377,6 +394,7 @@ memory.retrieval_routing.enabled
 memory.min_refute_score
 memory.embedding_model
 memory.embedding_dimension
+memory.embedding_shorten
 memory.embedding_endpoint
 memory.embedding_api_key
 memory.bedrock.region
@@ -470,6 +488,7 @@ mcp.servers[].env
 mcp.servers[].url
 mcp.servers[].allowed_tools
 mcp.servers[].require_declared_tools
+mcp.servers[].guarded_writes
 mcp.servers[].timeout_seconds
 mcp.servers[].auth.mode
 mcp.servers[].auth.scopes
@@ -671,6 +690,9 @@ agent_admin.models[].good_for
 agent_admin.max_concurrent_tasks
 agent_admin.max_role_tokens
 agent_admin.max_role_tool_iterations
+agent_admin.previews_enabled
+agent_admin.preview_usd
+agent_admin.previews_per_day
 github_app_registration.app_id
 github_app_registration.slug
 github_app_registration.owner
@@ -701,3 +723,6 @@ gateway.providers[].disclosure.content_fields
 gateway.providers[].disclosure.paths
 gateway.agent_writes
 taint_lineage.enforcement_mode
+taint_lineage.judge_model
+taint_lineage.include_subtasks
+missions.enabled

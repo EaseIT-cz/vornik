@@ -222,3 +222,21 @@ func assertApplyReleased(t *testing.T, r *applyRig) {
 		t.Error("a refused apply left the config writer lock held")
 	}
 }
+
+// GitHub #1176 D3-F5: the apply reply and every /readyz answer name the
+// process that gave it, so the page can tell the daemon it asked to restart
+// from the one that replaced it (the page's side: internal/ui,
+// TestRestartWait_TellsTheNewDaemonFromTheOld_1176).
+func TestSetupApply_AndReadyzNameTheProcess_1176(t *testing.T) {
+	r := newApplyRig(t, supervisedEnv, nil)
+	applied := r.apply().Header().Get("X-Vornik-Boot-Id")
+	defer r.releaseApply()
+	ready := httptest.NewRecorder()
+	r.srv.Readyz(ready, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if applied == "" || ready.Header().Get("X-Vornik-Boot-Id") != applied {
+		t.Fatalf("apply names boot %q, /readyz %q: want one non-empty id", applied, ready.Header().Get("X-Vornik-Boot-Id"))
+	}
+	if newBootID() == applied {
+		t.Fatal("another process would carry the same id")
+	}
+}

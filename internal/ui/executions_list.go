@@ -39,6 +39,9 @@ type ExecutionsData struct {
 	// once a poll returns an all-terminal page the re-rendered content carries
 	// no trigger and polling stops by itself.
 	HasLiveRows bool
+	// Paginator drives the Prev/Next controls (#1597). Mirrors
+	// TasksData.Paginator.
+	Paginator Paginator
 }
 
 // ExecStatusPill is one status-filter pill on the executions palette.
@@ -183,6 +186,7 @@ func (s *Server) ExecutionsList(w http.ResponseWriter, r *http.Request) {
 		projectID = r.URL.Query().Get("project")
 	}
 	limit := parsePageSize(r.URL.Query().Get("limit"))
+	page := parsePageParam(r.URL.Query())
 
 	filter := persistence.ExecutionFilter{PageSize: limit}
 	if status != "" {
@@ -197,12 +201,38 @@ func (s *Server) ExecutionsList(w http.ResponseWriter, r *http.Request) {
 		filter.ProjectID = &projectID
 	}
 
+	// Scoped session, no explicit project: the List goes through
+	// listExecutionsScoped (project_id IN (...)), whose Offset the
+	// pager must honour. Count() in both drivers ignores ProjectIDs,
+	// so a scoped total counted from the base filter would overstate
+	// the reachable rows and the clamp would push the user past the
+	// scoped end — hence the unknown-total fallback below for that
+	// case.
+	scoped, isScoped := api.RequestScopedProjects(r)
+	needUnknownTotal := isScoped && projectID == ""
+
 	var execs []*persistence.Execution
+	var pager Paginator
 	if s.execRepo != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		if needUnknownTotal {
+			// Offset only: the pager is built from the page that
+			// comes back, once List has returned.
+			filter.Offset = (page - 1) * limit
+		} else if total, countErr := s.execRepo.Count(ctx, filter); countErr == nil {
+			pager = NewPaginator(int(total), page, limit, uiPathPrefix+"/executions", r.URL.Query())
+			pager.Label, pager.Noun = "Pagination", "executions"
+			filter.Offset = (pager.Page - 1) * limit
+		} else {
+			// Unknown total: offset by the requested page and let
+			// NewUnknownTotalPaginator decide on a Next link once
+			// the page is in hand.
+			s.logger.Warn().Err(countErr).Msg("executions: the total is not known; the pager shows none")
+			filter.Offset = (page - 1) * limit
+		}
 		var err error
-		if scoped, isScoped := api.RequestScopedProjects(r); isScoped && projectID == "" {
+		if needUnknownTotal {
 			// Scoped session, no explicit project: query per allowed
 			// project and merge so the page isn't a global latest-N slice
 			// dominated by other tenants (the "only 3 executions" bug).
@@ -229,12 +259,22 @@ func (s *Server) ExecutionsList(w http.ResponseWriter, r *http.Request) {
 		execs = kept
 	}
 
+	if pager.Pages == 0 {
+		// Either the count failed (unknown-total case) or there was no
+		// repo at all: build the fallback pager from the page that
+		// actually came back. Auth filtering can shrink a full page,
+		// which is why the count of rows is taken after it.
+		pager = NewUnknownTotalPaginator(page, limit, len(execs), uiPathPrefix+"/executions", r.URL.Query())
+		pager.Label, pager.Noun = "Pagination", "executions"
+	}
+
 	data := buildExecutionsData(execs, time.Now())
 	data.Status = status
 	data.ProjectID = projectID
 	data.Limit = limit
 	data.LimitOptions = PageSizeOptions
 	data.BaseURL = sortBaseURL(r)
+	data.Paginator = pager
 
 	// Palette counts: accurate per-status Count() when the operator can see
 	// the whole (optionally project-scoped) set; otherwise derive from the
@@ -250,6 +290,22 @@ func (s *Server) ExecutionsList(w http.ResponseWriter, r *http.Request) {
 			counts = c
 		} else {
 			counts = countExecutionStatuses(execs)
+		}
+	} else if scoped, isScoped := api.RequestScopedProjects(r); isScoped && s.execRepo != nil {
+		// A scoped session's numbers count its projects, not the page (as the
+		// tasks page does since #411 item 7).
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		counts = map[persistence.ExecutionStatus]int64{}
+		for _, p := range scoped {
+			c, err := s.execRepo.CountByStatus(ctx, p)
+			if err != nil {
+				counts = countExecutionStatuses(execs)
+				break
+			}
+			for st, n := range c {
+				counts[st] += n
+			}
 		}
 	} else {
 		counts = countExecutionStatuses(execs)

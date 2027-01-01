@@ -25,19 +25,27 @@ CALLS="$TMP/calls"
 cat > "$TMP/bin/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "podman $*" >> "$CALLS"
+# A container's id changes when something recreates it; KEEP_OLD=1 is the host
+# where "up" starts the old container again and exits 0 (GitHub #1572).
+case "$*" in *"{{.Id}}"*) cat "$GEN"; exit 0 ;; esac
 case "$1 $2" in
   "ps -a")
-    printf '%s\n' \
-      $'vornik-broker-ta\tlocalhost/vornik-broker-ta:latest\tdeployments/podman/trading.compose.yaml\t/repo/deployments/podman\tbroker-ta' \
-      $'vornik-broker-news\tlocalhost/vornik-broker-news:latest\tdeployments/podman/trading.compose.yaml\t/repo/deployments/podman\tbroker-news' \
-      $'vornik-scraper\tlocalhost/vornik-scraper:latest\t\t\t' \
-      $'vornik-snake-lead-task-1\tghcr.io/easeit-cz/vornik-agent:latest\t\t\t'
+    if [ "${NO_CONTAINERS:-0}" = 1 ]; then exit 0; fi
+    [ "$*" = "ps -a --format json" ] || exit 125 # what every podman answers alike
+    stack='"com.docker.compose.project.config_files":"deployments/podman/trading.compose.yaml","com.docker.compose.project.working_dir":"/repo/deployments/podman"'
+    cat <<JSON
+[{"Names":["vornik-broker-ta"],"Image":"localhost/vornik-broker-ta:latest","Labels":{$stack,"com.docker.compose.service":"broker-ta"}},
+ {"Names":["vornik-broker-news"],"Image":"localhost/vornik-broker-news:latest","Labels":{$stack,"com.docker.compose.service":"broker-news","vornik.managed":"true"}},
+ {"Names":["vornik-scraper"],"Image":"localhost/vornik-scraper:latest","Labels":null},
+ {"Names":["vornik-snake-lead-task-1"],"Image":"ghcr.io/easeit-cz/vornik-agent:latest","Labels":{"vornik.managed":"true"}}]
+JSON
     ;;
   "inspect vornik-broker-ta") echo "restart" ;;
   "inspect vornik-broker-news") echo "none" ;;
   "inspect "*) echo "" ;;
   "compose "*) echo "compose-saw-key=${VORNIK_BROKER_DAEMON_API_KEY:-<unset>}" >> "$CALLS"
-               if [ "${FAIL_COMPOSE:-0}" = 1 ]; then exit 7; fi ;;
+               if [ "${FAIL_COMPOSE:-0}" = 1 ]; then exit 7; fi
+               if [ "${KEEP_OLD:-0}" != 1 ]; then echo x >> "$GEN"; fi ;;
   "update "*) ;;
 esac
 exit 0
@@ -45,10 +53,12 @@ EOF
 cat > "$TMP/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
+if [ "${KEEP_OLD:-0}" != 1 ]; then echo x >> "$GEN"; fi
 exit 0
 EOF
 chmod +x "$TMP/bin/podman" "$TMP/bin/systemctl"
-export PATH="$TMP/bin:$PATH" CALLS
+GEN="$TMP/generation"; echo x > "$GEN"
+export PATH="$TMP/bin:$PATH" CALLS GEN VORNIK_RECREATE_WAIT=1
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
@@ -119,6 +129,31 @@ expect "compose sees the env file's key, not the stale export" "compose saw: $(g
   grep -q "compose-saw-key=sk-from-the-file" "$CALLS"
 expect "the logged compose call is unchanged" "compose args changed" \
   grep -q -- "podman compose -f /repo/deployments/podman/trading.compose.yaml --env-file $TMP/trading.env up -d --no-deps --force-recreate broker-ta" "$CALLS"
+
+# --- 8. a recreate that leaves the old container is a failure (GitHub #1572).
+#        Measured 2026-12-27: podman-compose 1.6.0 prints "name already in use",
+#        starts the old container and exits 0, so the old image kept running
+#        under "container(s) recreated".
+: > "$CALLS"
+out=$(rows | KEEP_OLD=1 bash "$SCRIPT" 2>&1); rc=$?
+expect "a container that was not replaced fails the run" "exit $rc with the old containers still there: $out" test "$rc" -ne 0
+if echo "$out" | grep -q "vornik-broker-ta is still the old container"; then ok "the compose container is named"; else bad "not named: $out"; fi
+if echo "$out" | grep -q "vornik-scraper is still the old container"; then ok "the unit's container is named"; else bad "not named: $out"; fi
+
+# --- 9. a rebuilt agent image leaves the containers of running tasks alone
+#        (GitHub #1688). Incident 2026-12-30: with three tasks running, the
+#        update stopped with "3 of 3 container(s) could not be recreated".
+: > "$CALLS"
+agent_row='ghcr.io/easeit-cz/vornik-agent:latest\timages/vornik-agent/Containerfile\t-\t.\talways\n'
+# shellcheck disable=SC2059 # the row is the format
+out=$(printf "$agent_row" | bash "$SCRIPT" 2>&1); rc=$?
+expect "a running task's container does not fail the update" "exit $rc: $out" test "$rc" -eq 0
+if echo "$out" | grep -q "vornik-snake-lead-task-1 .* is the daemon's own"; then ok "the task's container is named as left alone"; else bad "not named: $out"; fi
+expect_not "nothing is recreated for it" "something was recreated" grep -q -E "podman compose |systemctl --user restart" "$CALLS"
+
+# --- 10. a host without containers is a no-op, also when podman prints nothing
+out=$(rows | NO_CONTAINERS=1 bash "$SCRIPT" 2>&1); rc=$?
+expect "a host without containers does not fail the update" "exit $rc: $out" test "$rc" -eq 0
 
 echo "recreate-sidecars: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

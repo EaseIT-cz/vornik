@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/apikey"
-	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -20,12 +18,11 @@ import (
 //   POST   /api/v1/projects/{id}/keys/{kid}/rotate RotateAPIKey
 //   DELETE /api/v1/projects/{id}/keys/{kid}        RevokeAPIKey
 //
-// All four sit behind AuthMiddleware + ProjectAuthMiddleware so
-// the caller must already be authorised for the named project.
-// During the static-keys deprecation window an operator with an
-// "all projects" static key can manage any project's DB-backed
-// keys; once static keys go away in 2026.8.0 only a DB-backed key
-// already bound to that project will let the caller in.
+// All sit behind AuthMiddleware + ProjectAuthMiddleware, so the caller
+// may see the named project. That is enough to list its keys. Every change
+// also needs an administrator (mayAdministerKeys), except that whoever made
+// a companion key may revoke it and change its cap (requireKeyManager;
+// GitHub #1714).
 
 // createAPIKeyRequest is the body shape for POST /keys.
 //
@@ -49,6 +46,9 @@ type createAPIKeyResponse struct {
 	KeyPrefix string     `json:"key_prefix"`
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Warning says what did not work although the key was made: the old key of
+	// a rotation is still live, or the audit record could not be written.
+	Warning string `json:"warning,omitempty"`
 }
 
 // CreateAPIKey handles POST /api/v1/projects/{id}/keys.
@@ -57,6 +57,9 @@ type createAPIKeyResponse struct {
 func (s *Server) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+	if !s.requireKeyAdmin(w, r) {
 		return
 	}
 	if s.apiKeyRepo == nil {
@@ -82,23 +85,8 @@ func (s *Server) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name is required")
-		return
-	}
-	if len(req.Name) > 128 {
-		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name must be ≤ 128 characters")
-		return
-	}
-	// Reserve the task-scoped key-name prefix for the container
-	// scheduler's minter. CallMCPTool trusts any authenticated key
-	// whose name carries this prefix to bind the caller to that task
-	// ID; allowing an operator to mint a key named "agent:task_<X>"
-	// would let it impersonate task X's agent (confused deputy).
-	// Reject it at grant time (FIX 3).
-	if _, reserved := persistence.TaskIDFromKeyName(req.Name); reserved {
-		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
-			"name must not use the reserved \""+persistence.TaskKeyNamePrefix+"\" prefix")
+	if problem := CheckAPIKeyName(req.Name); problem != "" {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", problem)
 		return
 	}
 
@@ -128,7 +116,9 @@ func (s *Server) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 			"failed to create api key")
 		return
 	}
+	warning := s.auditKeyChange(r, "key.create", row.ID, map[string]any{"project": projectID})
 	respondJSON(w, http.StatusCreated, createAPIKeyResponse{
+		Warning:   warning,
 		ID:        row.ID,
 		Name:      row.Name,
 		ProjectID: row.ProjectID,
@@ -194,6 +184,9 @@ func (s *Server) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 			"failed to list api keys")
 		return
 	}
+	if len(rows) == 0 && s.refuseUnknownProject(w, projectID) {
+		return
+	}
 	out := listAPIKeysResponse{Keys: make([]apiKeyListEntry, 0, len(rows))}
 	for _, k := range rows {
 		out.Keys = append(out.Keys, apiKeyListEntry{
@@ -228,6 +221,9 @@ func (s *Server) RotateAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 		return
 	}
+	if !s.requireKeyAdmin(w, r) {
+		return
+	}
 	if s.apiKeyRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "API_KEYS_DISABLED",
 			"api-key surface not configured")
@@ -259,9 +255,12 @@ func (s *Server) RotateAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "api key not found in this project")
 		return
 	}
-	if prior.RevokedAt != nil {
-		respondError(w, http.StatusConflict, "ALREADY_REVOKED",
-			"cannot rotate a revoked key")
+	if problem := KeyNotRotatable(prior, time.Now()); problem != "" {
+		code := "EXPIRED"
+		if prior.RevokedAt != nil {
+			code = "ALREADY_REVOKED"
+		}
+		respondError(w, http.StatusConflict, code, problem)
 		return
 	}
 	secret, err := apikey.Generate(projectID)
@@ -291,11 +290,17 @@ func (s *Server) RotateAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 	// New row is live; now revoke the old. If this step errors the
 	// old key is still around (acceptable: caller has the new one
 	// and can retry the revoke). Idempotent on the repo side.
-	if swept, err := s.revokeKeyAndSessions(r.Context(), prior.ID, operatorActor(r)); err != nil {
-		s.logger.Warn().Err(err).Str("project", projectID).Str("key", prior.ID).Bool("swept_sessions", swept).
+	swept, revokeErr := s.revokeKeyAndSessions(r, prior.ID, projectID)
+	warning := s.auditKeyChange(r, "key.rotate", prior.ID, map[string]any{
+		"project": projectID, "new_key_id": fresh.ID, "old_key_revoked": revokeErr == nil,
+	})
+	if revokeErr != nil {
+		s.logger.Warn().Err(revokeErr).Str("project", projectID).Str("key", prior.ID).Bool("swept_sessions", swept).
 			Msg("api-key: rotate-revoke failed (new key already issued)")
+		warning = strings.TrimSpace("The old key " + prior.ID + " is still live: revoke it. " + warning)
 	}
 	respondJSON(w, http.StatusCreated, createAPIKeyResponse{
+		Warning:   warning,
 		ID:        fresh.ID,
 		Name:      fresh.Name,
 		ProjectID: fresh.ProjectID,
@@ -333,20 +338,23 @@ func (s *Server) RevokeAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to list api keys")
 		return
 	}
-	found := false
+	var current *persistence.APIKey
 	for _, k := range rows {
 		if k.ID == keyID {
-			found = true
+			current = k
 			break
 		}
 	}
-	if !found {
+	if current == nil {
 		// Don't disambiguate "wrong project" from "doesn't exist" —
 		// both return 404.
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "api key not found in this project")
 		return
 	}
-	if swept, err := s.revokeKeyAndSessions(r.Context(), keyID, operatorActor(r)); err != nil {
+	if !s.requireKeyManager(w, r, current) {
+		return
+	}
+	if swept, err := s.revokeKeyAndSessions(r, keyID, projectID); err != nil {
 		s.logger.Warn().Err(err).Str("project", projectID).Str("key", keyID).Bool("swept_sessions", swept).
 			Msg("api-key: revoke failed")
 		respondError(w, http.StatusInternalServerError, "DB_ERROR",
@@ -365,6 +373,9 @@ func (s *Server) RevokeAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 func (s *Server) RemoveRetiredAPIKey(w http.ResponseWriter, r *http.Request, keyID string) {
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+	if !s.requireKeyAdmin(w, r) {
 		return
 	}
 	if s.apiKeyRepo == nil {
@@ -463,6 +474,9 @@ func (s *Server) UpdateAPIKeyAllowedWorkflows(w http.ResponseWriter, r *http.Req
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 		return
 	}
+	if !s.requireKeyAdmin(w, r) {
+		return
+	}
 	if s.apiKeyRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "API_KEYS_DISABLED",
 			"api-key surface not configured")
@@ -518,6 +532,7 @@ func (s *Server) UpdateAPIKeyAllowedWorkflows(w http.ResponseWriter, r *http.Req
 			"failed to update allowed workflows")
 		return
 	}
+	s.auditKeyChange(r, "key.workflows", keyID, map[string]any{"project": projectID, "allowed_workflows": allowed})
 	// Return the updated view: the existing apiKeyListEntry plus the
 	// new allowed_workflows slice so the CLI can confirm the final
 	// state in one round-trip. No secret — that's only ever returned
@@ -554,6 +569,9 @@ type updateAllowPushRequest struct {
 func (s *Server) UpdateAllowPushHandler(w http.ResponseWriter, r *http.Request, keyID string) {
 	if r.Method != http.MethodPut {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		return
+	}
+	if !s.requireKeyAdmin(w, r) {
 		return
 	}
 	if s.apiKeyRepo == nil {
@@ -606,6 +624,11 @@ func (s *Server) UpdateAllowPushHandler(w http.ResponseWriter, r *http.Request, 
 			"failed to update allow_push")
 		return
 	}
+	action := "key.push.disable"
+	if req.AllowPush {
+		action = "key.push.enable"
+	}
+	s.auditKeyChange(r, action, keyID, map[string]any{"project": projectID})
 	// Return the updated view: same shape as apiKeyListEntry but with
 	// AllowPush reflected. No secret — only create/rotate return that.
 	respondJSON(w, http.StatusOK, apiKeyListEntry{
@@ -622,16 +645,16 @@ func (s *Server) UpdateAllowPushHandler(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-// callerForAudit returns a short string identifying who issued
-// the request, for the api_keys.created_by audit column. The
-// auth middleware stashes the API key ID under apiKeyIDKey when
-// a DB-backed key was used; we surface a short fingerprint of
-// that here. Static-key callers don't have an ID — they get the
-// literal "static" so the audit trail still distinguishes the
-// two paths.
+// callerForAudit names who issued the request, for the api_keys.created_by
+// column: a database key's id, else RequestPrincipal ("console:<account>" for
+// a browser session, a fingerprint for a static key), else "static" with auth
+// off. A session was "static" too until GitHub #1714.
 func callerForAudit(r *http.Request) string {
 	if id, ok := r.Context().Value(apiKeyIDKey).(string); ok && id != "" {
 		return id
+	}
+	if p := RequestPrincipal(r.Context()); p != "" {
+		return p
 	}
 	return "static"
 }
@@ -672,9 +695,14 @@ func splitKeyActionPath(remaining string) (keyID, action string, ok bool) {
 // refusing to revoke a key there would be a regression dressed as a safety
 // check. The fallback is NOT silent: the caller logs which path it took, so
 // "sessions were not swept" is visible rather than assumed.
-func (s *Server) revokeKeyAndSessions(ctx context.Context, keyID string, actor authz.Actor) (sweptSessions bool, err error) {
+func (s *Server) revokeKeyAndSessions(r *http.Request, keyID, projectID string) (sweptSessions bool, err error) {
 	if s.accounts == nil {
-		return false, s.apiKeyRepo.Revoke(ctx, keyID)
+		// RevokeCredential writes this row itself; without it, it is written here.
+		if err := s.apiKeyRepo.Revoke(r.Context(), keyID); err != nil {
+			return false, err
+		}
+		s.auditKeyChange(r, "credential.revoke", keyID, map[string]any{"project": projectID})
+		return false, nil
 	}
-	return true, s.accounts.RevokeCredential(ctx, keyID, actor)
+	return true, s.accounts.RevokeCredential(r.Context(), keyID, operatorActor(r))
 }

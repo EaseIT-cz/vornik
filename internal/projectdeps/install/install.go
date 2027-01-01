@@ -1,5 +1,5 @@
-// Package install materialises project dependency trees. It is run ONLY by
-// `vornikctl deps install` (project dependency provisioning design §8): the
+// Package install materialises project dependency trees and removes old ones. It
+// is run ONLY by `vornikctl deps` (project dependency provisioning design §8): the
 // daemon must never fetch or install, because what would trigger it is a
 // project config editable through the control plane, and the 2026-08-03 ruling
 // forbids any such path from spawning a process. internal/architecture pins
@@ -25,6 +25,7 @@ import (
 
 	"vornik.io/vornik/internal/projectdeps"
 	"vornik.io/vornik/internal/spawn"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Runner runs one program and returns its combined output. The seam every
@@ -136,8 +137,8 @@ func ChooseInterpreter(ctx context.Context, run Runner, images []string, memLimi
 // cannot install anything the file does not name. --userns=keep-id so the tree
 // is the invoking user's, the daemon's user, which must mount it.
 //
-// Only the lockfile FILE is mounted, not its directory: the directory is the
-// project checkout, and a connected install has network (review F2).
+// Only the lockfile FILE is mounted (review F2). The caller passes a private
+// copy (WriteLockfiles), never a path in the checkout.
 //
 // memLimit bounds the container's memory in bytes with no swap
 // (spawn.MemoryLimitFlags; 0 is unbounded): the agents' own limit, resolved by
@@ -175,17 +176,115 @@ func PipFetcher(run Runner, image, lockfilePath, wheelhouse string, memLimit int
 		if wheelhouse != "" {
 			args = append(args, "--no-index", "--find-links", "/wheels")
 		}
-		if out, err := run(ctx, "podman", args...); err != nil {
-			if memLimit > 0 && exitCode(err) == oomExitCode {
-				return fmt.Errorf("pip install in %s was killed (exit %d), most likely by its memory limit of %s "+
-					"(%d bytes, runtime.agent_memory_limit, the agents' own limit): raise runtime.agent_memory_limit, "+
-					"or set it to \"none\" for this install, and re-run: %w: %s",
-					image, oomExitCode, FormatMemory(memLimit), memLimit, err, tailLines(string(out), 40))
-			}
-			return fmt.Errorf("pip install in %s failed: %w: %s", image, err, tailLines(string(out), 40))
+		return runFetch(ctx, run, "pip install", image, memLimit, args)
+	}
+}
+
+// goPublicProxy is where a connected install gets modules. GoOfflineDir is where
+// an offline directory (--from) keeps them: the part of a module cache that go
+// also reads as a proxy (design §8.11).
+const (
+	goPublicProxy = "https://proxy.golang.org"
+	GoOfflineDir  = "go/cache/download"
+)
+
+// goDownloadEnv is the whole Go configuration of an install (design §8.7.2):
+// modules come from the public proxy only (no "direct", so go never runs git
+// or contacts a host go.mod names), nothing skips go.sum or the checksum
+// database, a toolchain line downloads no compiler, and no setting saved in
+// the image applies. -modcacherw because a cache of read-only directories
+// could not be removed after a failed install.
+func goDownloadEnv(proxy, modCache string) []string {
+	return []string{
+		"GOENV=off",
+		"GOPROXY=" + proxy,
+		"GOVCS=*:off",
+		"GOSUMDB=sum.golang.org",
+		"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOINSECURE=",
+		"GOTOOLCHAIN=local",
+		"GOWORK=off",
+		"GOAUTH=off",
+		"GOFLAGS=-modcacherw",
+		"GOMODCACHE=" + modCache,
+	}
+}
+
+// GoFetcher downloads the modules of the go.mod beside goSumPath into the
+// staging directory, inside image (GitHub #81). Only those two files are
+// mounted, and they are the caller's private copies (WriteLockfiles);
+// "go mod download" runs no module's code. The memory bound is as for
+// PipFetcher. offlineDir "" is a connected install; a directory is one that
+// GoOfflineCommand filled, read with no network at all. The checksum database
+// is then out of reach, so a module go.sum does not list is refused.
+func GoFetcher(run Runner, image, goSumPath, offlineDir string, memLimit int64) Fetcher {
+	return func(ctx context.Context, dir string) error {
+		if err := ValidImageRef(image); err != nil {
+			return err
 		}
+		goModPath := filepath.Join(filepath.Dir(goSumPath), "go.mod")
+		sources := []string{goModPath, goSumPath, dir}
+		proxy := goPublicProxy
+		args := append([]string{"run", "--rm", "--pull=never", "--userns=keep-id"}, spawn.MemoryLimitFlags(memLimit)...)
+		if offlineDir != "" {
+			modules := filepath.Join(offlineDir, GoOfflineDir)
+			sources = append(sources, modules)
+			proxy = "file:///proxy"
+			args = append(args, "--network=none", "-v", modules+":/proxy:ro,z")
+		}
+		for _, src := range sources {
+			if err := validMountSource(src); err != nil {
+				return err
+			}
+		}
+		args = append(args,
+			"-v", goModPath+":/lock/go.mod:ro,z",
+			"-v", goSumPath+":/lock/go.sum:ro,z",
+			"-v", dir+":/staging:rw,z",
+			"--workdir", "/lock",
+		)
+		for _, kv := range goDownloadEnv(proxy, "/staging/"+projectdeps.GoModCacheDir) {
+			args = append(args, "-e", kv)
+		}
+		args = append(args, "--entrypoint", "go", "--", image, "mod", "download")
+		err := runFetch(ctx, run, "go mod download", image, memLimit, args)
+		if err != nil && offlineDir != "" && strings.Contains(err.Error(), "sum.golang.org/lookup") {
+			return fmt.Errorf("go.sum does not list every module of go.mod, and without a network no other check is possible: where there is a network, run `go mod tidy` in the project and bring the new go.sum here: %w", err)
+		}
+		return err
+	}
+}
+
+// ChooseGo returns the first image that has a Go toolchain, and its version.
+// Unlike Python's, the images need not agree: a module cache is source.
+func ChooseGo(ctx context.Context, run Runner, images []string, memLimit int64) (image, version string, err error) {
+	for _, img := range images {
+		if err := ValidImageRef(img); err != nil {
+			return "", "", err
+		}
+		args := append([]string{"run", "--rm", "--pull=never", "--network=none"}, spawn.MemoryLimitFlags(memLimit)...)
+		args = append(args, "--entrypoint", "go", "--", img, "env", "GOVERSION")
+		out, runErr := run(ctx, "podman", args...)
+		if v := strings.TrimSpace(string(out)); runErr == nil && v != "" {
+			return img, v, nil
+		}
+	}
+	return "", "", fmt.Errorf("no role image has a usable Go toolchain: %s", strings.Join(images, ", "))
+}
+
+// runFetch runs one install container; what names its program in an error. A
+// container killed at its memory bound says so (GitHub #428).
+func runFetch(ctx context.Context, run Runner, what, image string, memLimit int64, args []string) error {
+	out, err := run(ctx, "podman", args...)
+	if err == nil {
 		return nil
 	}
+	if memLimit > 0 && exitCode(err) == oomExitCode {
+		return fmt.Errorf("%s in %s was killed (exit %d), most likely by its memory limit of %s "+
+			"(%d bytes, runtime.agent_memory_limit, the agents' own limit): raise runtime.agent_memory_limit, "+
+			"or set it to \"none\" for this install, and re-run: %w: %s",
+			what, image, oomExitCode, FormatMemory(memLimit), memLimit, err, tailLines(string(out), 40))
+	}
+	return fmt.Errorf("%s in %s failed: %w: %s", what, image, err, tailLines(string(out), 40))
 }
 
 // oomExitCode is the status podman run exits with when the container is
@@ -222,15 +321,28 @@ func validMountSource(p string) error {
 	return nil
 }
 
-// ConfinedLockfile refuses a lockfile path outside the project root. The
-// planner already confines it (resolveLockfilePath, design §7a item 2); the
-// installer checks again because the path becomes a bind-mount source.
-func ConfinedLockfile(projectRoot, lockfilePath string) error {
-	rel, err := filepath.Rel(projectRoot, lockfilePath)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("lockfile %s is not inside the project root %s", lockfilePath, projectRoot)
+// WriteLockfiles writes the bytes p's key was computed over into a private
+// temporary directory, and returns the lockfile's path there (go.mod beside
+// it for go) and a cleanup. The containers mount these copies, never the
+// checkout's files: agents can write the checkout, and could swap a file for a
+// link to a host file between a check and podman's mount (design §8.7.2 item 9).
+func WriteLockfiles(p projectdeps.Plan) (lockfilePath string, cleanup func(), err error) {
+	dir, err := os.MkdirTemp("", "vornik-deps-")
+	if err != nil {
+		return "", nil, err
 	}
-	return nil
+	cleanup = func() { _ = os.RemoveAll(dir) }
+	files := map[string][]byte{filepath.Base(p.LockfilePath): p.Lockfile}
+	if p.Entry.Ecosystem == projectdeps.EcosystemGo {
+		files["go.mod"] = p.GoMod
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return filepath.Join(dir, filepath.Base(p.LockfilePath)), cleanup, nil
 }
 
 // WheelhouseCommand is what the operator runs on a CONNECTED host to build the
@@ -239,14 +351,24 @@ func ConfinedLockfile(projectRoot, lockfilePath string) error {
 // directory. Every config-derived token is shell-quoted: the command is meant
 // to be pasted, and a lockfile path or image reference is config (review F4).
 func WheelhouseCommand(image, lockfilePath string) string {
-	return "podman run --rm --userns=keep-id -v " + shellQuote(lockfilePath+":/lock/requirements.lock:ro,z") +
-		` -v "$PWD/wheelhouse":/wheelhouse:rw,z --entrypoint python3 -- ` + shellQuote(image) +
+	return "mkdir -p wheelhouse && podman run --rm --userns=keep-id -v " + textutil.ShellQuote(lockfilePath+":/lock/requirements.lock:ro,z") +
+		` -v "$PWD/wheelhouse":/wheelhouse:rw,z --entrypoint python3 -- ` + textutil.ShellQuote(image) +
 		" -m pip download --require-hashes --only-binary=:all: -r /lock/requirements.lock -d /wheelhouse"
 }
 
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+// GoOfflineCommand is WheelhouseCommand for Go: it downloads the modules of
+// the go.mod beside goSumPath into go/ of the same directory, with the settings
+// of a connected install.
+func GoOfflineCommand(image, goSumPath string) string {
+	goModPath := filepath.Join(filepath.Dir(goSumPath), "go.mod")
+	cmd := "mkdir -p wheelhouse && podman run --rm --userns=keep-id" +
+		" -v " + textutil.ShellQuote(goModPath+":/lock/go.mod:ro,z") +
+		" -v " + textutil.ShellQuote(goSumPath+":/lock/go.sum:ro,z") +
+		` -v "$PWD/wheelhouse":/wheelhouse:rw,z --workdir /lock`
+	for _, kv := range goDownloadEnv(goPublicProxy, "/wheelhouse/go") {
+		cmd += " -e " + textutil.ShellQuote(kv)
+	}
+	return cmd + " --entrypoint go -- " + textutil.ShellQuote(image) + " mod download"
 }
 
 // Materialise installs key into store unless it is already complete: staging
@@ -270,32 +392,12 @@ func Materialise(ctx context.Context, store *projectdeps.Store, key string, fetc
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return "", fmt.Errorf("stat %s: %w", target, statErr)
 	}
-	if err := os.MkdirAll(store.Root(), 0o755); err != nil {
-		return "", fmt.Errorf("create deps root %s: %w", store.Root(), err)
-	}
-	staging, err := os.MkdirTemp(store.Root(), ".staging-")
+	staging, err := stage(ctx, store, key, fetch, meta)
 	if err != nil {
-		return "", fmt.Errorf("create staging dir under %s: %w", store.Root(), err)
+		return "", err
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
-
-	if err := fetch(ctx, staging); err != nil {
-		return "", fmt.Errorf("install %s: %w", key, err)
-	}
-	if err := projectdeps.WriteSiteCustomise(staging); err != nil {
-		return "", err
-	}
-	meta.Key = key
-	if meta.Completed.IsZero() {
-		meta.Completed = time.Now().UTC()
-	}
-	if err := writeMarker(filepath.Join(staging, projectdeps.CompletionMarker), meta); err != nil {
-		return "", err
-	}
-	if err := makeReadable(staging); err != nil {
-		return "", fmt.Errorf("make %s readable: %w", key, err)
-	}
-	if err := os.Rename(staging, target); err != nil {
+	if err := store.Locked(ctx, func() error { return os.Rename(staging, target) }); err != nil {
 		// Another installer of the same key won the race; its result is
 		// byte-identical by construction (the key IS the content).
 		if done, checkErr := store.IsMaterialised(key); checkErr == nil && done {
@@ -307,6 +409,95 @@ func Materialise(ctx context.Context, store *projectdeps.Store, key string, fetc
 		return "", fmt.Errorf("fsync deps root after publishing %s: %w", key, err)
 	}
 	return target, nil
+}
+
+// stagingPrefix starts the name of a tree that is being built.
+const stagingPrefix = ".staging-"
+
+// stage builds key's complete tree in a staging directory under the store's
+// root, which the caller publishes or removes. A failure leaves nothing.
+func stage(ctx context.Context, store *projectdeps.Store, key string, fetch Fetcher, meta projectdeps.MarkerMeta) (staging string, err error) {
+	if err := os.MkdirAll(store.Root(), 0o755); err != nil {
+		return "", fmt.Errorf("create deps root %s: %w", store.Root(), err)
+	}
+	dir, err := os.MkdirTemp(store.Root(), stagingPrefix)
+	if err != nil {
+		return "", fmt.Errorf("create staging dir under %s: %w", store.Root(), err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	if err := fetch(ctx, dir); err != nil {
+		return "", fmt.Errorf("install %s: %w", key, err)
+	}
+	if err := projectdeps.WriteSiteCustomise(dir); err != nil {
+		return "", err
+	}
+	meta.Key = key
+	if meta.Completed.IsZero() {
+		meta.Completed = time.Now().UTC()
+	}
+	if err := writeMarker(filepath.Join(dir, projectdeps.CompletionMarker), meta); err != nil {
+		return "", err
+	}
+	if err := makeReadable(dir); err != nil {
+		return "", fmt.Errorf("make %s readable: %w", key, err)
+	}
+	return dir, nil
+}
+
+// ReplacedInfix marks a tree that Replace moved aside: <key>.replaced-<time>.
+const ReplacedInfix = ".replaced-"
+
+// asideTime is the time in the name of a tree that was moved aside.
+const asideTime = "20060102T150405.000Z"
+
+// Replace installs key anew and moves whatever is there aside, returning where
+// ("" when nothing was). The new tree is complete before the old one is
+// touched. The old one is not removed: a running step may have it mounted, and
+// a mount follows the directory when it is renamed but not when it is emptied
+// (design §8.12).
+func Replace(ctx context.Context, store *projectdeps.Store, key string, fetch Fetcher, meta projectdeps.MarkerMeta) (previous string, err error) {
+	staging, err := stage(ctx, store, key, fetch, meta)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	// Under the lock, so that a prune cannot judge the old tree and then move
+	// the new one (design §8.16.5).
+	if err := store.Locked(ctx, func() error {
+		previous, err = swap(store.Path(key), staging)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("publish %s: %w", key, err)
+	}
+	if err := fsyncDir(store.Root()); err != nil {
+		return previous, fmt.Errorf("fsync deps root after publishing %s: %w", key, err)
+	}
+	return previous, nil
+}
+
+// swap moves target aside, if it is there, and puts staging in its place.
+func swap(target, staging string) (previous string, err error) {
+	if _, err := os.Lstat(target); err == nil {
+		previous = target + ReplacedInfix + time.Now().UTC().Format(asideTime)
+		if err := os.Rename(target, previous); err != nil {
+			return "", fmt.Errorf("move %s aside: %w", target, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := os.Rename(staging, target); err != nil {
+		if previous != "" {
+			if back := os.Rename(previous, target); back != nil {
+				return "", fmt.Errorf("%w; the previous tree is at %s and could not be moved back: %v", err, previous, back)
+			}
+		}
+		return "", err
+	}
+	return previous, nil
 }
 
 // writeMarker writes and fsyncs the marker (0644), then fsyncs its directory:
@@ -391,7 +582,7 @@ func checkOwnerUID(root string, uid int) error {
 		return fmt.Errorf("cannot verify the owner of %s on this platform", root)
 	}
 	if owner != uid {
-		return fmt.Errorf("%s is owned by uid %d and this is uid %d: run `vornikctl deps install` as the user that runs the daemon", root, owner, uid)
+		return fmt.Errorf("%s is owned by uid %d and this is uid %d: run `vornikctl deps` as the user that runs the daemon", root, owner, uid)
 	}
 	return nil
 }

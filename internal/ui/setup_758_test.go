@@ -42,7 +42,7 @@ func setupVisibleText758(body string) string {
 func TestSetup758_ThreeStepsInOrder(t *testing.T) {
 	body := renderSetup758(t, NewServer(WithOnboardingDetector(onboarding.Detector{Config: &config.Config{}})))
 	last := -1
-	for _, step := range []string{"1. Connect a model", "2. Choose what it is for", "3. Say hello", "Long-term memory: optional, set up later", "Setup details"} {
+	for _, step := range []string{"1. Connect a model", "2. Choose what it is for", "Long-term memory: optional", "3. Say hello", "Setup details"} {
 		i := strings.Index(body, step)
 		if i < 0 || i < last {
 			t.Fatalf("%q missing or out of order", step)
@@ -50,7 +50,7 @@ func TestSetup758_ThreeStepsInOrder(t *testing.T) {
 		last = i
 	}
 	if !strings.Contains(body, `<details id="memory"`) {
-		t.Error("memory is an optional, collapsed section after the first answer")
+		t.Error("memory is an optional, collapsed section before the first answer")
 	}
 }
 
@@ -82,7 +82,7 @@ func TestSetup758_UseCasesSayWhetherTheirProjectExists(t *testing.T) {
 	// The apply step waits for the daemon to go down and come back, and
 	// falls back to the shell command after 300 s (design W1).
 	for _, want := range []string{"waitForRestart", "300000", "120000", "NO_SUPERVISOR", "ALREADY_APPLYING", "JOB_RUNNING", "FILE_EXISTS", "AbortSignal.timeout", "systemctl --user restart vornik"} {
-		if !strings.Contains(body, want) {
+		if !strings.Contains(body+setupJS1184(t), want) {
 			t.Errorf("the apply script lacks %q", want)
 		}
 	}

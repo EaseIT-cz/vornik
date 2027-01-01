@@ -41,16 +41,19 @@ type emersionIMAPClient struct {
 	client *imapclient.Client
 	closed bool
 
-	// lastCfg holds the IMAPDialConfig passed at the most recent
-	// successful Connect call. Reconnect reuses it so the channel
+	// lastCfg holds the IMAPDialConfig of the most recent Connect
+	// call, successful or not. Reconnect reuses it so the channel
 	// doesn't have to thread credentials through a second time.
-	// Zero-value means "Connect has never succeeded" — Reconnect
+	// Zero-value means "Connect was never called" — Reconnect
 	// in that state returns an error rather than dialling against
 	// empty credentials.
 	lastCfg IMAPDialConfig
 }
 
 func (c *emersionIMAPClient) Connect(ctx context.Context, cfg IMAPDialConfig) error {
+	c.mu.Lock()
+	c.lastCfg = cfg
+	c.mu.Unlock()
 	port := cfg.Port
 	if port == 0 {
 		port = 993
@@ -82,15 +85,14 @@ func (c *emersionIMAPClient) Connect(ctx context.Context, cfg IMAPDialConfig) er
 	c.mu.Lock()
 	c.client = cli
 	c.closed = false
-	c.lastCfg = cfg
 	c.mu.Unlock()
 	return nil
 }
 
 // Reconnect tears down the existing IMAP connection (if any) and
 // dials a fresh one using the credentials cached on the most recent
-// successful Connect. Returns a sentinel-shaped error when Connect
-// has never succeeded — the channel layer uses that as the signal
+// Connect. Returns a sentinel-shaped error when Connect
+// was never called — the channel layer uses that as the signal
 // to wait for the next poll cycle instead of looping on a
 // dead client.
 //
@@ -104,7 +106,7 @@ func (c *emersionIMAPClient) Reconnect(ctx context.Context) error {
 	cfg := c.lastCfg
 	c.mu.Unlock()
 	if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.Username) == "" {
-		return errors.New("IMAP client: not connected — Reconnect requires a prior successful Connect")
+		return errors.New("IMAP client: not connected — Reconnect requires a prior Connect")
 	}
 	// Tear down whatever's there. Ignore Close errors — we're about
 	// to throw away the connection regardless.
@@ -123,7 +125,7 @@ func (c *emersionIMAPClient) FetchUnseen(ctx context.Context) ([]RawMessage, err
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil {
-		return nil, errors.New("IMAP client: not connected")
+		return nil, errIMAPNotConnected
 	}
 
 	// NOOP forces the server to flush any queued untagged responses
@@ -203,7 +205,7 @@ func (c *emersionIMAPClient) MarkSeen(ctx context.Context, uid string) error {
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil {
-		return errors.New("IMAP client: not connected")
+		return errIMAPNotConnected
 	}
 
 	parsed, err := strconv.ParseUint(uid, 10, 32)

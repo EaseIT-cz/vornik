@@ -22,6 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"vornik.io/vornik/internal/fieldguard"
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/projectarchive"
 )
 
@@ -96,8 +97,16 @@ func (a *LifecycleServiceAdapter) ScheduleDeleteNow(ctx context.Context, project
 
 // DeleteNowAndWait forwards to the underlying service: delete-now that waits
 // for the wipe's outcome (GitHub #365).
-func (a *LifecycleServiceAdapter) DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration) (projectarchive.DeleteNowResult, error) {
-	return a.Service.DeleteNowAndWait(ctx, projectID, isArchived, wait)
+func (a *LifecycleServiceAdapter) DeleteNowAndWait(ctx context.Context, projectID string, isArchived bool, wait time.Duration, confirmedBy string) (projectarchive.DeleteNowResult, error) {
+	return a.Service.DeleteNowAndWait(ctx, projectID, isArchived, wait, confirmedBy)
+}
+
+// RestrictedRecords forwards to the underlying service's count (GitHub #1474).
+func (a *LifecycleServiceAdapter) RestrictedRecords(ctx context.Context, projectID string) (persistence.RestrictedRecords, error) {
+	if a.Service.RestrictedRecords == nil {
+		return persistence.RestrictedRecords{}, nil
+	}
+	return a.Service.RestrictedRecords(ctx, projectID, time.Time{})
 }
 
 // LifecyclePatcher exposes the UI package's YAML patcher as the
@@ -142,6 +151,11 @@ type yamlPatch struct {
 	Path          []string
 	Value         any
 	RemoveIfEmpty bool
+	// KeepZero writes a zero value even when the mapping that would hold it
+	// is absent. Without it such a patch is dropped, which is right for a
+	// setting whose zero means "left out" and wrong for one where it is a
+	// choice.
+	KeepZero bool
 }
 
 // applyYAMLPatches parses content as YAML, applies each patch in
@@ -211,7 +225,7 @@ func applyOnePatch(rootMapping *yaml.Node, p yamlPatch) error {
 			// patch actually has a non-empty value to write,
 			// otherwise we'd be creating empty parent maps for
 			// no reason.
-			if patchIsEmpty(p) {
+			if patchIsEmpty(p) && !p.KeepZero {
 				return nil
 			}
 			newKey := &yaml.Node{Kind: yaml.ScalarNode, Value: segment}

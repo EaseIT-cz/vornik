@@ -23,7 +23,7 @@
             {{end}}
 
             <div class="glass rounded-xl border border-dark-700 p-5 text-sm space-y-1">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider mb-2">Running now</h2>
+                <h2 class="text-sm font-medium text-gray-400 mb-2">Running now</h2>
                 {{if .Endpoint}}
                 <p class="text-gray-300">Provider: <span class="font-mono">{{.Endpoint}}</span></p>
                 <p class="text-gray-300">Model: <span class="font-mono">{{.Model}}</span></p>
@@ -33,7 +33,7 @@
             </div>
 
             <form method="post" action="/ui/model-provider" class="glass rounded-xl border border-dark-700 p-5 space-y-3" autocomplete="off">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider">Connect a provider</h2>
+                <h2 class="text-sm font-medium text-gray-400">Connect a provider</h2>
                 <div>
                     <label for="mp-endpoint" class="block text-xs text-gray-400 mb-1">Base URL (https)</label>
                     <input id="mp-endpoint" name="endpoint" type="url" required maxlength="2048" value="{{.FormEndpoint}}" placeholder="https://openrouter.ai/api/v1" class="w-full bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">

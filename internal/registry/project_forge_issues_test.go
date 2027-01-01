@@ -22,7 +22,7 @@ func TestForgeIssuePolicyScopes(t *testing.T) {
 		t.Fatal("empty scope")
 	}
 	p.Forge.Issues.Repos = []string{"../r"}
-	if p.Forge.Issues.Validate() == nil {
+	if p.Validate("p.yaml") == nil {
 		t.Fatal("invalid repo")
 	}
 	p.Forge.Issues.Repos = nil

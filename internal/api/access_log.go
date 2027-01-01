@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/httpx/realip"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // AccessLogMiddleware emits one structured log line per HTTP
@@ -117,7 +118,7 @@ func truncateUA(ua string) string {
 	if len(ua) <= max {
 		return ua
 	}
-	return ua[:max] + "…"
+	return textutil.TruncateBytes(ua, max) + "…"
 }
 
 // accessRecorder wraps http.ResponseWriter to capture the

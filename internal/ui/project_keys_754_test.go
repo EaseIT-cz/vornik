@@ -22,6 +22,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -66,6 +67,7 @@ func (r keysRig754) do(t *testing.T, method, path string, b keysSessionBackend, 
 	t.Helper()
 	req := httptest.NewRequest(method, path, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	if form != nil {
 		req.Body = httpBody(form.Encode())
@@ -263,6 +265,7 @@ func TestProjectKeys754_OwnerIsStillRefusedOtherAdminMutations(t *testing.T) {
 	r := newKeysRig()
 	req := httptest.NewRequest(http.MethodPost, keysPath754, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	var captured *http.Request
 	api.AuthMiddleware(api.AuthConfig{Enabled: true, SessionBackend: owner754})(http.HandlerFunc(func(_ http.ResponseWriter, rr *http.Request) {

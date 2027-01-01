@@ -1,5 +1,7 @@
 package assetschema
 
+import "vornik.io/vornik/internal/registry"
+
 // Project schema — the curated editable surface for registry.Project.
 //
 // Phase 1 covers the operational tuning blocks (identity, scheduling,
@@ -15,7 +17,7 @@ package assetschema
 
 // ProjectSchema returns the curated form schema for a project asset.
 func ProjectSchema() AssetSchema {
-	return AssetSchema{
+	return markZeroChoices(AssetSchema{
 		Asset: "project",
 		Sections: []Section{
 			{
@@ -27,7 +29,7 @@ func ProjectSchema() AssetSchema {
 					{Path: "swarmId", Label: "Swarm", Kind: KindString, Required: true, Help: "The swarm definition this project uses."},
 					{Path: "defaultWorkflowId", Label: "Default workflow", Kind: KindString, Required: true},
 					{Path: "adaptiveCandidateWorkflows", Label: "Adaptive candidate workflows", Kind: KindStringList, Help: "Menu the lead picks from in the adaptive router; each must resolve to a known workflow."},
-					{Path: "config_assistant_enabled", Label: "Configuration assistant enabled", Kind: KindBool, Advanced: true, Help: "Per-project assistant kill switch. Only explicit false disables; leave unset in raw YAML to inherit the enabled default."},
+					{Path: "config_assistant_enabled", Label: "Configuration assistant enabled", Kind: KindBool, Advanced: true, Help: "Per-project assistant kill switch. Only explicit false disables; unset keeps it enabled."},
 					// Surfaced in the form rather than deferred to YAML on purpose:
 					// invisibility is what caused the 2026-07-30 census to find five
 					// projects with every memory chunk unscoped. An operator who
@@ -57,6 +59,7 @@ func ProjectSchema() AssetSchema {
 					{Path: "autonomy.evaluate_timeout", Label: "Evaluate timeout", Kind: KindDuration, Advanced: true},
 					{Path: "autonomy.preCheck", Label: "Pre-check", Kind: KindString, Advanced: true, Help: "Optional pre-check workflow/gate before firing."},
 					{Path: "autonomy.preCheckWorkflowMinDuration", Label: "Pre-check min duration", Kind: KindDuration, Advanced: true, Default: "12m"},
+					{Path: "autonomy.preCheckAlertAfter", Label: "Alert after unreachable ticks", Kind: KindInt, Advanced: true, Default: "2", Help: "Consecutive ticks that must find a service the pre-check needs unreachable before the operator is alerted (GitHub #1166)."},
 					{Path: "autonomy.duplicateWindow", Label: "Duplicate window", Kind: KindDuration, Advanced: true},
 					{Path: "autonomy.contextFilePath", Label: "Context file path", Kind: KindString, Advanced: true},
 					{Path: "autonomy.userContextFilePath", Label: "User context file path", Kind: KindString, Advanced: true},
@@ -64,6 +67,17 @@ func ProjectSchema() AssetSchema {
 					{Path: "autonomy.cronTaskType", Label: "Cron task type", Kind: KindString, Advanced: true},
 					{Path: "autonomy.workflow_id", Label: "Backlog workflow", Kind: KindString, Advanced: true, Help: "Workflow ID for backlog-mode tasks; empty = project default workflow."},
 					{Path: "backlogDeposits.maxPerTask", Label: "Max deposits/task", Kind: KindInt, Advanced: true, Help: "Cap on backlog_deposit tool calls per task (default 10)."},
+				},
+			},
+			{
+				Title:    "Missions",
+				Advanced: true,
+				Help:     "Limits for what this project's missions may start.",
+				Fields: []Field{
+					{Path: "missions.workflows", Label: "Allowed workflows", Kind: KindStringList, Help: "Workflow IDs a mission may start. Empty = every workflow of the project."},
+					{Path: "missions.call_projects", Label: "Projects a mission may call", Kind: KindStringList, Help: "Project IDs a mission's task may call with a call_project step. Empty = none. The called project must accept calls from this one."},
+					{Path: "missions.max_open_tasks", Label: "Max open tasks", Kind: KindInt, Help: "Tasks one mission may have open at a time, 1 to 5. Empty or 0 = 5."},
+					{Path: "missions.max_draft_rounds", Label: "Rounds on one draft", Kind: KindInt, Help: "How often a mission may work on the comments and failed checks of one draft it opened before each further round waits for your approval, 1 to 10. Empty or 0 = 3."},
 				},
 			},
 			{
@@ -137,7 +151,9 @@ func ProjectSchema() AssetSchema {
 				Advanced: true,
 				Help:     "Governs whether autonomous writes derived from untrusted content are parked/refused for operator review.",
 				Fields: []Field{
-					{Path: "taint_lineage.mode", Label: "Mode", Kind: KindEnum, Enum: []string{"off", "advisory", "enforce"}, Help: "Empty = inherit daemon default. enforce parks tainted forge writes and refuses tainted query_api writes."},
+					{Path: "taint_lineage.mode", Label: "Mode", Kind: KindEnum, Enum: []string{"off", "advisory", "enforce", "judge"}, Help: "Empty = inherit daemon default. enforce holds a change request, and refuses an API write or a changing tool call, that follows outside text. judge lets a model decide those first."},
+					{Path: "taint_lineage.judge_model", Label: "Judge model", Kind: KindString, Help: "Decides held writes in mode judge. Of another model family than the models that do the work. Empty = the daemon's; with neither, judge runs as enforce."},
+					{Path: "taint_lineage.include_subtasks", Label: "Include subtasks", Kind: KindBool, Help: "Also hold a write when only a subtask, or a task called in another project, read the outside text. Off here does not switch off the daemon's."},
 				},
 			},
 			{
@@ -172,7 +188,7 @@ func ProjectSchema() AssetSchema {
 					{Path: "trading.analysis_evidence.enabled", Label: "Analysis evidence gate", Kind: KindBool, Help: "Fail the strategist step unless its tool audit shows every held, benchmark and entry-universe symbol was examined and carried values match tool outputs."},
 					{Path: "trading.analysis_evidence.min_daily_bars", Label: "Min daily bars for evidence", Kind: KindInt, Help: "Bars a get_historical_bars fallback must return to count as examining a symbol. Must be positive when enabled."},
 					{Path: "trading.analysis_evidence.benchmark_symbols", Label: "Benchmark symbols", Kind: KindStringList, Help: "Examined every tick alongside held and entry-universe symbols."},
-					{Path: "trading.notify_fills_chat_id", Label: "Notify fills chat ID", Kind: KindString},
+					{Path: "trading.notify_fills_chat_id", Label: "Notify fills chat ID", Kind: KindInt},
 					// Scorecard/regime entry floor — dark by default; both enabled flags
 					// gate the code-enforced scorecard_floor verifier.
 					{Path: "trading.scorecard.enabled", Label: "Scorecard floor enabled", Kind: KindBool, Help: "Enable the code-enforced scorecard entry floor. Off = no-op."},
@@ -221,7 +237,7 @@ func ProjectSchema() AssetSchema {
 				},
 			},
 		},
-	}
+	}, registry.Project{})
 }
 
 // ProjectDeferredPaths are registry.Project yaml leaves intentionally NOT
@@ -240,6 +256,7 @@ var ProjectDeferredPaths = []string{
 	"forge.issues.comments_enabled",
 	"forge.issues.close_batches_enabled",
 	"forge.issues.customer_lines_enabled", // GitHub #1180
+	"forge.issues.open_change_requests",   // GitHub #1260
 	"forge.issues.dry_run",
 	// Part 24 §24.6 (#920): rendered by the agent admin verbs on an agent
 	// project and approved on the phone; never set in the operator form.
@@ -269,6 +286,9 @@ var ProjectDeferredPaths = []string{
 	// decide what the hourly sweep brings into memory; YAML-only like the
 	// trust root above.
 	"memory.mirror_paths",
+	// Lifts the disclosure marks for the mirror (#1316): a deliberate config
+	// edit like the paths above, never a checkbox.
+	"memory.mirror_marked_files",
 	// Companion hint controls (#634, companion hardening design §13 H6):
 	// hints on/off and muted hint ids, a deliberate config edit.
 	"companion.hints",
@@ -357,7 +377,7 @@ var ProjectDeferredPaths = []string{
 	"forge.github.repo",
 	// The GitLab connection (GitHub #1133), YAML-only like the GitHub block
 	// beside it: an instance URL, a token's variable name, private ranges.
-	"forge.gitlab.base_url", "forge.gitlab.token_env", "forge.gitlab.allowed_cidrs",
+	"forge.gitlab.base_url", "forge.gitlab.token_env", "forge.gitlab.allowed_cidrs", "forge.gitlab.labels_on_open",
 	// Issue triage grants are operator-reviewed YAML-only policy beside App credentials.
 	"forge.issues.repos", "forge.issues.labels_enabled",
 	"forge.issues.allowed_labels", "forge.issues.close_enabled",
@@ -392,7 +412,7 @@ var ProjectDeferredPaths = []string{
 	"allowSpawn.templates", "allowSpawn.maxSpawnsPerDay",
 	// Lifecycle — managed by archive/restore actions, not free editing.
 	"lifecycle.status", "lifecycle.archivedAt", "lifecycle.scheduledDeleteAt",
-	"lifecycle.reason", "lifecycle.archivedBy",
+	"lifecycle.reason", "lifecycle.archivedBy", "lifecycle.restrictedDeletionConfirmedBy",
 	// Git-over-HTTPS workspace access (Task 3.2). Surfaced in the
 	// project-detail Git-access panel; set via raw YAML.
 	"git.enabled",

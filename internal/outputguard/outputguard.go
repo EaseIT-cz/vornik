@@ -51,6 +51,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Severity levels mirror the four tiers used by Turnstone's
@@ -378,6 +381,7 @@ func ScanWithProvenance(content string, prov Provenance) Report {
 		active = append(active, rules...)
 		active = append(active, cred...)
 	}
+	text := []byte(content)
 	for _, r := range active {
 		// Skip injection-class rules for first-party content.
 		// Secret-class rules (credential leakage, encoded
@@ -385,15 +389,14 @@ func ScanWithProvenance(content string, prov Provenance) Report {
 		if prov == ProvenanceFirstParty && r.class == classInjection {
 			continue
 		}
-		matches := r.re.FindAllStringIndex(content, -1)
-		for _, m := range matches {
+		for _, m := range secrets.Matches(string(r.kind), r.re, text) {
 			start, end := m[0], m[1]
 			if r.verify != nil && !r.verify(content, start, end) {
 				continue
 			}
 			evidence := content[start:end]
 			if len(evidence) > 200 {
-				evidence = evidence[:200] + "…"
+				evidence = textutil.TruncateBytes(evidence, 200) + "…"
 			}
 			findings = append(findings, Finding{
 				Kind:     r.kind,
@@ -426,53 +429,20 @@ func Scan(content string) Report {
 // for those, just with a warning banner.
 //
 // The marker shape is "[REDACTED:<kind>]" so downstream
-// consumers can still distinguish what was removed. Spans
-// are processed back-to-front so earlier offsets stay valid
-// while we rewrite later ones.
+// consumers can still distinguish what was removed. The
+// replacement is secrets.Redact, so findings that overlap
+// become one marker over the whole range (GitHub #1419).
 func Redact(content string, report Report) string {
-	if !report.HasFinding() {
-		return content
-	}
-	type span struct {
-		start, end int
-		marker     string
-	}
-	highSpans := make([]span, 0)
+	var high []secrets.Finding
 	for _, f := range report.Findings {
-		if f.Severity != SeverityHigh {
-			continue
+		if f.Severity == SeverityHigh {
+			high = append(high, secrets.Finding{Type: string(f.Kind), Start: f.Start, End: f.End})
 		}
-		highSpans = append(highSpans, span{
-			start:  f.Start,
-			end:    f.End,
-			marker: fmt.Sprintf("[REDACTED:%s]", f.Kind),
-		})
 	}
-	if len(highSpans) == 0 {
+	if len(high) == 0 {
 		return content
 	}
-	// Sort by start desc so back-to-front splicing keeps the
-	// earlier indices valid.
-	for i := 1; i < len(highSpans); i++ {
-		for j := i; j > 0 && highSpans[j].start > highSpans[j-1].start; j-- {
-			highSpans[j], highSpans[j-1] = highSpans[j-1], highSpans[j]
-		}
-	}
-	var b strings.Builder
-	b.Grow(len(content))
-	b.WriteString(content)
-	out := b.String()
-	for _, s := range highSpans {
-		// Don't redact spans that have already been
-		// overlapped by a later splice (shouldn't happen
-		// given non-overlapping regex matches, but cheap
-		// defense).
-		if s.start < 0 || s.end > len(out) || s.start >= s.end {
-			continue
-		}
-		out = out[:s.start] + s.marker + out[s.end:]
-	}
-	return out
+	return string(secrets.Redact([]byte(content), high))
 }
 
 // FormatBanner returns a short operator-facing summary of the

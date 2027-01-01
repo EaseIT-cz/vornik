@@ -29,6 +29,12 @@ func NewChatAdapter(e *Engine) *ChatAdapter {
 	return &ChatAdapter{engine: e}
 }
 
+// Open reports whether config_assistant.chat_entrypoint is on now. The
+// channels ask before they treat a message as a request (GitHub #1486).
+func (a *ChatAdapter) Open() bool {
+	return a != nil && a.engine != nil && a.engine.Config != nil && a.engine.Config().ChatEntrypoint
+}
+
 // ProposeFromChat runs one request and renders the outcome as chat prose.
 //
 // It never returns "": every path says something. A chat that goes quiet is

@@ -113,3 +113,9 @@ func TestProjectDataTables_CascadeChildrenCovered(t *testing.T) {
 	}
 	t.Logf("cascading foreign keys into wiped tables: %d checked", checked)
 }
+
+// GitHub #1494: a sweep of one project leaves every row of the others.
+func TestIntegrationRetention1494_WholeDatabase(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunRetentionWholeDatabaseSuite(t, db.DB, NewProjectDataCleanupRepository(db.DB, memory.EvictProjectEmbeddingCache), true)
+}

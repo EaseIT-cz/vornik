@@ -108,16 +108,17 @@ func TestSQLite_ArtifactDeleteBatches(t *testing.T) {
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	s := New(db, zerolog.Nop(), WithClock(func() time.Time { return now }))
 	ctx := context.Background()
-	const rows = sqliteDeleteBatch + 7
+	const rows = artifactDeleteBatch + 7
 	for i := 0; i < rows; i++ {
 		_, err := db.ExecContext(ctx, `INSERT INTO artifacts (id, project_id, name, artifact_class, storage_path, created_at)
 			VALUES ($1, 'p', 'a', 'OUTPUT', '', $2)`, "a-"+time.Duration(i).String(), persistence.SQLiteTime(now.AddDate(0, 0, -90)))
 		require.NoError(t, err)
 	}
-	files, n, err := s.pruneArtifacts(ctx, "p", now.AddDate(0, 0, -60), "", false)
-	require.NoError(t, err)
-	assert.Zero(t, files)
-	assert.Equal(t, rows, n)
+	at := now.AddDate(0, 0, -60)
+	var c Counts
+	require.NoError(t, s.pruneArtifacts(ctx, "p", artifactsDue{at, at, at}, false, &c))
+	assert.Zero(t, c.ArtifactFiles)
+	assert.Equal(t, rows, c.Artifacts)
 	var left int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts`).Scan(&left))
 	assert.Zero(t, left)

@@ -19,12 +19,14 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/authz"
+	"vornik.io/vornik/internal/httpx/realip"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -34,6 +36,8 @@ type credentialSessionWiring struct {
 	// backend authenticates the session cookie. It PREPENDS to the auth
 	// chain, so a cookie is tried before the Bearer backends.
 	backend auth.Backend
+	// logout serves POST /ui/logout.
+	logout http.Handler
 	// options carry the exchange route's own dependencies.
 	options []api.ServerOption
 }
@@ -94,6 +98,8 @@ func (c *Container) buildCredentialSession() *credentialSessionWiring {
 
 	return &credentialSessionWiring{
 		backend: backend,
+		logout: authsession.Logout{Logger: c.Logger, SessionID: api.SessionIDFromContext, Revoke: store.Revoke,
+			Secure: realip.RequestIsHTTPS},
 		options: []api.ServerOption{
 			api.WithSessionExchange(accounts, store, lifetime, c.Config.Auth.Session.AllowInsecureExchange),
 		},

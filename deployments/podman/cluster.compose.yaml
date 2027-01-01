@@ -34,6 +34,9 @@
 # │  postgres is on trusted only — it is provably unreachable from the dmz.    │
 # └─────────────────────────────────────────────────────────────────────────────┘
 #
+# Needs the Enterprise Edition: relaying webhooks is part of it, and a Community
+# webhook node does not start.
+#
 # Prerequisites:
 #   1. Generate mTLS certs: bash deployments/podman/gen-cluster-certs.sh
 #   2. Copy and configure: cp deployments/podman/.env.example deployments/podman/.env
@@ -42,6 +45,11 @@
 # Full docs: deployments/podman/README.md (Role-specialized cluster section)
 
 version: "3.8"
+
+# A project of its own. Without it podman-compose names the project after the
+# folder, which the single-node stacks here share: "down -v" of the cluster then
+# also deletes their volumes, the database included (GitHub #1571).
+name: vornik-cluster
 
 networks:
   # "Trusted" network: postgres + UI + worker nodes. In production this
@@ -63,6 +71,8 @@ volumes:
     name: vornik-cluster-postgres-data
   cluster-worker-data:
     name: vornik-cluster-worker-data
+  cluster-worker-containers:
+    name: vornik-cluster-worker-containers
   cluster-ui-data:
     name: vornik-cluster-ui-data
 
@@ -145,8 +155,13 @@ services:
       VORNIK_CONFIG:      /etc/vornik/config.yaml
       VORNIK_CONFIGS_DIR: /etc/vornik/configs
       VORNIK_DATA_DIR:    /var/lib/vornik
+      # The daemon does not start until the licence is accepted (.env.example).
+      VORNIK_EULA_ACCEPTED_HASH: ${VORNIK_EULA_ACCEPTED_HASH:-}
 
+      POSTGRES_DB:               ${POSTGRES_DB:-vornik}
+      POSTGRES_USER:             ${POSTGRES_USER:-vornik}
       VORNIK_DATABASE_PASSWORD:  ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deployments/podman/.env - the quickstart generates one}
+      VORNIK_API_KEY:            ${CLUSTER_API_KEY:?set CLUSTER_API_KEY in deployments/podman/.env - see .env.example}
       VORNIK_CHAT_API_KEY:       ${VORNIK_CHAT_API_KEY:-}
       VORNIK_AGENT_LLM_API_KEY:  ${VORNIK_AGENT_LLM_API_KEY:-}
       VORNIK_EMBEDDING_API_KEY:  ${VORNIK_EMBEDDING_API_KEY:-}
@@ -154,7 +169,7 @@ services:
 
       CHAT_ENDPOINT:      ${CHAT_ENDPOINT:-}
       CHAT_MODEL:         ${CHAT_MODEL:-}
-      AGENT_LLM_ENDPOINT: ${AGENT_LLM_ENDPOINT:-}
+      AGENT_LLM_ENDPOINT: ${AGENT_LLM_ENDPOINT:-http://host.containers.internal:8080/api/v1}
       AGENT_LLM_MODEL:    ${AGENT_LLM_MODEL:-}
     volumes:
       - ./config/ui.yaml:/etc/vornik/config.yaml:ro,Z
@@ -162,7 +177,8 @@ services:
       # project/swarm/workflow files back into the registry tree when an
       # operator creates or edits them. Workers/webhook keep this mount
       # read-only (below) since they only ever read config.
-      - ../../configs:/etc/vornik/configs:rw,Z
+      # z, not Z: the three nodes share this folder, and Z would shut the others out.
+      - ../../configs:/etc/vornik/configs:rw,z
       - cluster-ui-data:/var/lib/vornik
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/livez"]
@@ -191,8 +207,9 @@ services:
   #   trusted — reaches postgres and the UI node
   #   dmz     — reachable by webhook nodes on their relay upstream :8443
   #
-  # The host podman socket is mounted so agent containers spawn on the host,
-  # exactly as in the single-node compose.
+  # Runs Podman inside this container, as the Helm chart does by default, so the
+  # agents see the worker's own files. The host's Podman would look for those
+  # paths on the host and not find them (quickstart-host-daemon-install-design.md).
   # -------------------------------------------------------------------------
   vornik-worker:
     container_name: vornik-cluster-worker
@@ -218,19 +235,23 @@ services:
     ports:
       # Internal API port (data-plane, health). In production this is
       # not publicly exposed — only the UI node's reverse proxy serves users.
-      - "${CLUSTER_WORKER_API_PORT:-8082}:8080"
+      # From this host only; CLUSTER_WORKER_BIND=0.0.0.0 opens both ports.
+      - "${CLUSTER_WORKER_BIND:-127.0.0.1}:${CLUSTER_WORKER_API_PORT:-8082}:8080"
       # mTLS relay-ingress for DMZ webhook nodes. In production this is
-      # the ONE firewall hole: DMZ webhook subnet → worker :8443.
-      - "${CLUSTER_WORKER_RELAY_PORT:-8443}:8443"
+      # the ONE firewall hole: DMZ webhook subnet → worker :8443. Here the webhook
+      # node reaches it over the dmz network, not through this port.
+      - "${CLUSTER_WORKER_BIND:-127.0.0.1}:${CLUSTER_WORKER_RELAY_PORT:-8443}:8443"
     environment:
       VORNIK_CONFIG:      /etc/vornik/config.yaml
       VORNIK_CONFIGS_DIR: /etc/vornik/configs
       VORNIK_DATA_DIR:    /var/lib/vornik
+      # The daemon does not start until the licence is accepted (.env.example).
+      VORNIK_EULA_ACCEPTED_HASH: ${VORNIK_EULA_ACCEPTED_HASH:-}
 
-      # Host-socket runtime: worker spawns agent containers via host podman.
-      CONTAINER_HOST: unix:///var/run/podman/podman.sock
-
+      POSTGRES_DB:               ${POSTGRES_DB:-vornik}
+      POSTGRES_USER:             ${POSTGRES_USER:-vornik}
       VORNIK_DATABASE_PASSWORD:  ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deployments/podman/.env - the quickstart generates one}
+      VORNIK_API_KEY:            ${CLUSTER_API_KEY:?set CLUSTER_API_KEY in deployments/podman/.env - see .env.example}
       VORNIK_CHAT_API_KEY:       ${VORNIK_CHAT_API_KEY:-}
       VORNIK_AGENT_LLM_API_KEY:  ${VORNIK_AGENT_LLM_API_KEY:-}
       VORNIK_EMBEDDING_API_KEY:  ${VORNIK_EMBEDDING_API_KEY:-}
@@ -238,23 +259,27 @@ services:
 
       CHAT_ENDPOINT:      ${CHAT_ENDPOINT:-}
       CHAT_MODEL:         ${CHAT_MODEL:-}
-      AGENT_LLM_ENDPOINT: ${AGENT_LLM_ENDPOINT:-}
+      AGENT_LLM_ENDPOINT: ${AGENT_LLM_ENDPOINT:-http://host.containers.internal:8080/api/v1}
       AGENT_LLM_MODEL:    ${AGENT_LLM_MODEL:-}
 
       AGENT_IMAGE: ${AGENT_IMAGE:-ghcr.io/easeit-cz/vornik-agent:latest}
     volumes:
       - ./config/worker.yaml:/etc/vornik/config.yaml:ro,Z
-      - ../../configs:/etc/vornik/configs:ro,Z
+      - ../../configs:/etc/vornik/configs:ro,z
       - cluster-worker-data:/var/lib/vornik
-      - ${PODMAN_SOCK:-/run/user/1000/podman/podman.sock}:/var/run/podman/podman.sock
+      # The agent image and the agents' containers. It survives a new worker.
+      - cluster-worker-containers:/var/lib/containers
       # mTLS server cert + key for the relay-ingress listener.
       # Generated by gen-cluster-certs.sh; never committed.
       - ./certs/worker-server.crt:/etc/vornik/tls/server.crt:ro,Z
       - ./certs/worker-server.key:/etc/vornik/tls/server.key:ro,Z
       # CA cert used to verify incoming client certs (webhook nodes).
-      - ./certs/ca.crt:/etc/vornik/tls/client-ca.crt:ro,Z
+      - ./certs/ca.crt:/etc/vornik/tls/client-ca.crt:ro,z
+    # Podman in a container needs this. Under rootless Podman it gives no more
+    # than your own user's rights on the host.
+    privileged: true
     healthcheck:
-      test: ["CMD", "/usr/local/bin/vornikctl", "doctor"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/livez"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -307,19 +332,20 @@ services:
       VORNIK_CONFIG:      /etc/vornik/config.yaml
       VORNIK_CONFIGS_DIR: /etc/vornik/configs
       VORNIK_DATA_DIR:    /var/lib/vornik
+      # The daemon does not start until the licence is accepted (.env.example).
+      VORNIK_EULA_ACCEPTED_HASH: ${VORNIK_EULA_ACCEPTED_HASH:-}
 
-      # NOTE: No VORNIK_DATABASE_PASSWORD — webhook nodes have no DB access.
-      # Only the webhook signing secrets and mTLS identity are needed.
-      VORNIK_CHAT_API_KEY:       ${VORNIK_CHAT_API_KEY:-}
+      # No database, API or model key: this node checks signatures and relays.
+      # It needs the webhook signing secrets and its mTLS identity only.
     volumes:
       - ./config/webhook.yaml:/etc/vornik/config.yaml:ro,Z
-      - ../../configs:/etc/vornik/configs:ro,Z
+      - ../../configs:/etc/vornik/configs:ro,z
       # mTLS client cert + key for outbound relay calls to vornik-worker:8443.
       # Generated by gen-cluster-certs.sh; never committed.
       - ./certs/webhook-client.crt:/etc/vornik/tls/client.crt:ro,Z
       - ./certs/webhook-client.key:/etc/vornik/tls/client.key:ro,Z
       # CA cert used to verify the worker's server cert.
-      - ./certs/ca.crt:/etc/vornik/tls/ca.crt:ro,Z
+      - ./certs/ca.crt:/etc/vornik/tls/ca.crt:ro,z
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/livez"]
       interval: 30s

@@ -67,7 +67,7 @@ func enterAccountCredential(t *testing.T, f *agentAdminFixture, name, value stri
 	if err != nil {
 		t.Fatalf("slot: %+v %v", res, err)
 	}
-	if err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte(value)); err != nil {
+	if _, err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte(value)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

@@ -35,8 +35,8 @@ func fakeHostChecks(t *testing.T) *string {
 	var gotRev = new(string)
 	*gotRev = "<not called>"
 	orig := doctorHostChecks
-	doctorHostChecks = func(_ context.Context, daemonRevision string) []doctorCheck {
-		*gotRev = daemonRevision
+	doctorHostChecks = func(_ context.Context, daemon doctorDaemon) []doctorCheck {
+		*gotRev = daemon.Revision
 		return []doctorCheck{
 			{Name: "podman_config", Status: "OK", Message: "podman OK"},
 			{Name: "image_freshness", Status: "OK", Message: "images match"},
@@ -77,7 +77,7 @@ func TestDoctor_RunsHostChecksLocallyInPlaceOfThePointer(t *testing.T) {
 // "unexpected end of JSON input" (S2 code review, review-20260926-f198 #8).
 func TestMergeHostChecksJSON_ToleratesMissingOrNullChecks(t *testing.T) {
 	for _, body := range []string{`{"summary":"x"}`, `{"checks":null,"summary":"x"}`} {
-		out, err := mergeHostChecksJSON(context.Background(), []byte(body), "")
+		out, err := mergeHostChecksJSON(context.Background(), []byte(body), doctorDaemon{})
 		if err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
@@ -160,5 +160,25 @@ func TestDoctorFix_CleansGitForTheWorktreesTheDaemonRemoved(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "proj/task_x" {
 		t.Errorf("git cleanup ran for %v, want exactly the removed worktree proj/task_x", got)
+	}
+}
+
+// GitHub #1291: --fix acts on the daemon that answered, so its version and user
+// must reach the host checks.
+func TestDoctor_FixKnowsTheDaemonsReleaseAndUser(t *testing.T) {
+	withDoctorServer(t, `{"checks":[{"name":"host_checks","status":"OK"}],"daemon_revision":"0123456789ab","daemon_version":"2027.1.0","daemon_uid":0}`)
+	var got doctorDaemon
+	orig := doctorHostChecks
+	doctorHostChecks = func(_ context.Context, d doctorDaemon) []doctorCheck { got = d; return nil }
+	t.Cleanup(func() { doctorHostChecks = orig })
+	for _, jsonOut := range []bool{false, true} {
+		got = doctorDaemon{}
+		resetDoctorFlags(t, jsonOut, true)
+		if _, err := captureStdoutFunc(t, func() error { return runDoctor(doctorCmd, nil) }); err != nil {
+			t.Fatal(err)
+		}
+		if got.Version != "2027.1.0" || got.UID == nil || *got.UID != 0 || got.Revision != "0123456789ab" {
+			t.Errorf("json=%v: host checks got %+v", jsonOut, got)
+		}
 	}
 }

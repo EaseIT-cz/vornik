@@ -320,7 +320,7 @@ func TestOllamaGenerate_PerRequestModelOverride(t *testing.T) {
 	body := bytes.NewBufferString(`{"model":"google/gemini-2.5-pro","stream":false,"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -353,7 +353,7 @@ func TestOllamaGenerate_OmittedModelFallsBackToProvider(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -382,7 +382,7 @@ func TestOllamaGenerate_PromptOnlySynthesizesSingleUserMessage(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"prompt":"just the prompt"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -406,7 +406,7 @@ func TestOllamaGenerate_SystemPlusPromptSynthesizesTwoMessages(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"system":"you are terse","prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -438,7 +438,7 @@ func TestOllamaGenerate_StreamingEmitsNDJSON(t *testing.T) {
 	body := bytes.NewBufferString(`{"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}

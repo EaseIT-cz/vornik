@@ -70,9 +70,9 @@ func TestDetectorAllowlistStillSuppressesHeuristics(t *testing.T) {
 	}
 }
 
-// The corpus-wide property, asserted over every shipped rule rather than a
-// sample, so a pattern added later is covered without anyone extending a list.
-// This is what buys the regression signal in place of a suppression counter.
+// The property for a sample of the shipped patterns: a pattern added later needs
+// its own line here. This is the regression signal in place of a suppression
+// counter.
 func TestNoDefaultAllowlistEntryCanSuppressAnyStrongPattern(t *testing.T) {
 	d := realDetector(t)
 
@@ -81,6 +81,9 @@ func TestNoDefaultAllowlistEntryCanSuppressAnyStrongPattern(t *testing.T) {
 		{"aws_access_key", "AKIAIOSFODNN7EXAMPLE"},
 		{"connection_string", "postgres://admin:pw<x>y@db.internal:5432/prod"},
 		{"openai_key", "sk-exampleABCDEFGHIJKLMNOPQRSTUVWXYZ012345"},
+		{"telegram_bot_token", "123456789:AAExampleTokenForTestsOnly_01234567"},               // #1404
+		{"vornik_api_key", "sk-vornik-example.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU"},              // #1433
+		{"vornik_connector_token", "vo_at_" + "Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StUv1Wx3Yz5Ab7C"}, // #1438
 	}
 	for _, tc := range cases {
 		t.Run(tc.pattern, func(t *testing.T) {

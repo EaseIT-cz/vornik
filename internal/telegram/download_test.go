@@ -155,3 +155,42 @@ func TestDownloadFileAllowsUnderLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, payload, string(body))
 }
+
+// GitHub #1548: a download that broke off left its first part on the disk,
+// where a task could take it for the file.
+func TestDownloadFile_ABrokenDownloadLeavesNoPart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("only a part"))
+	}))
+	defer server.Close()
+	hc := &http.Client{Transport: &rewritingTransport{base: http.DefaultTransport, targetHost: server.URL}}
+	bot, err := NewBot(BotConfig{Token: "unused", AllowUnlistedUsers: true}, chat.NewClient("https://api.example.com", "test-key", "m"), WithHTTPClient(hc))
+	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "f.bin")
+	require.Error(t, bot.downloadFile(context.Background(), "fake/f.bin", dest))
+	require.NoFileExists(t, dest)
+}
+
+// The broken download of a second file with the same name took the first one
+// away (review of the batch, 2026-12-27).
+func TestDownloadFile_ABrokenDownloadKeepsTheEarlierFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("only a part"))
+	}))
+	defer server.Close()
+	hc := &http.Client{Transport: &rewritingTransport{base: http.DefaultTransport, targetHost: server.URL}}
+	bot, err := NewBot(BotConfig{Token: "unused", AllowUnlistedUsers: true}, chat.NewClient("https://api.example.com", "test-key", "m"), WithHTTPClient(hc))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "f.bin")
+	require.NoError(t, os.WriteFile(dest, []byte("the earlier file"), 0o600))
+	require.Error(t, bot.downloadFile(context.Background(), "fake/f.bin", dest))
+	body, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, "the earlier file", string(body))
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, left, 1)
+}

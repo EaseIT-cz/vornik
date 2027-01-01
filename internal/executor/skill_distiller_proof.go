@@ -174,7 +174,7 @@ func (e *Executor) distillGoalOriginRefusal(root *persistence.Task) string {
 	// the absence of a chat turn. goal_origin is stamped by that one site
 	// and never updated (goal_origin_sites_test.go, repotest), so this
 	// narrows the inference for exactly that surface.
-	switch root.GoalOrigin {
+	switch persistence.GoalOriginSurface(root.GoalOrigin) {
 	case persistence.TaskGoalOriginDoctor:
 		return "goal_origin_unproven"
 	case persistence.TaskGoalOriginUI:

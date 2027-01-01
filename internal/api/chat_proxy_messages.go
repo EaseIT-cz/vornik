@@ -7,6 +7,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/config"
 )
 
 // AnthropicMessages serves POST /v1/messages.
@@ -32,7 +34,7 @@ func (s *Server) AnthropicCountTokens(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, _, ok := s.authorizeChatProxyProject(w, r); !ok {
+	if _, _, ok := s.authorizeChatProxyProject(w, r, d); !ok {
 		return
 	}
 	n := 0
@@ -56,6 +58,15 @@ func (s *Server) AnthropicCountTokens(w http.ResponseWriter, r *http.Request) {
 type requestError struct{ code, msg string }
 
 func (e *requestError) Error() string { return e.msg }
+
+// requestErrorCode is the code of a refusal.
+func requestErrorCode(err error) string {
+	var re *requestError
+	if errors.As(err, &re) {
+		return re.code
+	}
+	return "INVALID_REQUEST"
+}
 
 func refuse(code, format string, a ...any) error {
 	return &requestError{code: code, msg: fmt.Sprintf(format, a...)}
@@ -138,11 +149,14 @@ type anthropicRequest struct {
 		Type         string `json:"type"`
 		BudgetTokens int    `json:"budget_tokens"`
 	} `json:"thinking"`
+	OutputConfig *struct {
+		Effort string `json:"effort"`
+	} `json:"output_config"`
 	Stream bool `json:"stream"`
 }
 
 var anthropicKnownFields = map[string]bool{"model": true, "system": true, "messages": true, "tools": true,
-	"max_tokens": true, "temperature": true, "thinking": true, "stream": true}
+	"max_tokens": true, "temperature": true, "thinking": true, "output_config": true, "stream": true}
 
 // anthropicBlocks reads a content value: a string is one text block.
 func anthropicBlocks(raw json.RawMessage) ([]anthropicBlock, error) {
@@ -176,7 +190,17 @@ func anthropicChatRequest(body []byte) (chat.ChatRequest, error) {
 	out.Temperature = in.Temperature
 	if t := in.Thinking; t != nil {
 		out.ReasoningEffort = thinkingEffort(t.Type, t.BudgetTokens)
+		if t.Type == "enabled" {
+			out.ReasoningBudgetTokens = t.BudgetTokens // the client's cap (GitHub #1259)
+		}
 	}
+	// The client's own effort wins over the level read from its budget;
+	// thinking it switched off stays off. An effort Vornik does not know says
+	// nothing, so the budget's level stays.
+	if o := in.OutputConfig; o != nil && o.Effort != "" && config.ValidReasoningLevel(o.Effort) && out.ReasoningEffort != "none" {
+		out.ReasoningEffort = o.Effort
+	}
+
 	for _, t := range in.Tools {
 		if !anthropicServesTool(t.Type) {
 			continue // a server tool (web search): Vornik runs none; dropped, logged by decode
@@ -401,14 +425,16 @@ type anthropicDialect struct{ s *Server }
 func (d anthropicDialect) decode(w http.ResponseWriter, body []byte) (chat.ChatRequest, bool) {
 	req, err := anthropicChatRequest(body)
 	if err != nil {
-		code := "INVALID_REQUEST"
-		if re, ok := err.(*requestError); ok {
-			code = re.code
-		}
-		d.errorReply(w, http.StatusBadRequest, code, err.Error())
+		d.errorReply(w, http.StatusBadRequest, requestErrorCode(err), err.Error())
 		return req, false
 	}
 	logIgnoredFields(d.s.logger, "messages", body, anthropicKnownFields)
+	var nested struct {
+		OutputConfig json.RawMessage `json:"output_config"`
+	}
+	if json.Unmarshal(body, &nested) == nil {
+		logIgnoredFields(d.s.logger, "messages.output_config", nested.OutputConfig, map[string]bool{"effort": true})
+	}
 	logDroppedTools(d.s.logger, "messages", droppedToolTypes(body, anthropicServesTool))
 	return req, true
 }
@@ -453,31 +479,43 @@ func anthropicError(typ, code, msg string) map[string]any {
 	return map[string]any{"type": "error", "error": map[string]any{"type": typ, "message": msg, "code": code}}
 }
 
+func (anthropicDialect) fit(p chat.Provider, _ *chat.ChatRequest) chat.Provider { return p }
+
 func (anthropicDialect) errorReply(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(anthropicError(anthropicErrorType(status), code, msg))
 }
 
-// anthropicStopReason maps a finish reason; tool calls are tool_use whatever
-// the provider said.
+// anthropicStopReason maps a finish reason. A cut-off reply is max_tokens, with
+// or without tool calls, as Anthropic sends it (GitHub #1269). Any other reply
+// with tool calls is tool_use. The stop reason alone does not protect a client:
+// Claude Code runs a whole call that arrives with max_tokens, so cut arguments
+// must also fail the tool's input check (toolInput).
 func anthropicStopReason(finish string, hasTools bool) string {
 	switch {
-	case hasTools:
-		return "tool_use"
 	case finish == "length":
 		return "max_tokens"
+	case hasTools:
+		return "tool_use"
 	}
 	return "end_turn"
 }
 
-// toolInput is a tool call's arguments as a JSON object; anything else is {}.
+// toolInput is a tool call's arguments as a JSON object, {} for none. Input
+// has to be an object, so arguments that are not one go under INVALID_JSON,
+// the key Anthropic's docs use for unparseable input: with {} a client would
+// run the tool on empty input (GitHub #1269).
 func toolInput(args string) json.RawMessage {
-	var obj map[string]any
-	if json.Unmarshal([]byte(args), &obj) != nil || obj == nil {
+	if a := strings.TrimSpace(args); a == "" || a == "null" {
 		return json.RawMessage("{}")
 	}
-	return json.RawMessage(args)
+	var obj map[string]any
+	if json.Unmarshal([]byte(args), &obj) == nil {
+		return json.RawMessage(args)
+	}
+	wrapped, _ := json.Marshal(map[string]string{"INVALID_JSON": args}) // cannot fail
+	return wrapped
 }
 
 func respMessage(resp *chat.ChatResponse) chat.Message {

@@ -26,6 +26,8 @@ func (s *stubReplaySafetyClassifier) IsReplaySafe(toolName string) bool {
 	return false
 }
 
+func (s *stubReplaySafetyClassifier) SetTools(tools []string) { s.tools = tools }
+
 // Snapshot satisfies the snapshotable duck-type in AdminBlackBoxSideEffects.
 func (s *stubReplaySafetyClassifier) Snapshot() []string {
 	return s.tools

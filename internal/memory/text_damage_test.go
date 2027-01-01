@@ -108,13 +108,6 @@ func TestStorageFloor_WritersRefuseDamagedRowsBeforeTheDatabase(t *testing.T) {
 	if !errors.Is(err, ErrDamagedText) {
 		t.Errorf("UpsertChunks must refuse the whole batch with ErrDamagedText; got %v", err)
 	}
-
-	err = repo.insertOperatorCorrection(ctx, &operatorCorrectionRow{
-		ID: "c3", ProjectID: "p", SourceName: "correction", Content: "fix\x00ed", ContentHash: "h",
-	})
-	if !errors.Is(err, ErrDamagedText) {
-		t.Errorf("insertOperatorCorrection must refuse damaged text with ErrDamagedText; got %v", err)
-	}
 }
 
 func TestTextDamageGate_QuarantinesDamagedAndAllowsClean(t *testing.T) {

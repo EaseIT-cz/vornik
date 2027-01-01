@@ -22,8 +22,12 @@
 
 node:
   profile: worker
+  # The task pages need an executor to pause, resume or retry a task, so this
+  # node serves the console too. A reverse proxy sends the API, task, project
+  # and admin pages here and the rest to the ui node (README.md).
+  serve_ui: true
   # Preset worker expands to:
-  #   serve_ui:       false
+  #   serve_ui:       false  (switched on above)
   #   serve_api:      true   (data-plane / control endpoints + relay-ingress)
   #   serve_webhooks: false  (worker does NOT receive raw webhook traffic)
   #   run_workers:    true   (scheduler + executor + all singletons)
@@ -38,6 +42,8 @@ node:
     client_ca:   "/etc/vornik/tls/client-ca.crt"
 
 server:
+  # An agent with no network of its own reaches the daemon here.
+  unix_socket: /run/vornik/vornik.sock
   address: "0.0.0.0:8080"
   read_timeout: 30s
   write_timeout: 30s
@@ -61,19 +67,29 @@ scheduler:
 
 logging:
   level: info
-  format: json
 
+# Every request needs the key (GitHub #1564). cluster.compose.yaml passes
+# CLUSTER_API_KEY from .env and does not start without it.
 api:
-  auth_enabled: false
-  # api_keys:
-  #   - "${VORNIK_API_KEY}"
+  auth_enabled: true
+  api_keys:
+    - "${VORNIK_API_KEY}"
+
+# The operator's key also opens the admin pages and `vornikctl cluster status`.
+admin:
+  enabled: true
+  allowed_keys:
+    - "${VORNIK_API_KEY}"
 
 metrics:
   enabled: false
   addr: ":9090"
 
 runtime:
+  # Agents run as uid 1000, which the daemon maps to its own user, so an agent
+  # can read and write its task's files (GitHub #1565).
   run_as_user: "1000:1000"
+  userns_mode: "keep-id"
   project_workspace_path: /var/lib/vornik/workspaces
 
   agent_llm:
@@ -82,6 +98,7 @@ runtime:
     api_key: "${VORNIK_AGENT_LLM_API_KEY}"
 
 chat:
+  enabled: true  # agents and the console reach the model through this client
   provider: "http"
   endpoint: "${CHAT_ENDPOINT}"
   model: "${CHAT_MODEL}"

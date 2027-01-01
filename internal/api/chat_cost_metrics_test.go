@@ -189,7 +189,7 @@ func TestChatCompletions_RecordsExternalAPIUsage(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("User-Agent", "openai-python/1.0")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
@@ -224,9 +224,9 @@ func TestChatCompletions_RecordsExternalAPIUsage(t *testing.T) {
 }
 
 // TestChatCompletions_SkipsUsageWhenAgentHeadersSet pins the
-// critical de-duplication contract: when X-Vornik-Task-ID or
-// X-Vornik-Execution-ID is set, the request is from an internal
-// swarm agent which will flush its own workflow_step row via
+// critical de-duplication contract: an agent's key with
+// X-Vornik-Task-ID or X-Vornik-Execution-ID is an internal
+// swarm agent, which will flush its own workflow_step row via
 // /api/v1/internal/llm-usage. Recording here would double-bill.
 func TestChatCompletions_SkipsUsageWhenAgentHeadersSet(t *testing.T) {
 	repo := &recordingUsageRepo{}
@@ -235,6 +235,7 @@ func TestChatCompletions_SkipsUsageWhenAgentHeadersSet(t *testing.T) {
 		promptToks: 100, completToks: 50,
 	}
 	s := NewServer(WithChatProvider(prov), WithLLMUsageRepository(repo))
+	s.projectRegistry = registryOfModel1756("p1", "test-model")
 
 	for _, header := range []string{"X-Vornik-Task-ID", "X-Vornik-Execution-ID"} {
 		t.Run(header, func(t *testing.T) {
@@ -242,7 +243,7 @@ func TestChatCompletions_SkipsUsageWhenAgentHeadersSet(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 			req.Header.Set(header, "some-id")
 			rr := httptest.NewRecorder()
-			s.ChatCompletions(rr, req)
+			s.ChatCompletions(rr, asAgent(req))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d", rr.Code)
 			}
@@ -269,7 +270,7 @@ func TestChatCompletions_UsesProjectHeaderForBilling(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	req.Header.Set("X-Vornik-Project-ID", "tenant-acme")
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -301,7 +302,7 @@ func TestChatCompletions_ExternalBillingProjectFallback(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	rows := waitForUsageRows(t, repo, 1)
 	if len(rows) != 1 {
 		t.Fatalf("recorded %d rows, want 1", len(rows))
@@ -325,7 +326,7 @@ func TestChatCompletions_SkipsUsageOnZeroTokens(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if len(repo.recorded()) != 0 {
 		t.Errorf("zero-token call recorded %d rows; expected 0", len(repo.recorded()))
 	}
@@ -344,7 +345,7 @@ func TestChatCompletions_RecordsWithoutPricingWhenPathUnset(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	rows := waitForUsageRows(t, repo, 1)
 	if len(rows) != 1 {
 		t.Fatalf("got %d rows", len(rows))
@@ -371,7 +372,7 @@ func TestOllamaChat_RecordsExternalAPIUsage_NonStreaming(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	req.Header.Set("User-Agent", "ollama-cli/0.5")
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -404,7 +405,7 @@ func TestOllamaChat_RecordsExternalAPIUsage_Streaming(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -432,7 +433,7 @@ func TestOllamaChat_SkipsUsageWhenAgentHeadersSet(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	req.Header.Set("X-Vornik-Task-ID", "task_x")
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if len(repo.recorded()) != 0 {
 		t.Errorf("internal agent /api/chat: recorded %d rows; expected 0", len(repo.recorded()))
 	}
@@ -450,7 +451,7 @@ func TestOllamaGenerate_RecordsExternalAPIUsage(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":false,"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -474,7 +475,7 @@ func TestRecordChatAPIUsage_RepoErrorIsBestEffort(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200 even when usage repo errored (best-effort recording)", rr.Code)
 	}
@@ -492,7 +493,7 @@ func TestRecordChatAPIUsage_NoRepoIsNoOp(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rr.Code)
 	}

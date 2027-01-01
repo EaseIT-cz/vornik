@@ -1,5 +1,7 @@
 package assetschema
 
+import "vornik.io/vornik/internal/registry"
+
 // Workflow schema — curated editable surface for registry.Workflow and
 // its repeating steps{} MAP collection. The difference from the swarm's
 // roles[] is map-key identity (KeyIsMapKey): a step's id is the YAML map
@@ -19,7 +21,7 @@ package assetschema
 
 // WorkflowSchema returns the curated form schema for a workflow asset.
 func WorkflowSchema() AssetSchema {
-	return AssetSchema{
+	return markZeroChoices(AssetSchema{
 		Asset: "workflow",
 		Sections: []Section{
 			{
@@ -29,7 +31,7 @@ func WorkflowSchema() AssetSchema {
 					{Path: "displayName", Label: "Display name", Kind: KindString},
 					{Path: "description", Label: "Description", Kind: KindString, Multiline: true, Help: "One-paragraph summary; required by the workflow-shape doctor check and shown in the picker."},
 					{Path: "version", Label: "Version", Kind: KindString},
-					{Path: "config_assistant_enabled", Label: "Configuration assistant enabled", Kind: KindBool, Advanced: true, Help: "Per-workflow assistant kill switch. Only explicit false disables; leave unset in raw YAML to inherit the enabled default."},
+					{Path: "config_assistant_enabled", Label: "Configuration assistant enabled", Kind: KindBool, Advanced: true, Help: "Per-workflow assistant kill switch. Only explicit false disables; unset keeps it enabled."},
 				},
 			},
 			{
@@ -40,6 +42,7 @@ func WorkflowSchema() AssetSchema {
 					{Path: "maxIterations", Label: "Max iterations", Kind: KindInt, Default: "20", Help: "Global cap on step transitions per execution."},
 					{Path: "maxWallClock", Label: "Max wall-clock", Kind: KindDuration, Help: `Hard ceiling on one execution (e.g. "30m", "1h"). Empty = no cap.`},
 					{Path: "cleanup_artifacts", Label: "Cleanup artifacts", Kind: KindStringList, Help: "Workspace-relative paths the executor deletes before the entrypoint runs."},
+					{Path: "deliverables", Label: "Deliverables", Kind: KindStringList, Help: "File names or globs, without a folder, of the output files meant for the person who gets the result. Only these are sent; the message says how many others stay with the task. Empty = every output file is sent."},
 					{Path: "context_inputs", Label: "Context inputs", Kind: KindStringList, Help: "Task context keys (such as a REST caller's --context-json) that reach this workflow's agents as a 'Task inputs' block in every step's prompt. Undeclared keys reach no agent; system keys such as prompt, args and repo_scope are refused."},
 				},
 			},
@@ -81,6 +84,7 @@ func WorkflowSchema() AssetSchema {
 					// for a free-keyed map, and a half-rendered one that dropped
 					// keys on save would be worse than editing the YAML.
 					"on_outcome",
+					"require_csv",           // []WorkflowCSV: a list of blocks, like gates (GitHub #1372)
 					"payload",               // map[string]any — call_project input
 					"params",                // map[string]any — spawn_project params
 					"initial_task.workflow", // *WorkflowInitialTask
@@ -103,7 +107,7 @@ func WorkflowSchema() AssetSchema {
 				},
 			},
 		},
-	}
+	}, registry.Workflow{})
 }
 
 // workflowStepItemSchema is the per-item form for one registry.WorkflowStep.
@@ -121,7 +125,7 @@ func workflowStepItemSchema() AssetSchema {
 					{Path: "on_success", Label: "On success", Kind: KindString, Help: "Next step/terminal id on success."},
 					{Path: "on_fail", Label: "On fail", Kind: KindString, Help: "Step/terminal id on failure. Empty = fail the execution."},
 					{Path: "timeout", Label: "Timeout", Kind: KindDuration, Help: `Per-step wall-clock (e.g. "30m"). Empty = no per-step cap.`},
-					{Path: "maxToolIterations", Label: "Max tool calls", Kind: KindInt, Help: "Lowers, never raises, the tool-call budget the step's role gets. Empty = the role's budget. Ignored for warm roles."},
+					{Path: "maxToolIterations", Label: "Max tool calls", Kind: KindInt, Help: "Lowers, never raises, the tool-call budget the step's role gets. Empty = the role's budget."},
 				},
 			},
 			{
@@ -152,7 +156,7 @@ func workflowStepItemSchema() AssetSchema {
 					{Path: "stage_child_artifacts", Label: "Stage child artifacts", Kind: KindBool, Help: "On a resume-after-children consumer step: stage this job's delegated children's output artifacts into artifacts/in/ (job-scoped by task lineage). For aggregating workflows like deep-research."},
 					{Path: "stage_child_artifacts_include", Label: "Stage child artifacts: include glob", Kind: KindString, Help: "Optional filter on stage_child_artifacts: stage only the children's artifacts whose name matches this glob (e.g. findings-*.md). Matched against the artifact's own name, not the staged <childID>- prefix. Empty stages every artifact of each child's latest completed execution. Use it to keep response transcripts out of an aggregating step's input. A child with no matching artifact is reported under inputArtifactsSummary.empty."},
 					{Path: "require_output_glob", Label: "Required output glob", Kind: KindString, Help: "Output-file contract: a file matching this glob must be freshly written during the step or it fails (one corrective retry). Prefix project/ to check the task worktree; otherwise the ephemeral staging workspace is checked."},
-					{Path: "require_review_actions", Label: "Require review actions", Kind: KindBool, Help: "The file require_output_glob matched is a review: within its first 150 words it must open with a Verdict: line and a numbered ## Actions list, or No action: ship. Refused like the output contract: one corrective retry, then on_fail."},
+					{Path: "require_review_actions", Label: "Require review actions", Kind: KindBool, Help: "The file require_output_glob matched is a review: within its first 150 words it must open with a Verdict: line and a numbered ## Actions list, or No action: ship. Refused like the output contract: one corrective retry, then on_fail. A complete list that is only too long is accepted after the retry."},
 					{Path: "require_tools", Label: "Required tools", Kind: KindStringList, Help: "Tool contract: each named tool must complete SUCCESSFULLY at least once during the step, or it fails (one corrective retry). The sibling of require_output_glob — it exists because prose-mandatory is not mandatory: on 2026-08-25 an agent was told in its prompt that a Jira duplicate check was mandatory, the check 401'd, and the task still reported success. Names match the qualified mcp__server__tool form or the bare tool name, like allowedTools."},
 					{Path: "auth_failure_mode", Label: "On connector auth failure", Kind: KindEnum, Enum: []string{"fail", "continue"}, Help: "Whether an auth-class (HTTP 401/403) tool failure fails this step. Default fail, and it needs no declaration — a connector that loses auth degrades every workflow that touches it. Choose continue ONLY for a step that deliberately degrades across connectors (try Slack, fall back to email). It opts out of ROUTING only: the failure is still recorded, still counted by the connector_auth doctor check, and still raises the operator alert."},
 					{Path: "gating_reviews", Label: "Gating reviews", Kind: KindBool, Help: "On forge.post_review: post a real APPROVE/REQUEST_CHANGES review."},
@@ -161,10 +165,13 @@ func workflowStepItemSchema() AssetSchema {
 					{Path: "check_run", Label: "Check run", Kind: KindBool, Help: "On forge.post_review: also post a 'Vornik review' check run, neutral unless check_conclusion says otherwise (GitHub #801)."},
 					{Path: "check_conclusion", Label: "Check-run conclusion", Kind: KindEnum, Enum: []string{"", "from_verdict"}, Help: "Empty: neutral. from_verdict: failure when a blocker is kept, success otherwise (GitHub #801)."},
 					{Path: "gather", Label: "Gather steps", Kind: KindStringList, Help: "On context.gather: the earlier steps whose messages are re-emitted for the next agent, in order (GitHub #801)."},
+					{Path: "description_from", Label: "Description from step", Kind: KindString, Help: "On forge.open_change_request: the step whose result holds change_request.title and change_request.text. A mission's draft then has that title and text; without it, the draft names the issue only."},
+					{Path: "independent_of", Label: "Checks the work of", Kind: KindStringList, Help: "On an agent step that checks other steps: those steps. Its role should run a model of another family than theirs; vornikctl doctor warns when it does not."},
 					{Path: "cancel_on_timeout", Label: "Cancel callee on timeout", Kind: KindBool, Help: "call_project: cascade-cancel the callee on timeout."},
 					{Path: "target_project", Label: "Target project", Kind: KindString, Help: "call_project: callee project id."},
 					{Path: "target_workflow", Label: "Target workflow", Kind: KindString, Help: "call_project: callee workflow id."},
-					{Path: "expect.schema", Label: "Expect schema", Kind: KindString, Help: "call_project: result-envelope schema name."},
+					{Path: "expect.schema", Label: "Expect schema", Kind: KindString, Help: "call_project: schema the result must name and match. Empty accepts any JSON object."},
+					{Path: "files", Label: "Files to send", Kind: KindStringList, Help: "call_project: names of files earlier steps wrote to artifacts/out/. At most 10 files, 5 MB together."},
 					{Path: "template", Label: "Template", Kind: KindString, Help: "spawn_project: project-template slug."},
 					{Path: "agent_url", Label: "Agent URL", Kind: KindString, Help: "a2a_call: partner agent endpoint."},
 					{Path: "api_key_env", Label: "API key env", Kind: KindString, Help: "a2a_call: env var holding the X-API-Key."},

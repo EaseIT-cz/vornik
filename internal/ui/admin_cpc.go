@@ -48,6 +48,7 @@ type AdminCPCRow struct {
 type AdminCPCData struct {
 	adminCommonData
 	Available     bool
+	Paginator     Paginator
 	Rows          []AdminCPCRow
 	FilterStatus  string
 	FilterCaller  string
@@ -70,6 +71,7 @@ type AdminCPCData struct {
 func (s *Server) AdminCPC(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := adminClampLimit(q.Get("limit"))
+	page := parsePageParam(q)
 	data := AdminCPCData{
 		adminCommonData: adminCommonData{
 			Title:       "Cross-project calls",
@@ -96,6 +98,7 @@ func (s *Server) AdminCPC(w http.ResponseWriter, r *http.Request) {
 		CallerProject: data.FilterCaller,
 		CalleeProject: data.FilterCallee,
 		PageSize:      limit,
+		Offset:        (page - 1) * limit,
 	}
 	if data.FilterSince != "" {
 		if t, err := time.Parse(time.RFC3339, data.FilterSince); err == nil {
@@ -125,6 +128,9 @@ func (s *Server) AdminCPC(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	q.Del("cancelled") // the banner of one cancel does not follow to other pages
+	data.Paginator = NewUnknownTotalPaginator(page, limit, len(data.Rows), uiPathPrefix+"/admin/cpc", q)
+	data.Paginator.Label, data.Paginator.Noun = "Cross-project calls", "calls"
 	s.render(w, "admin_cpc.html", data)
 }
 
@@ -224,7 +230,7 @@ func cpcRowToAdminRow(c *persistence.CrossProjectCall, now time.Time) AdminCPCRo
 		Status:         string(c.Status),
 		StatusBadge:    cpcStatusBadgeClass(c.Status),
 		IsTerminal:     c.Status.IsTerminal(),
-		CreatedAt:      c.CreatedAt.Format("2006-01-02 15:04:05"),
+		CreatedAt:      c.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"),
 		CreatedAgo:     humanDuration(now.Sub(c.CreatedAt)) + " ago",
 	}
 	if c.CalleeTaskID != nil {
@@ -234,10 +240,10 @@ func cpcRowToAdminRow(c *persistence.CrossProjectCall, now time.Time) AdminCPCRo
 		row.ErrorMessage = *c.ErrorMessage
 	}
 	if c.TimeoutAt != nil {
-		row.TimeoutAt = c.TimeoutAt.Format("2006-01-02 15:04:05")
+		row.TimeoutAt = c.TimeoutAt.UTC().Format("2006-01-02 15:04:05 MST")
 	}
 	if c.ResolvedAt != nil {
-		row.ResolvedAt = c.ResolvedAt.Format("2006-01-02 15:04:05")
+		row.ResolvedAt = c.ResolvedAt.UTC().Format("2006-01-02 15:04:05 MST")
 		row.DurationLabel = "resolved in " + humanDuration(c.ResolvedAt.Sub(c.CreatedAt))
 	} else {
 		row.DurationLabel = "running for " + humanDuration(now.Sub(c.CreatedAt))

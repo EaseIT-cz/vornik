@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/configassist"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/workflowhealing"
 )
 
@@ -116,6 +117,12 @@ func (s *Server) generateAssistantCandidate(ctx context.Context, t *persistence.
 	if s.healingAssistant == nil || t == nil {
 		return nil, errHealingProducerUnavailable
 	}
+	// The version the assistant works from, taken before it runs: an edit made
+	// while it thinks must refuse the apply (GitHub #1538).
+	var base string
+	if s.projectRegistry != nil {
+		base = workflowhealing.GenomeHash(s.projectRegistry.GetWorkflow(t.WorkflowID))
+	}
 	ev := s.healingEvidence(ctx, t)
 	cp, err := s.healingAssistant.ProposeForHealing(ctx, configassist.HealingRequest{
 		ProjectID:            t.ProjectID,
@@ -141,6 +148,10 @@ func (s *Server) generateAssistantCandidate(ctx context.Context, t *persistence.
 	if err != nil {
 		return nil, err
 	}
+	proposal.BaseHash = base
+	if err := s.checkProposedRoles(proposal); err != nil {
+		return nil, err
+	}
 	if s.workflowProposals == nil {
 		return nil, errHealingProducerUnavailable
 	}
@@ -148,6 +159,19 @@ func (s *Server) generateAssistantCandidate(ctx context.Context, t *persistence.
 		return nil, fmt.Errorf("persisting the healing proposal failed: %w", err)
 	}
 	return proposal, nil
+}
+
+// checkProposedRoles refuses a proposal naming a role that a project running the
+// workflow lacks: it could never be applied (GitHub #1538).
+func (s *Server) checkProposedRoles(p *persistence.WorkflowProposal) error {
+	if s.projectRegistry == nil {
+		return nil
+	}
+	wf, err := registry.ParseWorkflowMarkdown([]byte(p.ProposalYAML), p.WorkflowID+".md")
+	if err != nil {
+		return fmt.Errorf("the proposed workflow cannot be read: %w", err)
+	}
+	return s.projectRegistry.CheckWorkflowRoles(wf)
 }
 
 // errHealingProducerUnavailable is the "nothing is wired" case, distinct from
@@ -171,6 +195,9 @@ func (s *Server) mapHealingProducerError(w http.ResponseWriter, workflowID strin
 		respondError(w, http.StatusUnprocessableEntity, "PROPOSAL_NOT_A_SINGLE_WORKFLOW_EDIT",
 			"the assistant's proposal was not exactly one edit to "+workflowID+
 				"'s workflow file, so it cannot become a healing candidate: "+err.Error())
+	case errors.Is(err, registry.ErrWorkflowRolesMissing):
+		respondError(w, http.StatusUnprocessableEntity, "PROPOSAL_ROLES_MISSING",
+			"the assistant's proposal for "+workflowID+" was refused: "+err.Error())
 	case isNoChangeRefusal(err):
 		// The producer considered the trigger and answered "nothing to fix"
 		// (GitHub #911): a no-candidate outcome, not a failure.

@@ -192,6 +192,15 @@ func (w *Worker) Execute(ctx context.Context, actionID string) {
 		}
 	}()
 	won, err := w.cfg.Repo.ClaimForExecution(ctx, actionID, w.cfg.Now())
+	if won && err != nil {
+		// Claimed, but the claim may not survive a power loss (SQLite, #1349).
+		// Sending now could send twice, so nothing is sent; the row stays
+		// executing, which the stuck gauge surfaces for an operator.
+		w.cfg.Logger.Error().Err(err).Str("action_id", actionID).Str("reason", RefusedClaimError).
+			Msg("broker actions: the claim could not be put on disk; nothing was sent and the row stays executing")
+		w.refused(RefusedClaimError)
+		return
+	}
 	if err != nil {
 		// Not a lost race: the store failed the claim. The row is untouched
 		// and the next sweep retries the claim.

@@ -73,6 +73,8 @@ type ProjectsNewData struct {
 	// operator can review the new project without hunting through
 	// the project list.
 	CreatedProjectID string
+	// StartMission: link on to a first mission in it (GitHub #1379).
+	StartMission bool
 
 	// FormValuesMulti carries multi-value fields (list textarea
 	// content re-joined with \n, multiselect checked values) for
@@ -342,7 +344,7 @@ func (s *Server) ProjectsCreateFromTemplate(w http.ResponseWriter, r *http.Reque
 
 	data.CreatedSlug = slug
 	data.CreatedFiles = written
-	data.CreatedProjectID = flat["projectId"]
+	data.CreatedProjectID, data.StartMission = flat["projectId"], s.mayUseMissions(r)
 	s.render(w, "projects_new_success.html", data)
 }
 

@@ -35,7 +35,7 @@ func TestTaskBaseCommit951_IsTheForkPointEvenAfterBothBranchesMove(t *testing.T)
 	commit(wt, "task work 2")
 	commit(projectDir, "another task merged into the project branch")
 
-	if got, err := taskBaseCommit(context.Background(), projectDir, taskID); err != nil || got != base {
+	if got, err := taskBaseCommit(context.Background(), projectDir, taskID, "HEAD"); err != nil || got != base {
 		t.Errorf("taskBaseCommit = %q, %v; want the fork point %q", got, err, base)
 	}
 }
@@ -43,12 +43,12 @@ func TestTaskBaseCommit951_IsTheForkPointEvenAfterBothBranchesMove(t *testing.T)
 func TestTaskBaseCommit951_NoWorktreeGivesNothing(t *testing.T) {
 	projectDir := t.TempDir()
 	initGitRepo(t, projectDir)
-	if got, err := taskBaseCommit(context.Background(), projectDir, "task_without_worktree"); got != "" || err != nil {
+	if got, err := taskBaseCommit(context.Background(), projectDir, "task_without_worktree", "HEAD"); got != "" || err != nil {
 		t.Errorf("taskBaseCommit without a worktree branch = %q, %v; want empty and no error (not applicable)", got, err)
 	}
 	// Review 03cd F4: the caller has a worktree, so a project root that is
 	// not a repository is broken state, an error, not "not applicable".
-	if got, err := taskBaseCommit(context.Background(), t.TempDir(), "task_x"); got != "" || err == nil {
+	if got, err := taskBaseCommit(context.Background(), t.TempDir(), "task_x", "HEAD"); got != "" || err == nil {
 		t.Errorf("taskBaseCommit outside a git repo = %q, %v; want an error", got, err)
 	}
 }
@@ -64,7 +64,7 @@ func TestTaskBaseCommit951_AGitFailureIsAnError(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := taskBaseCommit(ctx, projectDir, taskID); err == nil || got != "" {
+	if got, err := taskBaseCommit(ctx, projectDir, taskID, "HEAD"); err == nil || got != "" {
 		t.Errorf("taskBaseCommit with a cancelled context = %q, %v; want an error", got, err)
 	}
 }
@@ -78,7 +78,7 @@ func TestTaskBaseCommit951_BeforeTheTaskCommits(t *testing.T) {
 	if _, err := createWorktree(context.Background(), projectDir, "task_951_fresh", zerolog.Nop()); err != nil {
 		t.Fatalf("createWorktree: %v", err)
 	}
-	if got, err := taskBaseCommit(context.Background(), projectDir, "task_951_fresh"); err != nil || got != base {
+	if got, err := taskBaseCommit(context.Background(), projectDir, "task_951_fresh", "HEAD"); err != nil || got != base {
 		t.Errorf("taskBaseCommit = %q, %v; want %q", got, err, base)
 	}
 }
@@ -114,7 +114,7 @@ func TestTaskBaseCommit951_AfterTheTaskMergesTheProjectTip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := taskBaseCommit(context.Background(), projectDir, taskID); err != nil || got != strings.TrimSpace(string(want)) || got != tip {
+	if got, err := taskBaseCommit(context.Background(), projectDir, taskID, "HEAD"); err != nil || got != strings.TrimSpace(string(want)) || got != tip {
 		t.Errorf("taskBaseCommit = %q, %v; want git merge-base's %q (the merged tip %q)", got, err, strings.TrimSpace(string(want)), tip)
 	}
 }

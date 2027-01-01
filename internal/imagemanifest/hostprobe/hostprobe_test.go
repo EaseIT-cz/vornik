@@ -1,6 +1,8 @@
 package hostprobe
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"vornik.io/vornik/internal/imagemanifest"
@@ -27,13 +29,13 @@ func TestStackMatchesComposeLabel(t *testing.T) {
 	live := []string{
 		"",
 		"deployments/podman/trading.compose.yaml",
-		"pagedrop.compose.yaml",
+		"pages.compose.yaml",
 	}
 
 	if !stackMatchesConfigFiles(live, "trading") {
 		t.Error("a container created from trading.compose.yaml must match the trading stack")
 	}
-	if !stackMatchesConfigFiles(live, "pagedrop") {
+	if !stackMatchesConfigFiles(live, "pages") {
 		t.Error("a bare filename must match too — podman reports the label both ways")
 	}
 	if stackMatchesConfigFiles(live, "cluster") {
@@ -54,5 +56,26 @@ func TestStackMatchIsNotASubstringMatch(t *testing.T) {
 	}
 	if stackMatchesConfigFiles([]string{"trading.compose.yaml"}, "trade") {
 		t.Error("`trade` must not match trading.compose.yaml")
+	}
+}
+
+// GitHub #1688: podman 6 refuses `index .Labels` in `podman ps`, and the probe
+// read that as "no containers", so an update skipped the stack's images. The
+// real probe asks a stand-in that answers JSON only, as every podman does.
+func TestStackHasContainers1688_ReadsJSON(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+[ "$*" = "ps -a --format json" ] || exit 125
+echo '[{"Labels":null},{"Labels":{"com.docker.compose.project.config_files":"deployments/podman/trading.compose.yaml"}}]'
+`
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if !(HostProber{}).StackHasContainers("trading") {
+		t.Error("the trading stack has a container; the probe says none")
+	}
+	if (HostProber{}).StackHasContainers("cluster") {
+		t.Error("the cluster stack has no container; the probe found one")
 	}
 }

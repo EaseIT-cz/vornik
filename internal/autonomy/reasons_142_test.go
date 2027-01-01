@@ -53,7 +53,7 @@ func TestAutonomyCircuitOpen_ReasonSeparatesFailedFromCancelled(t *testing.T) {
 		tasks = append(tasks, caused369(mkTerminal(fmt.Sprintf("x%d", i), persistence.TaskStatusCancelled, time.Duration(i)*time.Minute)))
 	}
 	tasks = append(tasks, mkTerminal("c0", persistence.TaskStatusCompleted, 30*time.Minute))
-	reason, open := autonomyCircuitOpen(tasks)
+	reason, _, open := autonomyCircuitOpen(nil, tasks, time.Now())
 	require.True(t, open, "7 failed-or-cancelled of 8 still trips")
 	assert.Contains(t, reason, "5 failed, 2 cancelled with a cause, 1 completed")
 }

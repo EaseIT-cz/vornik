@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/instanceid"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // The OAuth 2.1 authorization-code flow with PKCE, plus RFC 7591 dynamic client registration.
@@ -447,7 +448,7 @@ func oauthErrorSummary(raw []byte) string {
 	if e.Description != "" {
 		desc := e.Description
 		if len(desc) > 200 {
-			desc = desc[:200] + "…"
+			desc = textutil.TruncateBytes(desc, 200) + "…"
 		}
 		out += ": " + desc
 	}

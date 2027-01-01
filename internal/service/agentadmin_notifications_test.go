@@ -77,7 +77,7 @@ func TestAgentAdmin_ListSetupDrainsCredentialFailureNotification(t *testing.T) {
 	f.c.secretStoreMu.Lock()
 	f.c.secretStore, f.c.secretStoreLoaded, f.c.secretStoreErr = nil, true, errors.New("the key is unreadable")
 	f.c.secretStoreMu.Unlock()
-	err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte("v"))
+	_, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte("v"))
 	if !errors.Is(err, approverdevice.ErrValueNotStored) {
 		t.Fatalf("err = %v, want ErrValueNotStored", err)
 	}

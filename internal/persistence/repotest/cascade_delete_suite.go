@@ -89,6 +89,16 @@ func RunCascadeDeleteSuite(t *testing.T, db *sql.DB, repos CascadeDeleteRepos, s
 		f.verify()
 	})
 
+	t.Run("retention removes the files first, on S3 too", func(t *testing.T) {
+		runRetentionFiles(t, newFixture(t))
+	})
+	t.Run("retention keeps a file that a younger row names", func(t *testing.T) {
+		runRetentionSharedFile(t, newFixture(t))
+	})
+	t.Run("retention names a file outside the store", func(t *testing.T) {
+		runRetentionOutsideFile(t, newFixture(t))
+	})
+
 	for _, root := range []string{"tasks", "executions", "artifacts"} {
 		t.Run("retention sweep: "+root+" step", func(t *testing.T) {
 			newFixture(t).sweepRoot(root)
@@ -134,6 +144,19 @@ type cascadeRow struct {
 // cascadeChildSeeders insert one row of a child table on either driver.
 // Columns: the union of both drivers' NOT NULL columns without a default.
 var cascadeChildSeeders = map[string]func(f *cascadeFixture, r cascadeRow) error{
+	"task_inherited_sources": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO task_inherited_sources (task_id, source_hash, requires_review) VALUES ($1, $2, TRUE)`, r.task, r.id)
+	},
+	"task_observed_sources": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO task_observed_sources (task_id, source_hash, sources) VALUES ($1, $2, '[]')`, r.task, r.id)
+	},
+	"task_outside_texts": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO task_outside_texts (task_id, text_hash, source, body, is_cut) VALUES ($1, $2, 's', 'b', FALSE)`, r.task, r.id)
+	},
+	"write_decisions": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO write_decisions (id, project_id, task_id, surface, action_hash, texts_hash, action, created_at)
+			VALUES ($1, $2, $3, 'mcp', 'a', 't', 'x', $4)`, r.id, r.project, r.task, f.ts())
+	},
 	"webhook_events": func(f *cascadeFixture, r cascadeRow) error {
 		return f.exec(`INSERT INTO webhook_events (id, project_id, source, payload_hash, status, task_id, created_at)
 			VALUES ($1, $2, 'test', $1, 'processed', $3, $4)`, r.id, r.project, r.task, f.ts())
@@ -161,6 +184,13 @@ var cascadeChildSeeders = map[string]func(f *cascadeFixture, r cascadeRow) error
 	},
 	"task_scratchpad": func(f *cascadeFixture, r cascadeRow) error {
 		return f.exec(`INSERT INTO task_scratchpad (task_id, last_execution_id) VALUES ($1, $2)`, r.task, r.exec)
+	},
+	"task_chat_messages": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO task_chat_messages (channel, chat, message_id, thread, task_id, checkpoint_id, to_task, created_at)
+			VALUES ('slack', 'c', $1, '', $2, '', $3, $4)`, r.id, r.task, true, f.ts())
+	},
+	"task_end_notices": func(f *cascadeFixture, r cascadeRow) error {
+		return f.exec(`INSERT INTO task_end_notices (task_id, told_end) VALUES ($1, $2)`, r.task, f.ts())
 	},
 	"telegram_task_threads": func(f *cascadeFixture, r cascadeRow) error {
 		return f.exec(`INSERT INTO telegram_task_threads (id, task_id, chat_id, thread_id, topic_name, created_at)
@@ -350,11 +380,14 @@ func (f *cascadeFixture) seedEdge(e persistence.FKEdge) {
 	controlID := f.seedChild(e, f.survivor[e.Parent])
 	label := e.Child + "." + e.Column + " (" + e.Action.String() + ")"
 	key := "id"
-	if e.Child == "task_post_mortems" || e.Child == "task_scratchpad" {
+	if e.Child == "task_post_mortems" || e.Child == "task_scratchpad" || e.Child == "task_inherited_sources" || e.Child == "task_observed_sources" || e.Child == "task_outside_texts" || e.Child == "task_end_notices" {
 		key = "task_id"
 	}
 	if e.Child == "execution_quality_scores" {
 		key = "execution_id"
+	}
+	if e.Child == "task_chat_messages" {
+		key = "message_id"
 	}
 	f.checks = append(f.checks, func() {
 		switch e.Action {
@@ -418,7 +451,7 @@ func (f *cascadeFixture) seedChild(e persistence.FKEdge, parentID string) string
 		f.t.Fatalf("seed %s: %v", e.Child, err)
 	}
 	switch e.Child {
-	case "task_post_mortems", "task_scratchpad":
+	case "task_post_mortems", "task_scratchpad", "task_inherited_sources", "task_observed_sources", "task_outside_texts", "task_end_notices":
 		return r.task
 	case "execution_quality_scores":
 		return r.exec

@@ -164,20 +164,6 @@ func TestRollbackGuard_LegitimateNotBlocked(t *testing.T) {
 	}
 }
 
-// TestRollbackGuard_TargetsOverlap covers targetsOverlap's overlapping vs
-// disjoint cases directly.
-func TestRollbackGuard_TargetsOverlap(t *testing.T) {
-	if !targetsOverlap([]string{"a.yaml", "b.yaml"}, []string{"b.yaml", "c.yaml"}) {
-		t.Error("expected overlap on b.yaml")
-	}
-	if targetsOverlap([]string{"a.yaml"}, []string{"b.yaml"}) {
-		t.Error("expected no overlap")
-	}
-	if targetsOverlap(nil, []string{"a.yaml"}) {
-		t.Error("expected no overlap against nil")
-	}
-}
-
 // TestRollbackGuard_EqualTimestampTieBreak: two overlapping APPLIED proposals
 // applied at the SAME instant (AppliedAt equal) — the inclusive-`>=` ordering
 // check would flag each as superseding the other (both refused, deadlock).

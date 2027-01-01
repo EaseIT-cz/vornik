@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,6 +69,9 @@ type executionPlan struct {
 	swarm       *registry.Swarm
 	workflow    *registry.Workflow
 	worktreeDir string // isolated git worktree path; empty if worktrees are not enabled
+	// earlierWorkNotOn is the default branch when the worktree starts at work
+	// of an earlier run of the task that is not on it (GitHub #1309).
+	earlierWorkNotOn string
 	// stepOutputArtifacts carries the most recent step's harvested
 	// outputs as {name, sourcePath} maps, where sourcePath is the
 	// durable artifact-store StoragePath (which lives under an allowed
@@ -79,6 +83,10 @@ type executionPlan struct {
 	// task share this one plan pointer, so this is the per-step handoff
 	// channel.
 	stepOutputArtifacts []map[string]string
+	// notDoneAgain: the run pauses for child tasks at a first step that the
+	// parent's next run skips (resolveResumeGuard), so the step's changes to the
+	// project must land now (GitHub #1470).
+	notDoneAgain bool
 }
 
 // agentInputOpts carries optional context forwarded between workflow steps.
@@ -148,6 +156,10 @@ type agentInputOpts struct {
 	// Permissions, when set, overrides the hardcoded permission defaults
 	// in buildAgentInput with the actual swarm role config values.
 	Permissions *registry.SwarmRolePermissions
+	// ProjectAllowedTools is the project's permissions.allowedTools, which
+	// narrows the role's list (GitHub #1275). Set where every step's input is
+	// built, so no path can forget it.
+	ProjectAllowedTools []string
 	// ToolGrantAvailable reports whether mcp__vornik__grant_step_tools is advertised
 	// to this step. Gates the tool-budget prompt block: telling an agent to call a
 	// tool it does not have wastes tokens and invites a hallucinated call.
@@ -194,6 +206,10 @@ type agentInputOpts struct {
 	// handleSelectedWorkflowRoute validates the pick. Set only by
 	// applyStrictRouteContract.
 	RouteContract bool
+	// JudgeDelegation means the workflow loop acts on this result's
+	// delegatedTasks, so refuseDelegation judges them. Set by
+	// dispatchAgentStep; a plan role's are never acted on.
+	JudgeDelegation bool
 	// ProjectTimezone is the project's configured IANA timezone for
 	// agent-facing current date/time context. Empty or invalid falls
 	// back to UTC.
@@ -282,6 +298,13 @@ type agentInputOpts struct {
 	// earlier run of the task did (GitHub #604): context.previousAttempt and a
 	// ## PREVIOUS_ATTEMPT prompt block.
 	PreviousAttempt *PreviousAttempt
+	// EarlierTries, when non-nil, is the same note about the tries of this step
+	// before this one, in the same run (GitHub #1381). Prompt block only.
+	EarlierTries *PreviousAttempt
+	tries        *stepTries
+	// EarlierWorkNotOn, when set, is the default branch that does not have the
+	// earlier work the project holds (GitHub #1309). Every agent step gets it.
+	EarlierWorkNotOn string
 
 	// ComplexityTier carries the planner's complexity verdict to a
 	// worker spawn so the executor can scale the role's tool-iteration
@@ -464,18 +487,13 @@ func (e *Executor) resolveExecutionPlan(ctx context.Context, task *persistence.T
 	for _, r := range swarm.Roles {
 		swarmRoles[r.Name] = struct{}{}
 	}
+	loaded := workflow
+	workflow = withLeadRole(loaded, swarm)
 	for stepID, step := range workflow.Steps {
 		if (step.Type == "agent" || step.Type == "plan") && step.Role != "" {
 			if _, ok := swarmRoles[step.Role]; !ok {
-				if step.Type == "plan" && swarm.LeadRole != "" {
-					// Rewrite the step's role to the swarm's configured lead role.
-					s := workflow.Steps[stepID]
-					s.Role = swarm.LeadRole
-					workflow.Steps[stepID] = s
-				} else {
-					return nil, fmt.Errorf("workflow %s step %s requires role %q not present in swarm %s (project %s)",
-						workflowID, stepID, step.Role, swarm.ID, project.ID)
-				}
+				return nil, fmt.Errorf("workflow %s step %s requires role %q not present in swarm %s (project %s)",
+					workflowID, stepID, step.Role, swarm.ID, project.ID)
 			}
 		}
 	}
@@ -483,8 +501,9 @@ func (e *Executor) resolveExecutionPlan(ctx context.Context, task *persistence.T
 	execution.WorkflowID = workflow.ID
 	// Pin the execution to this exact workflow content so resume after
 	// a mid-execution YAML edit fails cleanly with WORKFLOW_DRIFT
-	// instead of silently running half-old, half-new state.
-	if hash := workflow.Hash(); hash != "" {
+	// instead of silently running half-old, half-new state. The loaded
+	// workflow's hash, not the copy's: that is what it is compared with.
+	if hash := loaded.Hash(); hash != "" {
 		execution.WorkflowRevision = hash
 	}
 
@@ -534,6 +553,31 @@ func (e *Executor) resolveExecutionPlan(ctx context.Context, task *persistence.T
 	return &executionPlan{project: project, swarm: swarm, workflow: workflow}, nil
 }
 
+// withLeadRole returns the workflow as this swarm runs it: a plan step whose role
+// the swarm does not have runs in the swarm's lead role. The registry's workflow
+// is shared, so the change is made in a copy (GitHub #1373: written in place, it
+// made every reload see a change nobody made).
+func withLeadRole(wf *registry.Workflow, swarm *registry.Swarm) *registry.Workflow {
+	if wf == nil || swarm == nil || swarm.LeadRole == "" {
+		return wf
+	}
+	own := wf
+	for stepID, step := range wf.Steps {
+		known := slices.ContainsFunc(swarm.Roles, func(r registry.SwarmRole) bool { return r.Name == step.Role })
+		if step.Type != "plan" || step.Role == "" || known {
+			continue
+		}
+		if own == wf {
+			c := *wf
+			c.Steps = maps.Clone(wf.Steps)
+			own = &c
+		}
+		step.Role = swarm.LeadRole
+		own.Steps[stepID] = step
+	}
+	return own
+}
+
 // buildAgentInput constructs the task.json content for an agent container.
 func buildAgentInput(task *persistence.Task, executionID, workflowID, swarmID, stepID, role, prompt string, opts *agentInputOpts) []byte {
 	taskType, userPrompt, inputFiles, inputExtractions := extractAgentPayloadContext(task)
@@ -547,36 +591,23 @@ func buildAgentInput(task *persistence.Task, executionID, workflowID, swarmID, s
 	finalPrompt, timeContext := assembleAgentPrompt(task, prompt, opts, userPrompt, inputFiles, inputExtractions)
 	contextMap := buildAgentContextMap(taskType, finalPrompt, timeContext, opts)
 
-	delegationAllowed := false
-	allowedTools := []string{"file_read", "file_write", "run_shell", "current_time"}
-	// mcpUnrestricted records that the ROLE DECLARED NO allowedTools, which the
-	// daemon reads as "apply no MCP narrowing" (Server.roleToolAllowlist returns
-	// nil, and roleAllowsMCPTool permits everything).
-	//
-	// It exists because that rule was invisible downstream. The substitution
-	// below replaces a declared-nothing role's list with the default four, so
-	// "declared nothing" and "declared exactly those four" arrived at the
-	// container IDENTICALLY — and the container therefore could not gate MCP
-	// itself without silently stripping MCP from the roles in the first state
-	// (dispatcher in assistant-swarm and in easeit-companion-swarm are both in
-	// it). Saying what is meant is the first half of closing that gap; whether
-	// the container then enforces it is a separate decision that wants the
-	// fail-open counts first. See agent runtime contract LLD section 7.1.
-	//
-	// Additive: an older agent image ignores the field, and nothing reads it yet.
-	mcpUnrestricted := true
-	if opts != nil && opts.Permissions != nil {
-		delegationAllowed = opts.Permissions.DelegationAllowed
-		if len(opts.Permissions.AllowedTools) > 0 {
-			allowedTools = opts.Permissions.AllowedTools
-			mcpUnrestricted = false
+	delegationAllowed := true
+	var lists agenttools.Allowlist
+	if opts != nil {
+		lists.Project = opts.ProjectAllowedTools
+		if opts.Permissions != nil {
+			delegationAllowed = !opts.Permissions.DelegationDenied()
+			lists.Role = opts.Permissions.AllowedTools
 		}
 	}
-	// The universal read-only baseline is added AFTER the role's list, so a
-	// role that narrows to three tools still gets it. These two only let an
-	// agent read what the project already knows; withholding them buys no
-	// containment and costs it the context that would have kept it guessing.
-	allowedTools = withAlwaysGrantedTools(allowedTools)
+	// The role's list, less what the project's list does not admit (GitHub
+	// #1275), plus the read-only baseline every role has.
+	allowedTools := lists.Container()
+	// mcpUnrestricted records that NEITHER list narrows MCP tools. A role that
+	// declares nothing gets the default four above, which would otherwise look
+	// the same as a role that declared exactly those four. Nothing reads it
+	// yet; an older agent image ignores it. See agent runtime contract §7.1.
+	mcpUnrestricted := lists.Unrestricted()
 	// A tool-free step (the strict-adaptive route step) is offered nothing —
 	// not the role's list and not the always-granted union. An empty list must
 	// not read as "declared nothing, so unrestricted" either.
@@ -1384,7 +1415,7 @@ const (
 // fails the parent — children are never created on a guard violation.
 // See https://docs.vornik.io §3.
 type delegationGuardError struct {
-	reason string // "depth" | "fanout" | "cycle"
+	reason string // "depth" | "fanout" | "cycle" | "not_allowed" | "no_prompt"
 	msg    string
 }
 
@@ -1690,23 +1721,6 @@ func generateExecutionID(_ string) string {
 // generateArtifactID creates a unique artifact ID.
 func generateArtifactID(_ string) string {
 	return persistence.GenerateID("artifact")
-}
-
-// withAlwaysGrantedTools unions the universal read-only baseline into a role's
-// allowlist, preserving order and never duplicating an entry a role already
-// declared.
-func withAlwaysGrantedTools(allowed []string) []string {
-	have := make(map[string]bool, len(allowed))
-	for _, t := range allowed {
-		have[t] = true
-	}
-	out := append([]string(nil), allowed...)
-	for _, t := range agenttools.AlwaysGranted() {
-		if !have[t] {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 // defaultAgentTimeout is the fallback when a caller cannot supply the step's

@@ -9,6 +9,8 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
+	"vornik.io/vornik/internal/report"
 )
 
 // stubOpProfileRepo records every Upsert call so tests can
@@ -33,6 +35,9 @@ func (s *stubOpProfileRepo) Get(_ context.Context, id string) (*persistence.Oper
 	return nil, persistence.ErrNotFound
 }
 
+func (s *stubOpProfileRepo) SetKey(ctx context.Context, id, key, value string) error {
+	return repotest.SetProfileKey(ctx, s, id, key, value)
+}
 func (s *stubOpProfileRepo) Upsert(_ context.Context, p *persistence.OperatorProfile) error {
 	if s.upsertErr != nil {
 		return s.upsertErr
@@ -55,8 +60,15 @@ func (s *stubOpProfileRepo) List(_ context.Context, _ int) ([]*persistence.Opera
 // callTool wraps the dispatcher Execute path for the tests.
 func callTool(t *testing.T, te *ToolExecutor, ctx context.Context, args string) ToolResult {
 	t.Helper()
+	if te.errorScrub == nil {
+		scrub, err := report.NewLineScrubber("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		te.errorScrub = scrub
+	}
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_operator_profile", Arguments: args}}
-	return te.Execute(ctx, tc, "", nil, 0, "0", nil)
+	return te.Execute(ctx, tc, "", []string{"*"}, 0, "0", nil)
 }
 
 // TestDispatcherTools_UpdateOperatorProfileRegistered: the

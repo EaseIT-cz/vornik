@@ -44,8 +44,7 @@
 //  11. Retention sweeper cancel + wait for current iteration
 //  12. MCP manager close (all per-project clients)
 //  13. Memory manager stop
-//  14. Warm container pool stop
-//  15. Database close — last so any of the above shutdowns can still
+//  14. Database close — last so any of the above shutdowns can still
 //     write final-state rows (executor RecordCompletion, scheduler
 //     state snapshots, etc.) before the connection goes away.
 package service
@@ -100,6 +99,7 @@ import (
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/configassist"
 	"vornik.io/vornik/internal/configrecon"
 	"vornik.io/vornik/internal/contracts"
 	"vornik.io/vornik/internal/controlplane"
@@ -113,6 +113,7 @@ import (
 	"vornik.io/vornik/internal/github"
 	"vornik.io/vornik/internal/hallucination"
 	"vornik.io/vornik/internal/httpx/realip"
+	"vornik.io/vornik/internal/imagemanifest"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/mcp"
@@ -121,6 +122,7 @@ import (
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/memory/graph"
 	"vornik.io/vornik/internal/memoryfirewall"
+	"vornik.io/vornik/internal/missiontalk"
 	"vornik.io/vornik/internal/narrator"
 	"vornik.io/vornik/internal/observability"
 	"vornik.io/vornik/internal/observability/logring"
@@ -145,6 +147,7 @@ import (
 	"vornik.io/vornik/internal/voice"
 	"vornik.io/vornik/internal/watchdog"
 	"vornik.io/vornik/internal/workspacelock"
+	"vornik.io/vornik/internal/writejudge"
 )
 
 // Container holds all initialized services and dependencies.
@@ -277,6 +280,8 @@ type Container struct {
 	// pg_stat_user_tables query that has no SQLite analog).
 	DB      *sql.DB
 	backend *storage.Backend
+	// stopFlushLoop ends the SQLite flush loop (GitHub #1349); nil on Postgres.
+	stopFlushLoop func()
 	// accounts is the CE account-management service (2026-09-13), shared
 	// by the API and UI operator shells. Nil when identity storage is
 	// not wired.
@@ -346,6 +351,9 @@ type Container struct {
 	// trading ingest endpoints. Stored so wireComponentMetrics
 	// can attach a Prometheus sink after observability is up.
 	apiServer *api.Server
+	// configAssist is the configuration assistant's engine; nil when it is not
+	// wired. A reload checks it again (checkConfigAssistant).
+	configAssist *configassist.Engine
 	// uiServer is the dashboard handler, set only on nodes that serve
 	// the UI (c.capabilities().ServeUI) — see container_http.go's
 	// ServeUI-gated construction. Task 3.4 (fix-it-doctor-design.md
@@ -500,14 +508,25 @@ type Container struct {
 	// SlackProjects holds the projects SlackChannels are pinned to,
 	// in matching order. Empty iff SlackChannels is empty.
 	SlackProjects []*registry.Project
+	// channelFaults are the projects' channels that could not be built and are
+	// off (GitHub #1605). Written at boot only.
+	channelFaults channelFaults
 	dbMetrics     *persistence.DBMetrics
 	// repos holds the daemon's repository surface, built from the
 	// configured database backend by internal/storage. Constructed
 	// in initDatabase and rebuilt after observability initializes so
 	// repos pick up the metrics-wrapped DBTX.
-	repos           *storage.Repositories
-	runtimeManager  *runtime.Manager
-	warmPool        *runtime.WarmPool
+	repos          *storage.Repositories
+	runtimeManager *runtime.Manager
+	// executorConfig is the config c.Executor was built with; nil on a node
+	// that runs no agents.
+	executorConfig *executor.Config
+	previewsOnce   sync.Once
+	previews       *workflowPreviews // GitHub #992; read through workflowPreviews()
+	agentImage     *agentImageCheck  // nil: this daemon runs no agents
+	// imageRecord loads the package's image record; nil reads the installed
+	// one. A test seam.
+	imageRecord     func() (*imagemanifest.ReleaseRecord, error)
 	autonomyManager *autonomy.Manager
 	// dispatcherMetrics is retained so the channel receivers' media
 	// observer can resolve it lazily — receivers are built before the
@@ -764,6 +783,7 @@ type Container struct {
 	// tests only (nil in production).
 	journalCardAfterFile func(journalID string)
 	remindersElector     *leaderelection.Elector
+	subscriptionElector  *leaderelection.Elector // companion event subscriptions
 	// Slice 2 — periodic janitor for ratelimit_counters when the
 	// postgres backend is selected. Idempotent sweeper; leader-
 	// elected so multi-replica deployments only run one query per
@@ -903,6 +923,7 @@ type Container struct {
 	// can attach a Prometheus sink after observability is initialised
 	// without rebuilding the runner or the executor that holds it.
 	judgeRunner      *hallucination.JudgeRunner
+	writeJudge       *writejudge.Judge
 	rateLimiter      ratelimit.ProjectLimiter
 	apiKeyLimiter    *ratelimit.APIKeyLimiter
 	rateLimitMetrics *ratelimit.Metrics
@@ -923,6 +944,15 @@ type Container struct {
 	// erasureEscalation is the GDPR Art 12(3) escalation loop (GitHub #344
 	// 5d-1c); see container_erasure_escalation.go.
 	erasureEscalation *erasureEscalationState
+	// endNotices tells chats and webhooks that a task ended (GitHub #1520); see
+	// container_end_notices.go.
+	endNotices     *endNotices
+	endNoticesOnce sync.Once
+
+	// missions is the wake loop (GitHub #1230); nil when missions are off.
+	missions *missionsState
+	// missionTalk is the way from a chat to a mission; nil while missions are off.
+	missionTalk *missiontalk.Talk
 	// channelSessionFence counts failed fence reads (art17 redact design §15.18).
 	channelSessionFence channelSessionFenceMetrics
 	configMirrorMetrics *configrecon.Metrics
@@ -1066,16 +1096,15 @@ type executorRecoverer interface {
 }
 
 // SetVersion stores the daemon build version on the container.
-// Called by Run immediately after NewContainerWithObservability so
-// the cluster heartbeat (Task 4, Slice C1) can read it without
-// touching the package-level Run parameters.
+// Run passes it as an option (WithBuild), so it is there while the container
+// is built.
 func (c *Container) SetVersion(v string) { c.version = v }
 
 // Version returns the daemon build version set by SetVersion.
 func (c *Container) Version() string { return c.version }
 
 // SetBuildDate stores the ldflag-stamped build timestamp on the container.
-// Called by Run alongside SetVersion so the chat problem-report path can name
+// Run passes it with the version so the chat problem-report path can name
 // the exact build a customer is running.
 func (c *Container) SetBuildDate(d string) { c.buildDate = d }
 
@@ -1149,6 +1178,14 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 		Str("database", cfg.Database.Name).
 		Msg("database initialized")
 
+	// Point-of-use secret reads (an integration's password, a webhook
+	// secret, an a2a key) resolve through the daemon's source: the
+	// environment, then the operator credentials in the store (GitHub
+	// #626). The source is late-bound, so a store created after boot is
+	// seen. Before log forwarding, which reads its token now (GitHub
+	// #1604).
+	secretstore.SetProcessSource(c.secretSource())
+
 	// Centralised log forwarding (logship). MUST run here — after the
 	// audit repos exist (initDatabase) but BEFORE the scheduler/dispatcher
 	// capture them — so the audit decorators reach those consumers. When
@@ -1162,13 +1199,6 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 	// Tool-audit secret redaction. Same ordering constraint as logship above:
 	// it must decorate the repo before any consumer captures it.
 	c.initToolAuditRedaction()
-
-	// Point-of-use secret reads (an integration's password, a webhook
-	// secret, an a2a key) resolve through the daemon's source: the
-	// environment, then the operator credentials in the store (GitHub
-	// #626). The source is late-bound, so a store created after boot is
-	// seen.
-	secretstore.SetProcessSource(c.secretSource())
 
 	// Health + readiness probes are served by the API layer
 	// (api.Server.Healthz / Readyz). The Readyz handler does the
@@ -1428,11 +1458,8 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 			if c.TelegramBot != nil {
 				notifiers = append(notifiers, c.TelegramBot)
 			}
-			if p := c.a2aPushNotifier(); p != nil {
-				notifiers = append(notifiers, p)
-			}
 			// Reminders completion notifier (Task 7): rides the same
-			// hook as the A2A push above so deployments without email
+			// hook as the A2A push below so deployments without email
 			// channels (EmailChannelsSubsystem.Start never runs -- see
 			// its early SubsystemSkipped return) still get task-kind
 			// reminder notifications when a task finishes. The email
@@ -1442,12 +1469,12 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 			if n := c.reminderCompletionNotifier(); n != nil {
 				notifiers = append(notifiers, n)
 			}
-			// Durable "your job finished" notice for channels without their own
+			// The A2A webhook push, and the durable "your job finished" notice for channels without their own
 			// auto-resume followup (Slack today). Resolves the destination from
 			// chat_audit rather than an in-memory map, so a restart between
 			// scheduling and completion still reports back — the customer report of
 			// 2026-07-30.
-			if n := c.chatCompletionSink(); n != nil {
+			if n := c.endNoticeSink(); n != nil {
 				notifiers = append(notifiers, n)
 			}
 			if multi := newMultiCompletionNotifier(notifiers...); multi != nil {
@@ -1520,6 +1547,9 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 	// inline with the subsystem.
 
 	c.initDispatcher()
+
+	// Missions (GitHub #1230) run their turns on the dispatcher.
+	c.initMissions()
 
 	// Phase 1 Step 6b: Initialize autonomous task manager (optional, depends on chat client + registry)
 	c.initAutonomy()
@@ -1606,6 +1636,7 @@ func (c *Container) registerSubsystems() {
 		NewArchiveSweeperSubsystem(),
 		NewRemindersSubsystem(),
 		NewRateLimitCounterSweepSubsystem(),
+		NewAgentImageSubsystem(),
 		// Agent broker schedules (agent-administered Vornik design §17).
 		NewBrokerScheduleSubsystem(),
 	)
@@ -1750,8 +1781,8 @@ func NewContainerWithObservability(cfg *config.Config, configPath string, obsCfg
 
 	// Wire Prometheus metrics onto the already-running scheduler stack.
 	// This replaces the previous full initScheduler() re-call, which
-	// redundantly re-created repos, the runtime manager, the executor, and
-	// the warm pool just to register metrics.
+	// redundantly re-created repos, the runtime manager and the executor just
+	// to register metrics.
 	c.rebuildSchedulerMetrics()
 
 	// Initialize DB metrics now that the registry exists (initDB ran before observability).
@@ -1779,6 +1810,7 @@ func NewContainerWithObservability(cfg *config.Config, configPath string, obsCfg
 				// defect the seam exists to close, silently reintroduced by a
 				// rebuild that has nothing to do with secrets. Anything that
 				// replaces c.repos must re-apply both.
+				c.logAuditFailures()
 				c.decorateAuditRepos()
 				c.initToolAuditRedaction()
 			}
@@ -2325,6 +2357,7 @@ func (c *Container) startWork(ctx context.Context) error {
 	c.startConstructedWork(ctx)
 
 	c.startBrokerLoops()
+	c.startEndNotices()
 	if err := c.recoverAtStart(ctx); err != nil {
 		return err
 	}
@@ -2453,6 +2486,9 @@ func (c *Container) startBrokerLoops() {
 			c.Executor.AddCompletionObserver(c.companionPusher)
 		}
 		go c.companionPusher.Run(c.collectorsCtx)
+		if c.subscriptionElector != nil {
+			go c.subscriptionElector.Run(c.collectorsCtx)
+		}
 	}
 	if c.brokerActionWorker = c.newBrokerActionWorker(); c.brokerActionWorker != nil {
 		go c.brokerActionWorker.Run(c.collectorsCtx)
@@ -2546,6 +2582,10 @@ func (c *Container) beginDrain() {
 	if c.mcpManager != nil {
 		c.mcpManager.BeginShutdown()
 	}
+	// GitHub #1688: and a container that ends now was ended by the stop.
+	if c.runtimeManager != nil {
+		c.runtimeManager.BeginShutdown()
+	}
 	// The drain bit has two readers: /readyz (503 for load balancers) and,
 	// since GitHub #97, the chat-proxy wrapper (api.trackLongRequest), which
 	// refuses new chat requests with 503 DRAINING from this instant.
@@ -2618,6 +2658,11 @@ func (c *Container) shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Missions first (GitHub #1230): a running turn gives its mission back
+	// while the database, the executor and the elector are still up, and no
+	// turn starts new work during the shutdown.
+	c.stopMissions(ctx)
+
 	// Phase 0a: Release every leader-election lease this daemon
 	// holds BEFORE anything touches the DB lifecycle. Peer replicas
 	// then claim the leases within ~1s instead of waiting out the
@@ -2679,6 +2724,8 @@ func (c *Container) shutdown() error {
 	// ctx.Done() return Stop's err and Recover() on next start picks them
 	// up via the still-RUNNING status path. Even a tight shutdown doesn't
 	// lose data; it just forces a re-run of the in-flight step.
+	// A preview is not resumed (#992): it stops while the executor pauses.
+	c.workflowPreviews().stopAll()
 	execSD := c.testExecShutdown // test hook; nil in production
 	if execSD == nil && c.Executor != nil {
 		execSD = c.Executor
@@ -2689,6 +2736,7 @@ func (c *Container) shutdown() error {
 			c.Logger.Error().Err(err).Msg("executor shutdown error")
 		}
 	}
+	c.workflowPreviews().wait(ctx)
 
 	// Phase 3: Stop HTTP server. Bound the graceful drain and force-close
 	// stuck connections (e.g. an in-flight /api/v1/chat/completions proxy
@@ -2781,6 +2829,7 @@ func (c *Container) shutdown() error {
 	}
 
 	c.stopErasureEscalation(ctx)
+	c.stopEndNotices(ctx)
 
 	if c.mcpManager != nil {
 		c.mcpManager.Close()
@@ -2797,11 +2846,13 @@ func (c *Container) shutdown() error {
 	// the subsystem's Stop, causing a double-stop on Manager —
 	// addressed by 2026-05-29 audit pass.
 
-	// Stop warm container pool
-	if c.warmPool != nil {
-		c.Logger.Info().Msg("stopping warm container pool")
-		c.warmPool.Stop(ctx)
+	// The cost of model calls that waits for the database is tried once more.
+	// The daemon has no more than 30 s to stop.
+	spendCtx, cancelSpend := context.WithTimeout(ctx, 3*time.Second)
+	if lost := llmspend.Drain(spendCtx); lost > 0 {
+		c.Logger.Warn().Int("calls", lost).Msg("the cost of model calls was not recorded: the database was away when the daemon stopped")
 	}
+	cancelSpend()
 
 	// Drain centralised log forwarding: by now every producer (HTTP
 	// server, executor, scheduler, subsystems) has stopped, so the queue
@@ -2810,6 +2861,9 @@ func (c *Container) shutdown() error {
 	c.drainLogship(ctx)
 
 	// Phase 3: Close database connections
+	if c.stopFlushLoop != nil {
+		c.stopFlushLoop()
+	}
 	if c.backend != nil && c.backend.Close != nil {
 		c.Logger.Info().Msg("closing database connection")
 		if err := c.backend.Close(); err != nil {
@@ -2906,7 +2960,7 @@ func Run(version, buildDate, edition string, providers ProviderSet) error {
 	}
 	container, err := NewContainerWithObservability(cfg, configPath, obsCfg,
 		WithBootProvenance(bootProv),
-		WithProviders(providers), WithEdition(edition), WithRestartRequest(requestRestart),
+		WithProviders(providers), WithEdition(edition), WithBuild(version, buildDate), WithRestartRequest(requestRestart),
 		WithRestartGeneration(restartGen, restartGenLoaded, restartGenOK),
 		WithStartHold(holdPath, hold))
 	if err != nil {
@@ -2914,8 +2968,7 @@ func Run(version, buildDate, edition string, providers ProviderSet) error {
 	}
 	container.logBootCredentials(stored, cfg)
 	container.logUndeclaredConfigKeys(cfg)
-	container.SetVersion(version)
-	container.SetBuildDate(buildDate)
+	container.logIdentityWarnings(cfg)
 	container.Logger.Info().
 		Str("edition", container.Edition()).
 		Msg(editionpkg.BuildLine("vornik", version, buildDate, container.Edition()))
@@ -2951,10 +3004,26 @@ func Run(version, buildDate, edition string, providers ProviderSet) error {
 // errCrossProjectDisabled and the CPC admin/UI surfaces have no ledger —
 // making cross-project orchestration Enterprise-only (editions matrix, CPC row).
 func (c *Container) crossProjectCallRepo() persistence.CrossProjectCallRepository {
-	if c == nil || !c.providers.CrossProject || c.repos == nil {
+	if c == nil || !c.providers.CrossProject || c.repos == nil || c.onSQLite() {
 		return nil
 	}
 	return c.repos.CrossProjectCalls
+}
+
+// healingTriggerRepo and healingOverrideRepo are nil on SQLite, so the API says
+// 503 and why, not 500 (GitHub #1558).
+func (c *Container) healingTriggerRepo() persistence.WorkflowHealingTriggerRepository {
+	if c.onSQLite() {
+		return nil
+	}
+	return c.repos.HealingTriggers
+}
+
+func (c *Container) healingOverrideRepo() persistence.HealingTriggerOverrideRepository {
+	if c.onSQLite() {
+		return nil
+	}
+	return c.repos.HealingOverrides
 }
 
 // logUndeclaredConfigKeys warns once per config key the daemon does not

@@ -34,6 +34,10 @@ func HashOAuthToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ExtraCompanionOAuthClient names, on an identity an access token
+// authenticated, the app the token was issued to (GitHub #1742).
+const ExtraCompanionOAuthClient = "companion_oauth_client"
+
 // CompanionOAuthTokens finds a live access token by hash.
 type CompanionOAuthTokens interface {
 	ActiveOAuthAccessToken(ctx context.Context, tokenHash string, now time.Time) (*persistence.OAuthToken, error)
@@ -93,6 +97,7 @@ func (b *CompanionOAuthBackend) Authenticate(ctx context.Context, cred Credentia
 	if err != nil {
 		return nil, b.refuse("key_refused", err)
 	}
+	id.Extra[ExtraCompanionOAuthClient] = tok.ClientID
 	return id, nil
 }
 

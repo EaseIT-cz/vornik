@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/untrusted"
 )
 
@@ -176,14 +177,24 @@ Rules:
 // returns the input slice unchanged so the search request still
 // succeeds.
 func (r *LLMReranker) Rerank(ctx context.Context, query string, results []SearchResult) ([]SearchResult, error) {
+	return r.rerankTop(ctx, query, results, r.window())
+}
+
+// window is how many candidates one rerank scores.
+func (r *LLMReranker) window() int {
+	if r == nil || r.MaxCandidates <= 0 {
+		return 20
+	}
+	return r.MaxCandidates
+}
+
+// rerankTop is Rerank over the first k results; a widened round passes a larger
+// k than window (rerank_rounds.go).
+func (r *LLMReranker) rerankTop(ctx context.Context, query string, results []SearchResult, k int) ([]SearchResult, error) {
 	if r == nil || r.Client == nil || len(results) < 2 || strings.TrimSpace(query) == "" {
 		return results, nil
 	}
 
-	k := r.MaxCandidates
-	if k <= 0 {
-		k = 20
-	}
 	if k > len(results) {
 		k = len(results)
 	}
@@ -335,7 +346,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }
 
 // rerankProjectID picks the project to attribute rerank spend to, and
@@ -397,6 +408,8 @@ func (r *LLMReranker) recordUsage(ctx context.Context, resp *chat.ChatResponse, 
 		CompletionTokens:    resp.Usage.CompletionTokens,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
 }
 

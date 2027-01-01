@@ -50,7 +50,7 @@ func (r *levelRecorder) WithModel(model string) Provider {
 
 func TestReasoningDefault1017_PutsTheModelsLevelOnAContextWithNone(t *testing.T) {
 	inner := &levelRecorder{model: "ergo-1.0"}
-	p := NewReasoningDefaultProvider(inner, map[string]string{"ergo-1.0": ReasoningEffortOff})
+	p := NewReasoningDefaultProvider(inner, map[string]ReasoningDefault{"ergo-1.0": {Level: ReasoningEffortOff}})
 	ctx := context.Background()
 	_, _ = p.Complete(ctx, nil)
 	_, _ = p.CompleteWithTools(ctx, nil, nil)
@@ -69,7 +69,7 @@ func TestReasoningDefault1017_PutsTheModelsLevelOnAContextWithNone(t *testing.T)
 
 func TestReasoningDefault1017_AModelWithoutALevelGetsNone(t *testing.T) {
 	inner := &levelRecorder{model: "other"}
-	p := NewReasoningDefaultProvider(inner, map[string]string{"ergo-1.0": ReasoningEffortOff})
+	p := NewReasoningDefaultProvider(inner, map[string]ReasoningDefault{"ergo-1.0": {Level: ReasoningEffortOff}})
 	_, _ = p.Complete(context.Background(), nil)
 	if inner.levels[0] != "" {
 		t.Fatalf("a model with no default got level %q", inner.levels[0])
@@ -77,7 +77,7 @@ func TestReasoningDefault1017_AModelWithoutALevelGetsNone(t *testing.T) {
 }
 
 func TestReasoningDefault1017_AWithModelCloneUsesItsOwnModel(t *testing.T) {
-	p := NewReasoningDefaultProvider(&levelRecorder{model: "a"}, map[string]string{"a": ReasoningEffortHigh, "b": ReasoningEffortOff})
+	p := NewReasoningDefaultProvider(&levelRecorder{model: "a"}, map[string]ReasoningDefault{"a": {Level: ReasoningEffortHigh}, "b": {Level: ReasoningEffortOff}})
 	clone := p.(ModelOverridable).WithModel("b")
 	_, _ = clone.Complete(context.Background(), nil)
 	got := clone.(*ReasoningDefaultProvider).inner.(*levelRecorder).levels
@@ -86,6 +86,28 @@ func TestReasoningDefault1017_AWithModelCloneUsesItsOwnModel(t *testing.T) {
 	}
 	if clone.Model() != "b" {
 		t.Fatalf("clone model %q", clone.Model())
+	}
+}
+
+// GitHub #1259: the level and the cap are filled one by one, so a caller with
+// its own level still gets the model's cap.
+func TestReasoningDefault1259_TheModelsCap(t *testing.T) {
+	r := &ReasoningDefaultProvider{inner: &levelRecorder{model: "qwen4"}, defaults: map[string]ReasoningDefault{
+		"qwen4": {Level: ReasoningEffortXHigh, BudgetTokens: 2048}}}
+	for _, tc := range []struct {
+		ctx       context.Context
+		wantLevel string
+		wantCap   int
+	}{
+		{context.Background(), "xhigh", 2048},
+		{WithReasoningEffort(context.Background(), "low"), "low", 2048},
+		{WithReasoningBudget(context.Background(), 512), "xhigh", 512},
+		{WithReasoningEffort(context.Background(), "off"), "off", 0},
+	} {
+		got := r.withDefault(tc.ctx)
+		if l, b := ReasoningEffortFromContext(got), ReasoningBudgetFromContext(got); l != tc.wantLevel || b != tc.wantCap {
+			t.Errorf("got %q/%d, want %q/%d", l, b, tc.wantLevel, tc.wantCap)
+		}
 	}
 }
 

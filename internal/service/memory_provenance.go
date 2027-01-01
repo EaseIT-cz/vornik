@@ -262,7 +262,8 @@ func (c *Container) mirrorProjects() []memory.MirrorProject {
 	var out []memory.MirrorProject
 	for _, p := range c.Registry.ListProjects() {
 		if p != nil && len(p.Memory.MirrorPaths) > 0 && p.RepoScope != "" {
-			out = append(out, memory.MirrorProject{ProjectID: p.ID, RepoScope: p.RepoScope, Paths: append([]string(nil), p.Memory.MirrorPaths...)})
+			out = append(out, memory.MirrorProject{ProjectID: p.ID, RepoScope: p.RepoScope, Paths: append([]string(nil), p.Memory.MirrorPaths...),
+				IncludeMarked: p.Memory.MirrorMarkedFiles})
 		}
 	}
 	return out

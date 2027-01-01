@@ -52,6 +52,7 @@ import (
 
 	"vornik.io/vornik/internal/ctxerr"
 	"vornik.io/vornik/internal/spawn"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // cliWaitDelay bounds how long a CLI provider call (claude or codex) waits,
@@ -232,14 +233,14 @@ func (c *CLIClient) Ping(ctx context.Context) error {
 
 // Complete implements Provider.
 func (c *CLIClient) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, nil, nil)
+	return c.sent(c.invoke(ctx, messages, nil, nil))
 }
 
 // CompleteWithTools implements Provider. Tool definitions are encoded
 // into the system prompt; the response's ToolCalls slice is populated
 // when the model replies with a shim-formatted tool-call JSON.
 func (c *CLIClient) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, tools, nil)
+	return c.sent(c.invoke(ctx, messages, tools, nil))
 }
 
 // CompleteWithToolsStream implements Provider. The text callback
@@ -247,7 +248,7 @@ func (c *CLIClient) CompleteWithTools(ctx context.Context, messages []Message, t
 // the stream completes (the shim can't partially validate JSON mid-
 // stream without false positives on prose that happens to mention "{").
 func (c *CLIClient) CompleteWithToolsStream(ctx context.Context, messages []Message, tools []Tool, onText StreamCallback) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, tools, onText)
+	return c.sent(c.invoke(ctx, messages, tools, onText))
 }
 
 // ---------------------------------------------------------------------
@@ -556,7 +557,7 @@ type cliEventUsage struct {
 	InputTokens  int `json:"input_tokens,omitempty"`
 	OutputTokens int `json:"output_tokens,omitempty"`
 	// CacheReadInputTokens is Claude Code's count of input tokens served from
-	// the Anthropic prompt cache (a subset of InputTokens). Surfaced for cost
+	// the Anthropic prompt cache (counted apart from InputTokens). Surfaced for cost
 	// observability — Anthropic caching is effective, unlike the Bedrock-OSS
 	// models, so this is a real signal.
 	CacheReadInputTokens int `json:"cache_read_input_tokens,omitempty"`
@@ -639,7 +640,7 @@ func parseStreamJSON(r io.Reader, onText StreamCallback) (*ChatResponse, error) 
 		return nil, fmt.Errorf("cli: scan stdout: %w", err)
 	}
 
-	finalResp.Usage.TotalTokens = finalResp.Usage.PromptTokens + finalResp.Usage.CompletionTokens
+	finalResp.Usage.TotalTokens = finalResp.InputTokens() + finalResp.Usage.CompletionTokens
 
 	if !haveText {
 		return nil, fmt.Errorf("cli: no assistant text in stream-json output")
@@ -798,7 +799,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }
 
 // classifyCLIError maps a subprocess error to a short metric label.

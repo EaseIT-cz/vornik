@@ -1,6 +1,15 @@
 package service
 
-import "testing"
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lib/pq"
+)
 
 // TestPostgresDSNFromConfig_ShapesDSN pins the DSN string the
 // listener feeds lib/pq. Drift here would silently break
@@ -23,55 +32,41 @@ func TestPostgresDSNFromConfig_DefaultsSSLMode(t *testing.T) {
 	}
 }
 
-// TestEscapeDSN_BareValuePassthrough — alphanumeric values
-// don't get quoted (libpq accepts them as-is).
-func TestEscapeDSN_BareValuePassthrough(t *testing.T) {
-	for _, v := range []string{"vornik", "vornik_test", "127.0.0.1", "5432", "verify-full"} {
-		got := escapeDSN(v)
-		if got != v {
-			t.Errorf("escapeDSN(%q) = %q, want passthrough", v, got)
+// A database without a password: the address said "password= dbname=vornik",
+// and the driver skips spaces after "=", so it took "dbname=vornik" as the
+// password and asked for the database named as the user. The listeners for
+// live updates and for configuration changes then heard nothing (#1615). The
+// test reads the database the driver asks the server for.
+func TestPostgresDSNFromConfig_NoPasswordKeepsTheDatabase_1615(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	startup := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			startup <- err.Error()
+			return
 		}
-	}
-}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		var size uint32
+		if err := binary.Read(conn, binary.BigEndian, &size); err != nil || size < 4 || size > 4096 {
+			startup <- "no startup message"
+			return
+		}
+		body := make([]byte, size-4)
+		_, _ = io.ReadFull(conn, body)
+		startup <- string(body)
+	}()
 
-// TestEscapeDSN_SpaceQuotes — values containing whitespace
-// must be wrapped in single quotes so libpq parses them as one
-// field.
-func TestEscapeDSN_SpaceQuotes(t *testing.T) {
-	got := escapeDSN("hello world")
-	want := "'hello world'"
-	if got != want {
-		t.Errorf("escapeDSN = %q, want %q", got, want)
+	port := ln.Addr().(*net.TCPAddr).Port
+	if conn, err := pq.Open(postgresDSNFromConfig("127.0.0.1", port, "someone", "", "vornik_db", "")); err == nil {
+		_ = conn.Close()
 	}
-}
-
-// TestEscapeDSN_SingleQuoteEscaped — values with an embedded
-// quote get escaped + wrapped. Without this libpq's parser
-// stops at the inner quote and the remainder of the DSN gets
-// dropped.
-func TestEscapeDSN_SingleQuoteEscaped(t *testing.T) {
-	got := escapeDSN("it's")
-	want := `'it\'s'`
-	if got != want {
-		t.Errorf("escapeDSN = %q, want %q", got, want)
-	}
-}
-
-// TestEscapeDSN_BackslashEscaped — same shape for embedded
-// backslashes.
-func TestEscapeDSN_BackslashEscaped(t *testing.T) {
-	got := escapeDSN(`a\b`)
-	want := `'a\\b'`
-	if got != want {
-		t.Errorf("escapeDSN = %q, want %q", got, want)
-	}
-}
-
-// TestEscapeDSN_EmptyPassthrough — empty input round-trips to
-// empty. libpq treats blank fields as "use the default" for
-// many params; preserving the blank lets that pathway work.
-func TestEscapeDSN_EmptyPassthrough(t *testing.T) {
-	if got := escapeDSN(""); got != "" {
-		t.Errorf("escapeDSN(\"\") = %q, want empty", got)
+	if got := <-startup; !strings.Contains(got, "database\x00vornik_db\x00") {
+		t.Errorf("the driver asked for another database: %q", got)
 	}
 }

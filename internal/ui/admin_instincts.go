@@ -88,7 +88,8 @@ type AdminInstinctsData struct {
 	// after a successful retire POST. Empty on the bare list page.
 	FlashRetired string
 	// Error carries a render-blocking error (repo failure, bad filter).
-	Error string
+	Error     string
+	Paginator Paginator
 }
 
 // AdminInstincts renders /ui/admin/instincts. Filter axes: domain,
@@ -98,6 +99,7 @@ type AdminInstinctsData struct {
 func (s *Server) AdminInstincts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := adminClampLimit(q.Get("limit"))
+	page := parsePageParam(q)
 	data := AdminInstinctsData{
 		adminCommonData: adminCommonData{
 			Title:       "Instincts",
@@ -117,12 +119,15 @@ func (s *Server) AdminInstincts(w http.ResponseWriter, r *http.Request) {
 		StatusOptions: []string{"", persistence.InstinctStatusCandidate, persistence.InstinctStatusActive, persistence.InstinctStatusPromoted, persistence.InstinctStatusRetired},
 		FlashRetired:  q.Get("retired"),
 	}
+	q.Del("retired") // the banner of one retirement does not follow to other pages
 	if !data.Available {
+		data.Paginator = NewUnknownTotalPaginator(page, limit, 0, uiPathPrefix+"/admin/instincts", q)
+		data.Paginator.Label, data.Paginator.Noun = "Instincts", "instincts"
 		s.render(w, "admin_instincts.html", data)
 		return
 	}
 
-	filter := persistence.InstinctFilter{PageSize: limit}
+	filter := persistence.InstinctFilter{PageSize: limit, Offset: (page - 1) * limit}
 	if data.FilterDomain != "" {
 		filter.Domain = &data.FilterDomain
 	}
@@ -196,6 +201,8 @@ func (s *Server) AdminInstincts(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	data.Paginator = NewUnknownTotalPaginator(page, limit, len(data.Rows), uiPathPrefix+"/admin/instincts", q)
+	data.Paginator.Label, data.Paginator.Noun = "Instincts", "instincts"
 	s.render(w, "admin_instincts.html", data)
 }
 
@@ -277,7 +284,7 @@ func instinctRowToAdminRow(in *persistence.Instinct, now time.Time, counts *pers
 		StatusBadge:     instinctStatusBadgeClass(in.Status),
 		DistillModel:    in.DistillModel,
 		IsRetired:       in.Status == persistence.InstinctStatusRetired,
-		LastSeenAt:      in.LastSeenAt.Format("2006-01-02 15:04:05"),
+		LastSeenAt:      in.LastSeenAt.UTC().Format("2006-01-02 15:04:05 MST"),
 		LastSeenAgo:     humanDuration(now.Sub(in.LastSeenAt)) + " ago",
 	}
 	if len(in.Trigger) > 0 {

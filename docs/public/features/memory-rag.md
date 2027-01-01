@@ -22,6 +22,26 @@ carry context forward across tasks, with caches that cut cost and latency.
 A **policy-aware firewall** governs what may enter that memory and what may be
 read back out.
 
+## Who can recall what
+
+**The project is the boundary.** Each project has its own memory. Everyone who can use a
+project, a person in a chat or on the pages, a companion key that may read memory, an
+agent working on a task, can recall what is in that project's memory, whoever put it there. That is what
+lets a family share birthdays and phone numbers, or a team its decisions.
+
+So do not expect privacy inside a project:
+
+- A note you ask the assistant in a chat to remember is kept in the project of that
+  chat, and others in the project can recall it. "Personal" says whose note it is, not who
+  can read it.
+- A repository scope sorts memory by repository. It does not protect it.
+- The [memory firewall](#the-memory-firewall) can hold back single entries, by
+  sensitivity or by an agent's role, when you set it to `enforce`. It does not tell one
+  person of the project from another.
+
+For something others must not recall, use a project that only you, or only your key, can
+use. An administrator of the installation can see every project.
+
 ## Enabling recall and caches
 
 ```bash
@@ -45,6 +65,45 @@ endpoint embeddings really use — typically a local Ollama / TEI server),
 not the chat-provider model catalog. If no embedding endpoint is
 configured, embeddings fall back to the agent/chat endpoint and the chat
 catalog is checked instead.
+
+### Choosing an embedding model
+
+In this version Vornik stores 1024 numbers for each note, and a model must
+return exactly that many. `bge-m3` does.
+
+Some models return more. Setup accepts the Qwen3 (`qwen3-embedding`) and OpenAI
+(`text-embedding-3`) ones and asks them for 1024 numbers instead; it saves this
+as `memory.embedding_shorten: true`. **Search is then somewhat less exact than
+the model could be.** In our own test with a Qwen3 model, over 40 questions, the
+right document came first for 32 instead of 36, and was among the first five for
+37 instead of 38. `bge-m3`, which needs no shortening, came first for 34. We did
+not test the OpenAI models. So use a wide model because it is the one you have,
+not to get better search. Setup refuses other models that do not return 1024.
+Storing a wide model's numbers at full length is planned, not available yet;
+shortening will stay a choice.
+
+**After changing the model**, notes already stored keep the old model's numbers,
+and searching them by meaning does not work well. Setup names the projects. When
+Vornik has restarted, run this for each of them, on the machine Vornik runs on
+(on a managed instance, ask your operator):
+
+```bash
+vornikctl memory reembed --project <id>
+```
+
+A paid provider charges for it, so Vornik does not start it by itself. The
+command renews notes. The names of people and things in the knowledge graph keep
+the old model's numbers.
+
+**Notes that were never stored by meaning.** If an earlier model did not fit,
+some notes may be parked: only word search finds them, setup does not name their
+projects, and Vornik does not retry all of them. After the restart, list a
+project's parked notes and send them again by their ids:
+
+```bash
+vornikctl memory dlq list --project <id>
+vornikctl memory dlq replay <note id> <note id>
+```
 
 ## The memory firewall
 
@@ -83,7 +142,7 @@ default.
 |------|-----------|
 | `off` | evaluate and audit only; blocked chunks still surface |
 | `advisory` *(default)* | blocked chunks still surface, each tagged with a policy warning |
-| `enforce` | blocked chunks are dropped from results entirely |
+| `enforce` | blocked chunks are dropped from results entirely; when the policies cannot be read, nothing is returned |
 
 The mode is resolved per request: a project-level `firewall.mode` override wins,
 then the `VORNIK_MEMORY_FIREWALL_MODE` daemon environment variable, then the
@@ -124,7 +183,8 @@ by a tool.
 
 `vornikctl doctor` reports `memory_text_damage`: how many stored chunks were
 examined and how many of them hold damaged text, with the ids of any that are
-still recallable so you can forget them.
+still recallable so you can forget them. On a large memory the first check after
+a start can say "no verdict yet": run the doctor again a minute later.
 
 ## Minimum length of a note
 

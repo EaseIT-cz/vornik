@@ -149,12 +149,10 @@ type CompanionSubscriptionRepository interface {
 
 // APIKeyRotationCreator is the optional APIKeyRepository step a key
 // rotation uses (GitHub #1115 stage 3; operator decision 2026-12-16: a
-// rotated key keeps its event subscription). CreateRotated inserts fresh
-// and moves priorID's subscription to it in one transaction, before the
-// caller revokes priorID (which would otherwise delete the subscription).
-// For an agent admin key it also revokes priorID first, in the same
-// transaction: migration 210 allows one live agent admin key per
-// namespace, so the plain Create of its replacement could never succeed.
+// rotated key keeps its event subscription). CreateRotated replaces priorID
+// with fresh in one transaction: it revokes priorID, inserts fresh and moves
+// to it what named the old key (RotationMoves, GitHub #1193). priorID is dead
+// when it returns; it is not a way to mint a second live key.
 type APIKeyRotationCreator interface {
 	CreateRotated(ctx context.Context, fresh *APIKey, priorID string) error
 }

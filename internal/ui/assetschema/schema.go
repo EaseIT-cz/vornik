@@ -78,6 +78,11 @@ type Field struct {
 	ReadOnly bool
 	// Backing defaults to BackingFrontmatter when empty.
 	Backing Backing
+	// ZeroIsChoice: the registry holds this setting as a pointer, so left out
+	// and false (or 0) differ. A form offers "unset" beside false, and a save
+	// always writes the chosen zero. Set by markZeroChoices from the struct,
+	// never by hand (GitHub #1432).
+	ZeroIsChoice bool
 }
 
 // backing returns the effective backing store (frontmatter by default).

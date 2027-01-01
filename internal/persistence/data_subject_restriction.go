@@ -44,6 +44,17 @@ const activeRestrictionJoin = `FROM data_subject_restrictions dsr
       JOIN data_subject_links dsl ON dsl.subject_id = dsr.subject_id
      WHERE dsr.lifted_at IS NULL`
 
+// AnyRestrictionSQL is true while any restriction is in force. The partial index
+// idx_ds_restrictions_one_active answers it.
+const AnyRestrictionSQL = `EXISTS (SELECT 1 FROM data_subject_restrictions WHERE lifted_at IS NULL)`
+
+// UnlessRestrictedSQL is notRestricted, one of the predicates of this file, for a
+// DELETE by age: it is true for every row while no restriction is in force,
+// which a statement asks once and not for each row (GitHub #1474).
+func UnlessRestrictedSQL(notRestricted string) string {
+	return "(NOT " + AnyRestrictionSQL + " OR (" + notRestricted + "))"
+}
+
 // activeRestrictionLinks is the join as an EXISTS body.
 const activeRestrictionLinks = `SELECT 1 ` + activeRestrictionJoin
 
@@ -106,11 +117,13 @@ func LinkedRowNotRestrictedSQL(table, idExpr string) string {
        AND dsl.table_name = '` + table + `' AND dsl.row_id = ` + idExpr + ")"
 }
 
-// The two further tables the linked-row rule covers (GitHub #990, GDPR
-// design §4.28.2): their rows go to the dispatcher's model.
+// The further tables the linked-row rule covers. The rows of the first two go to
+// the dispatcher's model (GitHub #990, GDPR design §4.28.2). Artifacts are
+// not withheld from readers; the retention sweep keeps them (GitHub #1474).
 const (
 	LinkedTableOperatorProfile = "operator_profile"
 	LinkedTableChannelSessions = "channel_sessions"
+	LinkedTableArtifacts       = "artifacts"
 )
 
 // ErrRowRestricted is returned for a row under an active Art 18 restriction
@@ -123,10 +136,96 @@ var ErrRowRestricted = errors.New("restricted under Art 18")
 func mustBeLinkedRowTable(caller, table string) {
 	switch table {
 	case TextTableChatAuditLog, TextTableTaskMessages, TextTableExtractedDocuments,
-		LinkedTableOperatorProfile, LinkedTableChannelSessions:
+		LinkedTableOperatorProfile, LinkedTableChannelSessions, LinkedTableArtifacts:
 		return
 	}
 	panic(caller + ": table " + table + " has no linked-row restriction rule")
+}
+
+// RestrictedRecords is how many people with an active restriction have how many
+// linked records in a project. NewPeople are those whose restriction began after the
+// time the caller asked about.
+type RestrictedRecords struct{ People, Records, NewPeople int }
+
+// RestrictedRecordsInProject counts what the deletion of the project would remove
+// of people under a restriction: the rows of DataSubjectLinkTablesWiped, a memory
+// chunk also through a linked entity, and the project's web chats (PostgreSQL
+// only). since is a value the driver compares with a stored time. GitHub #1474,
+// archival design section Q.
+func RestrictedRecordsInProject(ctx context.Context, db DBTX, projectID string, since any, webChats bool) (RestrictedRecords, error) {
+	var out RestrictedRecords
+	var inForce bool
+	if err := db.QueryRowContext(ctx, `SELECT `+AnyRestrictionSQL).Scan(&inForce); err != nil || !inForce {
+		return out, restrictedCountError(err)
+	}
+	var parts []string
+	for _, table := range DataSubjectLinkTablesWiped {
+		in := `SELECT id FROM ` + table + ` WHERE project_id = $1`
+		if table == TextTableTaskMessages { // no project_id: it goes with its task
+			in = `SELECT m.id FROM task_messages m JOIN tasks t ON t.id = m.task_id WHERE t.project_id = $1`
+		}
+		parts = append(parts, `SELECT dsl.subject_id AS person, '`+table+`/' || dsl.row_id AS record `+activeRestrictionJoin+
+			` AND dsl.table_name = '`+table+`' AND dsl.row_id IN (`+in+`)`)
+	}
+	parts = append(parts, `SELECT dsl.subject_id, 'project_memory_chunks/' || c.id FROM data_subject_restrictions dsr
+		JOIN data_subject_links dsl ON dsl.subject_id = dsr.subject_id AND dsl.table_name = 'knowledge_entities'
+		JOIN entity_mentions em ON em.entity_id = dsl.row_id
+		JOIN project_memory_chunks c ON c.id = em.chunk_id
+		WHERE dsr.lifted_at IS NULL AND c.project_id = $1`)
+	if webChats {
+		wiped := ProjectDataTablesPartial[LinkedTableChannelSessions]
+		parts = append(parts, `SELECT dsl.subject_id, 'channel_sessions/' || s.session_id FROM data_subject_restrictions dsr
+			JOIN data_subject_links dsl ON dsl.subject_id = dsr.subject_id AND dsl.table_name = 'channel_sessions'
+			JOIN channel_sessions s ON dsl.row_id IN (s.session_id, 'webchat/' || s.session_id)
+			WHERE dsr.lifted_at IS NULL AND s.`+wiped.Column+` = $1 AND (`+wiped.Where+`)`)
+	}
+	err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT person), COUNT(DISTINCT record),
+		COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM data_subject_restrictions n
+			WHERE n.subject_id = held.person AND n.lifted_at IS NULL AND n.restricted_at > $2) THEN person END)
+		FROM (`+strings.Join(parts, " UNION ")+`) held`, projectID, since).Scan(&out.People, &out.Records, &out.NewPeople)
+	return out, restrictedCountError(err)
+}
+
+// RestrictedError refuses the deletion of a project that holds records under an
+// active restriction when nobody confirmed it (GitHub #1474).
+type RestrictedError struct{ RestrictedRecords }
+
+func (e *RestrictedError) Error() string {
+	return fmt.Sprintf("%d record(s) of %d person(s) in this project are under a restriction (GDPR Art 18)", e.Records, e.People)
+}
+
+// RestrictedMemoryError refuses a deletion from memory that somebody started by
+// hand and that would remove entries under an active restriction (GitHub #1494).
+type RestrictedMemoryError struct{ Entries int }
+
+func (e *RestrictedMemoryError) Error() string {
+	return fmt.Sprintf("%d memory record(s) are under a restriction (GDPR Art 18); nothing was deleted", e.Entries)
+}
+
+// Refusal is a RestrictedError when somebody was restricted after the time the
+// caller asked about, and nil otherwise.
+func (r RestrictedRecords) Refusal() error {
+	if r.NewPeople > 0 {
+		return &RestrictedError{r}
+	}
+	return nil
+}
+
+// HoldRestrictions makes a new restriction wait until tx ends, so that what tx
+// counts as restricted is what it deletes. PostgreSQL only: a SQLite transaction
+// is the only writer. Take it before any other lock.
+func HoldRestrictions(ctx context.Context, tx DBTX) error {
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE data_subject_restrictions IN SHARE MODE`); err != nil {
+		return fmt.Errorf("hold restrictions: %w", err)
+	}
+	return nil
+}
+
+func restrictedCountError(err error) error {
+	if err != nil {
+		return fmt.Errorf("count records under a restriction: %w", err)
+	}
+	return nil
 }
 
 // --- knowledge-graph entities (GitHub #350, design §4.16.7) -----------------

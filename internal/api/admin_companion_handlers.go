@@ -251,6 +251,15 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// skill_admin approves instructions for agents and, with a global skill,
+	// for every project's agents: it is the operator's to give, as the REST
+	// twin POST /api/v1/skills/{id}/global already is (GitHub #1699).
+	if req.SkillAdmin && s.operatorSurfaceAccess(r, SurfaceSkillSetGlobal) != OperatorSurfaceAllowed {
+		respondError(w, http.StatusForbidden, "OPERATOR_CAPABILITY_REQUIRED",
+			"only an administrator may grant skill_admin: use an admin session or a key listed in admin.allowed_keys, or ask for a key without it")
+		return
+	}
+
 	// AllowedWorkflows — empty-but-present is rejected (footgun);
 	// missing entirely means "no workflow filter, project default
 	// applies". Each non-empty entry must resolve in the registry
@@ -360,6 +369,15 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 			"failed to create companion key")
 		return
 	}
+	if err := s.bindCompanionKey(r, row.ID); err != nil {
+		s.logger.Warn().Err(err).Str("project", req.ProjectID).Str("key", row.ID).
+			Msg("companion grant: the key could not be tied to the account; revoking it")
+		if err := s.apiKeyRepo.Revoke(r.Context(), row.ID); err != nil {
+			s.logger.Warn().Err(err).Str("key", row.ID).Msg("companion grant: revoke failed; the key is live and nobody has its secret")
+		}
+		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to create companion key")
+		return
+	}
 
 	respondJSON(w, http.StatusCreated, companionGrantResponse{
 		ID:                     row.ID,
@@ -395,7 +413,8 @@ type companionKeyEntry struct {
 	KeyPrefix        string   `json:"keyPrefix"`
 	AllowedWorkflows []string `json:"allowedWorkflows,omitempty"`
 	BudgetCapUSD     *float64 `json:"budgetCapUsd,omitempty"`
-	// BudgetSpentUSD is the spend the cap counts (keySpend), for a live key;
+	// BudgetSpentUSD is the spend the cap counts (keySpend), for a live key
+	// whose use the reader may see (CredentialUse);
 	// absent when it cannot be read (GitHub #1222).
 	BudgetSpentUSD   *float64   `json:"budgetSpentUsd,omitempty"`
 	DefaultRepoScope string     `json:"defaultRepoScope,omitempty"`
@@ -412,6 +431,8 @@ type companionKeyEntry struct {
 	SkillWrite       bool `json:"skillWrite"`
 	SkillAdmin       bool `json:"skillAdmin"`
 	DelegateDisabled bool `json:"delegateDisabled"`
+	// MayManage: the reader may revoke this key and change its cap (GitHub #1714).
+	MayManage bool `json:"mayManage"`
 }
 
 type companionKeyListResponse struct {
@@ -456,6 +477,7 @@ func (s *Server) CompanionKeysList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	use := s.credentialUse(r) // what a key spent is its holder's and the administrators' (#1407)
 	out := make([]companionKeyEntry, 0, len(keys))
 	for _, k := range keys {
 		if k == nil {
@@ -481,8 +503,9 @@ func (s *Server) CompanionKeysList(w http.ResponseWriter, r *http.Request) {
 			SkillWrite:       k.SkillWrite,
 			SkillAdmin:       k.SkillAdmin,
 			DelegateDisabled: k.DelegateDisabled,
+			MayManage:        mayManageKey(r, k, use),
 		})
-		if k.RevokedAt == nil {
+		if k.RevokedAt == nil && use.Sees(k.ID) {
 			out[len(out)-1].BudgetSpentUSD = s.keySpendView(r.Context(), k)
 		}
 	}

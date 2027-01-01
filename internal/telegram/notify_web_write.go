@@ -21,7 +21,7 @@ import (
 )
 
 // NotifyWebWritePending delivers a pending-approval alert to every operator
-// (config.AllowedUsers). Satisfies a structural notifier seam (primitive params
+// who gets the project's notices (mayGetNotices). Satisfies a structural notifier seam (primitive params
 // → the caller need not import telegram). When screenshotJPEG is non-empty it
 // sends a photo with the summary as caption, falling back to a text message if
 // the photo upload fails; otherwise text only. Best-effort per recipient — one
@@ -35,6 +35,9 @@ func (b *Bot) NotifyWebWritePending(ctx context.Context, project, targetHost, su
 	caption := buildWebWriteCaption(project, targetHost, submissionID, inboxURL)
 	var errs []error
 	for chatID := range b.config.AllowedUsers {
+		if !b.mayGetNotices(chatID, project) {
+			continue
+		}
 		var err error
 		if len(screenshotJPEG) > 0 {
 			if err = b.sendPhotoBytes(ctx, chatID, screenshotJPEG, caption); err != nil {

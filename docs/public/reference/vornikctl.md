@@ -117,10 +117,14 @@ Create a tarball containing:
   - the project workspaces directory (per-project git repos)
   - a snapshot of the main config file + configs/ directory
 
-Output path defaults to ./vornik-backup-YYYYMMDD-HHMMSS.tgz. The archive
-is portable across hosts when restored via 'vornikctl restore'.
+It does not contain the secrets/ directory. For a restore on another host
+add --restorable: without the key in secrets/ the stored credentials do not
+open there.
 
-Requires: pg_dump on PATH with credentials resolved from config.
+Output path defaults to ./vornik-backup-YYYYMMDD-HHMMSS.tgz. The archive
+appears there only when it is complete.
+
+Requires: PostgreSQL (not SQLite), and pg_dump on PATH with credentials resolved from config.
 The pg_dump major version must be at least the PostgreSQL server major version.
 
 Examples:
@@ -1240,6 +1244,7 @@ vornikctl config mcp-server-ensure [flags]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--bearer-secret` |  | name of the secret the daemon sends as the bearer token, for example SCRAPER_AUTH_TOKEN (the name, never the value) |
 | `--config` |  | config.yaml to edit (default: the one the daemon reads) |
 | `--name` |  | server name |
 | `--timeout-seconds` | `0` | per-request timeout (0: the daemon's default) |
@@ -1304,9 +1309,10 @@ Control-plane proposal ledger (troubleshooting / config proposals)
 Review and decide control-plane change proposals.
 
 A proposal is a human-gated suggested change (a config diff, a model swap)
-raised by the operator or a Tune detector. Phase 1 lets you propose, list,
-show, approve, and reject; applying an approved change is done by hand (gated
-auto-apply is a later phase).
+raised by the operator or a Tune detector. You propose, list, show, approve,
+reject, apply and roll back. Two settings, both off by default, apply some
+proposals without you: control_plane.cost_tuning_auto_apply and
+config_assistant.auto_apply.
 
 ## vornikctl control-plane apply
 
@@ -1319,7 +1325,7 @@ vornikctl control-plane apply <proposal-id> [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--ack-daemon` | `false` | Acknowledge a daemon-scope change affects every project |
-| `--author` |  | Operator identity applying the change (defaults to $USER) |
+| `--author` |  | Accepted for older scripts; the ledger records who signed in |
 
 ## vornikctl control-plane approve
 
@@ -1331,7 +1337,7 @@ vornikctl control-plane approve <proposal-id> [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--author` |  | Approver identity, must differ from the proposer (defaults to $USER) |
+| `--author` |  | A name for you; the ledger records who signed in instead. A name equal to the proposer's is refused (defaults to $USER) |
 
 ## vornikctl control-plane diagnose
 
@@ -1394,7 +1400,7 @@ vornikctl control-plane journal resolve <journal-id> [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--author` |  | Who resolves it, recorded on the row and in the audit (defaults to $USER) |
+| `--author` |  | A name kept in the audit beside who signed in, who is the one recorded on the row (defaults to $USER) |
 | `--keep` | `false` | Accept the files as they are (no file is written) |
 | `--restore` | `false` | Write the prior content back (overwrites a hand edit) |
 
@@ -1439,7 +1445,7 @@ vornikctl control-plane reject <proposal-id> [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--author` |  | Rejecter identity (defaults to $USER) |
+| `--author` |  | Accepted for older scripts; the ledger records who signed in |
 
 ## vornikctl control-plane rollback
 
@@ -1504,8 +1510,12 @@ vornikctl credential list
 Remove an operator credential from the store
 
 ```
-vornikctl credential remove NAME
+vornikctl credential remove NAME [flags]
 ```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--yes` | `false` | Do not ask for confirmation at a terminal |
 
 ## vornikctl credential set
 
@@ -1520,6 +1530,114 @@ is echoed, and it never appears in an argument.
 
 ```
 vornikctl credential set NAME
+```
+
+## vornikctl deps
+
+Install, inspect and prune project dependency trees
+
+## vornikctl deps install
+
+Install the dependencies that projects declare, inside their agent image
+
+Install the lockfiles a project declares under dependencies: into the
+dependency cache, running pip or go INSIDE the agent image its roles use. Agent
+containers mount the result read-only, so they need no network for it. Run on
+the host that runs the agent containers, as the user that runs the daemon; on a
+multi-node deployment, on each node. Only images already present on this host
+are used (never pulled): the image comes from the project's swarm config.
+
+pip (a hash-pinned requirements file): every role must use images that agree on
+one Python, since one tree serves them all. Source distributions are refused
+(--only-binary=:all:), so no package build code ever runs, and a lockfile that
+does not pin every dependency with a hash is refused. The install fetches from
+the package index.
+
+go (the module's go.sum, with go.mod beside it): downloads the modules from
+proxy.golang.org, checked against go.sum. Private modules, replace lines with a
+local path, and more than one module per project are not supported. Run the
+command again whenever go.mod or go.sum changes: until then the project's steps
+refuse to start.
+
+--from <directory> installs offline, with no network at all, from a directory
+filled on a connected host: Python wheels at its top, Go modules under go/. A
+failed connected install prints the command that fills it. Offline, a Go module
+whose hash go.sum does not list is refused.
+
+The lock files are those of the project's checkout and, for a project whose
+tasks start from origin, also those of its branch as the checkout last fetched
+it. The output names the commit.
+
+--reinstall installs every declared tree again and puts it in the place of the
+one that is there. Use it when the project's roles moved to another image, or
+when 'vornikctl deps status' says that an image was rebuilt with another
+Python. The previous tree is moved aside, because running steps may still use
+it, and the output says where. Projects with the same lock files share one tree.
+
+--all installs what is missing for every active project that declares
+dependencies. When nothing is missing it prints one line and starts no
+container. A project that fails does not stop the others; the command then ends
+with an error that names it. Run it on a timer to keep up with changed lock
+files: the shipped units are vornik-deps.timer (quickstart) and
+vornik-enterprise-deps.timer (packages), both off until you turn them on. Nobody
+then reads a change to a lock file before it is downloaded.
+
+--prune, with --all, then removes the trees that nothing needs any more, as
+'vornikctl deps prune --apply' does. It also runs when an install failed: on a
+full disk that is what lets the next one succeed.
+
+```
+vornikctl deps install <project> | --all [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--all` | `false` | install what is missing for every active project that declares dependencies |
+| `--from` |  | install offline from this directory of wheels and Go modules |
+| `--prune` | `false` | with --all: afterwards remove the trees that nothing needs any more |
+| `--reinstall` | `false` | replace trees that are already installed, for the project's current images |
+
+## vornikctl deps prune
+
+Preview or remove installed trees that nothing needs any more
+
+Each change of a lock file adds a complete tree to the dependency cache. This
+command lists the trees that nothing needs any more and their size. It deletes
+nothing until you add --apply.
+
+A tree goes when all of this holds:
+  - no lock file names it: not the checkout of an active project, not the branch
+    of origin its tasks start from, not the checkout of a task;
+  - no install and no starting step used it within --grace (default 7 days);
+  - no container on this host mounts it, running or stopped.
+Copies that 'deps install --reinstall' moved aside go by the last two rules.
+
+An archived project does not keep its trees. After you restore it, run
+'vornikctl deps install' for it again.
+
+When a project, a lock file or the list of containers cannot be read, nothing
+is removed, and the command names what it could not read and ends with an
+error. Entries of the cache that no install recorded are never removed; the
+output names them as not examined.
+
+Run it on the host that runs the agent containers, as the user that runs the
+daemon. The timer units run it after each install, with the default grace time.
+
+```
+vornikctl deps prune [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--apply` | `false` | actually delete the trees (default: preview only) |
+| `--grace` | `168h0m0s` | keep a tree that was installed or used within this time (at least 1h) |
+
+## vornikctl deps status
+
+Show each project's dependency trees and whether they are installed
+
+```
+vornikctl deps status [project]
 ```
 
 ## vornikctl devices
@@ -1571,12 +1689,17 @@ Operational state:
 
 Schema & storage:
   config_validation     Validate all project/swarm/workflow YAML configs
-  workflow_swarm_compat Flag (project, workflow) pairs whose swarm can't satisfy the workflow's roles
+  workflow_swarm_compat Flag (project, workflow) pairs whose swarm can't satisfy the workflow's roles, and roles asked for subtasks they may not create
   role_prompt_sanity    Lint swarm role prompts: tool refs vs allowedTools, output shape, untrusted_content awareness
+  project_tool_list
+                        Projects whose permissions.allowedTools takes tools from their
+                        roles: names the project, the roles and the tools
+  forge_features        Forge features a project has switched on that its forge (GitHub
+                        or GitLab) does not have: names the project, the key and the feature
   eval_suite_lint       Parse configs/evals/*.json; flag suites with missing/incompatible project/workflow/swarm
   database_schema       Verify expected tables and indexes exist (incl. 2026.4.11+ additions)
   orphan_fk_rows        Detect orphan audit / watcher rows referencing missing tasks (cost-ledger rows are kept, reported)
-  orphan_worktrees      .worktrees/ subdirs with no matching live task
+  orphan_worktrees      .worktrees/ subdirs of finished tasks (--fix removes them) and of unknown tasks (reported, never removed)
   preserved_work        Work a failed merge-back pinned to refs/vornik/preserved/ (recover or let expire)
   config_crlf           Config files with CRLF line endings (UI YAML-writer drift); --fix normalizes to LF
   config_template_drift Deployed configs that lack what this version's templates ship (preserve-existing
@@ -1587,11 +1710,16 @@ skopeo or systemctl, and no daemon request may run a program):
   podman_config         Check podman availability and rootless configuration
   agent_images          Verify agent images referenced in swarm configs are available
   agent_image_uid       Compare the agent image's baked uid with the keep-id mapping
-  image_freshness       Deployment images vs the daemon's build (release record)
+  image_freshness       Deployment images vs the daemon's build (release record); --fix installs the release's agent image
+  agent_image_release   What the daemon's own check of the agent image found and did (packaged installs)
 
 Runtime:
+  project_folders_shared  Several live worker nodes, and nobody said that they share the project folders
+                        (runtime.project_workspace_shared)
   agent_daemon_reach    Agent containers can reach the daemon: a loopback server.address
-                        refuses every role that is not daemon-only
+                        refuses every role that is not daemon-only. Warns when
+                        runtime.default_network shares this host's network with the agents,
+                        or is not set, which gives them the internet
   env_file_freshness    Flag EnvironmentFile= entries modified after daemon
                         start (systemd reads them only at ExecStart, so
                         post-edit secrets are invisible until restart)
@@ -1605,15 +1733,17 @@ Security:
   credential_reuse      One secret serving two purposes (database, operator API, LLM provider, ...); states how many it examined, never prints a value
   secrets_permissions   Secrets files/dirs with world-readable permissions
   config_secret_hygiene Config.yaml plaintext secrets or loose permissions (recommends ${ENV_VAR})
+  chat_senders_without_access Telegram and Slack allowlist entries whose linked account is disabled or has no access, while the allowlist still admits them (identity.channel_compat: legacy); states how many it examined, names nobody
   redaction_seams       Secret scanning of chat_audit_log, chat_system_prompts, step_prompts, task_messages, execution_step_outcomes signals and memory_retrieval_audit queries before persist; warns when off, with rows written and unscanned since boot
   synthetic_voice_replies Voice replies with synthesised speech (AI Act Art 50(2)): off by default; warns when on (accepted single-layer marking, with its basis) or when asked for without the acknowledgement
-  secret_store_key      Agent credential store: a missing or wrong key while credentials exist is an error
+  secret_store_key      The key of the stored credentials and MCP sign-ins: missing or wrong while any exist is an error
   credentials_in_env_files Secrets the config uses still in a plaintext env file (move them with vornikctl credential import-env), in both a file and the store, or shadowed; states how many it examined, never a value
   approver_devices      Agent approvals: a warning when an agent namespace exists with no paired device or no push
   agent_namespace_budget Agent namespaces whose project budgets sum above the approved ceiling, naming the waiting cover request
   agent_model_catalogue Agent role models: agent_admin.models entries not offered to agent roles (no route, a command-line provider, or remote without an exact price)
   agent_connections_cgnat Approved agent API and MCP servers resolving to CGNAT 100.64.0.0/10 (a Tailscale peer); ERROR for each not on private_api_hosts, which the dial refuses; states how many it examined
   agent_private_hosts_unused agent_admin.private_api_hosts entries no approved agent connection uses (reach an agent could still ask for); states how many it examined
+  push_credential_not_sent Approved schedules and event subscriptions that push without their stored credential, because the address is http; names the host and the project or namespace; states how many it examined
   memory_provenance_clone Daemon-only provenance clones (memory.provenance_clone): usable or refused, and the sweep's last fetch of the trusted branch
   agent_refusal_burst   Agent namespaces with 20 or more refused agent-admin calls in the last hour (a loop or a probe); states how many it examined
   memory_sensitivity_cap Roles with memorySearch.maxSensitivity: how many of their project's chunks carry each tier and how many the cap admits; warns when a cap admits none
@@ -1641,7 +1771,15 @@ Models:
                         on the setup model is never a warning
   role_output_cap       A role model with a declared reasoning level, or a
                         fallback with no model_limits entry of its own, whose
-                        output cap (after the route's cap) is under 32768
+                        output cap (after the route's cap) is under 32768; or a
+                        size set for the model or role that the route's cap
+                        lowers to under 32768
+  role_thinking_cap     A role model's thinking cap that is not below its reply
+                        limit, or that has no reasoning level beside it
+  write_judge           Projects in taint-lineage mode judge whose judge is not
+                        of another model family than the models that work
+  independent_checkers  Workflow steps with independent_of whose model is not of
+                        another family than that of the steps they check
 
 Cost & budget:
   pricing_coverage      Models in swarm configs missing from pricing.yaml
@@ -1655,7 +1793,10 @@ Cost & budget:
 
 Use --fix to automatically repair stale_leases, orphaned_watchers,
 stuck_executions, task_state_audit, orphan_fk_rows, orphan_worktrees,
-secrets_permissions, and dispatcher_role findings. Schema, runtime,
+secrets_permissions, and dispatcher_role findings. It also replaces an agent
+image that is not the one of the daemon's release (image_freshness): it
+downloads the release's image by its signed digest and keeps the old one as
+vornik-agent:previous. Run it as the user that runs the daemon. Schema, runtime,
 security posture, pricing, and budget checks are diagnostic only
 because they require operator config changes or external runtime actions.
 
@@ -2148,6 +2289,7 @@ vornikctl key revoke <keyID> [flags]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--yes` | `false` | Do not ask for confirmation at a terminal |
 | `-p`, `--project` |  | Project ID (required) |
 
 ## vornikctl key rotate
@@ -2654,6 +2796,10 @@ recorded on the audit row; pass a short prose justification
 ticker"). Empty --reason still records the row but flags the
 operator: get-it-right-on-the-first-call gap.
 
+If a chunk is under a restriction (GDPR Art 18), nothing is deleted
+and the command says how many are. --confirm-restricted deletes them
+too; the audit row says so.
+
 Two selectors (exactly one required):
   --chunks  explicit comma-separated chunk IDs
   --scope   every chunk under a repo_scope; --scope="" targets the
@@ -2687,6 +2833,7 @@ vornikctl memory evict [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--chunks` |  | Comma-separated chunk IDs to evict (one of --chunks / --scope) |
+| `--confirm-restricted` | `false` | Also delete records under a restriction (GDPR Art 18) |
 | `--confirm` | `false` | REQUIRED safety gate — refuses to delete without this |
 | `--reason` |  | Audit-trail reason recorded on the tombstone row |
 | `--scope` |  | Evict EVERY chunk under this repo_scope (one of --chunks / --scope). Pass --scope="" for the untagged (NULL) bucket — e.g. pre-scope memories. |
@@ -2838,8 +2985,9 @@ Sampling frame (§7):
     aggregate (review I4)
 
 Cost: each screened turn is 1 extractor LLM call + (for person-bearing turns) a
-resolver call that short-circuits ~70% without an LLM call. The measurement's own
-spend is BILLED to task_llm_usage under source=chat_remember_ned (design D6.4).
+resolver call, unless its match needs no model. The plan assumes that 70% need
+none; that is an estimate, never measured. The measurement's own spend is BILLED
+to task_llm_usage under source=chat_remember_ned (design D6.4).
 
 Use --dry-run FIRST: it prints the sampling plan, per-stratum counts, and a
 rough LLM-call estimate WITHOUT making a single LLM call, so cost is visible
@@ -2931,6 +3079,9 @@ under a subject's request would put a false claim in the audit trail.
 Dry-run by DEFAULT. It deletes personal data, and the operator sees the count
 and its composition before anything happens.
 
+An entity of a person whose data is restricted (GDPR Art 18) is not counted and
+stays, and so does every entity it has a relation to.
+
 Deletes in batches. The row lock this needs is the same one an ingest takes to
 record a mention, so locking a project's whole stranded population at once would
 stall ingestion for the length of the run. Candidates another transaction holds
@@ -2978,7 +3129,8 @@ Candidate selection joins chunks → artifacts → executions and filters on
 executions.status IN ('FAILED','CANCELLED'), so:
   - a task's failed-execution chunks ARE selected;
   - a task's successfully-retried (COMPLETED) execution's chunks are NOT;
-  - companion notes / uploaded docs (empty task_id) are never selected.
+  - companion notes / uploaded docs (empty task_id) are never selected;
+  - a chunk that a person's restriction covers (GDPR Art 18) is NOT selected.
 
 Deletion reuses the audited hard-evict path (per-chunk memory_eviction_audit
 tombstone). It is DESTRUCTIVE and IRREVERSIBLE — restore needs a DB restore.
@@ -3009,7 +3161,12 @@ Move memory chunks from one project to another
 
 Move all project_memory_chunks rows from --from to --to in a single
 transaction, handling the (project_id, content_hash) unique constraint by
-dropping source rows whose hashes already exist at the destination.
+dropping source rows whose hashes already exist at the destination. A
+duplicate that a person's restriction covers (GDPR Art 18) is not dropped: it
+stays in --from.
+
+--to must be a project of this installation; --allow-unknown takes one whose
+file is not there yet. The move writes one row to the admin audit log.
 
 Example:
   vornikctl memory reassign --from old-project --to new-project
@@ -3023,6 +3180,7 @@ vornikctl memory reassign [flags]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--allow-unknown` | `false` | Move to a project that has no file on this installation yet |
 | `--dry-run` | `false` | Report what would change without writing |
 | `--from` |  | source project ID (required) |
 | `--to` |  | destination project ID (required) |
@@ -3311,7 +3469,8 @@ Defaults: --from is empty (NULL / uncategorized chunks). Pass --from=X
 to migrate a specific scope; pass --source-name-like to narrow.
 
 Always runs against the live daemon's chunk store.
-Use --dry-run to preview row counts before commit.
+Use --dry-run to preview row counts before commit. The change writes one row
+to the admin audit log.
 
 ```
 vornikctl memory scope retag [flags]
@@ -3454,6 +3613,12 @@ Wipe one project's memory state in a single transaction:
   - corpus_epochs / corpus_epochs_active (snapshot history)
   - memory_retrieval_audit           (search history; --keep-audit to preserve)
 
+If records are under a restriction (GDPR Art 18), nothing is deleted and
+the command says how many there are; --confirm-restricted deletes them too.
+
+The wipe writes one row to the admin audit log: who ran it, how many rows
+went, and whether restricted records were confirmed.
+
 This is irreversible. Use --dry-run first to see counts, then run
 without it (you'll get a confirmation prompt unless --yes is set).
 
@@ -3473,12 +3638,188 @@ vornikctl memory wipe [flags]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--confirm-restricted` | `false` | Also delete records under a restriction (GDPR Art 18) |
 | `--dry-run` | `false` | Show counts without deleting |
 | `--keep-audit` | `false` | Preserve memory_retrieval_audit rows |
 | `--keep-graph` | `false` | Preserve knowledge_entities / edges / mentions |
 | `--keep-quarantine` | `false` | Preserve project_memory_quarantine rows |
 | `--yes` | `false` | Skip confirmation prompt |
 | `-p`, `--project` |  | Project ID (required) |
+
+## vornikctl mission
+
+Start and steer missions: long work with a goal, done in many turns
+
+A mission is a stored conversation that events wake up: a task it started
+ended, a time it chose was reached, or you wrote to it. It works through tasks
+of its project and asks you when it cannot go on. Only you end it.
+
+Missions are off unless the daemon has missions.enabled: true. The commands
+need an operator's key.
+
+Stop every mission before you turn missions off, and wait until mission show
+lists no open task. Turning them off ends neither a mission nor its tasks, and
+the commands do not work while they are off.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--json` | `false` | Print the daemon's answer as JSON |
+| `-p`, `--project` |  | Project ID (required) |
+
+## vornikctl mission edit
+
+Change a mission's charter, model, daily token limit or the messages it sends you
+
+Change what a mission works by. Give at least one of the flags; the rest
+stays as it is. The charter is replaced whole: mission show prints the present
+one.
+
+The change takes effect at the next turn, which runs within 10 seconds unless
+the mission is paused. It also ends a sleep at the daily limit. The admin audit
+keeps the old and the new values.
+
+--reports says how you get what the mission reports without waiting for an
+answer: each at once, daily for one summary after 06:00 UTC, none for no
+message. Every report also stands on the mission's page and in mission show.
+--needs-you, --job-results and --status-notices switch the other messages on or
+off: questions and what else waits for you, one line when a job ends, and its
+sleep at a limit. With --needs-you off, questions stand only in the console.
+Changing only these holds at once, for what comes after, and does not wake the
+mission.
+
+```
+vornikctl mission edit <mission-id> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--charter-file` |  | Read the new charter from this file; - reads standard input |
+| `--daily-tokens` | `0` | The new limit of tokens a day |
+| `--job-results` |  | on or off: one line when a job ends or fails (a new mission: off) |
+| `--model` |  | The new model, from the daemon's model catalogue; empty means the model chat uses |
+| `--needs-you` |  | on or off: message you when it asks, a job waits for you or it cannot go on (a new mission: on) |
+| `--reports` |  | How its reports reach you: each (at once), daily (one summary) or none |
+| `--status-notices` |  | on or off: when it sleeps at a limit and goes on (a new mission: off) |
+
+## vornikctl mission list
+
+List a project's missions
+
+```
+vornikctl mission list
+```
+
+## vornikctl mission pause
+
+Pause a mission; its open tasks finish
+
+Pause a mission. A running turn stops and stores nothing more; open tasks finish, and their results wait for the resume.
+
+```
+vornikctl mission pause <mission-id>
+```
+
+## vornikctl mission resume
+
+Resume a paused mission
+
+Resume a paused mission. It runs one turn over everything that happened meanwhile.
+
+```
+vornikctl mission resume <mission-id>
+```
+
+## vornikctl mission say
+
+Write to a mission: an answer, a change of course, a question
+
+```
+vornikctl mission say <mission-id> <text>
+```
+
+## vornikctl mission show
+
+Show a mission: what it waits for, its open tasks, use today, last messages
+
+```
+vornikctl mission show <mission-id> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `-n`, `--messages` | `10` | How many of the last messages to print (at most 50) |
+
+## vornikctl mission start
+
+Start a mission with a charter: its goal, limits and checkpoints
+
+Start a mission. The charter says, in your words, what the mission is for,
+what it must not do and when it has to ask you. At most 8,000 characters. Give
+it as the argument, or as a file with --charter-file (- reads standard input).
+
+Or begin with a ready-made one: mission starters lists them with their
+questions. Name it with --from and answer with --set question=answer. --print
+shows the finished charter and starts nothing, so you can edit it first.
+
+Without --model the mission uses the model chat uses. When its model is not
+available, no other model takes its place: the turn is tried again later, and
+after 3 failures in a row the mission waits for you.
+
+It sends you questions and what else needs you, and nothing more. --reports,
+--job-results and --status-notices switch the other messages on. What is not
+sent stands on the mission's page.
+
+```
+vornikctl mission start [charter] [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--charter-file` |  | Read the charter from this file; - reads standard input |
+| `--daily-tokens` | `0` | Tokens a day for the mission and all tasks below it (default: 5000000) |
+| `--from` |  | Begin with this ready-made starting point (mission starters lists them) |
+| `--job-results` |  | on or off: one line when a job ends or fails (a new mission: off) |
+| `--model` |  | The mission's model, from the daemon's model catalogue (default: the model chat uses) |
+| `--needs-you` |  | on or off: message you when it asks, a job waits for you or it cannot go on (a new mission: on) |
+| `--print` | `false` | With --from: print the finished charter and start nothing |
+| `--reports` |  | How its reports reach you: each (at once), daily (one summary) or none (the default) |
+| `--set` | `[]` | An answer for --from, as question=answer; repeat it for each question |
+| `--status-notices` |  | on or off: when it sleeps at a limit and goes on (a new mission: off) |
+| `--workflow` |  | The workflow that --from uses for its jobs (default: the first that mission starters names) |
+
+## vornikctl mission starters
+
+List the ready-made starting points for a mission, and what the project lacks for each
+
+```
+vornikctl mission starters
+```
+
+## vornikctl mission stop
+
+Stop a mission for good and cancel its open tasks
+
+Stop a mission for good. A running turn stops and every open task of the mission is cancelled, also tasks started by its tasks. A stopped mission cannot be resumed.
+
+```
+vornikctl mission stop <mission-id>
+```
+
+## vornikctl mission untaint
+
+Vouch for the outside text a mission has read
+
+A mission remembers which outside sources it and its tasks have read; mission
+show lists them. Every task it creates starts with that list, so where taint
+review is enforced, the task's writes to outside services wait for a person.
+
+untaint clears the list: you say the text is harmless. Tasks that exist keep
+their copy, and reading a source again puts it back. The text stays in the
+mission's conversation. The clear is recorded in the admin audit.
+
+```
+vornikctl mission untaint <mission-id>
+```
 
 ## vornikctl models
 
@@ -3670,10 +4011,13 @@ Flip a project's lifecycle to archived. The daemon stops
 dispatching new work for the project immediately. After the
 grace window elapses the archive-sweeper hard-deletes the
 project YAML, every project-scoped DB row, and every artifact
-blob on disk.
+blob on disk. While a person's restriction (GDPR Art 18) covers
+records in the project, it deletes nothing and waits.
 
 Unarchive any time during the grace window to restore the
 project. Default grace is 7 days.
+
+Needs an administrator's key; a project's own key is refused.
 
 ```
 vornikctl project archive <projectId> [flags]
@@ -3701,8 +4045,15 @@ when no outcome arrived in time. When the project was removed
 but some artifact files could not be deleted, it says so and
 exits 3 (the residue is audited as project.delete.partial).
 
+When a person's restriction (GDPR Art 18) covers records in the
+project, nothing is deleted: the command says how many people
+and records, and exits 1. --confirm-restricted deletes them too;
+the audit log records who confirmed.
+
 Requires the project to be archived first (use 'project
 archive' if it isn't). Cannot be undone.
+
+Needs an administrator's key; a project's own key is refused.
 
 ```
 vornikctl project delete-now <projectId> [flags]
@@ -3710,7 +4061,9 @@ vornikctl project delete-now <projectId> [flags]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--confirm-restricted` | `false` | Also delete records under a restriction (GDPR Art 18) |
 | `--json` | `false` | Output JSON instead of human-readable |
+| `--yes` | `false` | Do not ask for confirmation at a terminal |
 
 ## vornikctl project list
 
@@ -3743,6 +4096,8 @@ Restore an archived project to active
 Clear the lifecycle block on a previously-archived project.
 The grace window resets, new tasks can dispatch again, and the
 sweeper stops tracking the project for deletion.
+
+Needs an administrator's key; a project's own key is refused.
 
 ```
 vornikctl project unarchive <projectId> [flags]
@@ -3819,9 +4174,9 @@ Delete the dispatcher_reminders row entirely. Distinct from
 cleanup of stale rows — e.g. reminders that survived a project
 deletion (B-12), recurring rules gone awry, test data lingering.
 
-The row is gone after this — no recovery, no audit trail of the
-content (only an admin_audit_log entry naming the deletion). Use
-'cancel' instead if you want the row preserved.
+The row is gone after this and cannot be restored; the audit log keeps
+a copy of what it said. Use 'cancel' instead if you want the row
+preserved.
 
 Returns 404 if the id doesn't exist; idempotent for scripts that
 need to ignore "already gone".
@@ -3857,7 +4212,7 @@ vornikctl reminders list [flags]
 | `--json` | `false` | Output JSON instead of table |
 | `--operator` |  | Filter by operator id (e.g. 'telegram:42') |
 | `--project` |  | Filter by project id |
-| `--status` |  | Filter by status (pending\|firing\|fired\|cancelled\|expired) |
+| `--status` |  | Filter by status (pending\|paused\|firing\|awaiting_task\|fired\|cancelled\|expired) |
 | `-n`, `--limit` | `50` | Maximum rows to return (1-500) |
 
 ## vornikctl reminders pause
@@ -3885,8 +4240,8 @@ Re-arm a paused reminder
 Flip a paused dispatcher_reminders row back to status=pending,
 recomputing fire_at from the row's cron expression relative to now.
 
-Only recurring reminders (cron_expr set) can be resumed; one-shot
-reminders have no schedule to re-derive fire_at from.
+A one-shot reminder keeps its own time. It cannot be resumed after that
+time has passed.
 
 ```
 vornikctl reminders resume <id> [flags]
@@ -3918,6 +4273,13 @@ Examples:
 By default the CLI prints the parsed reminder, asks for y/N confirmation,
 then commits. Pass --yes to skip the prompt (scripted use).
 
+The limits are the same as in chat: 50 pending reminders per operator, at
+most 365 days ahead for a one-shot reminder, at most 2000 characters.
+
+With an API key that is limited to projects, --project is required, and the
+operator and the chat must be known together in that project: the operator
+has chatted with Vornik there. An administrator's key has no such limit.
+
 This command always creates a text-kind reminder (static content,
 delivered verbatim). For a task-kind "scheduled update" — one that
 runs a task on a cadence and delivers its outcome — ask the bot in
@@ -3933,7 +4295,7 @@ vornikctl reminders schedule <natural-language text> [flags]
 | `--channel` |  | Delivery channel kind (telegram\|slack\|email\|webchat\|github) — required |
 | `--json` | `false` | Output JSON instead of human-readable |
 | `--operator` |  | Operator id (e.g. telegram:42) — required |
-| `--project` |  | Project id (optional) |
+| `--project` |  | Project id (required for a key limited to projects) |
 | `--timezone` |  | Operator timezone (IANA, e.g. Europe/Prague). Defaults to UTC. |
 | `--yes` | `false` | Skip the y/N confirmation prompt |
 
@@ -3953,10 +4315,20 @@ vornikctl reminders show <id> [flags]
 
 Restore a vornik deployment from a backup archive
 
-Restore the database, artifacts directory, project workspaces, and
-configs from an archive produced by 'vornikctl backup'. The daemon
-MUST NOT be running. Requires psql on PATH. Refuses to run unless
---force is set.
+Restore the database, artifacts directory, project workspaces and,
+from a --restorable archive, the secrets/ directory. The archived config
+file and configs/ are not applied. The daemon MUST NOT be running. Refuses to
+run unless --force is set.
+
+Requires psql on PATH, version 13.22, 14.19, 15.14, 16.10, 17.6 or later. An
+older psql would run shell commands that somebody put into the archive, so it
+is refused and nothing changes.
+
+An archive that is damaged or comes from a newer version is refused, and
+nothing changes. So is one whose dump runs a program on the database server or
+adds an extension that vornik does not use and the database does not have. The
+archive's SQL runs with the rights of the daemon's database role: when that is a
+superuser, restore warns, and you should trust the archive's maker.
 
 Two safety gates run before the restore proceeds:
   1. Schema-presence gate (B-8): if the target already carries a
@@ -4003,13 +4375,17 @@ deleting anything. Add --apply to actually delete.
 
 Windows default to:
   task_llm_usage  = 90 days
-  tool_audit_log  = 30 days
+  tool_audit_log  = 180 days
   terminal tasks  = 60 days
   terminal execs  = 60 days
   artifacts       = 60 days  (DB + file on disk)
 
-Minimum floor is 1 day regardless of config. project_memory_chunks is
-NEVER pruned.
+Minimum floor is 1 day regardless of config, and 180 days for
+tool_audit_log (retention.tool_audit_floor_days).
+
+Memory (project_memory_chunks) has no window by default. A memory class with a
+period of its own expires by that period; memory_chunks_days, when set, also
+deletes what is older.
 
 Examples:
   vornikctl retention                          # preview all projects
@@ -4235,12 +4611,19 @@ vornikctl skill register <handle>/<skill> [flags]
 
 Remove an installed skill (deletes materialised files + ledger row)
 
+Delete the workflow and swarm files that an install wrote, and the ledger row.
+
+Nothing is deleted while a project or another workflow uses one of the files.
+A file that was edited since the install, or was installed by a version that did
+not record its content, is deleted only with --force.
+
 ```
 vornikctl skill remove <handle>/<skill> [flags]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
+| `--force` | `false` | Also delete files that were edited since the install, or whose installed content is not recorded |
 | `--keep-mirror` | `false` | Keep the source mirror copy (default: delete) |
 
 ## vornikctl skill search
@@ -4379,6 +4762,7 @@ vornikctl task answer <taskId> [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--author` |  | Display label, stored as client-supplied; the author of record is the authenticated key or session |
+| `--budget-usd` | `0` | The task's new budget in dollars, with --choice increase on a budget question (administrators) |
 | `--checkpoint` |  | Checkpoint message id (required) |
 | `--choice` |  | Selected option id (for decision checkpoints) |
 | `--content` |  | Message content |
@@ -4461,7 +4845,7 @@ vornikctl task explain <task-id> [flags]
 
 Get a single task's details
 
-Fetch one task by ID. Prints the task envelope (status, workflow, timestamps) and, with --json, the full API response including payload.
+Fetch one task by ID. Prints the task envelope (status, type, priority, creation time, who started it) and, with --json, the full API response including payload.
 
 ```
 vornikctl task get <taskId> [flags]
@@ -4546,6 +4930,16 @@ vornikctl task pause <taskId> [flags]
 ## vornikctl task resume
 
 Resume a paused task
+
+End a task's pause.
+
+A run that was paused goes on at the step it stopped in; finished steps do not
+run again. A task that waited for an approval, an answer or its subtasks goes
+back to waiting: resuming it approves nothing. A task without a paused run (it
+never started, or its last run failed) starts at its first step.
+
+The answer names what the task became. It is refused while the pause is still
+stopping the run; try again in a moment.
 
 ```
 vornikctl task resume <taskId> [flags]

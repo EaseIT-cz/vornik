@@ -63,7 +63,7 @@ func TestChatProxy_AgentCallIsNeverServedByTheRouterFallback(t *testing.T) {
 	req.Header.Set("X-Vornik-Task-ID", "task_1")
 	req.Header.Set("X-Vornik-Execution-ID", "exec_1")
 	rec := httptest.NewRecorder()
-	s.ChatCompletions(rec, req)
+	s.ChatCompletions(rec, asModelCaller(req))
 
 	modelCalls.mu.Lock()
 	called := append([]string(nil), modelCalls.called...)

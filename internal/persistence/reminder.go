@@ -38,6 +38,16 @@ const (
 	ReminderStatusPaused ReminderStatus = "paused"
 )
 
+// ReminderStatuses are all of them.
+var ReminderStatuses = []ReminderStatus{
+	ReminderStatusPending, ReminderStatusFiring, ReminderStatusFired, ReminderStatusCancelled,
+	ReminderStatusExpired, ReminderStatusAwaitingTask, ReminderStatusPaused,
+}
+
+// ReminderSendStarted is the last_error of a firing row whose send has started
+// and has no outcome yet. See ReminderRepository.MarkSendStarted.
+const ReminderSendStarted = "the send started and its outcome was not recorded"
+
 // ReminderAttemptKind is what a failed delivery attempt leads to (§11 R5).
 type ReminderAttemptKind string
 
@@ -144,7 +154,15 @@ type ReminderListFilter struct {
 	FireBefore time.Time
 	// FireAfter mirrors FireBefore.
 	FireAfter time.Time
-	PageSize  int
+	// NewestFirst lists by descending fire_at; the default is the oldest
+	// first.
+	NewestFirst bool
+	PageSize    int
+	// Offset skips this many rows of the ordered result before the
+	// PageSize cap applies. Zero = from the start. The console's
+	// reminders page (#1613) walks each of its reads in chunks with it;
+	// the page itself is cut from the joined rows, not with an offset.
+	Offset int
 }
 
 // ReminderFieldUpdate carries the mutable fields of an update_reminder
@@ -200,6 +218,13 @@ type ReminderRepository interface {
 	// defensive shape as MarkFired so a double-fire race surfaces
 	// loudly rather than silently corrupting the schedule.
 	Reschedule(ctx context.Context, id string, nextFireAt time.Time) error
+
+	// MarkSendStarted notes on a firing row, in last_error, that its send is
+	// about to start (ReminderSendStarted). A row the daemon left behind with
+	// the note may have arrived, so the sweep does not send it again
+	// (scheduled-reminders design §12, GitHub #1354). ErrNotFound when the
+	// row is no longer firing: it must not be sent then.
+	MarkSendStarted(ctx context.Context, id string) error
 
 	// MarkAttemptFailed records a failed delivery attempt of a firing row
 	// (scheduled-reminders design §11, GitHub #861): retry it at a time,
@@ -258,12 +283,26 @@ type ReminderRepository interface {
 	// duplicate/HA-racing callback. The at-most-once guard.
 	ClaimDelivery(ctx context.Context, taskID string) (*Reminder, bool, error)
 
+	// ClaimEnded is ClaimDelivery for an outcome read from the task's row and
+	// not from its notice (GitHub #1258). It wins only while the task has
+	// ended and its row is still the one read: status and updatedAt are that
+	// row's, and an empty status means that the task no longer existed. A task
+	// retried since the read is not claimed.
+	ClaimEnded(ctx context.Context, taskID string, status TaskStatus, updatedAt time.Time) (*Reminder, bool, error)
+
 	// FinalizeDelivery completes a claimed delivery: stamps
 	// last_delivered_task_id and moves the row off firing —
 	// firing->fired when terminal (one-shot or past recurrence bound),
-	// else firing->pending (recurring; fire_at already armed at spawn).
+	// else firing->pending (recurring; fire_at already armed at spawn, and
+	// replaced by nextFireAt when that is non-nil).
 	// ErrNotFound if not firing.
-	FinalizeDelivery(ctx context.Context, id, taskID string, terminal bool) error
+	FinalizeDelivery(ctx context.Context, id, taskID string, terminal bool, nextFireAt *time.Time) error
+
+	// ListAwaitingEnded returns awaiting_task rows whose task ended (or was
+	// last written) before endedBefore, oldest fire first, and rows fired
+	// before it whose task no longer exists. It changes nothing: the caller
+	// takes each row with ClaimEnded (GitHub #1258).
+	ListAwaitingEnded(ctx context.Context, endedBefore time.Time, limit int) ([]*Reminder, error)
 
 	// CountTaskByOperator counts non-terminal task-kind reminders for
 	// the per-operator task cap.

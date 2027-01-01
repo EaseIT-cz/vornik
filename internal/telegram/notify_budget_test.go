@@ -6,6 +6,8 @@ package telegram
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -133,4 +135,56 @@ func TestNotifyBudgetBreach_AgentProjectNamesSetBudget(t *testing.T) {
 	if !strings.Contains(body, "set_budget") {
 		t.Errorf("expected the set_budget route; got %q", body)
 	}
+}
+
+// GitHub #1512: a task's own budget was told as the project's: "$0.00", "new
+// tasks blocked", and only for the first task of a project until a restart.
+func TestNotifyBudgetBreach_ATasksOwnBudget_1512(t *testing.T) {
+	bot, calls, cleanup := makeAutopilotBot(t)
+	defer cleanup()
+	bot.config.AllowedUsers = map[int64]UserAccess{111: {Allowed: true, Projects: []string{"*"}}}
+	for _, id := range []string{"task_a", "task_b"} {
+		bot.NotifyBudgetBreach(context.Background(), "p1", "hard", "task",
+			budget.Decision{Blocked: true, Reason: id + " parked: spent $2.10 of its $2.00 per-task budget"})
+	}
+	bot.NotifyBudgetBreach(context.Background(), "p1", "soft", "task", budget.Decision{SoftBreached: true, Reason: "task_c spent $1.70"})
+	bot.NotifyBudgetBreach(context.Background(), "p1", "hard", "forecast", budget.Decision{Blocked: true, Reason: "would cost $9.00"})
+	if len(*calls) != 4 {
+		t.Fatalf("messages = %d, want one for each task and one for the refused one", len(*calls))
+	}
+	for i, want := range []string{"task_a", "task_b", "task_c", "would cost"} {
+		body := (*calls)[i].Body
+		if !strings.Contains(body, want) {
+			t.Errorf("message %d does not say %q: %s", i, want, body)
+		}
+		for _, wrong := range []string{"0.00\\n", "new tasks blocked", "roll over", "Spent this"} {
+			if strings.Contains(body, wrong) {
+				t.Errorf("message %d speaks of the project's limit (%q): %s", i, wrong, body)
+			}
+		}
+	}
+}
+
+// GitHub #1512: the notice was marked as sent before it was sent, so one failed
+// send silenced it for the day.
+func TestNotifyBudgetBreach_AFailedSendIsTriedAgain_1512(t *testing.T) {
+	bot, calls, cleanup := makeAutopilotBot(t)
+	defer cleanup()
+	bot.config.AllowedUsers = map[int64]UserAccess{111: {Allowed: true, Projects: []string{"*"}}}
+	good := bot.httpClient
+	bot.httpClient = &http.Client{Transport: refusingTransport1512{}}
+	d := budget.Decision{DailyUSD: 5, Reason: "at the limit"}
+	bot.NotifyBudgetBreach(context.Background(), "p1", "hard", "daily", d)
+	bot.httpClient = good
+	bot.NotifyBudgetBreach(context.Background(), "p1", "hard", "daily", d)
+	bot.NotifyBudgetBreach(context.Background(), "p1", "hard", "daily", d)
+	if len(*calls) != 1 {
+		t.Fatalf("messages after the failed one = %d, want exactly 1", len(*calls))
+	}
+}
+
+type refusingTransport1512 struct{}
+
+func (refusingTransport1512) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
 }

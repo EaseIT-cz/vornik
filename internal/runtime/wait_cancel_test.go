@@ -18,39 +18,6 @@ fi
 exit 1
 `
 
-// TestWaitForTaskDone_NamesItsCause — audit 2026-10-12 (GitHub #142,
-// outcome-quality LLD §S1 D2): the warm-pool wait returned the bare string
-// "warm container timed out waiting for task completion" for a deadline and
-// for a cancel alike, with no wrapped error. The executor's shouldRetry keys
-// on errors.Is(context.Canceled / DeadlineExceeded), so a warm step that used
-// its whole step timeout spent a task retry (the cold WaitForExit path has not
-// since 2026-05-15), and an operator cancel read as a timeout. Contexts are
-// finished before the call: deterministic, no tickers involved.
-func TestWaitForTaskDone_NamesItsCause(t *testing.T) {
-	pool := &WarmPool{} // nil manager: liveness probe skipped
-	entry := &PoolEntry{OutputDir: t.TempDir()}
-
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := pool.WaitForTaskDone(cancelled, entry, 30*time.Minute)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled wait must wrap context.Canceled; got %v", err)
-	}
-	if strings.Contains(err.Error(), "timed out") {
-		t.Errorf("cancelled wait reported as a timeout: %q", err)
-	}
-
-	expired, ecancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
-	defer ecancel()
-	_, err = pool.WaitForTaskDone(expired, entry, 30*time.Minute)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expired wait must wrap context.DeadlineExceeded; got %v", err)
-	}
-	if !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("expired wait should say it timed out: %q", err)
-	}
-}
-
 // TestWaitForExit_CancelledIsNotATimeout — audit 2026-10-12 (GitHub #142
 // slice, seen on the #326 task): an operator cancel ~1 minute into a 30-minute
 // step was logged as "podman wait timed out after 30m0s: context canceled"

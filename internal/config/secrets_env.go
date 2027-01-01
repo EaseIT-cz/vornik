@@ -191,3 +191,26 @@ func unquoteEnvValue(v string) string {
 	}
 	return v
 }
+
+// ExpandSaved expands the ${VAR} placeholders of one value as config.yaml
+// holds it now, from the config's own secrets files first and the environment
+// second. That is the reverse of a load's order on purpose: a setup page reads
+// back what it saved a moment ago, and this process's environment still holds
+// what it was started with (GitHub #1182).
+func ExpandSaved(configPath, raw string) string {
+	files := map[string]string{}
+	for _, file := range envFileCandidates(configPath) {
+		for k, v := range parseEnvFile(file) {
+			if files[k] == "" {
+				files[k] = v
+			}
+		}
+	}
+	return placeholderRe.ReplaceAllStringFunc(raw, func(m string) string {
+		name := m[2 : len(m)-1]
+		if v := files[name]; v != "" {
+			return v
+		}
+		return os.Getenv(name)
+	})
+}

@@ -80,6 +80,9 @@ var (
 	// drafted (its recorded base hash no longer matches) — re-draft against
 	// current config. Optimistic concurrency for hub-authored config edits.
 	ErrStaleBase = errors.New("control-plane: config changed since this proposal was drafted; re-draft it")
+	// ErrNothingWritten joins an ErrStaleBase that Apply returns before its
+	// first file write; ErrStaleBase alone may also come after one.
+	ErrNothingWritten = errors.New("control-plane: nothing was written")
 	// ErrRollbackTargetDrifted means the proposal's target changed since it was
 	// applied — a later overlapping apply overwrote it, or it was hand-edited — so
 	// restoring this proposal's snapshot would clobber that change. Roll back the
@@ -314,7 +317,7 @@ func (e *ApplyEngine) resolveTarget(rel string) (string, error) {
 		return "", ErrGitDirPath
 	}
 	if root, rest, ok := e.namedRoot(rel); ok {
-		full, err := safepath.JoinUnderRel(root, rest)
+		full, err := safepath.JoinProjectRel(root, rest)
 		if err != nil {
 			return "", ErrPathTraversal
 		}
@@ -338,7 +341,7 @@ func (e *ApplyEngine) isReservedRootName(rel string) bool {
 }
 
 // namedRoot splits rel into (root path, remainder) when its first segment names
-// a configured root. The remainder must be non-empty: a bare root name is a
+// a configured root, a folder with one folder per project. The remainder must be non-empty: a bare root name is a
 // directory, and an op that writes one is a bug rather than a file.
 func (e *ApplyEngine) namedRoot(rel string) (string, string, bool) {
 	if len(e.Roots) == 0 {
@@ -540,7 +543,7 @@ func (e *ApplyEngine) Apply(ctx context.Context, id, actor string, ackDaemon boo
 					Msg("control-plane: stale proposal auto-retired (config drifted since drafted)")
 			}
 		}
-		return berr
+		return fmt.Errorf("%w: %w", ErrNothingWritten, berr)
 	}
 	// Semantic re-validation of the typed change against current state
 	// (actionable-proposals §4.5) — after all preconditions, before any write.
@@ -552,7 +555,16 @@ func (e *ApplyEngine) Apply(ctx context.Context, id, actor string, ackDaemon boo
 	// Durable path (apply_journal.go): PREPARED committed before write #1,
 	// APPLIED with the ledger in one transaction, crash-recoverable.
 	if e.Journal != nil {
-		return e.applyJournaled(ctx, p, actor, resolved)
+		// §4 pass 1: before PREPARED is committed. No row exists yet, so drift
+		// here is the plain ErrStaleBase auto-retire.
+		readSet := parseReadSet(p.Evidence)
+		if drifted, cerr := e.checkReadSet(readSet); cerr != nil {
+			return cerr
+		} else if drifted != "" {
+			e.autoRetireStale(ctx, p.ID)
+			return fmt.Errorf("%w: %w: read dependency %s changed", ErrNothingWritten, ErrStaleBase, drifted)
+		}
+		return e.applyJournaled(ctx, p, actor, resolved, readSet)
 	}
 	// Snapshot: single legacy replace keeps the bare pre-image string (Phase-2a
 	// back-compat); multi-op uses the versioned JSON envelope (§3).
@@ -765,8 +777,11 @@ func proposalTargets(p *persistence.ControlPlaneProposal) []string {
 	return nil
 }
 
-// targetsOverlap reports whether two rel-path sets share any path.
-func targetsOverlap(a, b []string) bool {
+// TargetsOverlap reports whether two rel-path sets share any path.
+// Shared by the daemon rollback guard and the web console's
+// superseded-rollback marking (#1601) so the page and the daemon
+// agree on which proposals collide.
+func TargetsOverlap(a, b []string) bool {
 	set := make(map[string]struct{}, len(a))
 	for _, x := range a {
 		set[x] = struct{}{}
@@ -827,7 +842,7 @@ func (e *ApplyEngine) rollbackUnsafe(ctx context.Context, p *persistence.Control
 		if q == nil || q.ID == p.ID {
 			continue
 		}
-		if !targetsOverlap(targets, proposalTargets(q)) {
+		if !TargetsOverlap(targets, proposalTargets(q)) {
 			continue
 		}
 		// q supersedes p if it applied strictly later, or at the same instant with a

@@ -38,8 +38,8 @@ import (
 //	OK      — metrics unwired, total below threshold, or
 //	          key-bound fraction ≥ 0.90.
 //	WARNING — key-bound fraction < 0.90, with the headline
-//	          metric (key-bound %, header count, fallback
-//	          count, anonymous count) in the message + the
+//	          metric (key-bound %, header count, scope
+//	          count, fallback count, anonymous count) in the message + the
 //	          remediation steps as Items.
 func (h *DoctorHandlers) checkCostAttribution() DoctorCheck {
 	name := "cost_attribution_source_mix"
@@ -63,7 +63,7 @@ func (h *DoctorHandlers) checkCostAttribution() DoctorCheck {
 		return DoctorCheck{
 			Name:    name,
 			Status:  "OK",
-			Message: fmt.Sprintf("%.0f%% of %d cost rows came from DB-backed API keys (key-bound: %d, header: %d, fallback: %d, anonymous: %d).", keyBoundFrac*100, total, counts.keyBound, counts.header, counts.fallback, counts.anonymous),
+			Message: fmt.Sprintf("%.0f%% of %d cost rows came from DB-backed API keys (key-bound: %d, header: %d, scope: %d, fallback: %d, anonymous: %d).", keyBoundFrac*100, total, counts.keyBound, counts.header, counts.scope, counts.fallback, counts.anonymous),
 		}
 	}
 	items := []string{
@@ -82,8 +82,8 @@ func (h *DoctorHandlers) checkCostAttribution() DoctorCheck {
 		Name:   name,
 		Status: "WARNING",
 		Message: fmt.Sprintf(
-			"only %.0f%% of %d cost rows came from a DB-backed key (key-bound: %d, header: %d, fallback: %d, anonymous: %d). Drive the key-bound fraction to ≥ %.0f%% to retire the legacy attribution paths.",
-			keyBoundFrac*100, total, counts.keyBound, counts.header, counts.fallback, counts.anonymous, th.CostAttributionFraction.Value*100,
+			"only %.0f%% of %d cost rows came from a DB-backed key (key-bound: %d, header: %d, scope: %d, fallback: %d, anonymous: %d). Drive the key-bound fraction to ≥ %.0f%% to retire the legacy attribution paths.",
+			keyBoundFrac*100, total, counts.keyBound, counts.header, counts.scope, counts.fallback, counts.anonymous, th.CostAttributionFraction.Value*100,
 		),
 		Items: items,
 	}
@@ -95,12 +95,13 @@ func (h *DoctorHandlers) checkCostAttribution() DoctorCheck {
 type attributionCounts struct {
 	keyBound  uint64
 	header    uint64
+	scope     uint64
 	fallback  uint64
 	anonymous uint64
 }
 
 func (c attributionCounts) total() uint64 {
-	return c.keyBound + c.header + c.fallback + c.anonymous
+	return c.keyBound + c.header + c.scope + c.fallback + c.anonymous
 }
 
 // readCostAttributionCounts harvests the per-source counter via
@@ -127,6 +128,7 @@ func readCostAttributionCounts(m *APIMetrics) attributionCounts {
 	}
 	collect(AttributionFromDBKey, &out.keyBound)
 	collect(AttributionFromHeader, &out.header)
+	collect(AttributionFromScope, &out.scope)
 	collect(AttributionFromFallback, &out.fallback)
 	collect(AttributionAnonymous, &out.anonymous)
 	return out

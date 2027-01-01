@@ -68,10 +68,13 @@ func (s *stubInstinctRepo) List(_ context.Context, filter persistence.InstinctFi
 		if filter.Status != nil && r.Status != *filter.Status {
 			continue
 		}
+		if filter.ProjectID != nil && r.ProjectID != *filter.ProjectID {
+			continue
+		}
 		cp := *r
 		out = append(out, &cp)
 	}
-	return out, nil
+	return applyFilterOffset(out, filter.Offset, filter.PageSize), nil
 }
 func (s *stubInstinctRepo) CountActiveProjects(context.Context, string) (int, error) {
 	panic("not used by ui tests")

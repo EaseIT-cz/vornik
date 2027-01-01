@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"vornik.io/vornik/internal/persistence"
 )
 
 // TestParseEvictChunkIDs pins the CSV/newline parser the eviction
@@ -59,16 +61,20 @@ type stubMemoryEvictor struct {
 	deleted     int
 	derived     MemoryEvictionResult
 	hardErr     error
+	restricted  int
 	auditRows   []MemoryEvictionAuditRow
 }
 
 func (s *stubMemoryEvictor) HardEvict(
-	_ context.Context, projectID string, chunkIDs []string, reason, evictedBy string,
+	_ context.Context, projectID string, chunkIDs []string, reason, evictedBy string, restrictedToo bool,
 ) (MemoryEvictionResult, error) {
 	s.lastProject = projectID
 	s.lastIDs = chunkIDs
 	s.lastReason = reason
 	s.lastBy = evictedBy
+	if s.restricted > 0 && !restrictedToo {
+		return MemoryEvictionResult{}, &persistence.RestrictedMemoryError{Entries: s.restricted}
+	}
 	if s.hardErr != nil {
 		return MemoryEvictionResult{}, s.hardErr
 	}
@@ -213,5 +219,25 @@ func TestMemoryEvictAction_MethodNotAllowed(t *testing.T) {
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET evict: got %d, want 405", rec.Code)
+	}
+}
+
+// GitHub #1494: the panel erased chunks under a restriction (Art 18) without
+// saying so. It asks now.
+func TestMemoryEvictAction_1494_AsksAboutRestrictedChunks(t *testing.T) {
+	srv := NewServer(WithMemoryEvictor(&stubMemoryEvictor{deleted: 2, restricted: 1}))
+	post := func(box string) *httptest.ResponseRecorder {
+		form := url.Values{"chunks": {"c1,c2"}, "confirm": {"yes"}, "confirm_restricted": {box}}
+		req := httptest.NewRequest(http.MethodPost, "/ui/memory/family/evict", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.MemoryEvictAction(rec, req, "family")
+		return rec
+	}
+	if rec := post(""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "1 memory record(s) are under a restriction") {
+		t.Errorf("without the box: %d %s", rec.Code, rec.Body)
+	}
+	if rec := post("yes"); rec.Code != http.StatusSeeOther {
+		t.Errorf("with the box: %d %s", rec.Code, rec.Body)
 	}
 }

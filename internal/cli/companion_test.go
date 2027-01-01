@@ -515,3 +515,24 @@ func TestRunCompanionGrant1112_ToolsRevokesWhenDaemonIgnoresIt(t *testing.T) {
 	assert.Equal(t, "/api/v1/projects/household/keys/k-old", deleted)
 	assert.NotContains(t, out, "sk-vornik-household.xxx")
 }
+
+// GitHub #1249: the setup guide's memory key delegates to two workflows, and
+// the command that mints it advised against that.
+func TestHermesEnvTail1249_SaysWhatTheMemoryKeyCanStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key  companionGrantOutput
+		want string
+	}{
+		"the guide's key": {companionGrantOutput{MemoryRead: true, AllowedWorkflows: []string{"review", "ingest"}}, "can also start: review, ingest."},
+		"no list":         {companionGrantOutput{MemoryRead: true}, "every workflow of its project; limit it"},
+		"no delegation":   {companionGrantOutput{MemoryRead: true, DelegateDisabled: true}, ""},
+	} {
+		out, err := captureStdoutFunc(t, func() error { printHermesEnvTail(tc.key, "http://localhost:8080", true); return nil })
+		require.NoError(t, err)
+		if tc.want == "" {
+			assert.NotContains(t, out, "can also start", name)
+			continue
+		}
+		assert.Contains(t, out, tc.want, name)
+	}
+}

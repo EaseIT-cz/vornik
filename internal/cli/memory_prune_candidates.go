@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -61,14 +58,14 @@ func runMemoryPruneCandidates(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("--project is required")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -115,6 +112,7 @@ func doMemoryPruneCandidates(
 	_, _ = fmt.Fprintf(out, "%d chunks in %q not retrieved since %s:\n\n", len(ids), projectID, since.Format(time.RFC3339))
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "CHUNK_ID")
+	defer noteCut(len(ids), limit)
 	for _, id := range ids {
 		_, _ = fmt.Fprintln(tw, id)
 	}

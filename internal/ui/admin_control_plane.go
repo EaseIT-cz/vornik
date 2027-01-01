@@ -6,11 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/controlplane"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
@@ -27,10 +28,12 @@ import (
 // the round-tripped failure reason as escaped free text (same pattern as the
 // candidate/workflow-proposal detail pages).
 
-const adminCPPageLimit = 500
+// adminCPInboxLimit bounds the workflow proposals and healing candidates read
+// for the unified inbox. The ledger itself is paged in the query (#1504).
+const adminCPInboxLimit = 500
 
 // cpProposalsPageSize bounds how many rows the Proposals tab renders per page
-// (in-memory paging over the unified inbox — design 2026-07-23 §C.1).
+// (design 2026-07-23 §C.1).
 const cpProposalsPageSize = 50
 
 // cpIsClosedStatus reports whether status is hidden from the default
@@ -39,6 +42,17 @@ func cpIsClosedStatus(status string) bool {
 	return status == persistence.ProposalStatusRejected ||
 		status == persistence.ProposalStatusRolledBack ||
 		status == persistence.ProposalStatusRegressed
+}
+
+// cpOpenStatuses are the statuses of the default view.
+func cpOpenStatuses() []string {
+	var out []string
+	for _, st := range adminCPStatuses {
+		if !cpIsClosedStatus(st.Key) {
+			out = append(out, st.Key)
+		}
+	}
+	return out
 }
 
 // AdminCPRow is one proposal rendered to the console table.
@@ -62,7 +76,8 @@ type AdminCPRow struct {
 	// the page says so rather than leaving a lone Reject button unexplained.
 	IsObservation bool
 	CanApply      bool // APPROVED + has an apply target
-	CanRollback   bool // APPLIED
+	CanRollback   bool // APPLIED, or an architect/healing row that is regressed
+	CanDismiss    bool // ledger REGRESSED: already rolled back, nothing left but to read it
 	ReviewOnly    bool // APPROVED but no apply target → "action by hand"
 	// RollbackSuperseded: an APPLIED proposal that is no longer the live
 	// top-of-stack for its targets — a later overlapping apply overwrote it,
@@ -84,15 +99,19 @@ type AdminCPRow struct {
 	DiagnoseHref string
 	// Unified-inbox extensions (Part B §5.2): architect/healing rows folded
 	// in from the memetic workflow-proposal + healing-candidate stores.
-	Source       string // "" = control-plane ledger row; "architect" | "healing"
-	WorkflowID   string
-	Confidence   string // formatted architect confidence, e.g. "0.82"
-	DetailHref   string // native detail page (diff / scorecard depth)
-	Regressed    bool   // memetic regressed → warning style, NO actions
-	CandidateID  string // healing rows: the candidate the actions target
-	TrialVerdict string // healing rows: latest trial, e.g. "passed (replay)"
-	CanRunTrial  bool   // healing rows: candidate draft/trial_failed
-	CanPromote   bool   // healing rows: candidate trial_passed
+	Source     string // "" = control-plane ledger row; "architect" | "healing"
+	WorkflowID string
+	Confidence string // formatted architect confidence, e.g. "0.82"
+	DetailHref string // the row's own page; empty when it is the page shown
+	Regressed  bool
+	// OutcomeNote says what became of a regressed or rolled-back change, and
+	// OutcomeReason is the canary guard's recorded reason (#1491).
+	OutcomeNote   string
+	OutcomeReason string
+	CandidateID   string // healing rows: the candidate the actions target
+	TrialVerdict  string // healing rows: latest trial, e.g. "passed (replay)"
+	CanRunTrial   bool   // healing rows: candidate draft/trial_failed
+	CanPromote    bool   // healing rows: candidate trial_passed
 }
 
 // AdminCPTab is a status filter with its live count.
@@ -150,7 +169,7 @@ var cpSourceLabels = map[string]string{
 	"tune-detector":   "Tune detector",
 	"instinct":        "Instinct",
 	"diagnose":        "Diagnose",
-	"self-heal":       "Self-heal",
+	cpSourceSelfHeal:  "Self-heal",
 	cpSourceArchitect: "Architect",
 	cpSourceHealing:   "Healing",
 }
@@ -179,7 +198,7 @@ type AdminControlPlaneData struct {
 	// The assistant console links here after filing, and the link was
 	// produced without the destination implementing it — so it dropped the
 	// operator into the general inbox, where their proposal might be on any
-	// page and hidden by the default "Open" filter (re-audit 2026-09-15,
+	// page and hidden by the default filter (re-audit 2026-09-15,
 	// CA-13). A link whose target ignores it is not a link.
 	FocusProposal string
 	// FocusMissing marks a deep link whose proposal could not be found, so
@@ -215,10 +234,7 @@ type AdminControlPlaneData struct {
 	MCPWritable bool
 	Flash       string
 	Error       string
-	// Proposals pagination (in-memory over the assembled+filtered rows).
-	Page         int
-	PrevPageHref string
-	NextPageHref string
+	LoadFailed  bool // the ledger could not be read: no list, and no claim that it is empty
 	// Paginator drives the shared pagination partial ("Showing 1–50 of
 	// 290", GitHub #1089 proposal 3).
 	Paginator Paginator
@@ -248,11 +264,15 @@ var adminCPStatuses = []struct{ Key, Label string }{
 // cpFlashMessages maps the done= redirect token to a FIXED message (never
 // echo the raw param — XSS-safe).
 var cpFlashMessages = map[string]string{
-	"APPROVED":      "Proposal approved.",
+	"APPROVED":      "Proposal approved. If it has a change to apply, it is under Approved.",
 	"REJECTED":      "Proposal rejected.",
 	"applied":       "Proposal applied (config hot-reloaded).",
 	"rolled-back":   "Proposal rolled back.",
+	"dismissed":     "Dismissed. The change stays rolled back; you find it under Rolled back, with the reason.",
+	"not-regressed": "Nothing to dismiss: this proposal is not marked as regressed any more.",
 	"self-approval": "Rejected: you can't approve your own proposal.",
+	"proposer-unknown": "Refused: this proposal does not say who filed it, so nobody can approve it. " +
+		"Reject it and file it again.",
 	"not-decidable": "This is an observation — informational only, so there is nothing to approve. " +
 		"Dismiss it with Reject once you've read it.",
 	"busy":         "Refused: tasks are running in scope — retry when idle.",
@@ -348,11 +368,9 @@ func (s *Server) AdminControlPlane(w http.ResponseWriter, r *http.Request) {
 		DiagnoseLocked:  s.diagnoser == nil,
 	}
 	// Round-tripped failure reason from a workflow-proposal / healing-
-	// candidate action (return_to=control-plane). Free text, escaped by
-	// html/template at render time.
-	if msg := strings.TrimSpace(r.URL.Query().Get("action_error")); msg != "" {
-		data.Error = msg
-	}
+	// candidate action (return_to=control-plane), only when signed by
+	// this process, so a link cannot plant its own text.
+	data.Error = s.signedNoticeKind(r, "action_error")
 	data.Sections = s.cpSections(section)
 	if !data.Available {
 		s.render(w, "admin_control_plane.html", data)
@@ -360,15 +378,20 @@ func (s *Server) AdminControlPlane(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	all, err := s.proposalStore.List(ctx, persistence.ProposalListFilter{Limit: adminCPPageLimit})
-	if err != nil {
-		data.Error = "failed to load proposals"
-		s.render(w, "admin_control_plane.html", data)
-		return
-	}
+	var err error
 	switch section {
 	case cpSectionOverview:
-		s.buildCPOverview(ctx, &data, all)
+		var counts []persistence.ProposalCount
+		var incidents []*persistence.ControlPlaneProposal
+		if counts, err = s.proposalStore.CountByStatus(ctx); err != nil {
+			break
+		}
+		incidents, err = s.proposalStore.List(ctx, persistence.ProposalListFilter{
+			Statuses: []string{persistence.ProposalStatusDraft}, ProposedBy: cpSourceSelfHeal})
+		if err != nil {
+			break
+		}
+		s.buildCPOverview(ctx, &data, counts, incidents)
 	case cpSectionDiagnose:
 		// GET renders the form; a ?focus= deep-link (latency-row "Diagnose ↗")
 		// pre-fills it. The verdict comes from the POST handler.
@@ -380,14 +403,14 @@ func (s *Server) AdminControlPlane(w http.ResponseWriter, r *http.Request) {
 	default: // proposals
 		data.SourceFilter = strings.TrimSpace(r.URL.Query().Get("source"))
 		if focus := strings.TrimSpace(r.URL.Query().Get("proposal")); focus != "" {
-			s.buildCPFocusedProposal(ctx, &data, all, focus)
+			err = s.buildCPFocusedProposal(ctx, &data, focus)
 			break
 		}
-		page := 1
-		if n, perr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page"))); perr == nil && n > 1 {
-			page = n
-		}
-		s.buildCPProposals(ctx, &data, all, filter, data.SourceFilter, page)
+		err = s.buildCPProposals(ctx, &data, filter, data.SourceFilter, parsePageParam(r.URL.Query()))
+	}
+	if err != nil {
+		s.logger.Warn().Err(err).Str("section", section).Msg("control plane: proposal read failed")
+		data.Error, data.LoadFailed = "failed to load proposals", true
 	}
 	s.render(w, "admin_control_plane.html", data)
 }
@@ -414,8 +437,11 @@ func (s *Server) cpSections(active string) []AdminCPSection {
 			continue
 		}
 		href := "/ui/admin/control-plane?section=" + d.key
-		if d.key == cpSectionAssist {
+		switch d.key {
+		case cpSectionAssist:
 			href = "/ui/operator/assist"
+		case cpSectionProposals:
+			href += "&status=" + persistence.ProposalStatusDraft // what waits for a decision (GitHub #1518)
 		}
 		out = append(out, AdminCPSection{Key: d.key, Label: d.label, Href: href, Active: d.key == active})
 	}
@@ -476,7 +502,7 @@ func (s *Server) AdminControlPlaneDiagnose(w http.ResponseWriter, r *http.Reques
 
 // buildCPOverview fills the Overview section: open-DRAFT counts per source +
 // the open self-heal incidents.
-func (s *Server) buildCPOverview(ctx context.Context, data *AdminControlPlaneData, all []*persistence.ControlPlaneProposal) {
+func (s *Server) buildCPOverview(ctx context.Context, data *AdminControlPlaneData, counts []persistence.ProposalCount, incidents []*persistence.ControlPlaneProposal) {
 	// Black Box open triggers — pre-decision signals folded into the hub
 	// Overview so an operator can dismiss them or generate a candidate
 	// without leaving for /ui/admin/blackbox. EE-only surface (nil repo in
@@ -494,28 +520,33 @@ func (s *Server) buildCPOverview(ctx context.Context, data *AdminControlPlaneDat
 		}
 	}
 
-	bySource := map[string]int{}
-	order := []string{}
-	for _, p := range all {
-		if p.Status != persistence.ProposalStatusDraft {
+	for _, c := range counts { // ordered by source within a status
+		if c.Status != persistence.ProposalStatusDraft {
 			continue
 		}
-		data.OpenTotal++
-		if _, seen := bySource[p.ProposedBy]; !seen {
-			order = append(order, p.ProposedBy)
-		}
-		bySource[p.ProposedBy]++
-		if p.ProposedBy == "self-heal" {
-			data.OpenIncidents = append(data.OpenIncidents, AdminCPIncident{
-				ID: p.ID, ProjectID: p.ProjectID, Title: p.Title,
-				RootCause: skillBodyPreview(p.Rationale, 200),
-			})
+		data.OpenTotal += c.Count
+		data.SourceCounts = append(data.SourceCounts, AdminCPSourceCount{
+			Source: c.ProposedBy, Label: cpSourceLabel(c.ProposedBy), Open: c.Count,
+		})
+	}
+	// The architect's and the healing rows wait on the same tab (GitHub #1518).
+	inboxRows, _, _ := s.buildCPInboxRows(ctx)
+	waiting := map[string]int{}
+	for _, r := range inboxRows {
+		if r.Status == persistence.ProposalStatusDraft {
+			waiting[r.Source]++
 		}
 	}
-	sort.Strings(order)
-	for _, src := range order {
-		data.SourceCounts = append(data.SourceCounts, AdminCPSourceCount{
-			Source: src, Label: cpSourceLabel(src), Open: bySource[src],
+	for _, src := range []string{cpSourceArchitect, cpSourceHealing} {
+		if n := waiting[src]; n > 0 {
+			data.OpenTotal += n
+			data.SourceCounts = append(data.SourceCounts, AdminCPSourceCount{Source: src, Label: cpSourceLabel(src), Open: n})
+		}
+	}
+	for _, p := range incidents {
+		data.OpenIncidents = append(data.OpenIncidents, AdminCPIncident{
+			ID: p.ID, ProjectID: p.ProjectID, Title: p.Title,
+			RootCause: skillBodyPreview(p.Rationale, 200),
 		})
 	}
 }
@@ -523,31 +554,50 @@ func (s *Server) buildCPOverview(ctx context.Context, data *AdminControlPlaneDat
 // buildCPProposals fills the Proposals section: the status tab bar + the
 // filtered rows of the UNIFIED inbox — control-plane ledger rows plus the
 // architect/healing rows folded in from the memetic stores (Part B §5.2).
-func (s *Server) buildCPProposals(ctx context.Context, data *AdminControlPlaneData, all []*persistence.ControlPlaneProposal, filter, sourceFilter string, page int) {
+//
+// The ledger is counted and paged by the database, so every row is reachable
+// however many there are (#1504). The list is the matching ledger rows followed
+// by the matching inbox rows, and the page is a window over that sequence.
+func (s *Server) buildCPProposals(ctx context.Context, data *AdminControlPlaneData, filter, sourceFilter string, page int) error {
+	ledgerCounts, err := s.proposalStore.CountByStatus(ctx)
+	if err != nil {
+		return err
+	}
 	inboxRows, architectWired, healingWired := s.buildCPInboxRows(ctx)
 	counts := map[string]int{}
 	sourceCounts := map[string]int{}
 	sourceOrder := []string{}
-	for _, p := range all {
-		counts[p.Status]++
-		if _, seen := sourceCounts[p.ProposedBy]; !seen {
-			sourceOrder = append(sourceOrder, p.ProposedBy)
+	// Default view (no status filter) hides closed ledger rows; each remains
+	// reachable via its own status tab (design 2026-07-23 §C.1).
+	statuses := []string{filter}
+	if filter == "" {
+		statuses = cpOpenStatuses()
+	}
+	total, ledgerMatches := len(inboxRows), 0
+	for _, c := range ledgerCounts {
+		counts[c.Status] += c.Count
+		if _, seen := sourceCounts[c.ProposedBy]; !seen {
+			sourceOrder = append(sourceOrder, c.ProposedBy)
 		}
-		sourceCounts[p.ProposedBy]++
+		sourceCounts[c.ProposedBy] += c.Count
+		total += c.Count
+		if slices.Contains(statuses, c.Status) && (sourceFilter == "" || c.ProposedBy == sourceFilter) {
+			ledgerMatches += c.Count
+		}
 	}
 	for _, r := range inboxRows {
 		counts[r.Status]++
 		sourceCounts[r.Source]++
 	}
-	total := len(all) + len(inboxRows)
-	// The default "Open" view hides closed ledger rows (REJECTED/ROLLED_BACK),
+	// The view without a status hides closed ledger rows (REJECTED/ROLLED_BACK),
 	// so its tab count must exclude them too — otherwise the badge advertises
 	// rows the view doesn't render (mirrors the skills "Current" tab).
 	openCount := total - counts[persistence.ProposalStatusRejected] - counts[persistence.ProposalStatusRolledBack] - counts[persistence.ProposalStatusRegressed]
-	data.Tabs = append(data.Tabs, AdminCPTab{Key: "", Label: "Open", Count: openCount, Active: filter == ""})
 	for _, st := range adminCPStatuses {
 		data.Tabs = append(data.Tabs, AdminCPTab{Key: st.Key, Label: st.Label, Count: counts[st.Key], Active: filter == st.Key})
 	}
+	// Not "Open": it holds what waits and every applied change (GitHub #1518).
+	data.Tabs = append(data.Tabs, AdminCPTab{Key: "", Label: "All current", Count: openCount, Active: filter == ""})
 	// Source (ProposedBy) filter tabs — only when there's more than one
 	// source to slice. The architect/healing options exist only when their
 	// stores are wired (CE nil-store degradation, §6.1).
@@ -564,111 +614,96 @@ func (s *Server) buildCPProposals(ctx context.Context, data *AdminControlPlaneDa
 			data.SourceTabs = append(data.SourceTabs, AdminCPTab{Key: src, Label: cpSourceLabel(src), Count: sourceCounts[src], Active: sourceFilter == src})
 		}
 	}
-	// Control-plane ledger rows — hidden entirely when an inbox-only source
-	// (architect/healing) is selected; the inverse holds below.
-	ledgerHidden := sourceFilter == cpSourceArchitect || sourceFilter == cpSourceHealing
-	superseded := cpSupersededLedgerIDs(all)
-	for _, p := range all {
-		if ledgerHidden {
-			break
+	// Architect and healing rows are not in the ledger: selecting their source
+	// hides the ledger, and selecting a ledger source hides them.
+	if sourceFilter == cpSourceArchitect || sourceFilter == cpSourceHealing {
+		ledgerMatches = 0
+	}
+	inboxRows = slices.DeleteFunc(inboxRows, func(r AdminCPRow) bool {
+		return (filter != "" && r.Status != filter) || (sourceFilter != "" && r.Source != sourceFilter)
+	})
+
+	data.Paginator = cpProposalsPaginator(ledgerMatches+len(inboxRows), page, filter, sourceFilter)
+	start := (data.Paginator.Page - 1) * cpProposalsPageSize
+	if start < ledgerMatches {
+		f := persistence.ProposalListFilter{Statuses: statuses, ProposedBy: sourceFilter, Limit: cpProposalsPageSize, Offset: start}
+		if err := s.cpAddLedgerRows(ctx, data, f); err != nil {
+			return err
 		}
-		// Default view (no status filter) hides closed ledger rows — each
-		// remains reachable via its own status tab (design 2026-07-23 §C.1).
-		if filter == "" && cpIsClosedStatus(p.Status) {
-			continue
-		}
-		if filter != "" && p.Status != filter {
-			continue
-		}
-		if sourceFilter != "" && p.ProposedBy != sourceFilter {
-			continue
-		}
+	}
+	rest := inboxRows[min(max(start-ledgerMatches, 0), len(inboxRows)):]
+	room := min(cpProposalsPageSize-len(data.Rows), len(rest))
+	data.Rows = append(data.Rows, rest[:room]...)
+	s.cpAddOutcomes(ctx, data.Rows)
+	return nil
+}
+
+// cpAddLedgerRows reads one page of the ledger into data.Rows.
+func (s *Server) cpAddLedgerRows(ctx context.Context, data *AdminControlPlaneData, f persistence.ProposalListFilter) error {
+	list, err := s.proposalStore.List(ctx, f)
+	if err != nil {
+		return err
+	}
+	superseded, err := s.cpSuperseded(ctx, list)
+	if err != nil {
+		return err
+	}
+	for _, p := range list {
 		data.Rows = append(data.Rows, s.cpLedgerRow(p, superseded))
 	}
-	for _, r := range inboxRows {
-		if filter != "" && r.Status != filter {
-			continue
-		}
-		if sourceFilter != "" && r.Source != sourceFilter {
-			continue
-		}
-		data.Rows = append(data.Rows, r)
-	}
-
-	cpPaginateProposals(data, filter, sourceFilter, page)
+	return nil
 }
 
-// buildCPFocusedProposal renders ONE proposal named by ?proposal=<id>.
-//
-// It looks in the page the list query already returned and falls back to a
-// direct fetch, because the proposal an operator was just sent to is
-// frequently not on page 1 of a filtered inbox — which is exactly how the
-// original deep link failed to land.
-func (s *Server) buildCPFocusedProposal(ctx context.Context, data *AdminControlPlaneData, all []*persistence.ControlPlaneProposal, id string) {
+// cpSuperseded says which applied proposals a later apply has overwritten. That
+// takes every applied row, not the page's, so it is read only when the page
+// shows an applied one.
+func (s *Server) cpSuperseded(ctx context.Context, shown []*persistence.ControlPlaneProposal) (map[string]bool, error) {
+	if !slices.ContainsFunc(shown, func(p *persistence.ControlPlaneProposal) bool { return p.Status == persistence.ProposalStatusApplied }) {
+		return nil, nil
+	}
+	applied, err := s.proposalStore.List(ctx, persistence.ProposalListFilter{Statuses: []string{persistence.ProposalStatusApplied}})
+	if err != nil {
+		return nil, err
+	}
+	return cpSupersededLedgerIDs(applied), nil
+}
+
+// buildCPFocusedProposal renders ONE proposal named by ?proposal=<id>, whatever
+// its status and however old it is.
+func (s *Server) buildCPFocusedProposal(ctx context.Context, data *AdminControlPlaneData, id string) error {
 	data.FocusProposal = id
-	superseded := cpSupersededLedgerIDs(all)
-	for _, p := range all {
-		if p.ID == id {
-			data.Rows = append(data.Rows, s.cpLedgerRow(p, superseded))
-			return
-		}
-	}
 	p, err := s.proposalStore.GetByID(ctx, id)
-	if err != nil || p == nil {
+	if errors.Is(err, persistence.ErrNotFound) {
 		data.FocusMissing = true
-		return
+		return nil
 	}
-	data.Rows = append(data.Rows, s.cpLedgerRow(p, superseded))
+	if err != nil {
+		return err
+	}
+	superseded, err := s.cpSuperseded(ctx, []*persistence.ControlPlaneProposal{p})
+	if err != nil {
+		return err
+	}
+	row := s.cpLedgerRow(p, superseded)
+	row.DetailHref = "" // this is its page
+	data.Rows = []AdminCPRow{row}
+	s.cpAddOutcomes(ctx, data.Rows)
+	return nil
 }
 
-// cpPaginateProposals slices the already-assembled+filtered data.Rows down to
-// the requested page (in-memory — a single SQL OFFSET can't span the ledger
-// + inbox stores, design 2026-07-23 §C.1) and sets the prev/next hrefs,
-// preserving the active status/source filters. Tab counts are computed over
-// the FULL merged set upstream and stay accurate regardless of the page.
-func cpPaginateProposals(data *AdminControlPlaneData, filter, sourceFilter string, page int) {
-	if page < 1 {
-		page = 1
-	}
-	data.Page = page
-	total := len(data.Rows)
-	start := (page - 1) * cpProposalsPageSize
-	if start > total {
-		start = total
-	}
-	end := start + cpProposalsPageSize
-	if end > total {
-		end = total
-	}
-	data.Rows = data.Rows[start:end]
-	hrefFor := func(p int) string {
-		v := url.Values{}
-		v.Set("section", cpSectionProposals)
-		if filter != "" {
-			v.Set("status", filter)
-		}
-		if sourceFilter != "" {
-			v.Set("source", sourceFilter)
-		}
-		v.Set("page", strconv.Itoa(p))
-		return "/ui/admin/control-plane?" + v.Encode()
-	}
-	if page > 1 {
-		data.PrevPageHref = hrefFor(page - 1)
-	}
-	if end < total {
-		data.NextPageHref = hrefFor(page + 1)
-	}
-	q := url.Values{}
-	q.Set("section", cpSectionProposals)
+// cpProposalsPaginator is the tab's pager; its links keep the status and source
+// filters.
+func cpProposalsPaginator(total, page int, filter, sourceFilter string) Paginator {
+	q := url.Values{"section": {cpSectionProposals}}
 	if filter != "" {
 		q.Set("status", filter)
 	}
 	if sourceFilter != "" {
 		q.Set("source", sourceFilter)
 	}
-	data.Paginator = NewPaginator(total, page, cpProposalsPageSize, "/ui/admin/control-plane", q)
-	data.Paginator.Noun = "proposals"
+	p := NewPaginator(total, page, cpProposalsPageSize, "/ui/admin/control-plane", q)
+	p.Noun = "proposals"
+	return p
 }
 
 // cpProposalTargets returns the rel target paths a ledger proposal writes.
@@ -689,20 +724,6 @@ func cpProposalTargets(p *persistence.ControlPlaneProposal) []string {
 		return []string{p.ApplyTarget}
 	}
 	return nil
-}
-
-// cpTargetsOverlap reports whether a and b share at least one target path.
-func cpTargetsOverlap(a, b []string) bool {
-	set := make(map[string]struct{}, len(a))
-	for _, x := range a {
-		set[x] = struct{}{}
-	}
-	for _, y := range b {
-		if _, ok := set[y]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // cpSupersededLedgerIDs returns the set of APPLIED ledger proposals that are NOT
@@ -727,7 +748,7 @@ func cpSupersededLedgerIDs(all []*persistence.ControlPlaneProposal) map[string]b
 			if q.ID == p.ID {
 				continue
 			}
-			if !cpTargetsOverlap(pt, cpProposalTargets(q)) {
+			if !controlplane.TargetsOverlap(pt, cpProposalTargets(q)) {
 				continue
 			}
 			if p.AppliedAt == nil || q.AppliedAt == nil {
@@ -778,10 +799,11 @@ func (s *Server) cpLedgerRow(p *persistence.ControlPlaneProposal, superseded map
 		LiveApply:          p.LiveApply,
 		RollbackSuperseded: isSuperseded,
 		AutoRetired:        p.Status == persistence.ProposalStatusRejected && p.Approver == controlplane.AutoRetireStaleActor,
-		// REGRESSED = auto-rolled-back by the cost/quality canary guard (design
-		// 2026-07-24 §4.4). Render the warning badge; no action buttons (the
-		// change is already reverted + the knob is cooling down).
-		Regressed: p.Status == persistence.ProposalStatusRegressed,
+		// REGRESSED = rolled back while the cost/quality canary guard watched it
+		// (design 2026-07-24 §4.4): nothing to roll back, so it is dismissed.
+		Regressed:  p.Status == persistence.ProposalStatusRegressed,
+		CanDismiss: p.Status == persistence.ProposalStatusRegressed,
+		DetailHref: cpProposalHref(p.ID),
 	}
 	// Blast-radius ack (design §4.5): daemon AND swarm scopes require
 	// the acknowledgement checkbox before apply. Same ackDaemon field —
@@ -798,6 +820,43 @@ func (s *Server) cpLedgerRow(p *persistence.ControlPlaneProposal, superseded map
 		row.DiagnoseHref = "/ui/admin/control-plane?section=diagnose&focus=" + url.QueryEscape(p.ProjectID)
 	}
 	return row
+}
+
+// cpProposalHref is the address of one proposal in Control plane.
+func cpProposalHref(id string) string {
+	return "/ui/admin/control-plane?section=" + cpSectionProposals + "&proposal=" + url.QueryEscape(id)
+}
+
+// cpAddOutcomes tells each rolled-back or regressed ledger row when and why it
+// was rolled back, from the canary guard's record. One lookup per such row on
+// the page shown.
+func (s *Server) cpAddOutcomes(ctx context.Context, rows []AdminCPRow) {
+	for i := range rows {
+		row := &rows[i]
+		if row.Source != "" || (!row.Regressed && row.Status != persistence.ProposalStatusRolledBack) {
+			continue
+		}
+		var canary *persistence.CostTuningCanary
+		var err error = persistence.ErrNotFound
+		if s.costCanaries != nil {
+			canary, err = s.costCanaries.GetByProposalID(ctx, row.ID)
+		}
+		switch {
+		case err == nil && canary.Status == persistence.CanaryStatusRegressed && canary.ClosedAt != nil:
+			at := canary.ClosedAt.UTC().Format("2006-01-02 15:04 UTC")
+			if canary.Reason == controlplane.CanaryReasonAlreadyRolledBack {
+				row.OutcomeNote = "This change was rolled back while Vornik was watching its effect, by Vornik or by a person: the record does not say which. Vornik noticed it on " + at + "."
+				continue
+			}
+			row.OutcomeNote = "This change made results worse, so Vornik rolled it back on " + at + "."
+			row.OutcomeReason = canary.Reason
+		case err != nil && !errors.Is(err, persistence.ErrNotFound):
+			s.logger.Warn().Err(err).Str("proposal_id", row.ID).Msg("cp inbox: canary record read failed")
+			row.OutcomeNote = "This change was rolled back. The record of when and why could not be read."
+		case row.Regressed:
+			row.OutcomeNote = "This change was rolled back. There is no record of when and why."
+		}
+	}
 }
 
 // normalizeCPFilter maps a request-supplied status filter onto one of the
@@ -863,6 +922,20 @@ func (s *Server) adminCPDecide(w http.ResponseWriter, r *http.Request) {
 
 	switch r.FormValue("action") {
 	case "approve":
+		// A stored key has another name here than on REST, where it proposed.
+		p, err := s.proposalStore.GetByID(ctx, id)
+		if err != nil {
+			redirect("error")
+			return
+		}
+		if p.ProposedBy != "" && p.ProposedBy == api.RequestPrincipal(r.Context()) {
+			redirect("self-approval")
+			return
+		}
+		if api.ProposerUnknown(r.Context(), p.ProposedBy) {
+			redirect("proposer-unknown")
+			return
+		}
 		s.cpApproveReject(ctx, id, persistence.ProposalStatusApproved, actor, redirect)
 	case "reject":
 		s.cpApproveReject(ctx, id, persistence.ProposalStatusRejected, actor, redirect)
@@ -883,9 +956,40 @@ func (s *Server) adminCPDecide(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		redirect("rolled-back")
+	case "dismiss":
+		redirect(s.cpDismissRegressed(ctx, r, id, actor))
 	default:
 		http.Redirect(w, r, back, http.StatusSeeOther)
 	}
+}
+
+// cpDismissRegressed clears a regressed badge the operator has read, and
+// returns the flash token (#1491).
+func (s *Server) cpDismissRegressed(ctx context.Context, r *http.Request, id, actor string) string {
+	err := s.proposalStore.DismissRegressed(ctx, id)
+	if errors.Is(err, persistence.ErrProposalNotRegressed) {
+		return "not-regressed"
+	}
+	if err != nil {
+		s.logger.Warn().Err(err).Str("proposal_id", id).Msg("dismissing a regressed proposal failed")
+		return "error"
+	}
+	if s.adminAuditRepo != nil {
+		if aerr := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
+			Timestamp: time.Now().UTC(),
+			Principal: actor,
+			Source:    "ui",
+			Action:    "control-plane-proposal.dismissed",
+			Target:    id,
+			Before:    persistence.ProposalStatusRegressed,
+			After:     persistence.ProposalStatusRolledBack,
+			IP:        clientIP(r),
+			UserAgent: r.UserAgent(),
+		}); aerr != nil {
+			s.logger.Warn().Err(aerr).Str("proposal_id", id).Msg("audit of a dismissed proposal failed")
+		}
+	}
+	return "dismissed"
 }
 
 func (s *Server) cpApproveReject(ctx context.Context, id, status, actor string, redirect func(string)) {

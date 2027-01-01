@@ -36,7 +36,7 @@ func TestEnumViolationCounterIncrementsOnAFatalViolation(t *testing.T) {
 	e := &Executor{metrics: NewMetrics(prometheus.NewRegistry())}
 	e.checkOutputContract([]byte(`{"testing":{"cases":[{"id":"case_1","status":"passed"}]}}`),
 		"tester", nil, testerSchema("s1_case_1"))
-	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[0].id"); got != 1 {
+	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[].id"); got != 1 {
 		t.Fatalf("violation counter = %v, want 1 — this is the provider-enforcement signal", got)
 	}
 }
@@ -71,7 +71,7 @@ func TestEnumViolationCounterDoesNotIncrementOnACleanResult(t *testing.T) {
 	e := &Executor{metrics: NewMetrics(prometheus.NewRegistry())}
 	e.checkOutputContract([]byte(`{"testing":{"cases":[{"id":"s1_case_1","status":"passed"}]}}`),
 		"tester", nil, testerSchema("s1_case_1"))
-	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[0].id"); got != 0 {
+	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[].id"); got != 0 {
 		t.Fatalf("violation counter = %v on a conforming report, want 0", got)
 	}
 }

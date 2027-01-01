@@ -230,7 +230,7 @@ roles:
 
 	// Verify lead role permissions
 	leadRole := swarm.Roles[0]
-	if !leadRole.Permissions.DelegationAllowed {
+	if leadRole.Permissions.DelegationAllowed == nil || !*leadRole.Permissions.DelegationAllowed {
 		t.Error("expected lead DelegationAllowed to be true")
 	}
 	if len(leadRole.Permissions.AllowedTools) != 3 {
@@ -239,7 +239,7 @@ roles:
 
 	// Verify coder role permissions
 	coderRole := swarm.Roles[1]
-	if coderRole.Permissions.DelegationAllowed {
+	if !coderRole.Permissions.DelegationDenied() {
 		t.Error("expected coder DelegationAllowed to be false")
 	}
 }

@@ -76,6 +76,10 @@ type DefineWorkflowInput struct {
 	// HandOver starts another workflow of the namespace when this one
 	// completes (part 24 §24.3); nil: none.
 	HandOver *HandOverInput `json:"hand_over,omitempty"`
+	// PreviewInputs are what the person's Preview of this workflow runs on
+	// (part 09, GitHub #992). They stay in the request; the workflow file does
+	// not hold them. A schedule's inputs win.
+	PreviewInputs json.RawMessage `json:"preview_inputs,omitempty"`
 }
 
 // ScheduleInput is define_workflow's schedule: a 5-field cron evaluated in
@@ -191,9 +195,26 @@ func projectSlug(ns, s string) string {
 }
 
 // checkSlug refuses a slug that is malformed or contains the reserved "--".
+// It accepts a trailing dash: an existing project or workflow already
+// named that way must stay readable and removable (GitHub #1734).
 func checkSlug(what, s string) error {
 	if !slugRe.MatchString(s) || strings.Contains(s, "--") {
 		return fmt.Errorf("%s %q must be 2 to 32 characters of a-z, 0-9 and single dashes, starting with a letter", what, s)
+	}
+	return nil
+}
+
+// checkNewSlug is checkSlug for slugs being created. It also refuses a
+// trailing dash: in a workflow ID <ns>--<project>--<workflow> a trailing
+// dash makes the structural owner lookup (agentns.ProjectOf, which cuts
+// at the first "--") return the project without the dash, so the workflow
+// would belong to another project (GitHub #1734).
+func checkNewSlug(what, s string) error {
+	if err := checkSlug(what, s); err != nil {
+		return err
+	}
+	if strings.HasSuffix(s, "-") {
+		return fmt.Errorf("%s %q must not end in a dash: a trailing dash would make its workflow IDs belong to a different project", what, s)
 	}
 	return nil
 }
@@ -266,7 +287,7 @@ func checkEgressSchema(raw json.RawMessage) (map[string]any, []string, error) {
 		return nil, nil, fmt.Errorf("egress must be a JSON Schema object")
 	}
 	if schema["type"] != "object" {
-		return nil, nil, fmt.Errorf("egress must describe an object (\"type\": \"object\")")
+		return nil, nil, fmt.Errorf("egress must be the JSON Schema of an object (\"type\": \"object\"); the file names of extra outputs go in artifacts, beside egress")
 	}
 	var lines []string
 	if err := walkEgress(schema, "", 0, &lines); err != nil {

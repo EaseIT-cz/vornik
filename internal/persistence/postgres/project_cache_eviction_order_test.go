@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -15,6 +16,9 @@ import (
 // runs for project "p1": one per listed table, plus the scrub of a
 // partly-wiped table's kept rows (archival design section J, GitHub #370).
 func expectWipeStatements(mock sqlmock.Sqlmock) {
+	for _, d := range persistence.ProjectRunDeletes(true) { // before the runs go (GitHub #1450, #1475)
+		mock.ExpectExec(regexp.QuoteMeta(d.SQL)).WithArgs("p1").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
 	for _, tb := range persistence.ProjectDataTablesFor(true) {
 		for _, stmt := range persistence.ProjectDataStatements(tb, "$1") {
 			mock.ExpectExec(regexp.QuoteMeta(stmt)).
@@ -22,6 +26,21 @@ func expectWipeStatements(mock sqlmock.Sqlmock) {
 				WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 	}
+}
+
+// expectStepTexts expects what comes before the transaction: no outcome row of
+// the project, then its steps' shared texts (GitHub #1475).
+func expectStepTexts(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(`SELECT MAX\(id\) FROM .*execution_step_outcomes`).WithArgs("p1", "").
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
+	mock.ExpectExec(`DELETE FROM step_prompts WHERE hash IN`).WithArgs("p1").WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
+// expectNoRestriction expects what opens the transaction: new restrictions wait,
+// and none is in force (GitHub #1494).
+func expectNoRestriction(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(`LOCK TABLE data_subject_restrictions IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM data_subject_restrictions`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 }
 
 // The cache evictor must run INSIDE the wipe's transaction and BEFORE any
@@ -48,14 +67,16 @@ func TestDeleteProjectData_EvictsCacheBeforeAnyDelete(t *testing.T) {
 	}
 	repo := NewProjectDataCleanupRepository(db, evict)
 
+	expectStepTexts(mock)
 	mock.ExpectBegin()
+	expectNoRestriction(mock)
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM embedding_cache")).
 		WithArgs("p1").
 		WillReturnResult(sqlmock.NewResult(0, 7))
 	expectWipeStatements(mock)
 	mock.ExpectCommit()
 
-	stats, err := repo.DeleteProjectData(context.Background(), "p1")
+	stats, err := repo.DeleteProjectData(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("DeleteProjectData: %v", err)
 	}
@@ -81,11 +102,13 @@ func TestDeleteProjectData_NoEvictorReportsNotAttempted(t *testing.T) {
 	defer cleanup()
 	repo := NewProjectDataCleanupRepositoryWithoutCacheEviction(db)
 
+	expectStepTexts(mock)
 	mock.ExpectBegin()
+	expectNoRestriction(mock)
 	expectWipeStatements(mock)
 	mock.ExpectCommit()
 
-	stats, err := repo.DeleteProjectData(context.Background(), "p1")
+	stats, err := repo.DeleteProjectData(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("DeleteProjectData: %v", err)
 	}

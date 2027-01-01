@@ -26,6 +26,13 @@ Config is **hot-reloadable**: send `SIGHUP` (or `vornikctl config reload`) and t
 daemon re-reads the file and re-applies what can change without a restart. Use
 `vornikctl config show` to see the effective configuration.
 
+You can add a project, or change a project's display name, its limit on tasks at
+once or its Slack allowlists while its tasks run. A change that a running task
+reads, such as permissions or a budget, waits until that task ends, **and the
+whole reload waits with it**. The command then exits with an error that names the
+task, the settings and everything else that waits. Vornik tries again by itself.
+To load the rest now, take back the change it names.
+
 ## What you configure
 
 - **`api`** — bind address / ports for the HTTP API, and whether an API key is

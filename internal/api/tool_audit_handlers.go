@@ -10,6 +10,7 @@ import (
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // mismatchedTaskScopedKey reports whether the request authenticated with
@@ -194,7 +195,7 @@ func (s *Server) IngestToolAudit(w http.ResponseWriter, r *http.Request) {
 	// See https://docs.vornik.io §3b.
 	out := req.ToolOutput
 	if len(out) > 4096 {
-		out = out[:4096] + "…"
+		out = textutil.TruncateBytes(out, 4096) + "…"
 	}
 
 	clampedMs := persistence.ClampToolAuditDurationMs(req.DurationMS)

@@ -18,6 +18,7 @@ package ui
 // existing dispatcher.ChannelReceiver picks it up.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
@@ -26,20 +27,23 @@ import (
 
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/api"
+	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/dispatcher"
 	"vornik.io/vornik/internal/httpx/realip"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/retention"
 	"vornik.io/vornik/internal/sessionstore"
 	"vornik.io/vornik/internal/webchat"
 )
 
 // chatSessionCookie names the cookie that ties a browser to its
-// per-project chat history. The value is a random hex string; the
-// daemon does NOT bind the cookie to an authenticated identity, so
-// two browsers sharing an API key get independent chat sessions.
-const chatSessionCookie = "vornik_chat_session"
+// per-project chat history. The value is a random hex string. The history
+// belongs to the signed-in person as well (chatKey), and a logout clears the
+// cookie; two browsers sharing an API key get independent chats.
+const chatSessionCookie = authsession.ChatCookieName
 
 var chatRandRead = rand.Read
 
@@ -187,8 +191,8 @@ type ChatPageData struct {
 
 	// SessionID is the chat cookie's value, rendered into a hidden
 	// form input. The handlers read the cookie only, never that
-	// field; the history bucket is chatHistoryKey of the cookie and
-	// the request's own view (#480; the earlier comment claimed a
+	// field; the history bucket is chatKey: the cookie, the signed-in
+	// person and the request's own view (#480; the earlier comment claimed a
 	// form fallback that nothing implements).
 	SessionID string
 
@@ -218,7 +222,7 @@ func (s *Server) ChatPage(w http.ResponseWriter, r *http.Request, projectID stri
 	// A reload while a turn runs shows its message and resumes polling it
 	// (web-chat-design.md §2.4).
 	if data.SessionID != "" {
-		if v, ok := s.chatTurnRegistry().runningFor(chatHistoryKey(data.SessionID, s.chatOperatorView(r)), projectID); ok {
+		if v, ok := s.chatTurnRegistry().runningFor(s.chatKey(r, projectID, data.SessionID), projectID); ok {
 			data.Pending = &chatPending{Turn: v.ID, Prompt: v.Prompt, Status: v.Status}
 		}
 	}
@@ -308,19 +312,70 @@ func (s *Server) chatOperatorView(r *http.Request) bool {
 	return api.IsAdminClassRequest(r, s.operatorCapability.IsAdminKey)
 }
 
-// chatHistoryKey is the session-store key of a chat turn's history: the
-// cookie under a "member:" prefix for a scrubbed turn and under an
-// "operator:" prefix for an admin-class turn. The two views never share a
-// history (#480 J4). Both are prefixed because the cookie is the browser's
-// to set: with one view keyed by the bare cookie, a non-admin could set the
-// cookie to the other view's key and load it (self-review of 5a3f98e95). A
-// key of one prefix is never a key of the other, whatever the cookie holds.
-// History stored before #480 under the bare cookie is loaded by neither.
-func chatHistoryKey(cookie string, operatorView bool) string {
-	if operatorView {
-		return "operator:" + cookie
+// chatPerson is the signed-in person's user id and when this sign-in began;
+// empty for an API key or without sign-in.
+func chatPerson(r *http.Request) (string, time.Time) {
+	id := api.IdentityFromContext(r.Context())
+	if id == nil {
+		return "", time.Time{}
 	}
-	return "member:" + cookie
+	uid, _ := id.Extra[auth.ExtraSessionUserID].(string)
+	return uid, id.IssuedAt
+}
+
+// chatKey is the history key of the request's chat: its view, the signed-in
+// person, the project of the checked address and the browser's cookie
+// (web-chat-design.md §10, §11).
+func (s *Server) chatKey(r *http.Request, projectID, cookie string) string {
+	person, _ := chatPerson(r)
+	return webchat.HistoryKey(s.chatOperatorView(r), person, projectID, cookie)
+}
+
+// claimOldChat moves a chat from before #1445, whose key names no project, to
+// key. Its text can be of any project, so only the operator view, which may see
+// them all, gets it, on the page of the project its row records
+// (web-chat-design.md §11.3). It reports whether a chat moved.
+func (s *Server) claimOldChat(r *http.Request, projectID, cookie, key string) bool {
+	if s.chatSessionPersister == nil || !s.chatOperatorView(r) {
+		return false
+	}
+	person, since := chatPerson(r)
+	claim := func(old string, mine func([]chat.Message, time.Time) bool) bool {
+		moved, err := s.chatSessionPersister.Claim(r.Context(), old, key, projectID, mine)
+		if err != nil {
+			s.logger.Warn().Err(err).Msg("web chat: a chat from before the update could not be moved")
+		}
+		return moved
+	}
+	theirs := func([]chat.Message, time.Time) bool { return true }
+	if claim(webchat.HistoryKey(true, person, "", cookie), theirs) {
+		return true
+	}
+	if person == "" {
+		return false
+	}
+	// A chat from before #1416 names nobody. It is this person's when its last
+	// entry, not a task notice, was written since they signed in, or when nobody
+	// else has an account (§10.2).
+	return claim(webchat.HistoryKey(true, "", "", cookie), func(history []chat.Message, updated time.Time) bool {
+		if len(history) == 0 {
+			return false
+		}
+		if history[len(history)-1].Name != webchat.NoticeName && !since.IsZero() && !updated.Before(since) {
+			return true
+		}
+		return s.onlyOneAccount(r.Context())
+	})
+}
+
+// onlyOneAccount reports whether the installation has exactly one account.
+// Accounts are disabled, never deleted, so then it never had a second one.
+func (s *Server) onlyOneAccount(ctx context.Context) bool {
+	if s.identityRepo == nil {
+		return false
+	}
+	users, err := s.identityRepo.ListUsers(ctx)
+	return err == nil && len(users) == 1
 }
 
 // mergeDisclosureIntoHistory prepends the EU AI Act Art 50(1) notice to the
@@ -382,7 +437,11 @@ func (s *Server) chatPageData(r *http.Request, projectID string) ChatPageData {
 	if err == nil && cookie.Value != "" {
 		data.SessionID = cookie.Value
 		store := s.chatStoreFor(projectID)
-		data.History = store.History(chatHistoryKey(data.SessionID, s.chatOperatorView(r)))
+		key := s.chatKey(r, projectID, data.SessionID)
+		data.History = store.History(key)
+		if len(data.History) == 0 && s.claimOldChat(r, projectID, data.SessionID, key) {
+			data.History = store.History(key)
+		}
 	}
 	// Tier badge: surface the current band + exact headroom for
 	// the rendered history. Only fires when the deployment
@@ -449,7 +508,7 @@ func (s *Server) ensureChatCookie(w http.ResponseWriter, r *http.Request, data *
 		// half-finished investigation across a weekend; short
 		// enough that abandoned sessions eventually clear from
 		// the in-memory store on browser side.
-		MaxAge: 30 * 24 * 3600,
+		MaxAge: retention.WebChatDays * 24 * 3600,
 	})
 }
 
@@ -484,6 +543,14 @@ func (s *Server) chatStoreFor(projectID string) *webchat.SessionStore {
 		s.chatStores[projectID] = store
 	}
 	return store
+}
+
+// ForgetProjectChats drops a deleted project's chats from memory: a project made
+// again under the same id does not inherit them (web-chat-design.md §11.4).
+func (s *Server) ForgetProjectChats(projectID string) {
+	s.chatStoresMu.Lock()
+	defer s.chatStoresMu.Unlock()
+	delete(s.chatStores, projectID)
 }
 
 // newChatSessionID returns a 32-character hex string suitable

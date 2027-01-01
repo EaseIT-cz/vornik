@@ -26,6 +26,8 @@ import (
 	"vornik.io/vornik/internal/memoryscope"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/startedby"
+	"vornik.io/vornik/internal/taskanswer"
 	"vornik.io/vornik/internal/taskcancel"
 	"vornik.io/vornik/internal/taskcreate"
 )
@@ -89,10 +91,17 @@ type GetTaskResponse struct {
 	ActiveExecutionID string `json:"activeExecutionId,omitempty"`
 	LastError         string `json:"lastError,omitempty"`
 	LastErrorClass    string `json:"lastErrorClass,omitempty"`
+	// EndMessage is what the workflow says about the completed end the task
+	// reached, such as a part that is missing (GitHub #1268). The task list
+	// leaves it out.
+	EndMessage string `json:"endMessage,omitempty"`
 	// ParentTaskID names the task this one was delegated from; omitted for a
 	// top-level task (GitHub #408: a QUEUED child must say whose it is).
-	ParentTaskID string            `json:"parentTaskId,omitempty"`
-	Links        map[string]string `json:"links"`
+	ParentTaskID string `json:"parentTaskId,omitempty"`
+	// StartedBy says who started the task; a caller who may not read accounts
+	// gets no name (GitHub #1224).
+	StartedBy startedby.Starter `json:"startedBy"`
+	Links     map[string]string `json:"links"`
 }
 
 // ListTasksResponse represents the response for listing tasks.
@@ -292,44 +301,43 @@ func SingleTenantOperatorIDFromConfig(cfg *config.Config) string {
 	return defaultSingleTenantOperatorID
 }
 
-// RequestOperatorIDOrSingleTenant returns the verified operator
-// identity (same as RequestOperatorID) when present; otherwise, when
-// auth is disabled, the configured single-tenant fallback. Returns
-// empty when auth is enabled with no principal — fail-closed on the
-// hot path remains intact.
+// SharedOwnerName is the name under which a signed-in person's drafts and
+// ratings were stored before #1442, else "". Read with it, never write.
+func SharedOwnerName(r *http.Request, singleTenant string) string {
+	if SessionUserID(r.Context()) == "" {
+		return ""
+	}
+	return sharedName(singleTenant)
+}
+
+// RequestOperatorIDOrSingleTenant is RequestOperatorID for a caller that needs
+// a name: with auth disabled it falls back to the configured single-tenant
+// name. It returns "" when auth is enabled and nobody was authenticated.
 //
-// Use this from handlers that need a non-empty operator id to
-// function (wizard sessions, UI drafts banner). Audit-stamping
-// handlers should keep using RequestOperatorID so the audit row
-// records "no verified principal" rather than the fallback string.
+// The fallback is a name everybody shares. Never record it for a person who
+// signed in: that is what #1442 repaired. What was stored under it before is
+// read through SharedOwnerName.
 func RequestOperatorIDOrSingleTenant(r *http.Request, fallback string) string {
 	if op := requestOperatorID(r); op != "" {
 		return op
 	}
 	if IsAuthEnabledFromContext(r.Context()) {
-		// Auth enabled. requestOperatorID already returned any api-key
-		// principal; a browser SESSION caller (setup page, wizard) has
-		// no api-key principal and the X-Operator-Id header is refused
-		// under auth. But a session-authenticated request carries a
-		// real, non-spoofable Identity stamped by the auth middleware —
-		// so scope it to the server-side single-tenant operator id
-		// rather than 401ing (2026-07-04: the setup "create session" +
-		// wizard converse 401'd for browser admins on a single-operator
-		// deployment). Only a genuinely unauthenticated request (no
-		// Identity — which the middleware would normally reject before
-		// the handler anyway) still resolves to "".
+		// Auth enabled, and neither a key nor an account: an identity from a
+		// backend that names no account keeps the shared name (2026-07-04: the
+		// wizard refused it). Without an identity nobody was authenticated.
 		if IdentityFromContext(r.Context()) == nil {
 			return ""
 		}
-		if strings.TrimSpace(fallback) != "" {
-			return fallback
-		}
+	}
+	return sharedName(fallback)
+}
+
+// sharedName is the configured single-tenant name, or its default.
+func sharedName(configured string) string {
+	if strings.TrimSpace(configured) == "" {
 		return defaultSingleTenantOperatorID
 	}
-	if strings.TrimSpace(fallback) == "" {
-		return defaultSingleTenantOperatorID
-	}
-	return fallback
+	return configured
 }
 
 // CreateTask handles POST /projects/{projectId}/tasks
@@ -369,6 +377,13 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "NOT_FOUND", "Project not found")
 			return
 		}
+	}
+
+	// The key's own cap, before anything is stored (GitHub #1513).
+	release, ok := s.keyCapAllowsTask(w, r, projectID, strings.TrimSpace(req.IdempotencyKey))
+	defer release()
+	if !ok {
+		return
 	}
 
 	// InputArtifacts handling: snapshot each inline payload via the
@@ -529,7 +544,7 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		WorkflowID:        strPtr(workflowID),
 		IdempotencyKey:    idempotencyKey,
 		CreationSource:    persistence.TaskCreationSourceUser,
-		GoalOrigin:        persistence.TaskGoalOriginREST,
+		GoalOrigin:        persistence.TypedGoalOrigin(persistence.TaskGoalOriginREST, s.isAdminClassRequest(r)),
 		Status:            persistence.TaskStatusQueued,
 		Priority:          priority,
 		Payload:           payload,
@@ -540,11 +555,9 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		CreatedByAPIKeyID: strPtr(APIKeyIDFromContext(r.Context())),
 	}
 	// The principal (GitHub #482): a session user, the key, or the static
-	// key's hash; see taskCreatorActor.
-	if a := s.taskCreatorActor(r.Context()); !a.IsZero() {
+	// key's hash; see requestCreator.
+	if a := s.requestCreator(r.Context()); !a.IsZero() {
 		task.CreatedByActor = actor.Ptr(a)
-	} else if kid := APIKeyIDFromContext(r.Context()); kid != "" {
-		task.CreatedByActor = actor.Ptr(actor.APIKey(kid))
 	}
 
 	// Persist task
@@ -610,7 +623,7 @@ func (s *Server) createTaskViaCreator(w http.ResponseWriter, r *http.Request, pr
 		IdempotencyKey:    strings.TrimSpace(req.IdempotencyKey),
 		RawContext:        req.Context,
 		CreatedByAPIKeyID: APIKeyIDFromContext(r.Context()),
-		GoalOrigin:        persistence.TaskGoalOriginREST,
+		GoalOrigin:        persistence.TypedGoalOrigin(persistence.TaskGoalOriginREST, s.isAdminClassRequest(r)),
 		Actor:             s.taskCreatorActor(r.Context()),
 	})
 	if err != nil {
@@ -651,6 +664,21 @@ func (s *Server) createTaskViaCreator(w http.ResponseWriter, r *http.Request, pr
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// endedRun is the newest run of a completed or closed task, nil for any other
+// task. A read error is logged and answers nil: the task is still served,
+// without what its run would add.
+func (s *Server) endedRun(ctx context.Context, task *persistence.Task) *persistence.Execution {
+	if task.Status != persistence.TaskStatusCompleted && task.Status != persistence.TaskStatusClosed {
+		return nil
+	}
+	run, err := s.newestExecution(ctx, task.ID)
+	if err != nil {
+		s.logger.Warn().Err(err).Str("task_id", task.ID).Msg("the ended task's run could not be read")
+		return nil
+	}
+	return run
+}
+
 // GetTask handles GET /projects/{projectId}/tasks/{taskId}
 func (s *Server) GetTask(w http.ResponseWriter, r *http.Request) {
 	projectID := extractProjectID(r)
@@ -689,7 +717,7 @@ func (s *Server) GetTask(w http.ResponseWriter, r *http.Request) {
 
 	// Verify project ID matches
 	if task.ProjectID != projectID {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Task not found in project")
+		taskNotFound(w)
 		return
 	}
 
@@ -709,6 +737,7 @@ func (s *Server) GetTask(w http.ResponseWriter, r *http.Request) {
 		Priority:          task.Priority,
 		CreatedAt:         task.CreatedAt.Format(time.RFC3339),
 		ActiveExecutionID: activeExecutionID,
+		StartedBy:         s.startedBy(r.Context(), r, task)[task.ID],
 		Links:             make(map[string]string),
 	}
 	if task.ParentTaskID != nil {
@@ -720,6 +749,9 @@ func (s *Server) GetTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if task.LastErrorClass != nil {
 		resp.LastErrorClass = *task.LastErrorClass
+	}
+	if m := registry.EndMessage(task, s.endedRun(r.Context(), task)); m != "" {
+		resp.EndMessage = s.errorTextView(r)(m)
 	}
 
 	if activeExecutionID != "" {
@@ -842,6 +874,7 @@ func (s *Server) ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	errText := s.errorTextView(r) // GitHub #466
+	startedBy := s.startedBy(r.Context(), r, tasks...)
 	for _, task := range tasks {
 		taskResp := GetTaskResponse{
 			TaskID:    task.ID,
@@ -849,6 +882,7 @@ func (s *Server) ListTasks(w http.ResponseWriter, r *http.Request) {
 			ProjectID: task.ProjectID,
 			Priority:  task.Priority,
 			CreatedAt: task.CreatedAt.Format(time.RFC3339),
+			StartedBy: startedBy[task.ID],
 			Links:     make(map[string]string),
 		}
 		if task.LastError != nil {
@@ -938,7 +972,7 @@ func (s *Server) CancelTask(w http.ResponseWriter, r *http.Request) {
 
 	// Verify project ID matches
 	if task.ProjectID != projectID {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Task not found in project")
+		taskNotFound(w)
 		return
 	}
 
@@ -1094,7 +1128,7 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request) {
 
 	// Verify project ID matches
 	if task.ProjectID != projectID {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Task not found in project")
+		taskNotFound(w)
 		return
 	}
 
@@ -1111,6 +1145,12 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	release, ok := s.keyCapAllowsTask(w, r, task.ProjectID, "") // GitHub #1506
+	defer release()
+	if !ok {
+		return
+	}
+
 	// Parse optional request body. A present-but-malformed body must not be
 	// silently treated as an empty request — that would drop flags like
 	// ResetAttempts on the floor and change retry behavior.
@@ -1121,29 +1161,6 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("invalid retry request body: %v", err))
 			return
 		}
-	}
-
-	// Reset delegation state before re-queueing. A delegating
-	// (resume_after_children) parent — e.g. an issue-fix `decompose`
-	// step — records its subtasks as children hanging off parent_task_id.
-	// On the next run the resume guard sees those prior-attempt children
-	// and, if any FAILED, routes the entrypoint straight to on_fail
-	// without ever re-running decompose, so the retry fast-fails in
-	// milliseconds and burns the whole budget. Cancel any still-live
-	// children (they belong to the now-superseded attempt) and orphan
-	// the rest so GetChildren returns empty and decompose re-runs fresh.
-	// No-op for non-delegating tasks (they have no children). Best-effort:
-	// a detach failure must not block the retry — worst case the resume
-	// guard still fast-fails, which the storm guard bounds.
-	if s.executor != nil {
-		s.executor.CancelChildren(r.Context(), taskID)
-	}
-	if orphaned, oErr := s.taskRepo.OrphanChildren(r.Context(), taskID); oErr != nil {
-		s.logger.Warn().Err(oErr).Str("taskId", taskID).
-			Msg("retry: failed to orphan prior-attempt children — decompose may fast-fail on stale children")
-	} else if orphaned > 0 {
-		s.logger.Info().Str("taskId", taskID).Int("orphaned_children", orphaned).
-			Msg("retry: detached prior-attempt children so the parent can re-decompose")
 	}
 
 	// Update attempt counter
@@ -1166,7 +1183,12 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request) {
 	// live status set and reports whether the row transitioned, so
 	// concurrent retry clicks resolve to "first one wins, second
 	// gets 409".
-	transitioned, err := s.taskRepo.RequeueTerminalTask(r.Context(), taskID, task.Attempt, task.MaxAttempts)
+	// taskcancel.Retry also ends and detaches the children of the attempt
+	// that is over, so a parent that failed on its children starts again.
+	transitioned, detachErr, err := taskcancel.Retry(r.Context(), s.taskRepo, s.cancelTeardown(), taskID, task.Attempt, task.MaxAttempts)
+	if detachErr != nil {
+		s.logger.Warn().Err(detachErr).Str("taskId", taskID).Msg("retry: the last attempt's children could not be detached")
+	}
 	if err != nil {
 		s.logger.Error().Err(err).Str("taskId", taskID).Msg("failed to requeue task for retry")
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retry task")
@@ -1220,18 +1242,8 @@ func (s *Server) GetExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Msg("failed to get execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get execution")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	exec, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
 
@@ -1258,18 +1270,8 @@ func (s *Server) PauseExecution(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get execution record
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Msg("failed to get execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get execution")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	exec, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
 
@@ -1297,6 +1299,7 @@ func (s *Server) PauseExecution(w http.ResponseWriter, r *http.Request) {
 	// open WebSocket subscribers flip their Pause→Resume button
 	// without a page reload.
 	s.emitPaused(r.Context(), executionID, "operator", requestOperatorID(r))
+	s.recordDecision(r.Context(), taskanswer.Decision{TaskID: exec.TaskID, Did: "paused"})
 
 	resp := PauseExecutionResponse{
 		ExecutionID: executionID,
@@ -1308,6 +1311,18 @@ func (s *Server) PauseExecution(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		return
+	}
+}
+
+// recordDecision writes who decided d, after the change (taskanswer.RecordDecision).
+func (s *Server) recordDecision(ctx context.Context, d taskanswer.Decision) {
+	if s.taskMessageRepo == nil {
+		return
+	}
+	d.Author, _ = TaskMessageAuthor(ctx, "")
+	if err := taskanswer.RecordDecision(ctx, s.taskMessageRepo, d); err != nil {
+		s.logger.Error().Err(err).Str("taskId", d.TaskID).Str("step", d.Step).Str("author", d.Author).
+			Msg(d.Did + ": done, but its record could not be written")
 	}
 }
 
@@ -1324,25 +1339,37 @@ func (s *Server) ResumeExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get execution record
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Msg("failed to get execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get execution")
+	// step_id is the approval step that the person saw, "" for none. A client
+	// that leaves it out approves whatever waits, as before (GitHub #1505).
+	// waiting_since is when that wait began: a loop can come back to the step
+	// (GitHub #1508).
+	var body struct {
+		StepID       *string `json:"step_id"`
+		WaitingSince string  `json:"waiting_since"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxOptionalBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "request body must be empty or JSON: "+err.Error())
 		return
 	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+
+	// Get execution record
+	exec, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
+		return
+	}
+	if body.StepID == nil && body.WaitingSince != "" {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "waiting_since needs step_id")
 		return
 	}
 
 	// Check if execution is paused
 	if exec.Status != persistence.ExecutionStatusPaused {
-		respondError(w, http.StatusBadRequest, "INVALID_STATE",
+		status := http.StatusBadRequest
+		if body.StepID != nil { // the step it names waits no more
+			status = http.StatusConflict
+		}
+		respondError(w, status, "INVALID_STATE",
 			fmt.Sprintf("Execution cannot be resumed in status %s", exec.Status))
 		return
 	}
@@ -1353,7 +1380,13 @@ func (s *Server) ResumeExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resumeStatus, err := s.executor.Resume(exec.TaskID)
+	resume := s.executor.Resume
+	if body.StepID != nil {
+		resume = func(taskID string) (*executor.ResumeStatus, error) {
+			return s.executor.ResumeSeen(taskID, *body.StepID, body.WaitingSince)
+		}
+	}
+	resumeStatus, err := resume(exec.TaskID)
 	if errors.Is(err, executor.ErrResumeRefused) {
 		// A cancel (or another writer) moved the task first; nothing was
 		// resumed (GitHub #421). The message names the current status.
@@ -1369,6 +1402,11 @@ func (s *Server) ResumeExecution(w http.ResponseWriter, r *http.Request) {
 	// Feature #3 Phase C-2 — publish the resumed event so the
 	// live view flips Resume→Pause without a page reload.
 	s.emitResumed(r.Context(), executionID, requestOperatorID(r))
+	did := "resumed"
+	if resumeStatus.ApprovedStep != "" {
+		did = "approved"
+	}
+	s.recordDecision(r.Context(), taskanswer.Decision{TaskID: exec.TaskID, Did: did, Step: resumeStatus.ApprovedStep})
 
 	resp := ResumeExecutionResponse{
 		ExecutionID: executionID,
@@ -1421,18 +1459,13 @@ func (s *Server) RetryExecutionFromStep(w http.ResponseWriter, r *http.Request) 
 
 	// Project authorization first — operators should not be able to
 	// retry executions in projects they can't see.
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Str("executionId", executionID).Msg("retry-from-step: failed to load execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load execution")
+	source, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	release, ok := s.keyCapAllowsTask(w, r, source.ProjectID, "") // GitHub #1506
+	defer release()
+	if !ok {
 		return
 	}
 
@@ -1663,7 +1696,7 @@ func (s *Server) ListMCPTools(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"tools": []any{}})
 		return
 	}
-	if len(ceiling) == 0 {
+	if ceiling.Unrestricted() {
 		// The advertise path shares this resolution, so a gap here costs a WIDE
 		// PROMPT as well as a wide grant — every MCP schema re-sent on every
 		// iteration. Counted separately from the call path for that reason.
@@ -1781,14 +1814,21 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 		ctx = context.WithValue(ctx, mcp.ExecutionIDHeaderKey{}, executionID)
 	}
 
+	observed := false
+	defer func() {
+		if !observed {
+			s.observeRefusal(ctx, projectID, taskID, req.Name, string(req.Arguments))
+		}
+	}()
+
 	// Finding B2: enforce the calling role's allowedTools SERVER-SIDE.
 	// SwarmRole.AllowedTools was previously applied only via the
 	// container-side mcp.json (since removed, GitHub #498), and per-task keys bind project (not
 	// role), so a compromised narrow-role agent could invoke any tool
 	// the project enables (e.g. broker place_order). Intersect the
 	// role's allowlist here; refuse 403 when the tool isn't permitted.
-	// Roles that declare no allowedTools are unrestricted (preserves
-	// pre-B2 behavior so non-opted-in roles don't break).
+	// Roles that declare no allowedTools are narrowed only by the project's
+	// permissions.allowedTools, when it has one (GitHub #1275).
 	// Agent-namespace projects: blocking and fail-closed against the
 	// device-written approval tables (agent-administered Vornik §10.1).
 	if reason, agent := s.agentToolRefusal(ctx, projectID, taskID, req.Name); agent {
@@ -1797,7 +1837,7 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if ok, refused := s.roleAllowsMCPTool(ctx, taskID, req.Name); !ok {
-		msg := "tool not in the calling role's allowedTools"
+		msg := "tool not in the calling role's allowedTools, or not in its project's permissions.allowedTools"
 		if refused != mcpGapNone {
 			msg = "the calling task's role could not be resolved (" + string(refused) + "); MCP tools are refused until it is"
 		}
@@ -1820,6 +1860,11 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 		// counterfactual replay into a real-world side effect.
 		s.logger.Warn().Err(gateErr).Str("task_id", taskID).Msg("counterfactual gate: lookup failed; blocking dispatch")
 		respondError(w, http.StatusServiceUnavailable, "COUNTERFACTUAL_GATE_UNAVAILABLE", "counterfactual safety gate unavailable")
+		return
+	}
+
+	if reason := s.mcpTaintRefusal(ctx, projectID, taskID, executionID, req.Name, args); reason != "" {
+		respondError(w, http.StatusForbidden, "FORBIDDEN", reason)
 		return
 	}
 
@@ -1859,6 +1904,16 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 	// disagree, this wins. It is the whole reason a connector that loses auth
 	// can no longer produce a success-shaped task (2026-08-25 P0).
 	s.toolOutcomes.Record(executionID, req.Name, err)
+	// A failed call too: its error text can come from outside.
+	answer := outsideAnswer{text: text, partial: screenshotSink != nil && len(screenshotSink.Images()) > 0}
+	if err != nil {
+		answer.text = err.Error()
+	}
+	observed = true
+	if !s.observeSource(ctx, projectID, taskID, req.Name, string(req.Arguments), answer) {
+		respondError(w, http.StatusServiceUnavailable, "UNAVAILABLE", sourceNotStored)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, mcp.ErrReadToolChangesThings) {
 			// The agent read re-judge refused it before anything was sent
@@ -1944,26 +1999,25 @@ func (s *Server) roleAllowsMCPTool(ctx context.Context, taskID, qualifiedName st
 		return false, reason
 	}
 	// No resolvable allowlist → unrestricted (preserve pre-B2 behavior).
-	if len(allowed) == 0 {
+	if allowed.Unrestricted() {
 		// Counted, not refused. The fail-open is deliberate; what it lacked was
 		// visibility — a deployment running every MCP call unrestricted read
 		// exactly like one whose roles all resolve. See MCPGateMetrics.
 		s.recordMCPGap("call", reason)
 	}
-	// Behaviour-neutral: an empty allowlist admitted before (this branch used
-	// to return true) and AllowlistAdmits admits it now. The gate and the
-	// executor's input-staging decision agree because BOTH call
-	// AllowlistAdmits (media routing LLD §4.2a). Do not substitute
-	// agenttools.RoleAllowsTool here: it is the stricter bare matcher, admits
-	// nothing on an empty slice, and would flip this fail-open to fail-closed.
-	return agenttools.AllowlistAdmits(allowed, qualifiedName), mcpGapNone
+	// Admits asks the role's list and the project's (GitHub #1275); an empty
+	// one does not narrow. The executor's input-staging decision and the
+	// advertised catalogue ask the same method, so the three agree (media
+	// routing LLD §4.2a). Do not substitute agenttools.RoleAllowsTool: it
+	// admits nothing on an empty slice and would flip this fail-open.
+	return allowed.Admits(qualifiedName), mcpGapNone
 }
 
 // roleToolAllowlistReason resolves the calling task's current role and returns
-// that role's declared allowedTools, or nil AND THE REASON when there is no
-// allowlist to apply.
+// what it may use, the role's list and the project's (GitHub #1275), or the
+// zero Allowlist AND THE REASON when there is none to apply.
 //
-// Nil covers every resolution gap AND the "role declares none" case. The
+// The zero value covers every resolution gap AND the "role declares none" case. The
 // callers refuse the gaps gapRefuses names (GitHub #501) and do not narrow on
 // the rest; the project gate (ProjectAuthMiddleware) remains in force either
 // way.
@@ -1981,49 +2035,48 @@ func (s *Server) roleAllowsMCPTool(ctx context.Context, taskID, qualifiedName st
 // reason is what lets the census in MCPGateMetrics answer a question rather than
 // count a mood.
 //
-// The behaviour is unchanged: same gaps, same nil, same fail-open.
-func (s *Server) roleToolAllowlistReason(ctx context.Context, taskID string) ([]string, mcpGapReason) {
+// A role that declares none still carries the project's list, which narrows it.
+func (s *Server) roleToolAllowlistReason(ctx context.Context, taskID string) (agenttools.Allowlist, mcpGapReason) {
+	none := agenttools.Allowlist{}
 	if taskID == "" {
-		return nil, mcpGapNoTaskID
+		return none, mcpGapNoTaskID
 	}
 	if s.executionRepo == nil || s.projectRegistry == nil {
-		return nil, mcpGapDepsUnwired
+		return none, mcpGapDepsUnwired
 	}
 	exec, err := s.executionRepo.GetByTaskID(ctx, taskID)
 	if err != nil || exec == nil || exec.CurrentStepID == nil || *exec.CurrentStepID == "" {
-		return nil, mcpGapNoExecution
+		return none, mcpGapNoExecution
 	}
 	project, defaultWorkflow, err := s.projectRegistry.GetProjectWithWorkflow(exec.ProjectID)
 	if err != nil || project == nil {
-		return nil, mcpGapNoWorkflow
+		return none, mcpGapNoWorkflow
 	}
 	defaultID := ""
 	if defaultWorkflow != nil {
 		defaultID = defaultWorkflow.ID
 	}
-	workflow, reason := workflowForGate(s.projectRegistry, exec, defaultID)
+	role, reason := stepRoleForGate(s.projectRegistry, exec, defaultID)
 	if reason != mcpGapNone {
-		return nil, reason
-	}
-	step, reason := stepForGate(workflow, *exec.CurrentStepID)
-	if reason != mcpGapNone {
-		return nil, reason
+		return none, reason
 	}
 	_, swarm, err := s.projectRegistry.GetProjectWithSwarm(exec.ProjectID)
 	if err != nil || swarm == nil {
-		return nil, mcpGapNoSwarm
+		return none, mcpGapNoSwarm
 	}
 	for i := range swarm.Roles {
-		if swarm.Roles[i].Name == step.Role {
-			if len(swarm.Roles[i].Permissions.AllowedTools) == 0 {
+		if swarm.Roles[i].Name == role {
+			lists := project.ToolAllowlist(swarm.Roles[i])
+			if len(lists.Role) == 0 {
 				// Resolved fine and declared nothing. Not a failure — the rule
-				// buildAgentInput now states explicitly as mcpUnrestricted.
-				return nil, mcpGapRoleDeclaresNone
+				// buildAgentInput states as mcpUnrestricted. The project's
+				// list still narrows it.
+				return lists, mcpGapRoleDeclaresNone
 			}
-			return swarm.Roles[i].Permissions.AllowedTools, mcpGapNone
+			return lists, mcpGapNone
 		}
 	}
-	return nil, mcpGapRoleNotFound
+	return none, mcpGapRoleNotFound
 }
 
 // advertisedTools narrows a project's tool catalog to what one role may invoke.
@@ -2033,20 +2086,20 @@ func (s *Server) roleToolAllowlistReason(ctx context.Context, taskID string) ([]
 // 11,937 tokens of MCP schemas going to every role, including roles that need a
 // handful (registry design §10).
 //
-// Decided by agenttools.AllowlistAdmits — the same predicate the invoke-time gate uses —
+// Decided by agenttools.Allowlist.Admits — the same predicate the invoke-time gate uses —
 // so the advertised set can never exceed the permitted set. An empty allowlist is
 // passthrough, matching the fail-open rule everywhere else.
 //
 // This is an optimisation, NOT a security boundary. Per the §09 runtime-contract
 // review the agent container is untrusted and can name a tool it was never shown,
 // so /mcp/call must keep refusing regardless of what was advertised.
-func advertisedTools(all []chat.Tool, allowed []string) []chat.Tool {
-	if len(allowed) == 0 || len(all) == 0 {
+func advertisedTools(all []chat.Tool, allowed agenttools.Allowlist) []chat.Tool {
+	if allowed.Unrestricted() || len(all) == 0 {
 		return all
 	}
 	out := make([]chat.Tool, 0, len(all))
 	for _, t := range all {
-		if agenttools.AllowlistAdmits(allowed, t.Function.Name) {
+		if allowed.Admits(t.Function.Name) {
 			out = append(out, t)
 		}
 	}
@@ -2155,13 +2208,61 @@ func (s *Server) RunReadiness(ctx context.Context) []ReadinessResult {
 	return out
 }
 
+// readinessResult is one /readyz check as the public answer shows it: a
+// generic "check failed", so the unauthenticated endpoint leaks no database
+// hostname, auth-error text or other dependency detail.
+type readinessResult struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // "ok" | "error"
+	Error  string `json:"error,omitempty"`
+}
+
+// readinessFailure carries a failed check's own error text, for the internal
+// log only.
+type readinessFailure struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+// runReadinessChecks runs the database ping (when a task repository is wired;
+// tests and direct-handler callers do not always set it) and every registered
+// check, without those of outside providers when forTraffic is set. /readyz and
+// /api/v1/setup/health share it.
+func (s *Server) runReadinessChecks(ctx context.Context, forTraffic bool) ([]readinessResult, []readinessFailure) {
+	results := make([]readinessResult, 0, 1+len(s.readinessChecks))
+	var failures []readinessFailure
+	run := func(name string, check func(context.Context) error) {
+		res := readinessResult{Name: name, Status: "ok"}
+		if err := check(ctx); err != nil {
+			res.Status, res.Error = "error", "check failed"
+			failures = append(failures, readinessFailure{Name: name, Error: err.Error()})
+		}
+		results = append(results, res)
+	}
+	if s.taskRepo != nil {
+		run("database", s.taskRepo.Ping)
+	}
+	for _, c := range s.readinessChecks {
+		if forTraffic && c.Provider {
+			continue
+		}
+		run(c.Name, c.Check)
+	}
+	return results, failures
+}
+
 // Readyz handles GET /readyz. Runs every registered ReadinessCheck plus
 // the always-on DB ping, under a 3 s overall deadline. Returns 503 the
 // moment any check fails, with a per-check JSON report so operators and
 // probes can see which dependency is wedged. Backwards-compatible body
 // shape: the success path still writes `{"status":"ready"}` and the
 // structured details land in a sibling "checks" field.
+//
+// ?for=traffic is the question of a load balancer or a Kubernetes probe: may
+// this node get requests? It leaves out the checks of outside providers, or an
+// outage of the model provider would close the console and the API too (#1396).
 func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(bootIDHeader, bootID)
 	// Drain short-circuit. Once SIGTERM flips the bit, every /readyz
 	// returns 503 with {"status":"draining"} so the LB stops routing
 	// new traffic before we tear down DB connections + leader locks.
@@ -2178,49 +2279,8 @@ func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	type checkResult struct {
-		Name   string `json:"name"`
-		Status string `json:"status"` // "ok" | "error"
-		Error  string `json:"error,omitempty"`
-	}
-
-	results := make([]checkResult, 0, 1+len(s.readinessChecks))
-	// detailedFailures captures the verbatim err.Error() for the
-	// internal log only — the public response carries a generic
-	// "check failed" string so the unauthenticated /readyz endpoint
-	// doesn't leak DB hostnames, auth-error text, or other internal
-	// dependency detail to network probes.
-	type detailedFailure struct {
-		Name  string `json:"name"`
-		Error string `json:"error"`
-	}
-	var failures []detailedFailure
-	allOK := true
-
-	// DB ping stays the baseline. If the repo isn't wired we skip the
-	// ping but keep serving 200 — tests and direct-handler callers
-	// don't always set it.
-	if s.taskRepo != nil {
-		res := checkResult{Name: "database", Status: "ok"}
-		if err := s.taskRepo.Ping(ctx); err != nil {
-			res.Status = "error"
-			res.Error = "check failed"
-			failures = append(failures, detailedFailure{Name: res.Name, Error: err.Error()})
-			allOK = false
-		}
-		results = append(results, res)
-	}
-
-	for _, c := range s.readinessChecks {
-		res := checkResult{Name: c.Name, Status: "ok"}
-		if err := c.Check(ctx); err != nil {
-			res.Status = "error"
-			res.Error = "check failed"
-			failures = append(failures, detailedFailure{Name: res.Name, Error: err.Error()})
-			allOK = false
-		}
-		results = append(results, res)
-	}
+	results, failures := s.runReadinessChecks(ctx, r.URL.Query().Get("for") == "traffic")
+	allOK := len(failures) == 0
 
 	status := http.StatusOK
 	body := map[string]any{
@@ -2565,22 +2625,13 @@ func (s *Server) ForkExecutionFromStep(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Project authz: caller's API key must include the source's project.
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Str("executionId", executionID).Msg("fork-from-step: failed to load execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load execution")
+	source, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
-	if exec == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	release, ok := s.keyCapAllowsTask(w, r, source.ProjectID, "") // GitHub #1506
+	defer release()
+	if !ok {
 		return
 	}
 
@@ -2612,6 +2663,19 @@ func (s *Server) ForkExecutionFromStep(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusCreated, result)
+}
+
+// withDraftOwner runs a wizard call as the caller, and once more under the
+// shared name when a signed-in person has no such draft: drafts from before
+// #1442 are stored under it. The wizard checks the owner before it does
+// anything, so a refused first call has changed nothing.
+func (s *Server) withDraftOwner(r *http.Request, sessionID, caller string, call func(owner string) error) error {
+	err := call(caller)
+	shared := SharedOwnerName(r, SingleTenantOperatorIDFromConfig(s.config))
+	if sessionID == "" || shared == "" || !errors.Is(err, persistence.ErrNotFound) {
+		return err
+	}
+	return call(shared)
 }
 
 // ProjectWizardConverseRequest is the operator-supplied shape on
@@ -2665,7 +2729,11 @@ func (s *Server) ProjectWizardConverse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := s.projectWizard.Converse(r.Context(), body.SessionID, operatorID, body.Message)
+	var result *ProjectWizardResult
+	err := s.withDraftOwner(r, body.SessionID, operatorID, func(owner string) (err error) {
+		result, err = s.projectWizard.Converse(r.Context(), body.SessionID, owner, body.Message)
+		return err
+	})
 	if err != nil {
 		msg := err.Error()
 		switch {
@@ -2698,7 +2766,7 @@ func (s *Server) ProjectWizardConverse(w http.ResponseWriter, r *http.Request) {
 // requestOperatorID returns the caller's identity for use as the
 // operator_id on wizard sessions and any other surface that gates
 // access by caller identity. Sources in priority order:
-//   - the matched API key's hash (from auth middleware context).
+//   - RequestPrincipal: the signed-in person or the matched API key.
 //     This is the only path that produces a *verified* identity.
 //   - the X-Operator-Id header — but ONLY when the deployment is
 //     running with auth disabled (single-operator dev mode). When
@@ -2715,7 +2783,7 @@ func (s *Server) ProjectWizardConverse(w http.ResponseWriter, r *http.Request) {
 // any authenticated caller take over another operator's wizard
 // sessions. The auth-enabled gate below closes that path.
 func requestOperatorID(r *http.Request) string {
-	if p := apiKeyPrincipalFromContext(r.Context()); p != "" {
+	if p := RequestPrincipal(r.Context()); p != "" {
 		return p
 	}
 	// Header fallback only when auth is explicitly disabled. The
@@ -2775,7 +2843,11 @@ func (s *Server) ProjectWizardCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := s.projectWizard.Commit(r.Context(), sessionID, operatorID)
+	var result *ProjectWizardCommitResult
+	err := s.withDraftOwner(r, sessionID, operatorID, func(owner string) (err error) {
+		result, err = s.projectWizard.Commit(r.Context(), sessionID, owner)
+		return err
+	})
 	if err != nil {
 		msg := err.Error()
 		switch {
@@ -2851,7 +2923,9 @@ func (s *Server) ProjectWizardCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.projectWizard.Cancel(r.Context(), sessionID, operatorID); err != nil {
+	if err := s.withDraftOwner(r, sessionID, operatorID, func(owner string) error {
+		return s.projectWizard.Cancel(r.Context(), sessionID, owner)
+	}); err != nil {
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "already committed") || strings.Contains(msg, "invalid transition"):
@@ -2928,7 +3002,9 @@ func (s *Server) ProjectWizardConfirmSchedule(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := s.projectWizard.ConfirmSchedule(r.Context(), sessionID, operatorID, body.Cron); err != nil {
+	if err := s.withDraftOwner(r, sessionID, operatorID, func(owner string) error {
+		return s.projectWizard.ConfirmSchedule(r.Context(), sessionID, owner, body.Cron)
+	}); err != nil {
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "session already committed"):
@@ -3059,6 +3135,11 @@ type gateWorkflowLookup interface {
 // An execution recording NO workflow id is the one legitimate fallback, because
 // there is nothing else to go on — that is a row from before the field, or from
 // a path that does not set it.
+//
+// The execution's own pinned copy comes first (GitHub #1715): it is what the
+// executor runs. It is also the only place that has a parallel branch's
+// one-step workflow, which is never registered (#1067), and the lead role put
+// in for a plan step's.
 func workflowForGate(lookup gateWorkflowLookup, exec *persistence.Execution, defaultWorkflowID string) (*registry.Workflow, mcpGapReason) {
 	if lookup == nil || exec == nil {
 		return nil, mcpGapNoWorkflow
@@ -3070,6 +3151,9 @@ func workflowForGate(lookup gateWorkflowLookup, exec *persistence.Execution, def
 	if id == "" {
 		return nil, mcpGapNoWorkflow
 	}
+	if own := executionWorkflow(exec); own != nil && own.ID == id && len(own.Steps) > 0 {
+		return own, mcpGapNone
+	}
 	wf := lookup.GetWorkflow(id)
 	if wf == nil {
 		return nil, mcpGapNoWorkflow
@@ -3077,15 +3161,43 @@ func workflowForGate(lookup gateWorkflowLookup, exec *persistence.Execution, def
 	return wf, mcpGapNone
 }
 
-// ExecutionWorkflow is workflowForGate for callers outside this package: the
-// workflow an execution runs (its WorkflowID, the default only when it records
-// none), or nil. One rule for every task-to-step-role lookup (GitHub #551).
-func ExecutionWorkflow(lookup gateWorkflowLookup, exec *persistence.Execution, defaultWorkflowID string) *registry.Workflow {
-	wf, reason := workflowForGate(lookup, exec, defaultWorkflowID)
+// ExecutionStepRole names the role an execution runs now, or "" when it
+// cannot be told. One rule for every task-to-role lookup (GitHub #551).
+func ExecutionStepRole(lookup gateWorkflowLookup, exec *persistence.Execution, defaultWorkflowID string) string {
+	role, _ := stepRoleForGate(lookup, exec, defaultWorkflowID)
+	return role
+}
+
+// stepRoleForGate resolves the role an execution runs now, or says why it
+// cannot. A plan step runs its lead first and then each planned role, all under
+// the plan step's id; the executor's saved state says which one runs, so a
+// planned role is judged by its own list and not the lead's (GitHub #1715).
+func stepRoleForGate(lookup gateWorkflowLookup, exec *persistence.Execution, defaultWorkflowID string) (string, mcpGapReason) {
+	workflow, reason := workflowForGate(lookup, exec, defaultWorkflowID)
 	if reason != mcpGapNone {
-		return nil
+		return "", reason
 	}
-	return wf
+	if exec.CurrentStepID == nil {
+		return "", mcpGapNoExecution
+	}
+	step, reason := stepForGate(workflow, *exec.CurrentStepID)
+	if reason != mcpGapNone {
+		return "", reason
+	}
+	if step.Type != "plan" || len(exec.StateSnapshot) == 0 {
+		return step.Role, mcpGapNone
+	}
+	var state struct {
+		PlanSteps []string `json:"planSteps"`
+		PlanIndex int      `json:"planIndex"`
+	}
+	if err := json.Unmarshal(exec.StateSnapshot, &state); err != nil {
+		return "", mcpGapNoStepRole // never the lead's list for an unknown planned role
+	}
+	if state.PlanIndex >= 0 && state.PlanIndex < len(state.PlanSteps) {
+		return state.PlanSteps[state.PlanIndex], mcpGapNone
+	}
+	return step.Role, mcpGapNone
 }
 
 func stepForGate(workflow *registry.Workflow, currentStepID string) (registry.WorkflowStep, mcpGapReason) {

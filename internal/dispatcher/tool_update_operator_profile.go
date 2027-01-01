@@ -30,9 +30,12 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/report"
 )
 
 // updateOperatorProfileAllowedKeys mirrors the dispatcher's
@@ -48,6 +51,17 @@ var updateOperatorProfileAllowedKeys = map[string]bool{
 	"preferred_channel":   true,
 	"notes":               true,
 }
+
+// The longest value the tool stores, in characters. The profile stands in the
+// system prompt of every later turn (GitHub #1704).
+const (
+	maxProfileValue = 200
+	maxProfileNotes = 1000
+)
+
+// scopeUpdateProfile is the two-step scope of a profile change in a
+// conversation that holds outside text.
+const scopeUpdateProfile = "update_operator_profile"
 
 // updateOperatorProfileArgs is the parsed tool-arguments shape.
 type updateOperatorProfileArgs struct {
@@ -98,38 +112,31 @@ func (te *ToolExecutor) updateOperatorProfile(ctx context.Context, rawArgs strin
 		return ToolResult{Content: "update_operator_profile: 'rationale' is required — every profile change carries an explanation for the audit log."}
 	}
 
-	// Load + merge. The dispatcher's per-turn read path doesn't
-	// cache between turns, so any drift is bounded by the
-	// network round-trip latency to Postgres.
-	current, err := te.operatorProfiles.Get(ctx, operatorID)
-	if err != nil && err != persistence.ErrNotFound {
-		return ToolResult{Content: fmt.Sprintf("update_operator_profile: load failed: %v", err)}
-	}
-	if current == nil {
-		current = &persistence.OperatorProfile{OperatorID: operatorID}
-	}
-
+	value := strings.TrimSpace(args.Value)
+	limit := maxProfileValue
 	if key == "notes" {
-		current.Notes = strings.TrimSpace(args.Value)
+		limit = maxProfileNotes
 	} else {
-		structured := map[string]any{}
-		if len(current.Structured) > 0 {
-			_ = json.Unmarshal(current.Structured, &structured)
+		value = strings.Join(strings.Fields(value), " ")
+	}
+	if n := utf8.RuneCountInString(value); n > limit {
+		return ToolResult{Content: fmt.Sprintf("update_operator_profile: nothing was changed: the value has %d characters, and %q takes at most %d. Say it shorter.", n, key, limit)}
+	}
+	if n := utf8.RuneCountInString(rationale); n > maxProfileNotes {
+		return ToolResult{Content: fmt.Sprintf("update_operator_profile: nothing was changed: the rationale has %d characters, at most %d are kept.", n, maxProfileNotes)}
+	}
+	if _, withheld := report.ScrubLines(value+"\n"+rationale, te.errorScrub); withheld > 0 {
+		return ToolResult{Content: "update_operator_profile: nothing was changed: the text looks like it holds a password or a key, and the profile is shown to the model in every conversation. Tell the user, and do not repeat the value."}
+	}
+	// What the model read may have written this call (GitHub #1704): the
+	// profile steers every later conversation, so the person says yes first.
+	if outsideTextFromContext(ctx) {
+		if ok, reply := te.confirmAction(ctx, scopeUpdateProfile, "record", "profile entry", fmt.Sprintf("%s = %q", key, value)); !ok {
+			return reply
 		}
-		value := strings.TrimSpace(args.Value)
-		if value == "" {
-			delete(structured, key)
-		} else {
-			structured[key] = value
-		}
-		raw, err := json.Marshal(structured)
-		if err != nil {
-			return ToolResult{Content: fmt.Sprintf("update_operator_profile: marshal failed: %v", err)}
-		}
-		current.Structured = raw
 	}
 
-	if err := te.operatorProfiles.Upsert(ctx, current); err != nil {
+	if err := te.operatorProfiles.SetKey(ctx, operatorID, key, value); err != nil {
 		return ToolResult{Content: fmt.Sprintf("update_operator_profile: persist failed: %v", err)}
 	}
 
@@ -141,7 +148,7 @@ func (te *ToolExecutor) updateOperatorProfile(ctx context.Context, rawArgs strin
 	if te.adminAuditRepo != nil {
 		afterJSON, _ := json.Marshal(map[string]string{
 			"key":       key,
-			"value":     strings.TrimSpace(args.Value),
+			"value":     value,
 			"rationale": rationale,
 		})
 		_ = te.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
@@ -154,12 +161,32 @@ func (te *ToolExecutor) updateOperatorProfile(ctx context.Context, rawArgs strin
 	}
 
 	if key == "notes" {
-		return ToolResult{Content: fmt.Sprintf("Operator profile updated. Notes set to: %q. Rationale: %s.", current.Notes, rationale), Provenance: outputguard.ProvenanceFirstParty}
+		return ToolResult{Content: fmt.Sprintf("Operator profile updated. Notes set to: %q. Rationale: %s.", value, rationale), Provenance: outputguard.ProvenanceFirstParty}
 	}
-	if v := strings.TrimSpace(args.Value); v == "" {
+	if value == "" {
 		return ToolResult{Content: fmt.Sprintf("Operator profile updated. Removed key %q. Rationale: %s.", key, rationale), Provenance: outputguard.ProvenanceFirstParty}
 	}
-	return ToolResult{Content: fmt.Sprintf("Operator profile updated. %s = %q. Rationale: %s.", key, strings.TrimSpace(args.Value), rationale), Provenance: outputguard.ProvenanceFirstParty}
+	return ToolResult{Content: fmt.Sprintf("Operator profile updated. %s = %q. Rationale: %s.", key, value, rationale), Provenance: outputguard.ProvenanceFirstParty}
+}
+
+type outsideTextKey struct{}
+
+// withOutsideText records whether the conversation the model wrote its call
+// from holds text of others: a tool's result, a message with a block marked as
+// untrusted, or the summary that /compact made of such a history. The profile tool's own answers are the daemon's words.
+func withOutsideText(ctx context.Context, msgs []chat.Message) context.Context {
+	for _, m := range msgs {
+		if (m.Role == "tool" && m.Name != "update_operator_profile") ||
+			strings.Contains(m.Content, "<untrusted_content") || strings.HasPrefix(m.Content, "[Conversation summary]") {
+			return context.WithValue(ctx, outsideTextKey{}, true)
+		}
+	}
+	return ctx
+}
+
+func outsideTextFromContext(ctx context.Context) bool {
+	outside, _ := ctx.Value(outsideTextKey{}).(bool)
+	return outside
 }
 
 // operatorIDContextKey is the unexported context-value key.

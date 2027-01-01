@@ -1,10 +1,10 @@
 package grooming
 
-// GitHub #1113, as #633 for text.readability: registry.networkFreeSystemHandlers lists grooming.check_ledger as a
-// handler that cannot reach the network, which lets the companion catalogue
-// keep calling the review workflows network-incapable. This test is what
-// makes that entry true: it refuses every network import in this package and
-// (it reads only the run's own artifacts).
+// GitHub #1113 and #1239, as #633 for text.readability:
+// registry.networkFreeSystemHandlers lists this package's handlers as unable
+// to reach the network. This test is what makes those entries true: it
+// refuses every network import in the package, which reads only the run's own
+// artifacts and audit rows.
 
 import (
 	"go/parser"
@@ -48,7 +48,7 @@ func TestNetworkLaw_NoNetworkImports(t *testing.T) {
 				path, _ := strconv.Unquote(imp.Path.Value)
 				for _, bad := range networkImports {
 					if path == bad || strings.HasPrefix(path, bad+"/") {
-						t.Errorf("%s imports %s: grooming.check_ledger is listed as network-free in registry.networkFreeSystemHandlers", f, path)
+						t.Errorf("%s imports %s: the grooming handlers are listed as network-free in registry.networkFreeSystemHandlers", f, path)
 					}
 				}
 			}

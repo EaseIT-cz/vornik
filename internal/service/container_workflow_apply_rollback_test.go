@@ -26,6 +26,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/workflowapply"
 )
 
@@ -118,6 +119,20 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// testGenome is a valid workflow file; note tells versions apart.
+func testGenome(id, note string) string {
+	return "---\nworkflowId: " + id + "\ndescription: " + note + "\nentrypoint: a\nsteps:\n  a:\n    type: agent\n    role: coder\n    prompt: do it\n    on_success: done\n    on_fail: done\nterminals:\n  done:\n    status: COMPLETED\n---\n"
+}
+
+func testGenomeHash(t *testing.T, body string) string {
+	t.Helper()
+	wf, err := registry.ParseWorkflowMarkdown([]byte(body), "t.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wf.Hash()
+}
+
 func readFileT(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -134,9 +149,9 @@ func readFileT(t *testing.T, path string) string {
 // review-20260926-5df5 F1).
 func TestWorkflowProposal_RollbackConvergesTheSourceTreeToDeployed(t *testing.T) {
 	const wfID, id = "s3-diverged", "wpr-s3-diverged"
-	deployedPrior := "---\nworkflowId: " + wfID + "\n---\ndeployed prior\n"
-	sourcePrior := "---\nworkflowId: " + wfID + "\n---\nsource-only edit\n"
-	genome := "---\nworkflowId: " + wfID + "\n---\nnew genome\n"
+	deployedPrior := testGenome(wfID, "deployed prior")
+	sourcePrior := testGenome(wfID, "source-only edit")
+	genome := testGenome(wfID, "new genome")
 	deployed := filepath.Join(t.TempDir(), "configs")
 	source := filepath.Join(t.TempDir(), "configs")
 	for tree, body := range map[string]string{deployed: deployedPrior, source: sourcePrior} {
@@ -152,8 +167,9 @@ func TestWorkflowProposal_RollbackConvergesTheSourceTreeToDeployed(t *testing.T)
 	ctx := context.Background()
 	_ = repo.Insert(ctx, &persistence.WorkflowProposal{
 		ID: id, WorkflowID: wfID, ProposalYAML: genome, Status: persistence.WorkflowProposalStatusApproved,
+		BaseHash: testGenomeHash(t, deployedPrior),
 	})
-	if _, err := newWorkflowApplier(repo, nil, deployed, nil, nil).Apply(ctx, id, "operator"); err != nil {
+	if _, err := newWorkflowApplier(repo, nil, deployed, nil, nil, nil).Apply(ctx, id, "operator"); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	if _, err := newWorkflowRollbacker(repo, nil, deployed, nil).Rollback(ctx, id, "operator"); err != nil {
@@ -180,10 +196,10 @@ func TestWorkflowProposal_ApplyToAMissingWorkflowIsRefusedAndWritesNothing(t *te
 	repo := newMemWorkflowProposals()
 	ctx := context.Background()
 	_ = repo.Insert(ctx, &persistence.WorkflowProposal{
-		ID: id, WorkflowID: wfID, ProposalYAML: "---\nworkflowId: " + wfID + "\n---\nnew\n",
+		ID: id, WorkflowID: wfID, ProposalYAML: testGenome(wfID, "new"),
 		Status: persistence.WorkflowProposalStatusApproved,
 	})
-	if _, err := newWorkflowApplier(repo, nil, deployed, nil, nil).Apply(ctx, id, "operator"); !errors.Is(err, workflowapply.ErrNoRollbackRecord) {
+	if _, err := newWorkflowApplier(repo, nil, deployed, nil, nil, nil).Apply(ctx, id, "operator"); !errors.Is(err, workflowapply.ErrNoRollbackRecord) {
 		t.Fatalf("apply = %v, want ErrNoRollbackRecord", err)
 	}
 	if _, err := os.Stat(filepath.Join(deployed, "workflows", wfID+".md")); !os.IsNotExist(err) {
@@ -209,8 +225,8 @@ func TestWorkflowProposal_ApplyAndRollbackWithoutGit(t *testing.T) {
 	for _, withGit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("source tree is a git repository: %v", withGit), func(t *testing.T) {
 			const wfID, id = "s3-wf", "wpr-s3"
-			prior := "---\nworkflowId: " + wfID + "\n---\nprior genome\n"
-			genome := "---\nworkflowId: " + wfID + "\n---\nnew genome\n"
+			prior := testGenome(wfID, "prior genome")
+			genome := testGenome(wfID, "new genome")
 
 			deployed := filepath.Join(t.TempDir(), "configs")
 			source := filepath.Join(t.TempDir(), "configs")
@@ -234,11 +250,11 @@ func TestWorkflowProposal_ApplyAndRollbackWithoutGit(t *testing.T) {
 			repo := newMemWorkflowProposals()
 			ctx := context.Background()
 			_ = repo.Insert(ctx, &persistence.WorkflowProposal{
-				ID: id, WorkflowID: wfID, ProposalYAML: genome,
+				ID: id, WorkflowID: wfID, ProposalYAML: genome, BaseHash: testGenomeHash(t, prior),
 				Status: persistence.WorkflowProposalStatusApproved,
 			})
 
-			applier := newWorkflowApplier(repo, nil, deployed, nil, nil)
+			applier := newWorkflowApplier(repo, nil, deployed, nil, nil, nil)
 			if applier == nil {
 				t.Fatal("newWorkflowApplier returned nil")
 			}

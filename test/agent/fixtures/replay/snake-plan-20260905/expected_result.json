@@ -14,6 +14,7 @@
     "completion_tokens": 898,
     "cache_creation_tokens": 0,
     "cache_read_tokens": 0,
+    "prompt_tokens_exclude_cache": false,
     "total_tokens": 9572,
     "iterations": 2,
     "max_request_bytes": 24126,

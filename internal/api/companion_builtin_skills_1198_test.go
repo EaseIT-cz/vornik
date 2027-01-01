@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -250,5 +251,25 @@ func TestCheckPluginSkillText_1198(t *testing.T) {
 	}
 	if err := checkPluginSkillText("<!-- only:codex -->\n{{agent}} calls {{tool:recall}}\n<!-- end only -->\n"); err != nil {
 		t.Errorf("a well-formed text refused: %v", err)
+	}
+}
+
+// GitHub #1280: the Hermes plugin has no skill_get and leaves the skill index
+// out by its heading; a renamed heading would bring the cut-off index back.
+func TestHermesSkillIndexHeading1280(t *testing.T) {
+	py, err := os.ReadFile("../../contrib/hermes-companion/guidance.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	heading, _, _ := strings.Cut(builtinSkillIndex(false), "\n")
+	if !strings.Contains(string(py), "SKILL_INDEX = \""+heading+"\"") {
+		t.Errorf("guidance.py does not cut at %q, the heading of the daemon's skill index", heading)
+	}
+	// The plugin cuts at the heading on a line of its own.
+	if !strings.Contains("\n"+builtinSkillIndex(true), "\n"+heading+"\n") {
+		t.Errorf("%q is not a line of its own; the plugin would not find it", heading)
+	}
+	if n := len(CompanionGuidance()); n > 4000 {
+		t.Errorf("the rules are %d bytes; Hermes shows 4,000 characters", n)
 	}
 }

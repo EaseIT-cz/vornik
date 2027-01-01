@@ -320,26 +320,6 @@ func TestFetchEvalExecutionResult_HappyPath(t *testing.T) {
 	}
 }
 
-// TestIsTerminalTaskStatus — the small predicate the eval loop
-// uses to decide "should I poll again?"
-func TestIsTerminalTaskStatus(t *testing.T) {
-	cases := map[string]bool{
-		"COMPLETED": true,
-		"FAILED":    true,
-		"CANCELLED": true,
-		"QUEUED":    false,
-		"RUNNING":   false,
-		"PAUSED":    false,
-		"":          false,
-		"completed": false, // case-sensitive by design
-	}
-	for status, want := range cases {
-		if got := isTerminalTaskStatus(status); got != want {
-			t.Errorf("isTerminalTaskStatus(%q) = %v, want %v", status, got, want)
-		}
-	}
-}
-
 // TestLanIPHint_NonEmpty — the helper must always return something
 // printable even when no LAN interface is up.
 func TestLanIPHint_NonEmpty(t *testing.T) {

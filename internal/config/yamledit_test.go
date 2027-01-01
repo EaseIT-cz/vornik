@@ -34,7 +34,7 @@ func TestSetYAMLKey_CreatedSignal(t *testing.T) {
 	}
 
 	// An unsupported value type creates nothing and errors.
-	if _, created, err := SetYAMLKey(base, "instinct.brand_new", 3.14); err == nil || created {
+	if _, created, err := SetYAMLKey(base, "instinct.brand_new", struct{}{}); err == nil || created {
 		t.Errorf("unsupported type: created=%v err=%v; want created=false + error", created, err)
 	}
 }
@@ -159,9 +159,9 @@ func TestSetYAMLKey_InvalidYAML(t *testing.T) {
 // TestSetYAMLKey_UnsupportedType ensures unsupported value types return an error.
 func TestSetYAMLKey_UnsupportedType(t *testing.T) {
 	in := []byte("instinct:\n  enabled: true\n")
-	_, _, err := SetYAMLKey(in, "instinct.enabled", 3.14)
+	_, _, err := SetYAMLKey(in, "instinct.enabled", struct{}{})
 	if err == nil {
-		t.Fatal("expected error for unsupported type float64")
+		t.Fatal("expected error for an unsupported type")
 	}
 }
 

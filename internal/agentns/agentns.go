@@ -28,6 +28,20 @@ func FromID(id string) (string, bool) {
 	return ns, true
 }
 
+// ProjectOf returns the project ID owning an agent workflow ID
+// (<ns>--<project>--<workflow>), or "" when the ID is not of that shape.
+func ProjectOf(workflowID string) string {
+	ns, ok := FromID(workflowID)
+	if !ok {
+		return ""
+	}
+	project, wf, found := strings.Cut(strings.TrimPrefix(workflowID, ns+Separator), Separator)
+	if !found || project == "" || wf == "" {
+		return ""
+	}
+	return ID(ns, project)
+}
+
 var secretNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
 // ValidSecretName reports whether name is a well-formed agent secret NAME,

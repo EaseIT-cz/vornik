@@ -4,7 +4,7 @@
 <p class="mut">Tick the ones you approve or reject. Nothing is ticked for you, and each is checked against exactly what this page shows.</p>
 <form method="post" action="/ui/approve/group/{{.Key}}">
 {{range .Items}}<div class="card">
-<label class="pick"><input type="checkbox" name="pick" value="{{.Req.ID}}|{{.Req.RenderedSHA256}}"> <span>{{.Req.Sentence}}</span></label>
+<label class="pick"><input type="checkbox" name="pick" value="{{.Req.ID}}|{{.Req.RenderedSHA256}}"> <span>{{shown .Req.Sentence}}</span></label>
 {{with .Desc}}<p class="risk risk-{{.Level}}"><strong>Risk: {{.Level}}</strong></p>{{end}}
 <details open><summary class="mut">Exactly what will be done ({{.Req.ID}})</summary><pre>{{.Pretty}}</pre></details></div>
 {{end}}

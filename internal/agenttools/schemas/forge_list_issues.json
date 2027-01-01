@@ -63,6 +63,10 @@
                 "asc",
                 "desc"
               ]
+            },
+            "unassigned": {
+              "type": "boolean",
+              "description": "true lists only issues nobody is assigned to. An issue's assignees show who already has it."
             }
           }
         }

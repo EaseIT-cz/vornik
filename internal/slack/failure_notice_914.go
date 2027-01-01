@@ -73,3 +73,18 @@ func (c *Channel) sleepForNotice(d time.Duration) {
 	}
 	time.Sleep(d)
 }
+
+// tellNoAccess answers a direct message of a person whose account cannot use
+// this app's project, at most once an hour (GitHub #1414).
+func (c *Channel) tellNoAccess(ctx context.Context, sessionID string) {
+	key := "no-access:" + sessionID
+	if !c.failureNotices.Allow(key, time.Now()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureNoticeTimeout)
+	defer cancel()
+	if _, err := c.Send(ctx, conversation.ChannelMessage{Source: c.Name(), SessionID: sessionID, Text: NoProjectText}); err != nil {
+		c.failureNotices.Forget(key)
+		c.logger.Warn().Err(err).Str("session", sessionID).Msg("slack: the refusal could not be posted")
+	}
+}

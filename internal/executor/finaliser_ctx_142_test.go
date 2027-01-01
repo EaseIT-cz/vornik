@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/runtime"
 )
 
 // ctxStrictTaskRepo / ctxStrictExecRepo refuse a write on a finished context,
@@ -214,23 +212,5 @@ func TestRecordStepOutcome_WritesAfterTheStepContextEnded(t *testing.T) {
 				t.Fatalf("outcome rows = %d, want 1: the step's ending was never recorded", len(stub.rows))
 			}
 		})
-	}
-}
-
-// TestShouldRetry_WarmWaitDeadlineIsNotRetried pins the executor side of C2:
-// the warm-pool wait now wraps its context error, and the executor's own
-// wrapping (markRetryable) keeps it on the chain, so a warm step that used its
-// whole step timeout is declined for a task retry like a cold one.
-func TestShouldRetry_WarmWaitDeadlineIsNotRetried(t *testing.T) {
-	e, _, _, _, _ := setup()
-	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
-	defer cancel()
-	_, werr := (&runtime.WarmPool{}).WaitForTaskDone(ctx, &runtime.PoolEntry{OutputDir: t.TempDir()}, time.Minute)
-	err := markRetryable(fmt.Errorf("warm container task failed: %w", werr))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("warm wait error lost its cause: %v", err)
-	}
-	if e.shouldRetry(err) {
-		t.Errorf("a warm step that ran out its step timeout was marked for a task retry: %v", err)
 	}
 }

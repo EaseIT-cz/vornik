@@ -2,8 +2,6 @@ package executor
 
 import (
 	"context"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -69,24 +67,6 @@ func TestRecordStepOutcome_StampsMemoryPeak(t *testing.T) {
 	assert.Nil(t, repo.rows[1].ContainerMemoryPeakBytes, "a step with no result.json must leave the peak NULL")
 }
 
-// Only the ephemeral path stamps the peak: memory.peak never decreases, so a
-// warm container's figure spans every task it ran. The warm-hit branch returns
-// before the ephemeral path, and a warm-policy step whose pool was exhausted
-// falls through to it and records. Pinned structurally: exactly one stamping
-// call, after the warm branch.
-func TestMemoryPeak_StampedOnlyOnTheEphemeralPath(t *testing.T) {
-	src, err := os.ReadFile("container.go")
-	require.NoError(t, err)
-	s := string(src)
-	call := "e.stampMemoryPeak("
-	require.Equal(t, 1, strings.Count(s, call), "the peak must be stamped in exactly one place")
-	warm := strings.Index(s, `if roleConfig.RuntimePolicy == "warm"`)
-	require.Greater(t, warm, 0, "the warm branch moved; re-check where the peak is stamped")
-	assert.Greater(t, strings.Index(s, call), warm, "the peak is stamped before (or inside) the warm branch")
-	assert.Contains(t, s[warm:strings.Index(s, call)], "memory peak suppressed",
-		"the warm branch must say, in its log, that it suppresses the peak and why")
-}
-
 // Whether a peak was reported is counted, so an all-NULL column is told apart
 // from "nobody tried" by telemetry that outlives debug logs: an agent image
 // that predates the field, a cgroup v1 host, or an untrusted read all show as
@@ -101,19 +81,6 @@ func TestStampMemoryPeak_CountsReportedAndAbsent(t *testing.T) {
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.MemoryPeakReportsTotal.WithLabelValues("coder", "true")))
 	assert.Equal(t, 2.0, testutil.ToFloat64(m.MemoryPeakReportsTotal.WithLabelValues("coder", "false")))
 	assert.Nil(t, stamp.ContainerMemoryPeakBytes, "the last, absent report must leave the stamp nil")
-}
-
-// The warm-hit branch suppresses; a warm-policy step whose pool was exhausted
-// falls through to the ephemeral path and stamps (review-20261001-1b5c F1).
-// Pinned by position: the stamping call sits after the fall-through marker,
-// on the path both a fresh ephemeral step and a warm fallback reach.
-func TestMemoryPeak_WarmFallbackReachesTheStampingPath(t *testing.T) {
-	src, err := os.ReadFile("container.go")
-	require.NoError(t, err)
-	s := string(src)
-	fallthroughAt := strings.Index(s, "// Warm pool unavailable — fall through to ephemeral container.")
-	require.Greater(t, fallthroughAt, 0, "the fall-through marker moved; re-check that a warm fallback still stamps")
-	assert.Greater(t, strings.Index(s, "e.stampMemoryPeak("), fallthroughAt)
 }
 
 func ptrInt64(v int64) *int64 { return &v }

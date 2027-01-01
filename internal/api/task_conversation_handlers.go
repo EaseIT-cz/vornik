@@ -79,7 +79,7 @@ func (s *Server) taskFromRequest(w http.ResponseWriter, r *http.Request) (*persi
 		return nil, "", ""
 	}
 	if task.ProjectID != projectID {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Task not found in project")
+		taskNotFound(w)
 		return nil, "", ""
 	}
 	return task, projectID, taskID
@@ -119,6 +119,10 @@ func (s *Server) ListTaskMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	task, _, taskID := s.taskFromRequest(w, r)
 	if task == nil {
+		return
+	}
+	if reason := s.agentBuiltinRefusal(r, task.ProjectID, "get_conversation_window"); reason != "" { // GitHub #1715
+		respondError(w, http.StatusForbidden, "FORBIDDEN", reason)
 		return
 	}
 	q := r.URL.Query()
@@ -277,7 +281,7 @@ func (s *Server) PostTaskMessage(w http.ResponseWriter, r *http.Request) {
 	//    preserves max_attempts, and clears last_error /
 	//    last_error_class atomically — so the next execution
 	//    starts cleanly. CLOSED is intentionally excluded:
-	//    archival is one-way; use /retry to revive a closed task.
+	//    archival is one-way.
 	requeued := false
 	switch task.Status {
 	case persistence.TaskStatusAwaitingInput,
@@ -295,7 +299,10 @@ func (s *Server) PostTaskMessage(w http.ResponseWriter, r *http.Request) {
 	case persistence.TaskStatusFailed,
 		persistence.TaskStatusCancelled,
 		persistence.TaskStatusCompleted:
-		ok, terr := s.taskRepo.RequeueTerminalTask(r.Context(), taskID, 1, task.MaxAttempts)
+		ok, detachErr, terr := taskcancel.Reopen(r.Context(), s.taskRepo, s.cancelTeardown(), task)
+		if detachErr != nil {
+			s.logger.Warn().Err(detachErr).Str("taskId", taskID).Msg("PostTaskMessage: the last attempt's children could not be detached")
+		}
 		if terr != nil {
 			s.logger.Error().Err(terr).Str("taskId", taskID).Msg("PostTaskMessage: terminal re-queue failed")
 			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to re-queue task")
@@ -394,7 +401,19 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 	// self-serving clear, §9). Auth happens BEFORE any write.
 	var taintAllow, taintCancel bool
 	var taintSourceSetHash, taintExecutionID string
-	if cp, cerr := s.taskMessageRepo.GetOpenCheckpoint(r.Context(), taskID); cerr == nil && cp != nil {
+	// The abort option of a recovery question ends the task (GitHub #1409).
+	var aborts bool
+	var question json.RawMessage
+	cp, cerr := s.taskMessageRepo.GetOpenCheckpoint(r.Context(), taskID)
+	if cerr != nil && !errors.Is(cerr, persistence.ErrNotFound) {
+		// Not known which question this is: a plain resume could run again
+		// what the person stops.
+		s.logger.Error().Err(cerr).Str("taskId", taskID).Msg("AnswerCheckpoint: the question could not be read")
+		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to read the question; nothing was recorded")
+		return
+	}
+	if cp != nil {
+		question = cp.Metadata
 		switch {
 		case IsBudgetCheckpoint(cp.Metadata):
 			switch req.Choice {
@@ -414,6 +433,8 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 			if cp.ExecutionID != nil {
 				taintExecutionID = *cp.ExecutionID
 			}
+		default:
+			_, aborts = taskanswer.Aborts(cp.Metadata, req.Choice, req.Content)
 		}
 	}
 	if taintAllow && !s.isAdminClassRequest(r) {
@@ -434,6 +455,16 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		budgetNewUSD, budgetClampHit = s.clampTaskBudgetForProject(task.ProjectID, reqBudget)
+		// Before anything is written: a refusal after the answer left the task
+		// waiting with its question closed, so nobody could answer it any more.
+		if now := s.taskBudgetNow(task); budgetNewUSD <= now {
+			msg := fmt.Sprintf("the new budget has to be higher than the current one ($%.2f)", now)
+			if budgetClampHit {
+				msg = fmt.Sprintf("the project allows at most $%.2f for one task, which is not higher than the current budget ($%.2f)", budgetNewUSD, now)
+			}
+			respondError(w, http.StatusConflict, "BUDGET_NOT_RAISED", msg)
+			return
+		}
 	}
 
 	// Build the answer message metadata. Carry the choice (if any)
@@ -470,10 +501,8 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 	content := req.Content
 	if strings.TrimSpace(content) == "" && req.Choice != "" {
 		content = req.Choice
-		if cp, err := s.taskMessageRepo.GetOpenCheckpoint(r.Context(), taskID); err == nil && cp != nil {
-			if label := persistence.CheckpointOptionLabel(cp.Metadata, req.Choice); label != "" {
-				content = label
-			}
+		if label := persistence.CheckpointOptionLabel(question, req.Choice); label != "" {
+			content = label
 		}
 	}
 
@@ -524,17 +553,23 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Budget "abandon", and taint-review "cancel" (blocking the tainted write):
-	// cancel the parked task (AWAITING_INPUT→CANCELLED), same F2 race guard as
+	// Budget "abandon", taint-review "cancel" (blocking the tainted write) and a
+	// recovery question's "abort": cancel the parked task (AWAITING_INPUT→CANCELLED), same F2 race guard as
 	// the resume paths, through the cancel primitive (05-scheduler §4.11,
 	// GitHub #304): the parent unblock and the child cascade after the write.
-	if budgetAbandon || taintCancel {
+	if budgetAbandon || taintCancel || aborts {
+		var outcome taskcancel.Outcome
 		what := "budget abandon"
-		if taintCancel {
-			what = "taint cancel"
+		if aborts {
+			what = "abort"
+			outcome, cerr = taskanswer.Abort(r.Context(), s.taskRepo, s.taskMessageRepo, s.cancelTeardown(), taskID, question, req.Choice, answerID)
+		} else {
+			if taintCancel {
+				what = "taint cancel"
+			}
+			outcome, cerr = taskcancel.Cancel(r.Context(), s.taskRepo, s.cancelTeardown(), taskID,
+				[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput})
 		}
-		outcome, cerr := taskcancel.Cancel(r.Context(), s.taskRepo, s.cancelTeardown(), taskID,
-			[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput})
 		if cerr != nil {
 			s.logger.Error().Err(cerr).Str("taskId", taskID).Msg("AnswerCheckpoint: " + what + " failed")
 			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to cancel task")
@@ -737,7 +772,7 @@ func (s *Server) PauseTask(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// ResumeTask handles POST /tasks/{id}/resume.
+// ResumeTask handles POST /tasks/{id}/resume (executor.ResumeTask decides).
 func (s *Server) ResumeTask(w http.ResponseWriter, r *http.Request) {
 	s.simpleStatusFlip(w, r,
 		"resume",
@@ -811,47 +846,15 @@ func (s *Server) CloseTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// System message recording the closure (operator-attributed).
 	// The closer is the authenticated principal; the caller's authorId is
 	// only a label (task-lifecycle design §17, GitHub #432).
 	closer, label := TaskMessageAuthor(r.Context(), req.AuthorID)
 	if closer == "" {
 		closer = "operator"
 	}
-	body := req.Reason
-	if body == "" {
-		body = "closed by operator"
-	}
-	closeMeta := map[string]any{
-		"kind":     "task_closed",
-		"closedBy": closer,
-		"reason":   req.Reason,
-	}
-	if label != "" {
-		closeMeta[ClientSuppliedAuthorKey] = label
-	}
-	meta, _ := json.Marshal(closeMeta)
-	msg := &persistence.TaskMessage{
-		TaskID:      taskID,
-		AuthorKind:  persistence.TaskMessageAuthorSystem,
-		MessageKind: persistence.TaskMessageKindSystem,
-		Content:     body,
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
-	}
-	if err := s.taskMessageRepo.Insert(r.Context(), msg); err != nil {
-		s.logger.Error().Err(err).Str("taskId", taskID).Msg("CloseTask: insert failed")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write closure message")
-		return
-	}
 
-	ok, err := s.taskRepo.TransitionConditional(r.Context(), taskID,
-		[]persistence.TaskStatus{
-			persistence.TaskStatusCompleted,
-			persistence.TaskStatusAwaitingInput,
-			persistence.TaskStatusAwaitingExternal,
-		},
-		persistence.TaskStatusClosed,
+	ok, err := taskcancel.Close(r.Context(), s.taskRepo, s.cancelTeardown(), taskID,
+		taskcancel.ClosableStatuses(),
 		persistence.TransitionOpts{
 			ClosedBy:       &closer,
 			SetClosedAtNow: true,
@@ -867,6 +870,12 @@ func (s *Server) CloseTask(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "INVALID_STATE", "task drifted out of close-eligible state")
 		return
 	}
+	// Only now: a close that lost to another change used to leave its "closed"
+	// in the conversation (GitHub #1558). The row itself names the closer, so a
+	// message that cannot be written does not undo the close.
+	if err := s.taskMessageRepo.Insert(r.Context(), TaskClosedMessage(taskID, closer, label, req.Reason)); err != nil {
+		s.logger.Error().Err(err).Str("taskId", taskID).Msg("CloseTask: the task is closed, but its conversation could not say so")
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"taskId":   taskID,
 		"status":   string(persistence.TaskStatusClosed),
@@ -875,8 +884,8 @@ func (s *Server) CloseTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // simpleStatusFlip is the shared handler body for pause/resume —
-// validate transition, write a system message, do an atomic
-// conditional UPDATE, hint the scheduler. Close has its own
+// validate transition, do an atomic conditional UPDATE, write a
+// system message, hint the scheduler. Close has its own
 // handler because the metadata + closed_at/closed_by fields are
 // load-bearing.
 func (s *Server) simpleStatusFlip(
@@ -905,20 +914,10 @@ func (s *Server) simpleStatusFlip(
 		respondError(w, http.StatusConflict, "INVALID_STATE", err.Error())
 		return
 	}
-	// System message records the operator action.
-	meta, _ := json.Marshal(map[string]any{"kind": verb, "from": string(task.Status)})
-	msg := &persistence.TaskMessage{
-		TaskID:      taskID,
-		AuthorKind:  persistence.TaskMessageAuthorOperator,
-		MessageKind: persistence.TaskMessageKindSystem,
-		Content:     "task " + verb + "d by operator",
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
-	}
-	if err := s.taskMessageRepo.Insert(r.Context(), msg); err != nil {
-		s.logger.Error().Err(err).Str("taskId", taskID).Msg(verb + ": insert failed")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write "+verb+" message")
-		return
+	// After the change only (taskanswer.RecordDecision).
+	did := map[string]string{"approve": "approved", "reject": "rejected", "pause": "paused", "resume": "resumed"}[verb]
+	record := func() {
+		s.recordDecision(r.Context(), taskanswer.Decision{TaskID: taskID, Did: did, From: task.Status})
 	}
 	// Pause path: ask the executor's live map FIRST, whatever the status
 	// snapshot above says (05-scheduler.md §4.8). executor.Pause resolves
@@ -948,12 +947,56 @@ func (s *Server) simpleStatusFlip(
 		} else {
 			// executor.Pause already flipped status to PAUSED.
 			// Skip the redundant DB transition.
+			record()
 			respondJSON(w, http.StatusOK, map[string]any{
 				"taskId": taskID,
 				"status": string(persistence.TaskStatusPaused),
 			})
 			return
 		}
+	}
+
+	// A node without an executor (the console node of a cluster with serve_api)
+	// stops no run and goes on with none (GitHub #1573).
+	if verb == "pause" && s.executor == nil {
+		from = executor.PausableWithoutExecution
+		if task.Status == persistence.TaskStatusRunning {
+			respondError(w, http.StatusConflict, "OTHER_NODE", "the task runs on another node of the cluster; pause it on a worker")
+			return
+		}
+	}
+	if verb == "resume" && s.executor == nil {
+		ran, err := executor.HasRun(r.Context(), s.executionRepo, taskID)
+		if err != nil {
+			s.logger.Error().Err(err).Str("taskId", taskID).Msg("resume: the task's runs could not be read")
+			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resume task")
+			return
+		}
+		if ran {
+			respondError(w, http.StatusConflict, "OTHER_NODE", "only a worker of the cluster can go on with this task; resume it there")
+			return
+		}
+	}
+
+	if verb == "resume" && s.executor != nil {
+		st, err := s.executor.ResumeTask(taskID)
+		if errors.Is(err, executor.ErrResumeRefused) {
+			respondError(w, http.StatusConflict, "INVALID_STATE", err.Error())
+			return
+		}
+		if err != nil {
+			s.logger.Error().Err(err).Str("taskId", taskID).Msg("resume: executor.ResumeTask failed")
+			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resume task")
+			return
+		}
+		record()
+		if st.TaskStatus == persistence.TaskStatusRunning {
+			s.emitResumed(r.Context(), st.ExecutionID, requestOperatorID(r))
+		} else if s.rescheduler != nil {
+			s.rescheduler.Wake()
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "status": string(st.TaskStatus)})
+		return
 	}
 
 	var (
@@ -987,6 +1030,7 @@ func (s *Server) simpleStatusFlip(
 		respondError(w, http.StatusConflict, "INVALID_STATE", "task drifted out of "+verb+"-eligible state")
 		return
 	}
+	record()
 	// Autonomy manual-approval resolution counter (vornik_autonomy_approvals_total).
 	if s.apiMetrics != nil && s.apiMetrics.ApprovalsTotal != nil {
 		switch verb {
@@ -1046,6 +1090,10 @@ func (s *Server) SummarizeThread(w http.ResponseWriter, r *http.Request) {
 	if boundTaskID, ok := s.runningAgentTaskKey(r); !ok || boundTaskID != taskID {
 		respondError(w, http.StatusForbidden, "FORBIDDEN",
 			"summarize is an agent-only call: it needs the per-task key of this running task")
+		return
+	}
+	if reason := s.agentBuiltinRefusal(r, task.ProjectID, "summarize_thread"); reason != "" { // GitHub #1715
+		respondError(w, http.StatusForbidden, "FORBIDDEN", reason)
 		return
 	}
 	var req SummarizeThreadRequest
@@ -1173,4 +1221,26 @@ func refuseAgentTaskKey(w http.ResponseWriter, r *http.Request) bool {
 	respondError(w, http.StatusForbidden, "AGENT_KEY_NOT_OPERATOR",
 		"an agent's key cannot write as the operator")
 	return true
+}
+
+// TaskClosedMessage is the line in a task's conversation that says who closed
+// it and why. label is the author the client named, "" for none.
+func TaskClosedMessage(taskID, closer, label, reason string) *persistence.TaskMessage {
+	meta := map[string]any{"kind": "task_closed", "closedBy": closer, "reason": reason}
+	if label != "" {
+		meta[ClientSuppliedAuthorKey] = label
+	}
+	raw, _ := json.Marshal(meta)
+	body := reason
+	if body == "" {
+		body = "closed by operator"
+	}
+	return &persistence.TaskMessage{
+		TaskID:      taskID,
+		AuthorKind:  persistence.TaskMessageAuthorSystem,
+		MessageKind: persistence.TaskMessageKindSystem,
+		Content:     body,
+		Metadata:    raw,
+		CreatedAt:   time.Now().UTC(),
+	}
 }

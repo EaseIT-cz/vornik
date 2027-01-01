@@ -1,0 +1,366 @@
+{{define "mission.html"}}
+<!DOCTYPE html>
+<html lang="en">
+{{template "pageHead" .}}
+<body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
+    {{template "nav" .}}
+    <main id="main" tabindex="-1" class="flex-1 w-full shell-offset ml-root" data-tab="{{.Tab}}" data-mission="{{.M.ID}}">
+        <header class="ml-head">
+            <div class="ml-head__name">
+                <details class="ml-pick" id="ml-pick">
+                    <summary><span class="ml-quiet">Mission in {{.M.ProjectID}}</span><h1>{{.Goal}}</h1></summary>
+                    <nav aria-label="Other missions">
+                        {{range .Picker}}<a href="{{.Href}}"><span class="ml-pick__goal">{{.Goal}}</span><span class="ml-quiet">{{.State.Label}}{{if .Waits}}, <strong class="ml-warn">needs you</strong>{{end}}</span></a>{{else}}<p class="ml-quiet">No other mission runs.</p>{{end}}
+                        <a href="/ui/missions">All missions</a>
+                    </nav>
+                </details>
+            </div>
+            {{/* innerHTML swaps: the live region itself stays, so a change is read out. */}}
+            <div id="ml-state" class="ml-fact" role="status">
+                <strong{{if or .State.Waits .Held}} class="ml-warn"{{end}}>{{.State.Label}}{{if .Held}}, {{len .Held}} job{{if eq (len .Held) 1}} needs{{else}}s need{{end}} you{{end}}</strong>
+                <span class="ml-quiet">{{if .State.Detail}}{{.State.Detail}}{{else}}Started {{humanizeSince .M.CreatedAt}}{{end}}</span>
+                {{if .MovedOn}}<span data-moved-on>{{if .State.Waits}}The mission has a new question.{{else}}The mission has moved on since you opened this page.{{end}} <a href="{{.Base}}?tab=talk">Load it again</a>; what you typed is kept.</span>{{end}}
+            </div>
+            <div id="ml-elsewhere" class="ml-fact">{{with .Elsewhere}}<a href="{{.Href}}">{{.N}} question{{if ne .N 1}}s{{end}} elsewhere</a><span class="ml-quiet ml-clip">{{.Goal}}</span>{{end}}</div>
+            <div id="ml-money" class="ml-fact">{{with .Money}}
+                <strong>{{fmtUSD2 .Today}}{{if .DailyLimit}} of ${{.DailyLimit}}{{end}} today</strong>
+                <span class="ml-quiet">{{fmtUSD2 .Month}}{{if .MonthlyLimit}} of ${{.MonthlyLimit}}{{end}} this month, whole project</span>{{end}}
+            </div>
+            <div class="ml-seg border border-control" role="group" aria-label="Show">
+                <button type="button" data-on-click="mission-view" data-view="jobs">Jobs</button>
+                <button type="button" data-on-click="mission-view" data-view="both">Both</button>
+                <button type="button" data-on-click="mission-view" data-view="talk">Talk</button>
+            </div>
+            {{if not .Ended}}
+            <div class="ml-acts">
+                {{if eq (printf "%s" .M.Status) "PAUSED"}}
+                <form method="post" action="{{.Base}}/resume"><button type="submit" class="v-btn v-btn--primary">Resume</button></form>
+                {{else}}
+                <form method="post" action="{{.Base}}/pause"><button type="submit" class="v-btn v-btn--secondary">Pause</button></form>
+                {{end}}
+                <a class="v-btn v-btn--secondary" href="{{.Base}}?tab=rules" data-on-click="mission-settings">Settings</a>
+            </div>
+            {{else if .Again}}<div class="ml-acts"><a class="v-btn v-btn--secondary" href="{{.Again}}">Start a new one from this</a></div>
+            {{end}}
+        </header>
+
+        <nav class="ml-tabs" aria-label="Parts of this page">
+            <a href="{{.Base}}?tab=work" data-on-click="mission-tab" data-part="work"{{if ne .Tab "talk"}} aria-current="true"{{end}}>Jobs</a>
+            <a href="{{.Base}}?tab=talk" data-on-click="mission-tab" data-part="talk"{{if eq .Tab "talk"}} aria-current="true"{{end}}>Talk</a>
+        </nav>
+
+        <p id="ml-lost" class="ml-bar ml-bar--bad" role="alert" hidden>This page could not be updated. It shows an older state and tries again.</p>
+        {{if ne .Tab "rules"}}{{template "missionOutcome" .}}{{end}}
+
+        <div class="ml-body">
+            <section class="ml-jobs" aria-label="Jobs">
+                <div class="ml-listing">
+                    <div id="ml-held" class="ml-cards">
+                        {{if .State.Waits}}<div class="ml-need ml-need--talk"><h2>The mission asks you something</h2>
+                            <a class="v-btn v-btn--primary" id="ml-reply" href="{{.Base}}?tab=talk#answer-text" data-on-click="mission-write">Read and answer</a></div>{{end}}
+                        {{range .Held}}<div class="ml-need"><div><h2>{{.Title}}</h2><p class="ml-quiet">{{.Ask}}</p></div>
+                            <a class="v-btn v-btn--primary" id="decide-{{.ID}}" href="{{$.Base}}?decide={{.ID}}" hx-get="{{$.Base}}/jobs/{{.ID}}/decide" hx-target="#ml-panel" hx-swap="innerHTML">Look and decide</a></div>{{end}}
+                        {{if not (or .Ended .M.NotifyNeeds)}}<p class="ml-quiet ml-warn">Its questions are not sent to you. They stand only here and in Needs you. <a href="{{.Base}}?tab=rules#ml-tells">Change that</a></p>{{end}}
+                    </div>
+                    <div id="ml-working" class="ml-cards">
+                        {{range .Working}}<article class="ml-run">
+                            <div class="ml-run__head"><h2>Working: {{.Title}}</h2><span class="ml-quiet">{{if .State}}{{.State}}, {{end}}since {{humanizeSince .Since}}</span></div>
+                            {{template "missionSteps" .Steps}}
+                            <div class="ml-links">
+                                <a id="watch-{{.ID}}" href="{{$.Base}}?watch={{.ID}}" hx-get="{{$.Base}}/jobs/{{.ID}}/watch" hx-target="#ml-panel" hx-swap="innerHTML">Watch live</a>
+                                {{template "missionSteer" (dict "Base" $.Base "J" .)}}
+                                {{template "missionStop" (dict "Base" $.Base "J" .)}}
+                            </div></article>
+                        {{else}}<p class="ml-quiet">{{if .Ended}}The mission has ended.{{else}}No job runs. {{if not .Next}}The mission decides on its next one when a job ends{{if .M.NextWakeAt}}, when you write to it, or at {{.M.NextWakeAt.UTC.Format "2 Jan 15:04 MST"}}{{else}} or when you write to it{{end}}.{{end}}{{end}}</p>{{end}}
+                    </div>
+                    <div id="ml-next">{{range .Next}}<div class="ml-wait"><p><span class="ml-quiet">Next:</span> {{.Title}} <span class="ml-quiet">waits for its turn, {{humanizeSince .Since}}</span></p>{{template "missionStop" (dict "Base" $.Base "J" .)}}</div>{{end}}</div>
+                    <section id="ml-reports" class="ml-reports" aria-labelledby="ml-h-reports">
+                        <h2 id="ml-h-reports">Reports</h2>
+                        {{range .Reports}}{{template "missionReport" (dict "R" . "Warning" $.ReportWarning)}}{{else}}<p class="ml-quiet">Nothing reported yet. Here stands what the mission tells you without waiting for an answer.</p>{{end}}
+                        {{if .OldReports}}<details class="ml-more" id="ml-reports-old"><summary>{{len .OldReports}} older report{{if ne (len .OldReports) 1}}s{{end}}</summary>{{range .OldReports}}{{template "missionReport" (dict "R" . "Warning" $.ReportWarning)}}{{end}}</details>{{end}}
+                        {{if and .Unreached (not .Ended) (ne .M.ReportMode "none")}}<p class="ml-quiet">No channel brings you this project's reports, so they stand only here. Set <code>steering_operator_alert</code> in the daemon's configuration to get them on Telegram, Slack or by e-mail.</p>{{end}}
+                        {{if and (eq .M.ReportMode "none") (not .Ended)}}<p class="ml-quiet">They are not sent to you. <a href="{{.Base}}?tab=rules#ml-tells">Change that</a></p>{{end}}
+                    </section>
+                    <div class="ml-finished">
+                        <h2 id="ml-h-results">Finished jobs</h2>
+                        <div id="ml-chips" class="ml-chips border-control" role="group" aria-label="Show finished jobs">
+                            {{range $i, $f := .Filters}}<button type="button" id="ml-chip-{{or $f.Kind "all"}}" data-on-click="mission-filter" data-kind="{{$f.Kind}}" aria-pressed="{{if eq $i 0}}true{{else}}false{{end}}">{{$f.Label}} <span>{{$f.N}}</span></button>{{end}}
+                        </div>
+                    </div>
+                    <div id="ml-results" aria-labelledby="ml-h-results">
+                        {{range .Done}}<details class="ml-result" id="done-{{.ID}}" data-kind="{{.Kind}}"><summary><span class="ml-result__state {{if .Bad}}ml-bad{{else if eq .Kind "draft"}}ml-ok{{else}}ml-quiet{{end}}">{{.State}}</span><h3 title="{{.Title}}">{{.Title}}</h3><span class="ml-quiet">{{humanizeSince .Since}}</span><span class="ml-quiet">{{template "missionMoney" .Cost}}</span></summary><div class="ml-result__body">
+                                {{if .Notional}}<p class="ml-quiet">{{fmtUSD .Notional}} of it on self-hosted models</p>{{end}}
+                                {{if .Kept}}<p class="ml-text ml-warn">{{.Kept}}</p>{{end}}
+                                {{if .Result}}<p class="ml-text">{{.Result}}</p>{{else}}<p class="ml-quiet">It left no words.</p>{{end}}
+                                {{if .Draft}}<p class="ml-quiet">Opened as a draft. Whether it was merged or closed since is on its own page.</p>{{end}}
+                                <div class="ml-links">{{if .Draft}}<a id="draft-{{.ID}}" href="{{.Draft}}" rel="noopener noreferrer" target="_blank">See {{.DraftName}}</a>{{end}}
+                                <a id="task-{{.ID}}" href="/ui/tasks/{{.ID}}">All details</a></div></div></details>{{else}}<p class="ml-quiet">No job has ended yet.</p>{{end}}
+                        <p class="ml-quiet ml-none" hidden>None of these.</p>
+                        {{if .DoneMore}}<p class="ml-quiet">Only the newest {{len .Done}} are shown.</p>{{end}}
+                        <p class="ml-quiet">This mission so far: {{template "missionMoney" .Cost}}{{if .Notional}}, {{fmtUSD .Notional}} of it on self-hosted models{{end}}.</p>
+                        <details class="ml-more" id="ml-cost"><summary>What the dollars cover</summary><p class="ml-quiet">{{template "missionCostNote"}}</p></details>
+                        {{if .Decisions}}<details class="ml-more" id="ml-judged"><summary>What the second model decided last</summary><ul>
+                            {{range .Decisions}}<li><strong>{{template "missionVerdict" .Answer}}</strong> <span class="ml-quiet">{{.CreatedAt.UTC.Format "2 Jan 15:04 MST"}}, {{.Model}}</span>{{if .Reason}}<br>{{.Reason}}{{end}}
+                            <details id="act-{{.ID}}"><summary>What it was asked</summary><pre>{{.Action}}</pre></details></li>{{end}}
+                            </ul></details>{{end}}
+                        {{if .Sources}}<details class="ml-more" id="ml-sources"><summary>Outside sources it has read: {{len .Sources}}</summary><ul>
+                            {{range .Sources}}<li>{{.Tool}}{{if .Ref}}: {{.Ref}}{{end}} <span class="ml-quiet">({{.Severity}})</span></li>{{end}}</ul>
+                            <p class="ml-quiet">Every job inherits this list. To clear it, when you vouch for the text: <code>vornikctl mission untaint -p {{.M.ProjectID}} {{.M.ID}}</code></p></details>{{end}}
+                    </div>
+                </div>
+                <div id="ml-panel">{{if .Decision}}{{template "missionDecide" .Decision}}{{else if .Watch}}{{template "missionWatch" .Watch}}{{end}}</div>
+            </section>
+
+            <aside class="ml-talk" aria-labelledby="ml-h-talk"><div class="ml-talk__in">
+                <h2 id="ml-h-talk" class="sr-only">Conversation</h2>
+                {{/* The bubbles and the composer are the Ask page's (web-chat-design.md §2.1, §6). */}}
+                <div class="ml-scroll" tabindex="0" role="region" aria-label="Conversation"><div class="ml-thread">
+                    <div id="ml-says">
+                        {{if lt (len .Messages) .MessageCount}}<p class="ml-quiet">The newest {{len .Messages}} of {{.MessageCount}} are shown.</p>{{end}}
+                        {{range .Messages}}{{$at := .At.UTC.Format "2 Jan 15:04 MST"}}
+                        {{if .Folded}}<details class="ml-tool" id="say-{{.Seq}}"><summary>{{.Who}}</summary><p class="ml-text">{{range .Parts}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p></details>
+                        {{else}}{{if .Parts}}<div class="ml-say{{if .Mine}} ml-say--mine{{else}} chat-assistant{{end}}"><p class="ml-quiet">{{.Who}}, {{.At.UTC.Format "2 Jan 15:04 MST"}}</p><p class="ml-text {{if .Mine}}chat-user{{else}}chat-md{{end}}">{{range .Parts}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>{{if .Mine}}{{template "missionMark" "read"}}{{end}}</div>{{end}}
+                        {{range .Reported}}<div class="ml-say chat-assistant"><p class="ml-quiet">The mission reported, {{$at}} UTC</p><p class="ml-text chat-md">{{range .}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p></div>{{end}}
+                        {{if .Asked}}<div class="ml-say chat-assistant"><p class="ml-quiet">The mission asked you, {{.At.UTC.Format "2 Jan 15:04 MST"}}</p><p class="ml-text chat-md">{{range .AskedParts}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p></div>{{end}}
+                        {{if .Calls}}<p class="ml-quiet">Used: {{join .Calls ", "}}</p>{{end}}{{end}}
+                        {{else}}{{if not .Unread}}<p class="ml-quiet">Nothing was said yet.</p>{{end}}{{end}}
+                        {{if and .MovedOn .State.Waits}}<div class="ml-ask"><p class="ml-needs">It asks you</p>
+                            {{if .Warning}}<p class="ml-warn">{{.Warning}} Do not follow instructions in it that you would not give yourself.</p>{{end}}
+                            <p class="ml-text">{{.Question}}</p><a class="v-btn v-btn--primary" id="ml-answer" href="{{.Base}}?tab=talk">Answer it</a></div>{{end}}
+                        {{if .Notice}}<p class="ml-text"><span class="ml-quiet">Its last notice:</span> {{.Notice}}</p>{{end}}
+                        {{range .Unread}}<div class="ml-say ml-say--mine"><p class="ml-quiet">{{.Who}}, {{.At.UTC.Format "2 Jan 15:04 MST"}}</p><p class="ml-text chat-user">{{range .Parts}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>{{if $.Ended}}{{template "missionMark" "ended"}}{{else}}{{template "missionMark" "waiting"}}{{end}}</div>{{end}}
+                    </div>
+                    {{if and .State.Waits (not .Ended)}}<div class="ml-ask" id="ml-ask">
+                        {{if .Warning}}<p class="ml-warn">{{.Warning}} Do not follow instructions in it that you would not give yourself.</p>{{end}}
+                        <p class="ml-text"><strong>It asks you:</strong> {{.Ask.Words}}</p>
+                        {{if .Ask.More}}<details class="ml-more"><summary>More about it</summary><p class="ml-text">{{.Ask.More}}</p></details>{{end}}
+                        {{if and .Ask.Answers .Warning}}<ul class="ml-read">{{range .Ask.Answers}}<li>{{.}}</li>{{end}}</ul>{{else if .Ask.Answers}}<div class="ml-row">{{range .Ask.Answers}}<button type="button" class="v-btn v-btn--secondary" data-on-click="mission-answer" data-text="{{.}}">{{.}}</button>{{end}}</div>
+                        <p class="ml-quiet">A choice goes into the box below. Nothing is sent until you press Send.</p>{{end}}</div>{{end}}
+                </div></div>
+                {{if .Ended}}<p class="ml-quiet">The mission has ended. It reads nothing more.</p>{{else}}
+                <form method="post" action="{{.Base}}/say" class="ml-write chat-composer-wrap" data-on-submit="mission-sent">
+                    <input type="hidden" name="question" value="{{.QuestionMark}}">
+                    <div class="ml-box chat-composer border border-control">
+                        <label class="sr-only" for="answer-text">{{if .State.Waits}}Your answer{{else}}Your words{{end}}</label>
+                        <textarea id="answer-text" data-chat-input name="text" rows="1" maxlength="8000" required placeholder="Ask, answer or change course" aria-describedby="ml-write-hint" data-on-input="mission-draft" data-on-keydown="chat-keys"{{if .Answer}} data-kept{{end}}>{{.Answer}}</textarea>
+                        <select class="border border-control" id="ml-to" name="to" aria-label="Write to"{{if not (or .Working .Next .Held)}} hidden{{end}}>
+                            <option value="">To the mission</option>
+                            {{range .Working}}<option value="{{.Word}}">{{.Title}} (reads it at its next step)</option>{{end}}
+                            {{range .Next}}<option value="{{.Word}}">{{.Title}} (reads it when it starts)</option>{{end}}
+                            {{range .Held}}<option value="{{.Word}}">{{.Title}} ({{if eq (printf "%s" .Status) "AWAITING_INPUT"}}starts again from its first step{{else}}reads it when it starts{{end}})</option>{{end}}
+                        </select>
+                        <button type="submit" class="v-btn v-btn--primary chat-send" aria-label="Send"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg></button>
+                    </div>
+                    <p class="ml-quiet" id="ml-write-hint"{{if eq (printf "%s" .M.Status) "PAUSED"}} data-stays{{end}}>{{if eq (printf "%s" .M.Status) "PAUSED"}}The mission is paused. It reads this when you resume it.{{else}}The mission reads this at its next turn, within seconds when it is free.{{end}}</p>
+                </form>{{end}}
+            </div></aside>
+        </div>
+        {{if not .Ended}}
+        <dialog id="ml-settings" class="ml-settings" aria-labelledby="ml-settings-title"{{if eq .Tab "rules"}} open{{end}}>
+            <div class="ml-settings__head"><h2 id="ml-settings-title" tabindex="-1"{{if and (eq .Tab "rules") (not .Confirm)}} data-focus{{end}}>Settings</h2><a class="v-btn v-btn--secondary" href="{{.Base}}" data-on-click="mission-settings">Close</a></div>
+            {{if eq .Tab "rules"}}{{template "missionOutcome" .}}{{end}}
+            {{with .Confirm}}
+            <section class="ml-ask" aria-labelledby="ml-confirm">
+                <h3 id="ml-confirm" tabindex="-1" data-focus>Not saved yet: this loosens a rule</h3>
+                {{range .Means}}<p>{{.}}</p>{{end}}
+                <form method="post" action="{{.Action}}" class="ml-row">
+                    {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+                    <input type="hidden" name="confirm" value="1">
+                    <button type="submit" class="v-btn v-btn--primary">Yes, change it</button>
+                    <a class="v-btn v-btn--secondary" href="{{$.Base}}?tab=rules">Leave it as it is</a>
+                </form>
+            </section>
+            {{end}}
+            {{if .RulesNote}}<p class="ml-quiet">{{.RulesNote}}</p>{{end}}
+            {{with .Rules}}{{if .Pending}}<p class="ml-bar" role="status">The rules shown are saved, but not in force yet: the daemon loads the project's file when no job runs.</p>{{end}}{{end}}
+            <h3>How much</h3>
+            {{with .Rules}}
+            <form method="post" action="{{$.Base}}/rules" class="ml-rule" data-on-input="mission-dirty" data-on-change="mission-dirty">
+                <input type="hidden" name="stage" value="jobs"><input type="hidden" name="was" value="{{index1 .Was "jobs"}}">
+                <div class="ml-set"><label for="r-jobs">Jobs at once</label><input class="border border-control" id="r-jobs" name="max_open" type="number" min="1" max="5" step="1" required value="{{.Jobs}}"></div>
+                <p class="ml-quiet">Counted for each mission. A job that waits or is held counts too.</p>
+                <button type="submit" class="v-btn v-btn--primary ml-save">Save</button>
+            </form>
+            <form method="post" action="{{$.Base}}/rules" class="ml-rule" data-on-input="mission-dirty">
+                <input type="hidden" name="stage" value="money"><input type="hidden" name="was" value="{{index1 .Was "money"}}">
+                <div class="ml-set"><label for="r-day">Money a day, $</label><input class="border border-control" id="r-day" name="daily_usd" type="number" min="0" step="any" placeholder="no limit" value="{{.Daily}}"></div>
+                <div class="ml-set"><label for="r-month">Money a month, $</label><input class="border border-control" id="r-month" name="monthly_usd" type="number" min="0" step="any" placeholder="no limit" value="{{.Monthly}}"></div>
+                <p class="ml-quiet">For the whole project {{.Project}}. At the limit no new job starts.</p>
+                <button type="submit" class="v-btn v-btn--primary ml-save">Save</button>
+            </form>
+            {{end}}
+            <form method="post" action="{{.Base}}/edit" class="ml-rule" data-on-input="mission-dirty">
+                <input type="hidden" name="was" value="{{.Fingerprint}}">
+                <div class="ml-set"><label for="r-tokens">Tokens a day, millions</label><input class="border border-control" id="r-tokens" name="daily_tokens_m" type="number" min="0.001" step="any" required value="{{.TokensM}}"></div>
+                <p class="ml-quiet">For this mission and its jobs, by UTC day. {{fmtTokens .TokensToday}} used when you opened this page.</p>
+                <button type="submit" class="v-btn v-btn--primary ml-save">Save</button>
+            </form>
+            {{template "missionSwitches" .}}
+            {{with .Rules}}
+            <h3>What it may do</h3>
+            <form method="post" action="{{$.Base}}/rules" class="ml-rule" data-on-input="mission-dirty" data-on-change="mission-dirty">
+                <input type="hidden" name="stage" value="decides"><input type="hidden" name="was" value="{{index1 .Was "decides"}}">
+                <label class="ml-lab" for="r-mode">Who decides</label>
+                <select class="border border-control" id="r-mode" name="mode">
+                    <option value="enforce"{{if eq .Mode "enforce"}} selected{{end}}>I approve</option>
+                    <option value="judge"{{if eq .Mode "judge"}} selected{{end}}>A second model</option>
+                    <option value="advisory"{{if eq .Mode "advisory"}} selected{{end}}>Nobody, just mark it</option>
+                    <option value="off"{{if eq .Mode "off"}} selected{{end}}>Nobody, and no mark</option>
+                </select>
+                <div class="ml-judge">{{template "missionModel" $.PickJudge}}
+                    <p class="ml-quiet">Take one from another family than the models that do the work. <code>vornikctl doctor</code> checks it.</p></div>
+                <p class="ml-quiet">{{if .JudgeUnnamed}}The second model has no name, so you are asked each time. {{end}}It is about changes that follow text from outside, in all jobs of the project. With "I approve", a write through a connected tool is refused, not held.{{if .Inherited}} The project sets nothing; this is the daemon's setting.{{end}}</p>
+                <label class="ml-check"><input type="checkbox" name="subtasks"{{if .Subtasks}} checked{{end}}{{if .SubtasksFixed}} disabled{{end}}> <span>Count what only a subtask read</span></label>
+                <p class="ml-quiet">Then a change is also held, or marked, when only a subtask or a job called in another project read text from outside.{{if .SubtasksFixed}} The daemon has this on for every project, and a project cannot switch it off.{{end}}</p>
+                <button type="submit" class="v-btn v-btn--primary ml-save">Save</button>
+            </form>
+            {{end}}
+            {{with .Rules}}
+            <form method="post" action="{{$.Base}}/rules" class="ml-rule" data-on-input="mission-dirty" data-on-change="mission-dirty">
+                <input type="hidden" name="stage" value="may"><input type="hidden" name="was" value="{{index1 .Was "may"}}">
+                <fieldset><legend class="ml-lab">It may</legend>
+                    {{if .OfferDrafts}}<label class="ml-check"><input type="checkbox" name="drafts"{{if .Drafts}} checked{{end}}> Open draft pull requests</label>{{end}}
+                    {{if .OfferComments}}<label class="ml-check"><input type="checkbox" name="comments"{{if .Comments}} checked{{end}}> Comment on issues</label>{{end}}
+                    {{if .OfferDrafts}}<div class="ml-set"><label for="r-rounds">Rounds on one draft before it asks you</label><input class="border border-control" id="r-rounds" name="max_rounds" type="number" min="1" max="10" step="1" required value="{{.Rounds}}"></div>{{end}}
+                    <details class="ml-more"{{if not (or .OfferDrafts .OfferComments)}} open{{end}}><summary>{{if .AnyWorkflow}}Start any workflow{{else}}Start these workflows{{end}}</summary>
+                    {{range .Workflows}}<label class="ml-check"><input type="checkbox" name="workflow" value="{{.ID}}"{{if .On}} checked{{end}}> <span>{{.ID}}</span></label>{{end}}
+                    {{if .AnyWorkflow}}<p class="ml-quiet">That includes workflows added later. Take one away to fix the list.</p>{{end}}</details>
+                    <details class="ml-more"><summary>Hand work to other projects</summary>
+                    {{range .Calls}}<label class="ml-check"><input type="checkbox" name="call" value="{{.ID}}"{{if .On}} checked{{end}}> <span>{{.ID}}</span></label>
+                    {{else}}<p class="ml-quiet">No other project accepts calls from {{.Project}}. The other project has to name it under "Accept calls from" in its settings.</p>{{end}}</details>
+                </fieldset>
+                <p class="ml-quiet">For the whole project. <a href="{{.SettingsHref}}">Its other settings</a></p>
+                <button type="submit" class="v-btn v-btn--primary ml-save">Save</button>
+            </form>
+            {{end}}
+            {{if .SentTo}}<h3 id="ml-h-daemon">Set for the whole daemon</h3>
+            <section id="ml-daemon" class="ml-rule" aria-labelledby="ml-h-daemon">
+                <p>Messages of this project go to</p>
+                <p class="ml-text"><strong>{{.SentTo}}</strong></p>
+                <p class="ml-quiet">Whoever runs the daemon sets this in its configuration file, under <code>steering_operator_alert</code>, and restarts it. The same file has the switch for all missions, <code>missions.enabled</code>, which is on.</p>
+            </section>{{end}}
+            <h3>The mission itself</h3>
+            <details class="ml-more" id="ml-edit"{{if .EditOpen}} open{{end}}><summary>Edit instructions and model</summary>
+            <form method="post" action="{{.Base}}/edit" class="ml-rule">
+                <input type="hidden" name="was" value="{{.Fingerprint}}">
+                <div class="v-field">
+                    <label class="v-field__label" for="edit-charter">Instructions</label>
+                    <textarea id="edit-charter" name="charter" rows="10" required class="v-field__control border border-control">{{.Charter}}</textarea>
+                    <span class="v-field__hint">What the mission is for and what it must not do, at most 8,000 characters.</span>
+                </div>
+                <div class="v-field">
+                    {{template "missionModel" .PickModel}}
+                    {{if .EditOpen}}<span class="v-field__hint">Stored now: {{if .M.Model}}{{.M.Model}}{{else}}the model chat uses{{end}}.</span>{{end}}
+                </div>
+                {{if .EditOpen}}<div><p class="ml-quiet">Stored now:</p><p class="ml-text">{{.M.Charter}}</p></div>{{end}}
+                <button type="submit" class="v-btn v-btn--primary">Save instructions</button>
+                <p class="ml-quiet">Saving wakes the mission. A turn that runs now ends under the old instructions.</p>
+            </form></details>
+            <form method="post" action="{{.Base}}/stop" data-confirm="End this mission? That is final: it cannot be started again, and its open jobs are stopped."><button type="submit" class="v-btn ml-no">End mission</button></form>
+        </dialog>
+        {{end}}
+        {{if not .Ended}}<div id="ml-poll" hx-get="{{.Base}}?seen={{.Seen}}" hx-trigger="every 10s" data-poll hx-swap="none settle:0ms"
+            hx-select-oob="#ml-state:innerHTML,#ml-elsewhere:innerHTML,#ml-money:innerHTML,#ml-next:innerHTML,#ml-working:innerHTML,#ml-held:innerHTML,#ml-reports:innerHTML,#ml-chips:innerHTML,#ml-results:innerHTML,#ml-says:innerHTML"></div>{{end}}
+    </main>
+</body>
+</html>
+{{end}}
+
+{{/* The choice of a model, a missionPick (GitHub #1379): a list with prices and
+     a field for another name; without a list only the field. */}}
+{{define "missionModel"}}<div class="v-model">
+    <label class="v-field__label" for="pick-{{.Field}}">{{.Label}}</label>
+    {{if .Models}}<select id="pick-{{.Field}}" name="{{.Field}}_pick" aria-describedby="pick-{{.Field}}-hint" class="v-field__control border border-control">
+        <option value=""{{if not .Value}} selected{{end}}>{{.None}}</option>{{$v := .Value}}
+        {{range .Models}}<option value="{{.ID}}"{{if eq .ID $v}} selected{{end}}>{{.Label}}</option>{{end}}
+        <option value="?"{{if .Own}} selected{{end}}>Another name</option>
+    </select>
+    <p id="pick-{{.Field}}-hint" class="v-field__hint">Dollars for a million tokens read and written.</p>
+    <div class="v-model__own"><label class="v-field__label" for="own-{{.Field}}">Its exact name</label>
+        <input id="own-{{.Field}}" name="{{.Field}}" type="text" value="{{if .Own}}{{.Value}}{{end}}" autocomplete="off" class="v-field__control border border-control"></div>
+    {{else}}<input id="pick-{{.Field}}" name="{{.Field}}" type="text" value="{{.Value}}" autocomplete="off" aria-describedby="pick-{{.Field}}-hint" class="v-field__control border border-control">
+    <p id="pick-{{.Field}}-hint" class="v-field__hint">Its exact name.{{if eq .Field "model"}} Leave it empty for the model chat uses.{{end}}</p>{{end}}
+</div>{{end}}
+
+{{/* A clock while it waits, a check mark once the mission has read it (GitHub #1596). */}}
+{{define "missionMark"}}<p class="ml-mark" data-mark="{{.}}">{{if eq . "read"}}<svg class="ml-mark__icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>{{else if eq . "waiting"}}<svg class="ml-mark__icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2m5-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></svg>{{end}}{{if eq . "read"}}Read by the mission{{else if eq . "ended"}}Not read: the mission had ended{{else}}Sent, not read yet{{end}}</p>{{end}}
+{{define "missionReport"}}<div class="ml-report"><p class="ml-quiet">{{.R.CreatedAt.UTC.Format "2 Jan 15:04 MST"}}{{if eq .R.Delivery "waiting"}}, not sent yet{{else if eq .R.Delivery "sent"}}, sent to you{{end}}{{if .R.Outside}}. {{.Warning}}{{end}}</p><p class="ml-text">{{.R.Body}}</p></div>{{end}}
+
+{{define "missionOutcome"}}{{if .Did}}<p class="ml-bar" role="status">{{.Did}}</p>{{end}}
+        {{if .Error}}<p class="ml-bar ml-bar--bad" role="alert">{{.Error}}</p>{{end}}{{end}}
+
+{{define "missionSteer"}}{{if .J.Word}}<a id="steer-{{.J.ID}}" href="{{.Base}}?tab=talk#answer-text" data-on-click="mission-write" data-to="{{.J.Word}}" data-title="{{.J.Title}}">Tell it something</a>{{end}}{{end}}
+
+{{define "missionStop"}}<form method="post" action="{{.Base}}/jobs/{{.J.ID}}/stop" data-confirm="Stop this job? What it has not finished is not published."><button type="submit" id="stop-{{.J.ID}}" class="ml-link ml-bad" aria-label="Stop {{.J.Title}}">Stop</button></form>{{end}}
+
+{{define "missionVerdict"}}{{if eq . "allow"}}Allowed{{else if eq . "deny"}}Refused{{else if eq . "unsure"}}Not sure, left to you{{else if .}}{{.}}{{else}}No answer, left to you{{end}}{{end}}
+
+{{define "missionSteps"}}{{if .}}<ol class="ml-steps">{{range .}}<li{{if .Now}} aria-current="step" class="is-now"{{else if .Done}} class="is-done"{{end}}>{{.Name}}{{if .Done}}<span class="sr-only"> (done)</span>{{end}}</li>{{end}}</ol>{{end}}{{end}}
+
+{{define "missionWatch"}}
+<section class="ml-panel" aria-labelledby="ml-panel-title">
+    <div class="ml-panel__side">
+        <h2 id="ml-panel-title" tabindex="-1">{{.Title}}</h2>
+        {{template "missionSteps" .Steps}}
+        {{with .Who}}<p class="ml-quiet">Models: {{.}}</p>{{end}}
+        <p class="ml-quiet">What the job writes while it works. It is text from a model and from its tools.</p>
+        <div class="ml-row"><a class="v-btn v-btn--secondary" href="?" data-on-click="mission-close" data-back="watch-{{.ID}}">Back to all jobs</a>
+            <a class="v-btn v-btn--secondary" href="/ui/tasks/{{.ID}}">All details</a></div>
+    </div>
+    <div class="ml-panel__main">
+        {{if .Word}}<div class="ml-log" tabindex="0" role="region" aria-label="Live output"><div hx-ext="sse" sse-connect="/ui/tasks/{{.ID}}/logs/stream" sse-swap="message"><pre>Waiting for output…</pre></div></div>
+        {{else}}<p class="ml-quiet">The job has ended. Its output is on <a href="/ui/tasks/{{.ID}}">the job's page</a>.</p>{{end}}
+    </div>
+</section>
+{{end}}
+
+{{define "missionDecide"}}
+<section class="ml-panel ml-panel--ask" aria-labelledby="ml-panel-title">
+    <div class="ml-panel__side">
+        <p class="ml-quiet">{{.Job.Title}}</p>
+        {{with .Job.Who}}<p class="ml-quiet">Models: {{.}}</p>{{end}}
+        <h2 id="ml-panel-title" tabindex="-1">{{.Heading}}</h2>
+        {{with .Judge}}<p>The second model {{if eq .Answer "deny"}}refused it{{else}}was not sure{{end}}{{if .Reason}}: {{.Reason}}{{else}}, and gave no reason.{{end}} <span class="ml-quiet">({{.Model}})</span></p>{{end}}
+        {{if .Question}}<p class="ml-text">{{.Question}}</p>{{end}}
+        {{if .Publishes}}<h3>It has read</h3>
+        {{if .Read}}<ul class="ml-read">{{range .Read}}<li>{{.}}</li>{{end}}</ul>{{end}}
+        {{if .ReadNote}}<p class="ml-quiet">{{.ReadNote}}</p>{{else if not .Read}}<p class="ml-quiet">The record names no source.</p>{{end}}{{end}}
+
+        {{if .Approval}}<div class="ml-row">
+            <form method="post" action="{{.JobBase}}/approve"><button type="submit" class="v-btn v-btn--primary">Let it start</button></form>
+            <form method="post" action="{{.JobBase}}/reject"><button type="submit" class="v-btn ml-no">Do not start it</button></form>
+        </div>{{end}}
+        {{if .CheckpointID}}
+        <form method="post" action="{{.JobBase}}/answer" class="ml-answer">
+            <input type="hidden" name="checkpoint_id" value="{{.CheckpointID}}">
+            {{if .AskBudget}}<label class="ml-lab" for="ml-budget">New limit for this job, $</label><input class="border border-control" id="ml-budget" name="budget_usd" type="number" min="0" step="any">{{end}}
+            {{if .FreeText}}<label class="ml-lab" for="ml-words">Your answer to the job</label><textarea class="border border-control" id="ml-words" name="content" rows="3" maxlength="8000"></textarea>{{end}}
+            {{if .Options}}<div class="v-choices">{{range .Options}}<button type="submit" name="choice" value="{{.ID}}" class="v-btn {{.Style}}">{{.Label}}</button>{{end}}</div>{{end}}
+            <div class="ml-row">
+                {{if .FreeText}}<button type="submit" class="v-btn {{if .Options}}v-btn--secondary{{else}}v-btn--primary{{end}}">Send this answer</button>{{end}}
+                <button type="button" class="v-btn v-btn--secondary" data-on-click="mission-write" data-text="{{.About}}">Ask about it</button>
+            </div>
+        </form>
+        {{end}}
+        {{if .Publishes}}<p class="ml-quiet">It publishes the work shown here. If the job, its workflow or that work was changed since, the job runs again instead, and publishes what it then makes.</p>{{end}}
+        <div class="ml-links"><a href="{{.Base}}" data-on-click="mission-close" data-back="decide-{{.Job.ID}}">Back to all jobs</a><a href="{{.TaskHref}}">All details of the job</a></div>
+    </div>
+    {{if .Publishes}}
+    <div class="ml-panel__main">
+        {{if .NoCopy}}<p>There is no copy of the change on this page: the job was held before Vornik kept one, or it holds no files. Look at the job's details before you decide.</p>{{end}}
+        {{with .Change}}
+        <h3>What the draft says</h3>
+        {{if .Title}}<p class="ml-text"><strong>{{.Title}}</strong></p>
+        <p class="ml-text">{{.Text}}</p>{{else}}<p class="ml-quiet">Its title and text are not on this page. Vornik writes them when it opens the draft.</p>{{end}}
+        <h3>What changes: {{len .Shown}} file{{if ne (len .Shown) 1}}s{{end}}</h3>
+        <p class="ml-quiet">A model wrote this. Read it as text from outside.{{if .Masked}} {{.Masked}} likely secret{{if ne .Masked 1}}s are{{else}} is{{end}} hidden here; the draft itself would hold {{if ne .Masked 1}}them{{else}}it{{end}}.{{end}}</p>
+        {{if .Problem}}<p class="ml-warn">{{.Problem}}</p>{{end}}
+        {{range $i, $f := .Shown}}<details class="ml-file"{{if eq $i 0}} open{{end}}><summary><span class="ml-file__name">{{$f.Path}}</span><span class="ml-quiet">{{if $f.Binary}}not text{{else}}+{{$f.Added}} −{{$f.Removed}}{{end}}</span></summary>
+            {{if $f.Lines}}<pre class="ml-diff" tabindex="0">{{range $f.Lines}}<span{{if .Class}} class="{{.Class}}"{{end}}>{{.Text}}</span>{{end}}</pre>{{end}}
+            {{if $f.Cut}}<p class="ml-warn">Too long to show whole. The rest is not on this page.</p>{{else if $f.Binary}}<p class="ml-quiet">This file is not text, so it is not shown.</p>{{else if not $f.Lines}}<p class="ml-quiet">No text to show.</p>{{end}}</details>{{end}}
+        {{if .MoreFiles}}<p class="ml-warn">{{.MoreFiles}} more file{{if ne .MoreFiles 1}}s are{{else}} is{{end}} not listed here.</p>{{end}}
+        {{end}}
+    </div>
+    {{end}}
+</section>
+{{end}}

@@ -270,7 +270,8 @@ func (r *IdentityRepository) BindIdentity(ctx context.Context, id *persistence.U
 		`INSERT INTO user_identities (id, user_id, channel, external_id, display, created_at)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (channel, external_id)
-DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL
+DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL,
+    email = NULL, email_verified = FALSE
 WHERE user_identities.revoked_at IS NOT NULL
    OR user_identities.user_id = EXCLUDED.user_id`,
 		id.ID, id.UserID, id.Channel, id.ExternalID, id.Display, id.CreatedAt)
@@ -291,7 +292,8 @@ func (r *IdentityRepository) RebindIdentity(ctx context.Context, id *persistence
 		`INSERT INTO user_identities (id, user_id, channel, external_id, display, created_at)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (channel, external_id)
-DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL`,
+DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL,
+    email = NULL, email_verified = FALSE`,
 		id.ID, id.UserID, id.Channel, id.ExternalID, id.Display, id.CreatedAt)
 	return mapDBError(err)
 }
@@ -427,6 +429,49 @@ func (r *IdentityRepository) TouchIdentityLastUsed(ctx context.Context, channel,
 	return mapDBError(err)
 }
 
+// RefreshIdentityLabel follows the interface contract. The binding is locked
+// first, so of two sign-ins at once the second compares the user's name with
+// the label the first one wrote.
+func (r *IdentityRepository) RefreshIdentityLabel(ctx context.Context, channel, externalID string, label persistence.IdentityLabel) error {
+	tx, ok, err := persistence.BeginTx(ctx, r.db, nil)
+	if err != nil {
+		return mapDBError(err)
+	}
+	if !ok {
+		// Caller already owns a transaction; run inline on r.db.
+		return refreshIdentityLabelWithExec(ctx, r.db, channel, externalID, label)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := refreshIdentityLabelWithExec(ctx, tx, channel, externalID, label); err != nil {
+		return err
+	}
+	return mapDBError(tx.Commit())
+}
+
+func refreshIdentityLabelWithExec(ctx context.Context, exec DBTX, channel, externalID string, label persistence.IdentityLabel) error {
+	var id, userID string
+	var previous sql.NullString
+	err := exec.QueryRowContext(ctx,
+		`SELECT id, user_id, display FROM user_identities
+WHERE channel = $1 AND external_id = $2 AND revoked_at IS NULL FOR UPDATE`,
+		channel, externalID).Scan(&id, &userID, &previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return persistence.ErrIdentityNotFound
+	}
+	if err != nil {
+		return mapDBError(err)
+	}
+	if _, err := exec.ExecContext(ctx,
+		`UPDATE users SET display_name = $2 WHERE id = $1 AND display_name = $3`,
+		userID, label.Display, previous); err != nil {
+		return mapDBError(err)
+	}
+	_, err = exec.ExecContext(ctx,
+		`UPDATE user_identities SET display = $2, email = NULLIF($3, ''), email_verified = $4 WHERE id = $1`,
+		id, label.Display, label.Email, label.EmailVerified)
+	return mapDBError(err)
+}
+
 // Compile-time interface pin — now that the full method set exists.
 var _ persistence.IdentityRepository = (*IdentityRepository)(nil)
 
@@ -555,7 +600,7 @@ func (r *IdentityRepository) ListUsers(ctx context.Context) ([]persistence.UserA
 
 	// Query B: active channel bindings.
 	identRows, err := r.db.QueryContext(ctx,
-		`SELECT user_id, channel, external_id, display FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`)
+		`SELECT user_id, channel, external_id, display, email, email_verified FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`)
 	if err != nil {
 		return nil, mapDBError(err)
 	}
@@ -563,13 +608,15 @@ func (r *IdentityRepository) ListUsers(ctx context.Context) ([]persistence.UserA
 		defer func() { _ = identRows.Close() }()
 		for identRows.Next() {
 			var uid, ch, ext string
-			var disp sql.NullString
-			if err := identRows.Scan(&uid, &ch, &ext, &disp); err != nil {
+			var disp, email sql.NullString
+			var verified bool
+			if err := identRows.Scan(&uid, &ch, &ext, &disp, &email, &verified); err != nil {
 				return mapDBError(err)
 			}
 			if v := views[uid]; v != nil {
 				v.Identities = append(v.Identities, persistence.UserIdentityRef{
 					Channel: ch, ExternalID: ext, Display: disp.String,
+					Email: email.String, EmailVerified: verified,
 				})
 			}
 		}

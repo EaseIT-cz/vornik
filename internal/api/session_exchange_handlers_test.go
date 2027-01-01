@@ -300,7 +300,7 @@ func TestSessionExchange_SetsTheThreeCookiesAndAttributesTheCredential(t *testin
 	}
 
 	csrf := cookies[authsession.CSRFCookieName]
-	if csrf == nil || csrf.Value == "" {
+	if csrf == nil || csrf.Value != authsession.CSRFToken("session-token") {
 		t.Fatalf("csrf cookie = %+v", csrf)
 	}
 	if csrf.HttpOnly {

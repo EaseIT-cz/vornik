@@ -56,6 +56,8 @@ var todayDests = map[string]todayDest{
 	"diagnostics-overview": {href: "/ui/diagnostics"},
 	// Added by #757 (design §15.2): the Results page.
 	"results": {href: "/ui/results"},
+	// Added by #1295 (missions design 10.18): the missions page.
+	"missions": {href: "/ui/missions", adminOnly: true, cap: "missions"},
 	// Added by #759 (design §17.2 M1): the Manage overview.
 	"manage-overview": {href: "/ui/manage"},
 }
@@ -207,7 +209,7 @@ func TestNavV2_EveryAudienceKeepsItsNav_755(t *testing.T) {
 }
 
 func TestNavV2_NeedsYouCarriesTheBadge_755(t *testing.T) {
-	f := navModelForPage(func() bool { return true })
+	f := navModelForPage(navGate(true))
 	for _, tc := range []struct {
 		count int
 		want  int

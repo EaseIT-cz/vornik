@@ -49,21 +49,8 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "file_edit"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "memory_search"
-    - "memory_correct"
-    - "send_artifact"
-    - "set_reminder"
-    - "cancel_reminder"
-    - "update_reminder"
-    - "update_operator_profile"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # ---------------------------------------------------------------
 # Budget — soft caps log warnings; hard caps block new work. All
@@ -83,7 +70,7 @@ budget:
 # ---------------------------------------------------------------
 retention:
   task_llm_usage_days: 90
-  tool_audit_days: 30
+  tool_audit_days: 180     # the least the daemon keeps (EU AI Act Art 26(6)); lower is raised to it
   tasks_days: 60
   executions_days: 60
   artifacts_days: 60
@@ -134,25 +121,10 @@ email:
   auth_policy: "relaxed"
 
 # ---------------------------------------------------------------
-# Voice — async transcription on inbound voice messages + speech
-# synthesis on outbound replies. Telegram and Slack channels pick
-# this up automatically. Whisper + Piper binaries must be installed
-# on the daemon host.
+# Voice is not set here: a `voice:` block in a project file has no
+# effect today. Set it once, in the daemon's config.yaml (see the voice
+# section of the conversation channels guide).
 # ---------------------------------------------------------------
-voice:
-  stt:
-    provider: "whisper-local"
-    model: "/var/lib/vornik/voice/ggml-base.en.bin"  # TODO: path to your ggml model
-    binary_path: "/usr/local/bin/whisper-cpp"
-    ffmpeg_path: "/usr/bin/ffmpeg"
-    language_hint: "en"
-  tts:
-    provider: "piper"
-    voice: "/var/lib/vornik/voice/en_US-amy-medium.onnx"  # TODO: voice file
-    binary_path: "/usr/local/bin/piper"
-    ffmpeg_path: "/usr/bin/ffmpeg"
-    speed: 1.0
-    max_text_runes: 1500   # ~90 s of audio at conversational pace
 
 # ---------------------------------------------------------------
 # MCP — per-project tool servers. Empty unless you wire a scraper,

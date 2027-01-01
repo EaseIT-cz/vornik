@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/featuredoctor/feature_instinct.go
-      sha256: 00cbe484b24d980cb0e7ad9837584a5c318a82837c1c7ee35422dbd4636a436a
+      sha256: bdb8913a88b8536c00e74005ad4f15f57762e471947cf25d81e34b86d0e506f2
     - path: internal/enterprise/instinct/engine/confidence.go
       sha256: 80725b3acc96f40e9b45c135d003a4ff27587a71fece88bef2c5ebaa4a8bfe3a
 ---
@@ -19,8 +19,7 @@ makes those instincts available as *evidence* to the parts of vornik that
 decide how the next task runs.
 
 The defining rule: **instincts are advisory. Nothing mutates silently.** An
-instinct can raise the confidence of a workflow proposal an operator is already
-reviewing, or surface a remediation hint on a failed task — but it never edits a
+instinct can surface a remediation hint on a failed task — but it never edits a
 prompt, swaps a model, deletes a memory, or promotes a workflow on its own.
 Every behaviour-affecting decision still passes through the same operator and
 review gates it always did. With the layer disabled (the default), behaviour is
@@ -54,18 +53,13 @@ These thresholds are tunable (see [Configuration](#configuration)).
 
 ## What consumes instincts
 
-Four consumers read instincts, each independently switchable and each strictly
+These consumers read instincts, each independently switchable and each strictly
 advisory:
 
 - **Failure-class playbooks** — when a task fails, high-confidence remediation
   instincts for that failure class are surfaced on the task's detail page and
   offered to the lead as recovery *context*. The operator's recovery-approval
   gate is unchanged.
-- **Architect evidence priors** — when the workflow architect proposes a change,
-  matching instincts act as priors. They can only nudge the proposal's
-  confidence *up* toward the strongest supporting evidence (never above what the
-  model itself reported, never widening the edit's scope); a rejected proposal is
-  written back as contrary evidence.
 - **Memory hygiene** — instincts suggest which memory scopes to boost and which
   chunks are prune candidates. The consolidation sweeper *surfaces* these; it
   never deletes on their say-so, and firewall-sensitive chunks are screened out.
@@ -122,8 +116,9 @@ The layer is configured under the `instinct` block. The most useful keys:
 | `instinct.decay_halflife_days` | `30` | recency-decay half-life |
 | `instinct.model` | `chat.model` | distillation model for ambiguous clusters |
 
-The four consumers are toggled under `instinct.consumers`:
-`failure_playbooks`, `architect_priors`, `memory_hygiene`,
-`application_feedback`, and `tool_budget`. The optional auto-apply mode lives
+The consumers are toggled under `instinct.consumers`:
+`failure_playbooks`, `memory_hygiene`, `application_feedback` and `tool_budget`.
+The key `architect_priors` has no effect today: the workflow architect does not read
+instincts. The optional auto-apply mode lives
 under `instinct.consumers.auto_apply` (`enabled`, `min_confidence`,
 `allowed_error_classes`).

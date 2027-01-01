@@ -10,9 +10,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/storage"
-
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/speedprofile"
@@ -324,7 +321,7 @@ func openProfileDB() (*sql.DB, func(), error) {
 		return db, func() { _ = db.Close() }, nil
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("no --dsn given and the daemon config could not be read (%w).\n"+
 			"Either point VORNIK_CONFIG at the daemon's config file, or pass --dsn, or\n"+
@@ -333,7 +330,7 @@ func openProfileDB() (*sql.DB, func(), error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the daemon's database: %w", err)
 	}

@@ -171,10 +171,9 @@ func TestScanOnce_RequeuesExpiredTasks(t *testing.T) {
 			callNum := calls
 			mu.Unlock()
 			if callNum == 1 {
-				return tasks, nil
+				return mocks.FilterTasks(tasks, filter), nil
 			}
 			// scanClosureGrace also lists; return empty.
-			_ = filter
 			return nil, nil
 		},
 		TransitionConditionalFunc: func(_ context.Context, id string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
@@ -218,12 +217,12 @@ func TestFindExpired_FiltersByExpectedBy(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 	future := time.Now().Add(time.Hour)
 	repo := &mocks.MockTaskRepository{
-		ListFunc: func(_ context.Context, _ persistence.TaskFilter) ([]*persistence.Task, error) {
-			return []*persistence.Task{
-				{ID: "expired", ExpectedBy: timePtr(past)},
-				{ID: "future", ExpectedBy: timePtr(future)},
-				{ID: "no-deadline"}, // nil ExpectedBy
-			}, nil
+		ListFunc: func(_ context.Context, f persistence.TaskFilter) ([]*persistence.Task, error) {
+			return mocks.FilterTasks([]*persistence.Task{
+				{ID: "expired", Status: persistence.TaskStatusAwaitingExternal, ExpectedBy: timePtr(past)},
+				{ID: "future", Status: persistence.TaskStatusAwaitingExternal, ExpectedBy: timePtr(future)},
+				{ID: "no-deadline", Status: persistence.TaskStatusAwaitingExternal}, // nil ExpectedBy
+			}, f), nil
 		},
 	}
 	m := NewExternalWaitMonitor(repo, repo, nil, nil, time.Hour, zerolog.Nop())

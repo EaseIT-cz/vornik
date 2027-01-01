@@ -184,7 +184,7 @@ func runMemorySupersedeMissing(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 	defer cancel()
-	db, err := openVornikDB(ctx)
+	db, err := openVornikDB(ctx, "memory supersede-missing-documents")
 	if err != nil {
 		return err
 	}

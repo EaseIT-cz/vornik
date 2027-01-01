@@ -30,6 +30,12 @@ type Item struct {
 	// ProvidedBySubject marks data the subject themselves provided under
 	// consent or contract, which is the only data Art 20 portability covers.
 	ProvidedBySubject bool
+	// SignIns are the sign-ins (user_identities row ids, not revoked) that
+	// still use an account. Set on TableUsers items only; the erasure plan
+	// reads it to say whether the account's name goes (GitHub #1346).
+	SignIns []string
+	// ChatOwner is whose web chat a TableChannelSessions item is (GitHub #1398).
+	ChatOwner ChatOwner
 }
 
 // ExportItem is one entry in the produced report.
@@ -142,18 +148,14 @@ func BuildExport(req Request, items []Item, methodsRun []string) (*Export, error
 	portabilityOnly := req.Kind == RequestPortability
 
 	out := &Export{
-		SubjectID:  req.SubjectID,
-		RequestID:  req.ID,
-		Kind:       string(req.Kind),
-		MethodsRun: dedupeSorted(methodsRun),
-		Purposes:   ropaPurposes(),
-		Recipients: append([]Recipient{noProviderRead}, StaticRecipients()...),
-		Retention:  unknownRetention(),
-		RetainedCategories: map[string]string{
-			"tool_audit_log":         UncoveredTable["tool_audit_log"],
-			"admin_audit":            UncoveredTable["admin_audit"],
-			"channel_disclosure_log": UncoveredTable["channel_disclosure_log"],
-		},
+		SubjectID:          req.SubjectID,
+		RequestID:          req.ID,
+		Kind:               string(req.Kind),
+		MethodsRun:         dedupeSorted(methodsRun),
+		Purposes:           ropaPurposes(),
+		Recipients:         append([]Recipient{noProviderRead}, StaticRecipients()...),
+		Retention:          unknownRetention(),
+		RetainedCategories: retainedCategories(),
 	}
 
 	for _, it := range items {
@@ -169,8 +171,11 @@ func BuildExport(req Request, items []Item, methodsRun []string) (*Export, error
 			ei.LinkedOn = it.LinkedOn.UTC().Format("2006-01-02")
 		}
 		if it.Exclusivity.TreatAsShared() {
-			ei.Withheld = "content withheld under Art 15(4): this record also concerns other people, " +
-				"and disclosing it whole would adversely affect their rights"
+			ei.RowID = exportRowID(it)
+			if ei.RowID != it.RowID {
+				ei.Context = strings.ReplaceAll(ei.Context, it.RowID, ei.RowID)
+			}
+			ei.Withheld = sharedRecordNote
 			if ei.Context == "" {
 				// Never emit an item with neither content nor context — the
 				// subject would learn nothing at all from the entry.
@@ -185,6 +190,26 @@ func BuildExport(req Request, items []Item, methodsRun []string) (*Export, error
 	out.Limitations = limitationsFor(out.MethodsRun)
 	return out, nil
 }
+
+// exportRowID is the row id a report may print. The id of a shared session is
+// an address: a Telegram number, a mail thread, or a web chat's key, which holds
+// an account id since #1416. It can be another person's, so only the channel is
+// named (GitHub #1398).
+func exportRowID(it Item) string {
+	if it.Table != TableChannelSessions || !it.Exclusivity.TreatAsShared() {
+		return it.RowID
+	}
+	kind, _, err := ParseChannelSessionRowID(it.RowID)
+	if err != nil { // a bare id from before the kind was recorded
+		return "(withheld)"
+	}
+	return kind + "/(withheld)"
+}
+
+// sharedRecordNote states the fact and who decides, not a legal determination:
+// Art 15(4) needs an assessment, and the software makes none (GitHub #1407).
+const sharedRecordNote = "This record also concerns other people. The software lists it and leaves its content out. " +
+	"The operator decides whether you can get a copy with the other people's data removed, and tells you the reason if not."
 
 // limitationsFor states what the search did NOT cover.
 //
@@ -202,8 +227,9 @@ func limitationsFor(methods []string) []string {
 		lims = append(lims, "Free-text mention search did NOT run for this report, so records that "+
 			"name you only in prose were not searched.")
 	}
-	lims = append(lims, "Records that also concern other people are listed but their content is "+
-		"withheld, under Art 15(4).")
+	lims = append(lims, "A record that also concerns other people is listed without its content. "+
+		"The operator decides whether you can get a copy with the other people's data removed, and tells you the reason if not.",
+		notInAccessReport())
 	return lims
 }
 
@@ -228,6 +254,7 @@ func (e *Export) LeaksForeignContent(items []Item) bool {
 	for _, it := range items {
 		if it.Exclusivity.TreatAsShared() {
 			shared[string(it.Table)+"\x00"+it.RowID] = true
+			shared[string(it.Table)+"\x00"+exportRowID(it)] = true
 		}
 	}
 	for _, ei := range e.Items {

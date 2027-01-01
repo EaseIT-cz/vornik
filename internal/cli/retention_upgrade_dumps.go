@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/retention"
 )
 
@@ -58,7 +57,7 @@ func init() {
 // compiled defaults when no config loads (the command must still work on a
 // host whose config is broken: it is run at the end of an upgrade).
 func upgradeDumpPolicyFromConfig() (retention.UpgradeDumpPolicy, error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil || cfg == nil {
 		return retention.UpgradeDumpPolicy{}, err
 	}

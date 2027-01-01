@@ -17,6 +17,7 @@ import (
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // mcpProbeReachability classifies what an unauthenticated initialize says
@@ -45,7 +46,7 @@ func probeErrorText(err error) string {
 // "onboarding of third-party MCP servers"). Before an operator files an add
 // proposal they can "Test" a candidate endpoint: the daemon connects to it,
 // runs tools/list, and reports reachability + the advertised tool set inline.
-// This de-risks onboarding a Home-Assistant / PageDrop / cluster MCP server —
+// This de-risks onboarding a Home-Assistant / publishing / cluster MCP server —
 // no more typing transport/URL blind and only learning it's wrong after the
 // proposal is applied. It does NOT write anything (probe-only, admin-gated).
 
@@ -303,7 +304,7 @@ func shortenProbeError(s string) string {
 	const maxLen = 300
 	s = strings.TrimSpace(s)
 	if len(s) > maxLen {
-		return s[:maxLen] + "…"
+		return textutil.TruncateBytes(s, maxLen) + "…"
 	}
 	return s
 }

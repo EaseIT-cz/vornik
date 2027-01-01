@@ -322,7 +322,7 @@ func (r *InstinctRepository) List(ctx context.Context, filter persistence.Instin
 		b.WriteString(" AND confidence >= ?")
 		args = append(args, *filter.MinConfidence)
 	}
-	b.WriteString(" ORDER BY confidence DESC, last_seen_at DESC")
+	b.WriteString(" ORDER BY confidence DESC, last_seen_at DESC, id DESC")
 	if filter.PageSize > 0 {
 		b.WriteString(" LIMIT ?")
 		args = append(args, filter.PageSize)

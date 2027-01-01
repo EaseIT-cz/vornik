@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/html"
 
+	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
 )
@@ -25,7 +26,7 @@ import (
 //
 // This test renders the page through the real TaskDetail handler, splits the
 // body into the desktop header row (class "hidden md:flex … justify-between")
-// and the phone action bar (class "md:hidden fixed … z-30"; the bottom nav is
+// and the phone action bar (class "md:hidden sticky … z-30"; the bottom nav is
 // z-50), and asserts each layout offers exactly the status controls the status
 // allows (13-control-plane-web-ui.md "Update — 2026-10-16: task-detail status
 // controls"). The expected sets are written out here, not derived from
@@ -103,7 +104,7 @@ func TestTaskDetail_StatusControlsUseNoInlineHandlers_375(t *testing.T) {
 func layoutRoots(doc *html.Node) map[string]*html.Node {
 	return map[string]*html.Node{
 		"desktop header row": findByClasses(doc, "hidden", "md:flex", "justify-between"),
-		"phone action bar":   findByClasses(doc, "md:hidden", "fixed", "z-30"),
+		"phone action bar":   findByClasses(doc, "md:hidden", "sticky", "z-30"),
 	}
 }
 
@@ -242,10 +243,15 @@ func TestTaskStatusControls_MatchesTheHandlerSets(t *testing.T) {
 				},
 				RequeueTerminalTaskFunc: func(context.Context, string, int, int) (bool, error) { return true, nil },
 			}
-			srv := NewServer(WithLogger(quietLogger()), WithTaskRepository(repo), WithTaskMessageRepository(&fakeTaskMessageRepo{}))
+			// A running task is stopped by the executor; any other is not in it.
+			exec := &pauseSpy{}
+			if st != persistence.TaskStatusRunning {
+				exec.pauseErr = executor.ErrNoActiveExecution
+			}
+			srv := NewServer(WithLogger(quietLogger()), WithTaskRepository(repo), WithTaskMessageRepository(&fakeTaskMessageRepo{}), WithExecutor(exec))
 			srv.uiPauseTask(context.Background(), &persistence.Task{ID: "t", Status: st})
-			require.NotNil(t, pauseFrom, "uiPauseTask must reach its conditional write")
-			assert.Equal(t, slices.Contains(pauseFrom, st), on.Pause, "pause = uiPauseTask's from-set")
+			require.True(t, pauseFrom != nil || st == persistence.TaskStatusRunning, "uiPauseTask must reach its conditional write")
+			assert.Equal(t, st == persistence.TaskStatusRunning || slices.Contains(pauseFrom, st), on.Pause, "pause = uiPauseTask's from-set")
 
 			// Requeue: does retryOne requeue this status?
 			req := httptest.NewRequest(http.MethodPost, "/tasks/t/retry", nil)

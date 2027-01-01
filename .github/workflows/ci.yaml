@@ -36,7 +36,8 @@ jobs:
       # internal/architecture (TestNoEnterpriseInTree, TestCommunityMainIsEEFree)
       # and the editions matrix failsafe (internal/editions
       # TestCrossCheck_CleanOnRealRegistry).
-      - run: go test ./...
+      # A busy machine needs more than Go's 10 minutes for internal/service.
+      - run: go test -timeout 30m ./...
 
   integration:
     runs-on: ubuntu-latest

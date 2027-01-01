@@ -239,10 +239,15 @@ func TestIntegration_RoutingWidenKeepsStrictScope(t *testing.T) {
 // scoreLegacyHigh is a deterministic reranker: the NULL-scoped legacy chunk
 // scores above the sufficiency floor, everything else below it, so a widen
 // round that admits the legacy chunk is "sufficient" and wins.
-type scoreLegacyHigh struct{ calls int }
+type scoreLegacyHigh struct {
+	calls   int
+	onFirst func()
+}
 
 func (r *scoreLegacyHigh) Rerank(_ context.Context, _ string, in []memory.SearchResult) ([]memory.SearchResult, error) {
-	r.calls++
+	if r.calls++; r.calls == 1 {
+		r.onFirst()
+	}
 	out := make([]memory.SearchResult, len(in))
 	copy(out, in)
 	for i := range out {
@@ -261,7 +266,14 @@ func TestIntegration_SufficiencyWidenKeepsStrictScope(t *testing.T) {
 	const marker = "zorbquill"
 	f := seedScopedChunks(t, db, marker, nil)
 	_, searcher := newIngestRecallStack(db)
-	rr := &scoreLegacyHigh{}
+	// A round with no new candidate is not reranked (#1318), so a note in scope
+	// arrives after the first round: a second call proves that a widen ran.
+	rr := &scoreLegacyHigh{onFirst: func() {
+		if _, err := db.Exec(`INSERT INTO project_memory_chunks (id, project_id, source_name, content, content_hash, repo_scope)
+			VALUES ($1, $2, 'late.md', $3, $1, $4)`, f.project+"-late", f.project, "The "+marker+" relay, written late.", scopeA); err != nil {
+			t.Error(err)
+		}
+	}}
 	searcher.SetReranker(rr)
 	searcher.SetSufficiency(memory.SufficiencyConfig{Enabled: true, MinHighRel: 1, ScoreFloor: 0.5, MaxRounds: 3})
 	reqCtx := memoryfirewall.RequestContext{Purpose: memoryfirewall.PurposeOperational}

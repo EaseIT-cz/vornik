@@ -88,7 +88,7 @@ func (r *Renderer) approveServerTools(st *State, raw json.RawMessage) (Change, e
 		// GitHub #405 (design §6.4 item 6): a recipe never approves a write
 		// as a read, whatever it declares.
 		if changes := intersect(declared, withheld); len(changes) > 0 {
-			c := refuse(verb, ns, "the server at %s offers %s as tools that change things; this recipe only reads", hostOf(server.URL), strings.Join(changes, ", "))
+			c := refuse(verb, ns, "%s", uncertainWhy(hostOf(server.URL), changes))
 			c.Withheld = changes
 			return c, nil
 		}
@@ -104,7 +104,7 @@ func (r *Renderer) approveServerTools(st *State, raw json.RawMessage) (Change, e
 	next.Servers = append([]ServerState(nil), p.Servers...)
 	server.Tools = tools
 	next.Servers[idx] = server
-	yamlOut, err := r.renderProject(ns, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return Change{}, err
 	}

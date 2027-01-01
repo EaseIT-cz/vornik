@@ -45,12 +45,12 @@ func drainedRequest(row *persistence.APIKey, headers map[string]string) *http.Re
 		ctx := context.WithValue(req.Context(), identityKey, &auth.Identity{Extra: map[string]any{auth.ExtraDBKeyRow: row}})
 		req = req.WithContext(ctx)
 	}
-	return req
+	return asModelCaller(req)
 }
 
 func TestInflight_DrainServesRunningTaskKeyAndCountsIt(t *testing.T) {
 	prov := newBlockingProvider()
-	s := &Server{logger: zerolog.Nop(), chatProvider: prov, taskRepo: taskStatusRepo(persistence.TaskStatusRunning, nil)}
+	s := &Server{logger: zerolog.Nop(), chatProvider: prov, taskRepo: taskStatusRepo(persistence.TaskStatusRunning, nil), projectRegistry: registryOfModel1756("p", "m")}
 	s.SetDraining(true)
 	h := s.trackLongRequest(s.ChatCompletions)
 	done := make(chan int)
@@ -79,7 +79,7 @@ func TestInflight_DrainServesRunningTaskKeyAndCountsIt(t *testing.T) {
 }
 
 func TestInflight_DrainServesLeasedTaskKey(t *testing.T) {
-	s := &Server{logger: zerolog.Nop(), chatProvider: okStub(), taskRepo: taskStatusRepo(persistence.TaskStatusLeased, nil)}
+	s := &Server{logger: zerolog.Nop(), chatProvider: okStub(), taskRepo: taskStatusRepo(persistence.TaskStatusLeased, nil), projectRegistry: registryOfModel1756("p", "m")}
 	s.SetDraining(true)
 	w := httptest.NewRecorder()
 	s.trackLongRequest(s.ChatCompletions)(w, drainedRequest(executorTaskKey(), nil))

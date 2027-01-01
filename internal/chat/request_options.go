@@ -137,8 +137,8 @@ type reasoningEffortContextKey struct{}
 
 // WithReasoningEffort annotates ctx with a per-request reasoning-effort hint
 // for models that expose one (the gpt-oss family, o-series, and similar).
-// Accepted values are "low", "medium" and "high"; anything else is ignored so
-// a typo cannot silently change behaviour.
+// Accepted values are config.ReasoningLevels; anything else is ignored so a
+// typo cannot silently change behaviour.
 //
 // It exists because a reasoning model treats the output-token budget as a
 // budget for THINKING first and answering second. The knowledge-graph
@@ -167,6 +167,9 @@ const (
 	ReasoningEffortLow    = "low"
 	ReasoningEffortMedium = "medium"
 	ReasoningEffortHigh   = "high"
+	// GitHub #1259. A model may treat neighbouring levels as the same.
+	ReasoningEffortXHigh = "xhigh"
+	ReasoningEffortMax   = "max"
 )
 
 // ReasoningEffortFromContext returns the per-request reasoning effort, or ""
@@ -179,6 +182,49 @@ func ReasoningEffortFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+type reasoningBudgetContextKey struct{}
+
+// WithReasoningBudget annotates ctx with a cap on thinking, in tokens
+// (GitHub #1259). 0 or less is no cap. Providers with no such field ignore
+// it (reasoning_table.go says which).
+func WithReasoningBudget(ctx context.Context, tokens int) context.Context {
+	if tokens <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, reasoningBudgetContextKey{}, tokens)
+}
+
+// ReasoningBudgetFromContext returns the request's thinking cap, or 0 when
+// there is none. At level off there is nothing to cap, so it is 0 there too.
+func ReasoningBudgetFromContext(ctx context.Context) int {
+	if ctx == nil || ReasoningEffortFromContext(ctx) == ReasoningEffortOff {
+		return 0
+	}
+	v, _ := ctx.Value(reasoningBudgetContextKey{}).(int)
+	return v
+}
+
+type samplingContextKey struct{}
+
+// WithRequestSampling annotates ctx with the sampling fields a proxied caller
+// set, so they win over the model's configured sampling (GitHub #1277: the
+// proxy decoded them and they went nowhere). OpenAI-compatible providers send
+// them; the others ignore them, as they do the configured ones (#1041).
+func WithRequestSampling(ctx context.Context, req *ChatRequest) context.Context {
+	s := Sampling{Temperature: req.Temperature, TopP: req.TopP, MinP: req.MinP,
+		PresencePenalty: req.PresencePenalty, FrequencyPenalty: req.FrequencyPenalty,
+		RepetitionPenalty: req.RepetitionPenalty, TopK: req.TopK}
+	if s == (Sampling{}) {
+		return ctx
+	}
+	return context.WithValue(ctx, samplingContextKey{}, s)
+}
+
+func requestSampling(ctx context.Context) Sampling {
+	s, _ := ctx.Value(samplingContextKey{}).(Sampling)
+	return s
 }
 
 type callSiteContextKey struct{}
@@ -242,7 +288,8 @@ func WithRequestCacheStrategy(ctx context.Context, s *CacheStrategy) context.Con
 // directive set by WithRequestCacheStrategy, or nil when absent.
 // Providers without native cache support ignore this; the
 // Bedrock + Anthropic converters consume it to insert
-// CachePointBlock / cache_control respectively.
+// CachePointBlock / cache_control respectively, and the OpenRouter
+// client to insert cache_control for the models that need it.
 func CacheStrategyFromContext(ctx context.Context) *CacheStrategy {
 	if ctx == nil {
 		return nil
@@ -264,8 +311,8 @@ type promptCacheKeyContextKey struct{}
 // same cache-affinity bucket, lifting hit-rate for identical (role,
 // project) prefixes. The chat-proxy derives the key from the request's
 // project + role headers and calls this before invoking the Provider;
-// only the OpenAI-compatible *Client forwards it onto the wire, so
-// Bedrock / Anthropic / codex-subscription providers are unaffected.
+// the OpenAI-compatible *Client and the Codex subscription client send
+// it, Bedrock and Anthropic do not.
 //
 // Empty key is a no-op (the converter falls through to no key).
 func WithRequestPromptCacheKey(ctx context.Context, key string) context.Context {

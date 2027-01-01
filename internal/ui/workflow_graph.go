@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -339,22 +341,35 @@ func (s *Server) WorkflowGraphNodeDelete(w http.ResponseWriter, r *http.Request,
 	}
 	id := strings.TrimSpace(r.FormValue("id"))
 	errMsg := s.applyWorkflowGraphEdit(r, workflowID, "node.delete", func(fm, body []byte) ([]byte, []byte, error) {
-		wf := s.projectReg.GetWorkflow(workflowID)
-		if wf == nil {
-			return nil, nil, fmt.Errorf("workflow not found")
+		// The steps come from the file, in its order: the loaded workflow is a
+		// map, which shuffled them, and lacks a step that is not loaded yet,
+		// which was then deleted as well (#1497).
+		var file struct {
+			Steps yaml.Node `yaml:"steps"`
 		}
-		if _, exists := wf.Steps[id]; !exists {
+		if err := yaml.Unmarshal(fm, &file); err != nil {
+			return nil, nil, fmt.Errorf("read the steps: %w", err)
+		}
+		if _, node := findMappingChild(&yaml.Node{Kind: yaml.MappingNode, Content: file.Steps.Content}, id); node == nil {
 			return nil, nil, fmt.Errorf("step %q not found", id)
 		}
 
 		// Survivors: every step except the deleted one (key-only reconcile
 		// items drop the deleted key while preserving the rest in place).
-		survivors := make([]mappingItem, 0, len(wf.Steps)-1)
-		keep := make(map[string]bool, len(wf.Steps)-1)
+		var survivors []mappingItem
+		keep := map[string]bool{}
 		var inboundClears []yamlPatch
-		for sid, st := range wf.Steps {
+		for i := 0; i+1 < len(file.Steps.Content); i += 2 {
+			sid := file.Steps.Content[i].Value
 			if sid == id {
 				continue
+			}
+			var st struct {
+				OnSuccess string `yaml:"on_success"`
+				OnFail    string `yaml:"on_fail"`
+			}
+			if err := file.Steps.Content[i+1].Decode(&st); err != nil {
+				return nil, nil, fmt.Errorf("read step %q: %w", sid, err)
 			}
 			survivors = append(survivors, mappingItem{Key: sid})
 			keep[sid] = true

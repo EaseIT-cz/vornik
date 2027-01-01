@@ -213,7 +213,7 @@ func TestDispatcher_CreateTask_FallsBackToFifty_NoProject(t *testing.T) {
 		"prompt":     "do the thing",
 	}
 	argsJSON, _ := json.Marshal(args)
-	te.createTask(context.Background(), string(argsJSON), "p1", nil, 0)
+	te.createTask(context.Background(), string(argsJSON), "p1", []string{"*"}, 0)
 
 	require.NotNil(t, taskRepo.last)
 	assert.Equal(t, 50, taskRepo.last.Priority,

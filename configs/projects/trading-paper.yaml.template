@@ -204,12 +204,5 @@ mcp:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "memory_search"
-    - "set_reminder"
-    - "cancel_reminder"
-    - "update_reminder"
-    - "update_operator_profile"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.

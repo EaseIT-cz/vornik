@@ -94,7 +94,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Ingest}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.IngestedAt.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.IngestedAt.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.ProjectID}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{with .ActorKind}}{{.}}{{else}}<span class="text-gray-600">—</span>{{end}}</td>
                                 <td class="px-4 py-2 text-xs text-gray-300 max-w-sm truncate font-mono" title="{{.SourceName}}">{{.SourceName}}</td>
@@ -137,7 +137,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Retrieval}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.RetrievedAt.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.RetrievedAt.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.ProjectID}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{with .ActorKind}}{{.}}{{else}}<span class="text-gray-600">—</span>{{end}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-400 font-mono">{{with .RepoScope}}{{.}}{{else}}<span class="text-gray-600">—</span>{{end}}</td>
@@ -154,6 +154,7 @@
                 {{end}}
             </div>
             {{end}}
+            {{if or .Retrieval .Ingest .Paginator.HasPrev}}{{template "pagination" .Paginator}}{{end}}
         </div>
     </main>
 

@@ -49,6 +49,11 @@ type CostQualityWorker struct {
 	Canaries         persistence.CostTuningCanaryRepository
 	CooldownDuration time.Duration
 
+	// LeaderGate, when set, lets only the leader's tick run: two nodes read the
+	// same figures and could file one proposal twice (GitHub #1547). Nil: this
+	// daemon is alone.
+	LeaderGate LeaderGate
+
 	Enabled       bool
 	Interval      time.Duration
 	Window        time.Duration
@@ -156,7 +161,7 @@ func (w *CostQualityWorker) Run(ctx context.Context) {
 // tick runs one detection pass: quality + percentiles → decision → applyable
 // proposal per qualifying (swarm, role).
 func (w *CostQualityWorker) tick(ctx context.Context) {
-	if !w.Enabled {
+	if !w.Enabled || (w.LeaderGate != nil && !w.LeaderGate.IsLeader()) {
 		return
 	}
 	projIDs, swarmIDs := w.SwarmMap()

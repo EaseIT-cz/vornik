@@ -30,10 +30,13 @@ var (
 dispatching new work for the project immediately. After the
 grace window elapses the archive-sweeper hard-deletes the
 project YAML, every project-scoped DB row, and every artifact
-blob on disk.
+blob on disk. While a person's restriction (GDPR Art 18) covers
+records in the project, it deletes nothing and waits.
 
 Unarchive any time during the grace window to restore the
-project. Default grace is 7 days.`,
+project. Default grace is 7 days.
+
+Needs an administrator's key; a project's own key is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runProjectArchive,
 	}
@@ -42,7 +45,9 @@ project. Default grace is 7 days.`,
 		Short: "Restore an archived project to active",
 		Long: `Clear the lifecycle block on a previously-archived project.
 The grace window resets, new tasks can dispatch again, and the
-sweeper stops tracking the project for deletion.`,
+sweeper stops tracking the project for deletion.
+
+Needs an administrator's key; a project's own key is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runProjectUnarchive,
 	}
@@ -61,8 +66,15 @@ when no outcome arrived in time. When the project was removed
 but some artifact files could not be deleted, it says so and
 exits 3 (the residue is audited as project.delete.partial).
 
+When a person's restriction (GDPR Art 18) covers records in the
+project, nothing is deleted: the command says how many people
+and records, and exits 1. --confirm-restricted deletes them too;
+the audit log records who confirmed.
+
 Requires the project to be archived first (use 'project
-archive' if it isn't). Cannot be undone.`,
+archive' if it isn't). Cannot be undone.
+
+Needs an administrator's key; a project's own key is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runProjectDeleteNow,
 	}
@@ -72,6 +84,9 @@ archive' if it isn't). Cannot be undone.`,
 	projectArchiveJSON   bool
 	projectUnarchiveJSON bool
 	projectDeleteNowJSON bool
+	// projectDeleteNowRestricted confirms the deletion of records under a restriction (GitHub #1474).
+	projectDeleteNowRestricted bool
+	projectDeleteNowYes        bool
 )
 
 func init() {
@@ -80,6 +95,8 @@ func init() {
 	projectArchiveCmd.Flags().BoolVar(&projectArchiveJSON, "json", false, "Output JSON instead of human-readable")
 
 	projectUnarchiveCmd.Flags().BoolVar(&projectUnarchiveJSON, "json", false, "Output JSON instead of human-readable")
+	projectDeleteNowCmd.Flags().BoolVar(&projectDeleteNowRestricted, "confirm-restricted", false, "Also delete records under a restriction (GDPR Art 18)")
+	projectDeleteNowCmd.Flags().BoolVar(&projectDeleteNowYes, "yes", false, "Do not ask for confirmation at a terminal")
 	projectDeleteNowCmd.Flags().BoolVar(&projectDeleteNowJSON, "json", false, "Output JSON instead of human-readable")
 
 	projectCmd.AddCommand(projectArchiveCmd)
@@ -97,6 +114,7 @@ type projectArchiveEntry struct {
 	ArchivedBy        string   `json:"archived_by,omitempty"`
 	Warning           string   `json:"warning,omitempty"`
 	ResidueSteps      []string `json:"residue_steps,omitempty"`
+	UnusedDefinitions []string `json:"unused_definitions,omitempty"`
 }
 
 func runProjectArchive(_ *cobra.Command, args []string) error {
@@ -148,6 +166,9 @@ func runProjectUnarchive(_ *cobra.Command, args []string) error {
 }
 
 func runProjectDeleteNow(_ *cobra.Command, args []string) error {
+	if err := confirmOnTerminal(projectDeleteNowYes, fmt.Sprintf("Delete project %s with its tasks, memory and files now? This cannot be undone.", args[0])); err != nil {
+		return err
+	}
 	return deleteNowTo(os.Stdout, args[0])
 }
 
@@ -159,7 +180,11 @@ func runProjectDeleteNow(_ *cobra.Command, args []string) error {
 const exitDeletedWithErrors = 3
 
 func deleteNowTo(w io.Writer, projectID string) error {
-	out, err := postArchiveAction("/api/v1/projects/"+url.PathEscape(projectID)+"/delete-now", map[string]string{})
+	body := map[string]bool{}
+	if projectDeleteNowRestricted {
+		body["confirm_restricted"] = true
+	}
+	out, err := postArchiveAction("/api/v1/projects/"+url.PathEscape(projectID)+"/delete-now", body)
 	if err != nil {
 		return fmt.Errorf("delete-now: %w", err)
 	}
@@ -205,6 +230,9 @@ func printDeleteNowOutcome(w io.Writer, out *projectArchiveEntry) {
 		// An older daemon answers "archived" without waiting.
 		_, _ = fmt.Fprintf(w, "Scheduled %s for immediate deletion (outcome not reported by this daemon).\n", out.ProjectID)
 	}
+	if len(out.UnusedDefinitions) > 0 {
+		_, _ = fmt.Fprintf(w, "  Kept, and no project uses them any more: %s.\n", strings.Join(out.UnusedDefinitions, ", "))
+	}
 }
 
 // residueStepsOf reads which residue steps a deleted_with_errors answer
@@ -230,7 +258,7 @@ func residueStepsOf(out *projectArchiveEntry) (artifacts, reload bool) {
 // three archive actions. The endpoints return the same
 // archive-response shape (project_id + status + optional time
 // fields).
-func postArchiveAction(path string, body map[string]string) (*projectArchiveEntry, error) {
+func postArchiveAction(path string, body any) (*projectArchiveEntry, error) {
 	client := ClientFromEnv()
 	resp, err := client.Post(path, body)
 	if err != nil {

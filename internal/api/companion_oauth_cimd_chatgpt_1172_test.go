@@ -54,6 +54,21 @@ func TestCIMD_ChatGPTsRecordedDocumentIsAccepted_1172(t *testing.T) {
 	}
 }
 
+// GitHub #1175 F-F6: the rule is the shared method, not ChatGPT's own choice.
+// A document that prefers a client secret and supports none is accepted, by
+// design: this server never takes a secret, so the client signs in as public.
+func TestCIMD_ASecretPreferredWithNoneSupportedIsAccepted_1175(t *testing.T) {
+	e := newOAuthEnv673(t)
+	c := newCIMDServer(t, e)
+	d := chatGPTDoc(t)
+	d["token_endpoint_auth_method"] = "client_secret_basic"
+	d["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic", "none"}
+	serveDoc(c, d)
+	if _, redirects, err := e.s.fetchCIMD(context.Background(), c.id()); err != nil || len(redirects) != 1 {
+		t.Fatalf("a client that supports none signs in as a public client: %v %v", redirects, err)
+	}
+}
+
 func TestCIMD_OnlyConfidentialMethodsAreStillRefused_1172(t *testing.T) {
 	for name, edit := range map[string]func(map[string]any){
 		"private_key_jwt only": func(d map[string]any) { d["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"} },

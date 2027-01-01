@@ -54,6 +54,15 @@ func (s *Server) isOperatorStaticKey(key string) bool {
 	return s.adminClassKeys.IsOperatorKey(key)
 }
 
+// requestCreator is who a request's new task or mission was made by: the
+// principal, else the stored key, which TaskPrincipal leaves to its caller.
+func (s *Server) requestCreator(ctx context.Context) actor.Actor {
+	if a := s.taskCreatorActor(ctx); !a.IsZero() {
+		return a
+	}
+	return actor.APIKey(APIKeyIDFromContext(ctx))
+}
+
 // taskCreatorActor is TaskPrincipal with this server's operator keys.
 func (s *Server) taskCreatorActor(ctx context.Context) actor.Actor {
 	return TaskPrincipal(ctx, s.isOperatorStaticKey)

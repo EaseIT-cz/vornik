@@ -37,7 +37,7 @@ func (r *AgentSecretRepository) Upsert(ctx context.Context, row persistence.Agen
 			updated_at = excluded.updated_at`,
 		row.Namespace, row.Name, row.Kind, row.Ciphertext, row.Nonce, row.CreatedByDevice,
 		sqliteTime(row.CreatedAt), sqliteTime(row.UpdatedAt))
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // Get implements persistence.AgentSecretRepository.
@@ -107,7 +107,7 @@ func (r *AgentSecretRepository) ListNamespaces(ctx context.Context) ([]string, e
 // (GitHub #1115, event-subscriptions design section C.5); deleting a missing
 // one, or one outside an agent namespace (the operator's), writes none.
 func (r *AgentSecretRepository) Delete(ctx context.Context, namespace, name string) error {
-	return persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
+	return flushed(ctx, r.db, persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
 		res, err := x.ExecContext(ctx, `DELETE FROM agent_secrets WHERE namespace = ? AND name = ?`, namespace, name)
 		if err != nil {
 			return err
@@ -116,7 +116,7 @@ func (r *AgentSecretRepository) Delete(ctx context.Context, namespace, name stri
 			return err
 		}
 		return recordCredentialEvent(ctx, x, namespace, name, "deleted")
-	})
+	}))
 }
 
 // recordCredentialEvent writes one credential event on x, the transaction of

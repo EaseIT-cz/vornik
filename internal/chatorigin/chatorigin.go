@@ -157,6 +157,21 @@ func TurnID(ctx context.Context, task *persistence.Task, getter TaskGetter) stri
 	return ""
 }
 
+// StartedBy reports whether a person started the task from a chat, or an
+// ancestor of it, the same lookup that addresses its messages (GitHub #1321).
+// Only they may answer its question from a channel that others can read; use of
+// the bot is not enough. userID is the channel's name and the person's id there
+// ("slack:U123"), as chat_audit_log stores it. A task that nobody started from
+// a chat, and a record that cannot be read, are nobody's.
+func StartedBy(ctx context.Context, task *persistence.Task, tasks TaskGetter, audit ChatAuditLookup, userID string) bool {
+	turnID := TurnID(ctx, task, tasks)
+	if turnID == "" || audit == nil || userID == "" {
+		return false
+	}
+	row, err := audit.GetByID(ctx, turnID)
+	return err == nil && row != nil && strings.EqualFold(strings.TrimSpace(row.UserID), userID)
+}
+
 // ResolveForTurn resolves an already-known chat turn id to its originating
 // channel: audit.GetByID → DecodeChatID → resolver.ResolveChannel. ok=false
 // at any step (no row, an undecodable chat id, or an unresolved/un-wired

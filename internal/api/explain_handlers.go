@@ -57,9 +57,8 @@ func (s *Server) ExplainTask(w http.ResponseWriter, r *http.Request, projectID, 
 	// silently explain the wrong row.
 	if s.taskRepo != nil {
 		t, err := s.taskRepo.Get(r.Context(), taskID)
-		if err == nil && t != nil && t.ProjectID != projectID {
-			respondError(w, http.StatusNotFound, "NOT_FOUND",
-				"task not found in project")
+		if isNotFound(err) || t != nil && t.ProjectID != projectID {
+			taskNotFound(w)
 			return
 		}
 	}

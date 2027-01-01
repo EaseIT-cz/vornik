@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -71,9 +72,11 @@ func TestRetryAfterOpenCircuit_HeldUntilHalfOpen(t *testing.T) {
 	tasks := sqlite.NewTaskRepository(db.DB)
 	execs := sqlite.NewExecutionRepository(db.DB)
 
+	// Warnings go to t.Log, so a failure names its cause (GitHub #1286).
+	testLog := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
 	rt := NewMockRuntime()
 	rt.outputJSONSequence = []string{`{"status":"COMPLETED","message":"done"}`}
-	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg))
+	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg), WithLogger(testLog))
 	e.config.RetryDelay = 0
 	e.SetWorkflowResolver(&MockWorkflowResolver{
 		projects: map[string]*registry.Project{"p1": {ID: "p1", SwarmID: "s1", DefaultWorkflowID: "wf1"}},
@@ -96,7 +99,7 @@ func TestRetryAfterOpenCircuit_HeldUntilHalfOpen(t *testing.T) {
 
 	sched := scheduler.NewWithOptions(tasks, &scheduler.Config{
 		PollInterval: 5 * time.Millisecond, LeaseDurationSeconds: 60,
-	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now))
+	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now), scheduler.WithLogger(testLog))
 	require.NoError(t, sched.Start())
 	t.Cleanup(func() { _ = sched.Stop() })
 
@@ -118,7 +121,10 @@ func TestRetryAfterOpenCircuit_HeldUntilHalfOpen(t *testing.T) {
 		// spent; the retry is still attempt 1.
 		return (task.Status == persistence.TaskStatusQueued && executions == 1) ||
 			task.Status == persistence.TaskStatusFailed || task.Status == persistence.TaskStatusCompleted
-	}, 10*time.Second, 2*time.Millisecond, "attempt 1 never finished")
+		// 60 s, as in the #492 test: one write may wait 5 s for SQLite's
+		// lock and an attempt makes many, so 10 s failed on a loaded CI
+		// runner with nothing broken (GitHub #1286).
+	}, 60*time.Second, 2*time.Millisecond, "attempt 1 never finished")
 	require.Equal(t, persistence.TaskStatusQueued, task.Status,
 		"the retry was dispatched while the circuit was still open and failed the same way: %s", strDeref(task.LastError))
 	assert.Equal(t, 1, task.Attempt, "a reject that reached no model spends no attempt (#492)")
@@ -143,7 +149,7 @@ func TestRetryAfterOpenCircuit_HeldUntilHalfOpen(t *testing.T) {
 		require.NoError(t, err)
 		task = got
 		return got.Status == persistence.TaskStatusCompleted || got.Status == persistence.TaskStatusFailed
-	}, 10*time.Second, 2*time.Millisecond, "the retry never ran after the circuit could admit it")
+	}, 60*time.Second, 2*time.Millisecond, "the retry never ran after the circuit could admit it")
 	assert.Equal(t, persistence.TaskStatusCompleted, task.Status, strDeref(task.LastError))
 	assert.Equal(t, 1, rt.StartCalls(), "the retry ran its one container, as the circuit's probe")
 	assert.Equal(t, 2, countExecutions(t, execs, taskID))

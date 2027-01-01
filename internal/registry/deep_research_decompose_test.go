@@ -53,7 +53,7 @@ func TestDeepResearchDecomposeShape(t *testing.T) {
 		t.Fatalf("deep-research synthesize step missing or wrong role: %+v", syn)
 	}
 	// The report is the deliverable: the host-local publish tail left the
-	// product (https://docs.vornik.io, Amendment 2026-11-28), so a new
+	// product (the publishing design, Amendment 2026-11-28), so a new
 	// install's deep research no longer ends FAILED for want of the service.
 	if syn.OnSuccess != "done" {
 		t.Errorf("synthesize on_success = %q; want done", syn.OnSuccess)

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
@@ -30,6 +31,7 @@ import (
 
 // ProjectBriefData backs the brief editor template.
 type ProjectBriefData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	Title       string
 	CurrentPage string
 	ProjectID   string
@@ -43,6 +45,10 @@ type ProjectBriefData struct {
 	// on disk for this project. Drives the "Create" vs "Edit"
 	// page heading + the cancel-button target.
 	HasExisting bool
+
+	// MayEdit shows the save button: an administrator, or a managed
+	// instance's owner (GitHub #1437).
+	MayEdit bool
 
 	// Form fields — string for every section so the textarea
 	// re-renders the operator's most recent input on validation
@@ -65,6 +71,7 @@ type ProjectBriefData struct {
 // ProjectBriefEdit renders the brief editor.
 func (s *Server) ProjectBriefEdit(w http.ResponseWriter, r *http.Request, projectID string) {
 	data := s.projectBriefData(projectID)
+	data.MayEdit = s.mayUseOwnerSurface(r, api.SurfaceProjectBrief)
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -73,8 +80,13 @@ func (s *Server) ProjectBriefEdit(w http.ResponseWriter, r *http.Request, projec
 
 // ProjectBriefSave applies the form to a PROJECT.md, validates
 // by re-parsing the serialised output, writes atomically, and
-// reloads the registry.
+// reloads the registry. The brief replaces the project's description and can
+// set its autonomy goal, so it asks for an administrator or a managed
+// instance's owner (GitHub #1437).
 func (s *Server) ProjectBriefSave(w http.ResponseWriter, r *http.Request, projectID string) {
+	if !s.requireOwnerSurface(w, r, api.SurfaceProjectBrief, "Only an administrator can save the brief.") {
+		return
+	}
 	// The read, write and reload hold the process's config-write lock
 	// (operations design §6.9, GitHub #676).
 	unlock, lerr := configlock.LockAsWriter(r.Context())
@@ -84,15 +96,22 @@ func (s *Server) ProjectBriefSave(w http.ResponseWriter, r *http.Request, projec
 	}
 	defer unlock()
 	data := s.projectBriefData(projectID)
+	data.MayEdit = true
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 		s.render(w, "project_brief.html", data)
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "project_brief.html", data)
+		return
+	}
+	if staleForm(r, data.BriefPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "project_brief.html", data)
 		return
 	}
@@ -135,6 +154,7 @@ func (s *Server) ProjectBriefSave(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.BriefPath)
 
 	res := s.applyConfigEdit("project " + projectID + " brief")
 	if res.Level == "error" {
@@ -188,18 +208,23 @@ func (s *Server) projectBriefData(projectID string) ProjectBriefData {
 		return data
 	}
 	data.BriefPath = briefPath
+	data.BaseVersion = fileVersion(briefPath)
 	if existing, err := os.ReadFile(data.BriefPath); err == nil {
-		if parsed, err := registry.ParseProjectMarkdown(existing, filepath.Base(data.BriefPath)); err == nil {
-			data.HasExisting = true
-			data.DisplayName = parsed.DisplayName
-			data.Description = parsed.Description
-			data.Goal = parsed.Goal
-			data.Audience = parsed.Audience
-			data.SuccessCriteria = parsed.SuccessCriteria
-			data.OutOfScope = parsed.OutOfScope
-			data.RiskCadence = parsed.RiskCadence
-			data.extraSections = parsed.Extra
+		parsed, err := registry.ParseProjectMarkdown(existing, filepath.Base(data.BriefPath))
+		if err != nil {
+			// An empty form here would replace the brief with nothing (GitHub #1542).
+			data.Error = "The brief's file cannot be read, so it cannot be edited here: " + trimParserPrefix(err.Error())
+			return data
 		}
+		data.HasExisting = true
+		data.DisplayName = parsed.DisplayName
+		data.Description = parsed.Description
+		data.Goal = parsed.Goal
+		data.Audience = parsed.Audience
+		data.SuccessCriteria = parsed.SuccessCriteria
+		data.OutOfScope = parsed.OutOfScope
+		data.RiskCadence = parsed.RiskCadence
+		data.extraSections = parsed.Extra
 	}
 	return data
 }

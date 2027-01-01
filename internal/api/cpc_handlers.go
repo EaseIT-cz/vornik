@@ -73,7 +73,7 @@ func (s *Server) AdminCPCList(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.cpcRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "CPC_DISABLED",
-			"cross_project_calls repository not wired on this deployment")
+			"calls between projects are not available on this installation: they need the Enterprise edition and a PostgreSQL database")
 		return
 	}
 	q := r.URL.Query()
@@ -117,7 +117,7 @@ func (s *Server) AdminCPCShow(w http.ResponseWriter, r *http.Request, id string)
 	}
 	if s.cpcRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "CPC_DISABLED",
-			"cross_project_calls repository not wired on this deployment")
+			"calls between projects are not available on this installation: they need the Enterprise edition and a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -145,7 +145,7 @@ func (s *Server) AdminCPCCancel(w http.ResponseWriter, r *http.Request, id strin
 	}
 	if s.cpcRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "CPC_DISABLED",
-			"cross_project_calls repository not wired on this deployment")
+			"calls between projects are not available on this installation: they need the Enterprise edition and a PostgreSQL database")
 		return
 	}
 
@@ -194,10 +194,7 @@ func (s *Server) AdminCPCCancel(w http.ResponseWriter, r *http.Request, id strin
 			"reason":         reason,
 			"prior_status":   string(row.Status),
 		})
-		principal := apiKeyPrincipalFromContext(r.Context())
-		if principal == "" {
-			principal = "anonymous-admin"
-		}
+		principal := adminRecordName(r.Context())
 		_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
 			Principal: principal,
 			Source:    "api",

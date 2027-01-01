@@ -26,10 +26,11 @@
                 {{end}}
             </div>
 
+            {{/* The connection sits outside the part it refreshes: htmx looks for
+                 it before the sse extension has made it on the same element (#1381). */}}
+            <div {{if .HasLiveRows}}hx-ext="sse" sse-connect="/api/v1/live/fleet"{{end}}>
             <div id="exec-content" class="space-y-4"
                  {{if .HasLiveRows}}
-                 hx-ext="sse"
-                 sse-connect="/api/v1/live/fleet"
                  hx-get="{{.BaseURL}}"
                  hx-trigger="sse:fleet-changed, every 30s"
                  hx-target="#exec-content"
@@ -70,7 +71,7 @@
                 </div>
 
                 {{/* Desktop: table */}}
-                <div class="hidden md:block glass rounded-xl border border-dark-700 overflow-hidden">
+                <div class="hidden md:block glass rounded-xl border border-dark-700 overflow-x-auto">
                     <table class="min-w-full divide-y divide-dark-700">
                         <thead class="bg-dark-800/60">
                             <tr class="text-left text-xs uppercase tracking-wider text-gray-500">
@@ -115,6 +116,9 @@
                 {{template "emptyState" (dict "Icon" "executions" "Title" "No executions" "Hint" "Workflow runs appear here as tasks execute. Try a different status filter or run a task.")}}
             {{end}}
             </div>
+            </div>
+
+            {{template "pagination" .Paginator}}
 
             <div class="flex justify-end">
                 {{template "pageSizeSelector" (dict "Action" "/ui/executions" "Current" .Limit "Options" .LimitOptions "Hidden" (dict "status" .Status "project_id" .ProjectID))}}

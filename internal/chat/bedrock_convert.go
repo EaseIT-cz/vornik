@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	bedrockdoc "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	bedrocktypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"vornik.io/vornik/internal/netguard"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // base64StdDecoder is a thin wrapper so the call sites can keep
@@ -41,37 +44,76 @@ func base64StdDecoder() *base64.Encoding { return base64.StdEncoding }
 // openAIMessagesToBedrockWithCache is the cache-aware variant of
 // openAIMessagesToBedrock. When strategy is non-nil and Mode is
 // non-off, it appends a SystemContentBlockMemberCachePoint after
-// the last system message that should be cached (auto mode: last
-// system message; prefix mode: last message with CachePrefix
-// true). Cache markers in the body-message stream
-// (ContentBlockMemberCachePoint) aren't emitted today — the
-// headline use-case is per-role system prompts whose stable
-// prefix sits entirely in the system block.
+// the last system message. A Claude model also gets the moving marks of
+// cacheMarkPositions, so the conversation already sent is read
+// from the cache (GitHub #1234). Nova keeps the system mark only:
+// AWS lists "messages" for Nova but not whether a point may follow
+// a tool result, and a refused one fails the call (incident
+// 2026-06-13).
 //
-// Bedrock's CachePointBlock TTL is fixed at the provider's
-// default (5 min); strategy.TTL is informational at this layer
-// (logged via observability, no wire-level effect).
-func openAIMessagesToBedrockWithCache(in []Message, strategy *CacheStrategy, model string) ([]bedrocktypes.SystemContentBlock, []bedrocktypes.Message, error) {
+// Every mark gets the provider's default lifetime, 5 minutes.
+func openAIMessagesToBedrockWithCache(in []Message, strategy *CacheStrategy, model string, hasTools bool) ([]bedrocktypes.SystemContentBlock, []bedrocktypes.Message, error) {
 	system, messages, err := openAIMessagesToBedrock(in)
 	if err != nil || strategy == nil || !cacheStrategyActive(strategy) {
 		return system, messages, err
 	}
-	if bedrockModelSupportsCaching(model) && shouldCacheSystem(in, strategy) && len(system) > 0 {
+	if bedrockModelSupportsCaching(model) && shouldCacheSystemFromInput(in, strategy) && len(system) > 0 {
 		system = append(system, &bedrocktypes.SystemContentBlockMemberCachePoint{
 			Value: bedrocktypes.CachePointBlock{
 				Type: bedrocktypes.CachePointTypeDefault,
 			},
 		})
 	}
+	if strings.Contains(strings.ToLower(model), "anthropic.claude") && shouldCacheConversation(strategy, hasTools) {
+		roles := make([]string, len(messages))
+		for i := range messages {
+			roles[i] = string(messages[i].Role)
+		}
+		for _, i := range cacheMarkPositions(roles) {
+			messages[i].Content = append(messages[i].Content, &bedrocktypes.ContentBlockMemberCachePoint{
+				Value: bedrocktypes.CachePointBlock{Type: bedrocktypes.CachePointTypeDefault},
+			})
+		}
+	}
 	return system, messages, nil
 }
 
+// shouldCacheConversation reports whether the messages themselves are worth
+// caching, not only the system prompt (GitHub #1234). A cache write costs
+// more than plain input, so a later turn must read it back: that is expected
+// while the request offers tools. A one-off call has no later turn, and a
+// step's closing turn drops its tools, which discards the cache, so marking it
+// would only pay for writing the whole history again.
+func shouldCacheConversation(strategy *CacheStrategy, hasTools bool) bool {
+	return hasTools && cacheStrategyActive(strategy)
+}
+
+// cacheMarkPositions returns the converted messages whose last block carries
+// a cache mark: the last one, which writes this turn for the next request,
+// and the user message before it, where the previous request ended. The
+// provider looks back only 20 blocks from a mark for an earlier write; the
+// second mark finds it however many blocks this turn added. With the system
+// mark that is three of the four marks a request may carry.
+func cacheMarkPositions(roles []string) []int {
+	last := len(roles) - 1
+	if last < 0 {
+		return nil
+	}
+	for i := last - 1; i >= 0; i-- {
+		if roles[i] == "user" {
+			return []int{i, last}
+		}
+	}
+	return []int{last}
+}
+
 // bedrockModelSupportsCaching reports whether a Bedrock model id accepts
-// CachePoint blocks. Bedrock prompt caching is limited to the Anthropic Claude
-// and Amazon Nova families; sending a CachePoint to any other model is rejected
-// upstream with PROVIDER_ERROR. This swarm routes many marketplace OSS models
-// via kind:bedrock (zai.*, moonshotai.*, qwen.*, deepseek.*, nvidia.*) — none of
-// which support cache points. Incident 2026-06-13: prompt_cache_mode=auto added
+// CachePoint blocks. The Anthropic Claude and Amazon Nova families do. Newer
+// marketplace models cache by themselves (GLM 5.3, Kimi K3, GPT-6), and AWS
+// documents no Converse cache point for them. Amazon Ergo caches by itself too
+// and accepts points only on system and tools, so it gets none (GitHub #239,
+// llm-caching-design.md Phase J). A model without cache points rejects one with
+// PROVIDER_ERROR. Incident 2026-06-13: prompt_cache_mode=auto added
 // a CachePoint unconditionally and broke the headmatch issue-fix reviewer on
 // kimi-k2.5 (+ glm-5 fallback) — all 12 retries failed PROVIDER_ERROR.
 //
@@ -84,61 +126,30 @@ func bedrockModelSupportsCaching(model string) bool {
 	return strings.Contains(m, "anthropic.claude") || strings.Contains(m, "amazon.nova")
 }
 
-// cacheStrategyActive reports whether the strategy turns caching
-// on. Off / empty mode are both no-ops.
+// cacheStrategyActive reports whether the strategy turns the marks on: "auto",
+// or its old name "prefix" (GitHub #1330). Off, empty and unknown do not.
 func cacheStrategyActive(s *CacheStrategy) bool {
 	if s == nil {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(s.Mode)) {
-	case "", CacheModeOff:
-		return false
+	case CacheModeAuto, cacheModePrefix:
+		return true
 	}
-	return true
+	return false
 }
 
 // shouldCacheSystemFromInput is the shared cache-decision helper
 // for both Bedrock (Phase B) and Anthropic via claude_subscription
 // (Phase C). Exported within the package so the
-// claude_subscription_convert.go path can consult it without
-// re-implementing the auto/prefix logic.
+// claude_subscription_convert.go path can consult it. True when the
+// strategy is on and there is a system message to mark.
 //
-// Returns true when:
-//   - strategy.Mode == "auto" AND at least one system message
-//     exists (auto-mark the headline use-case), OR
-//   - strategy.Mode == "prefix" AND at least one message with
-//     CachePrefix=true is a system message (caller opt-in).
-//
-// The granular per-message position (cache marker inside body
-// messages) is out of scope for the first MVP slice.
+// The marks inside the conversation are decided separately, by
+// shouldCacheConversation.
 func shouldCacheSystemFromInput(in []Message, strategy *CacheStrategy) bool {
-	if !cacheStrategyActive(strategy) {
-		return false
-	}
-	hasSystem := false
-	hasSystemPrefix := false
-	for _, m := range in {
-		if m.Role == "system" {
-			hasSystem = true
-			if m.CachePrefix {
-				hasSystemPrefix = true
-			}
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(strategy.Mode)) {
-	case CacheModeAuto:
-		return hasSystem
-	case CacheModePrefix:
-		return hasSystemPrefix
-	}
-	return false
-}
-
-// shouldCacheSystem keeps the Bedrock-only entry point at its
-// original name to avoid churn in the Bedrock converter; it now
-// delegates to shouldCacheSystemFromInput.
-func shouldCacheSystem(in []Message, strategy *CacheStrategy) bool {
-	return shouldCacheSystemFromInput(in, strategy)
+	return cacheStrategyActive(strategy) &&
+		slices.ContainsFunc(in, func(m Message) bool { return m.Role == "system" })
 }
 
 func openAIMessagesToBedrock(in []Message) ([]bedrocktypes.SystemContentBlock, []bedrocktypes.Message, error) {
@@ -645,11 +656,11 @@ func truncateForLog(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	return textutil.TruncateBytes(s, max) + "…"
 }
 
 // syntheticEmitResponseName returns the tool name the Bedrock
-// request builder pinned via ToolChoice for the json_schema
+// request builder sent for the json_schema
 // enforcement path, or "" when no json_schema directive is on ctx
 // (no unwrap needed). Centralised so the request builder and the
 // response unwrapper agree on which tool to look for — drifting
@@ -677,66 +688,19 @@ func syntheticEmitResponseName(ctx context.Context) string {
 	return name
 }
 
-// unwrapEmitResponseToolCall rewrites a Bedrock Converse response
-// in-place when the model emitted exactly one tool_call matching the
-// synthetic emit_response tool registered by buildConverseInput. The
-// tool's arguments — already validated by the SDK's tool-input
-// validator against the declared schema — become the visible
-// Message.Content, ToolCalls is cleared, and FinishReason flips from
-// "tool_calls" to "stop". The agent harness then reads Content as a
-// plain JSON reply and the downstream gates
-// (validateRequiredOutputKeys, plausibility) run on it unchanged.
-//
-// Mutates the response only when the unwrap is unambiguous: the
-// response must have a single Choice whose Message has a single
-// ToolCall named `name`. Multi-tool-call responses (the model
-// called file_read mid-turn before emitting the final tool_call)
-// are NOT unwrapped — the agent harness's tool dispatch loop runs
-// next iteration and the emit_response call lands on a subsequent
-// turn after the file_read result. The unwrap path then fires on
-// that later turn.
-//
-// Returns true when an unwrap happened (for test assertions and
-// debug logging). No-op when name is "", out is nil, or the
-// response doesn't match the unwrap-eligible shape.
-//
-// Symmetric with claude_subscription_convert.go's
-// unwrapEmitResultToolCall — keep the two in lock-step so swapping
-// providers doesn't change the observable Message shape.
-func unwrapEmitResponseToolCall(out *ChatResponse, name string) bool {
-	if out == nil || name == "" {
-		return false
+// bedrockClaudeModel is the Anthropic id in a Bedrock model id, or "" for
+// another family or an id that does not name its model (an application
+// inference profile). us.anthropic.claude-haiku-4-5-20251001-v1:0, or the ARN
+// of that profile, gives claude-haiku-4-5-20251001.
+func bedrockClaudeModel(model string) string {
+	_, id, ok := strings.Cut(strings.ToLower(model), "anthropic.claude-")
+	if !ok {
+		return ""
 	}
-	if len(out.Choices) != 1 {
-		return false
-	}
-	choice := &out.Choices[0]
-	if len(choice.Message.ToolCalls) != 1 {
-		return false
-	}
-	tc := choice.Message.ToolCalls[0]
-	if tc.Function.Name != name {
-		return false
-	}
-	args := tc.Function.Arguments
-	if strings.TrimSpace(args) == "" {
-		args = "{}"
-	}
-	// Preserve any text the model emitted alongside the tool call
-	// (rare with tool_choice=specific tool, but Bedrock allows the
-	// model to emit a text block before its tool_use). JSON args
-	// land first so the agent harness's jq-based result.json
-	// extractor parses the reply as-is; pre-existing text becomes
-	// a fallback suffix.
-	if choice.Message.Content != "" {
-		choice.Message.Content = args + "\n\n" + choice.Message.Content
-	} else {
-		choice.Message.Content = args
-	}
-	choice.Message.ToolCalls = nil
-	choice.FinishReason = "stop"
-	return true
+	return "claude-" + bedrockVersionSuffix.ReplaceAllString(id, "")
 }
+
+var bedrockVersionSuffix = regexp.MustCompile(`-v\d+(:.*)?$`)
 
 // buildJSONSchemaEnforcementTool wraps an OpenAI-shape
 // ResponseJSONSchema as a synthetic OpenAI Tool whose input
@@ -746,7 +710,7 @@ func unwrapEmitResponseToolCall(out *ChatResponse, name string) bool {
 //
 // Returns (tool, toolName, err). The name is what the caller
 // passes to ToolChoiceMemberTool to force the model to call this
-// specific tool. Defaults to "emit_response" when the OpenAI
+// specific tool, on a model that takes that. Defaults to "emit_response" when the OpenAI
 // payload's name is empty (some clients send the schema without
 // a name — the spec requires it but practice varies).
 //
@@ -890,6 +854,27 @@ func collapseSameRoleTurns(in []bedrocktypes.Message) []bedrocktypes.Message {
 	return out
 }
 
+// applyBedrockUsage copies a reply's token counts, buffered or streamed.
+func applyBedrockUsage(resp *ChatResponse, usage *bedrocktypes.TokenUsage) {
+	if usage == nil {
+		return
+	}
+	resp.Usage.PromptTokens = int(aws.ToInt32(usage.InputTokens))
+	resp.Usage.CompletionTokens = int(aws.ToInt32(usage.OutputTokens))
+	resp.Usage.TotalTokens = int(aws.ToInt32(usage.TotalTokens))
+	// LLM-caching phase A (observation-only): surface
+	// provider-native cache usage. Bedrock reports both
+	// CacheWriteInputTokens (tokens we paid to write into the
+	// cache on this call) and CacheReadInputTokens (tokens
+	// served from cache, billed at the ~10% cache rate). Even
+	// when we don't emit cache annotations ourselves (phase A
+	// is observation-only), some Bedrock models auto-cache
+	// stable prefixes server-side — these show up here as a
+	// free observability win.
+	resp.Usage.CacheCreationTokens = int(aws.ToInt32(usage.CacheWriteInputTokens))
+	resp.Usage.CacheReadTokens = int(aws.ToInt32(usage.CacheReadInputTokens))
+}
+
 // bedrockOutputToChatResponse translates a Converse output back into
 // the OpenAI-shaped ChatResponse the rest of vornik consumes. Sets
 // Usage from the SDK's TokenUsage so cost metrics work without a
@@ -909,22 +894,7 @@ func bedrockOutputToChatResponse(out *bedrocktypes.ConverseOutputMemberMessage, 
 		Object: "chat.completion",
 		Model:  model,
 	}
-	if usage != nil {
-		resp.Usage.PromptTokens = int(aws.ToInt32(usage.InputTokens))
-		resp.Usage.CompletionTokens = int(aws.ToInt32(usage.OutputTokens))
-		resp.Usage.TotalTokens = int(aws.ToInt32(usage.TotalTokens))
-		// LLM-caching phase A (observation-only): surface
-		// provider-native cache usage. Bedrock reports both
-		// CacheWriteInputTokens (tokens we paid to write into the
-		// cache on this call) and CacheReadInputTokens (tokens
-		// served from cache, billed at the ~10% cache rate). Even
-		// when we don't emit cache annotations ourselves (phase A
-		// is observation-only), some Bedrock models auto-cache
-		// stable prefixes server-side — these show up here as a
-		// free observability win.
-		resp.Usage.CacheCreationTokens = int(aws.ToInt32(usage.CacheWriteInputTokens))
-		resp.Usage.CacheReadTokens = int(aws.ToInt32(usage.CacheReadInputTokens))
-	}
+	applyBedrockUsage(resp, usage)
 
 	var text strings.Builder
 	var reasoning strings.Builder
@@ -1023,7 +993,23 @@ func bedrockOutputToChatResponse(out *bedrocktypes.ConverseOutputMemberMessage, 
 		FinishReason: bedrockStopReasonToOpenAI(stop),
 	})
 	resp.ExtractionWarning = extractionWarning
+	countAllReasoning(resp)
 	return resp
+}
+
+// countAllReasoning reports a reply's output as reasoning when it holds nothing
+// else. Bedrock gives no reasoning count, and encrypted reasoning arrives as a
+// marker of 20 bytes: 16384 paid tokens then read as "unknown" (GitHub #1252).
+// A reply that also has text or a tool call stays unknown.
+func countAllReasoning(resp *ChatResponse) {
+	m := resp.Choices[0].Message
+	if resp.Usage.CompletionTokens == 0 || m.ReasoningContent == "" || resp.ExtractionWarning != "" ||
+		len(m.ToolCalls) > 0 || strings.TrimSpace(m.Content) != "" {
+		return
+	}
+	resp.Usage.CompletionTokensDetails = &struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	}{ReasoningTokens: resp.Usage.CompletionTokens}
 }
 
 // openAIToolsToBedrock translates the OpenAI function-calling tool
@@ -1209,7 +1195,7 @@ func bedrockStopReasonToOpenAI(s bedrocktypes.StopReason) string {
 	switch s {
 	case bedrocktypes.StopReasonEndTurn, bedrocktypes.StopReasonStopSequence:
 		return "stop"
-	case bedrocktypes.StopReasonMaxTokens:
+	case bedrocktypes.StopReasonMaxTokens, bedrocktypes.StopReasonModelContextWindowExceeded: // both truncate the reply
 		return "length"
 	case bedrocktypes.StopReasonContentFiltered:
 		return "content_filter"

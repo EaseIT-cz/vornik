@@ -111,6 +111,9 @@ var companionToolArgs = map[string]func() any{
 	"reply":            func() any { return &replyArgs{} },     // GitHub #1114 part 2
 	"subscribe":        func() any { return &subscribeArgs{} }, // GitHub #1115 stage 3
 	"unsubscribe":      func() any { return &noArgs{} },
+	"propose_schedule": func() any { return &proposeScheduleArgs{} }, // GitHub #1155
+	"list_schedules":   func() any { return &noArgs{} },
+	"remove_schedule":  func() any { return &removeScheduleArgs{} },
 	"list":             func() any { return &listArgs{} },
 	"catalog":          func() any { return &noArgs{} },
 	"whoami":           func() any { return &whoamiArgs{} },

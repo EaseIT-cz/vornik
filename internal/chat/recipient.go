@@ -17,6 +17,7 @@ import (
 var vendorOf = map[string]string{
 	"claude-cli":          "anthropic",
 	"claude-subscription": "anthropic",
+	"anthropic":           "anthropic", // an API key; an endpoint override is a proxy to it
 	"codex-cli":           "openai",
 	"codex-subscription":  "openai",
 	"vertex":              "google",
@@ -72,6 +73,16 @@ type recipientTag struct{ recipient string }
 // Recipient is the recipient stamped on this provider, or "".
 func (t recipientTag) Recipient() string { return t.recipient }
 
+// sent puts this client's recipient on its reply. Every leaf returns its replies
+// through it, so the ledger names who got the prompt whatever model name the
+// server answered with (GitHub #819).
+func (t recipientTag) sent(resp *ChatResponse, err error) (*ChatResponse, error) {
+	if resp != nil {
+		resp.Recipient = t.recipient
+	}
+	return resp, err
+}
+
 func (t *recipientTag) setRecipient(r string) { t.recipient = r }
 
 type recipientNamer interface{ Recipient() string }
@@ -85,21 +96,27 @@ type unwrapper interface{ Unwrap() Provider }
 // carries it. "" when p names none, which the usage recorder counts as a
 // missing recipient (§4.24 item 1).
 func RecipientFor(p Provider, model string) string {
+	if n, ok := leafFor(p, model).(recipientNamer); ok {
+		return n.Recipient()
+	}
+	return ""
+}
+
+// leafFor is the provider a call to p for model reaches: through wrappers
+// (Unwrap) and the router's route choice. nil when a wrapper holds none.
+func leafFor(p Provider, model string) Provider {
 	for i := 0; p != nil && i < 32; i++ {
 		if r, ok := p.(*Router); ok {
 			p, _, _ = r.providerFor(model)
 			continue
 		}
-		if n, ok := p.(recipientNamer); ok {
-			return n.Recipient()
-		}
 		u, ok := p.(unwrapper)
 		if !ok {
-			return ""
+			return p
 		}
 		p = u.Unwrap()
 	}
-	return ""
+	return nil
 }
 
 // StampRecipient sets r on the provider at or beneath p, for a client the

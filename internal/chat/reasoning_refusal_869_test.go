@@ -127,7 +127,7 @@ func TestReasoningRequests_CountsSent_869(t *testing.T) {
 }
 
 func resetReasoningRefusals() {
-	reasoningRefusals.Range(func(k, _ any) bool { reasoningRefusals.Delete(k); return true })
+	refusedReasoningLevels.Clear()
 }
 
 // The stream path retries a refusal once too, and remembers it (slice 2 code
@@ -154,7 +154,7 @@ func TestReasoningRefusal_StreamRetriesOnce_869(t *testing.T) {
 	if _, err := c.CompleteWithToolsStream(WithReasoningEffort(context.Background(), ReasoningEffortOff), []Message{{Role: "user", Content: "hi"}}, nil, nil); err != nil {
 		t.Fatalf("a stream refusal must be retried without the field: %v", err)
 	}
-	if calls.Load() != 2 || !reasoningRefused(srv.URL, "picky") {
-		t.Fatalf("calls %d, remembered %v; want 2 and true", calls.Load(), reasoningRefused(srv.URL, "picky"))
+	if later := reasoningLevelToSend(srv.URL, "picky", ReasoningEffortOff); calls.Load() != 2 || later != "" {
+		t.Fatalf("calls %d, later calls get %q; want 2 and no level", calls.Load(), later)
 	}
 }

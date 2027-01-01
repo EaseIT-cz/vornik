@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/approval"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Host actions: the Hermes approval transport
@@ -262,7 +263,9 @@ func (s *Service) FileHostAction(ctx context.Context, ns string, req HostActionR
 		return HostActionState{}, err
 	}
 	row := persistence.AgentApprovalRequestRow{ID: id, Namespace: ns, Kind: persistence.ApprovalKindHostAction,
-		Sentence: fmt.Sprintf("Hermes (%s) wants to run a command its safety rules flagged: %s.", ns, strings.TrimRight(description, ".")),
+		// Pushed as Vornik's own words, so without the caller's description:
+		// that is on the page, marked (GitHub #1737).
+		Sentence: fmt.Sprintf("Hermes (%s) wants to run a command its safety rules flagged.", ns),
 		Rendered: canon, RenderedSHA256: sum, Status: persistence.ApprovalPending, CreatedAt: now, ExpiresAt: deadline}
 	limit := persistence.ApprovalCap{MaxPending: MaxPendingHostActions, MaxRecent: MaxHostActionsPerHour, Since: now.Add(-time.Hour)}
 	if err := s.repo.CreateRequestCapped(ctx, row, limit, now); err != nil {
@@ -411,9 +414,9 @@ func hostClock(t, ref time.Time) string {
 
 // hostPage is what request.html shows for a host_action row.
 type hostPage struct {
-	Command, PatternKey, Surface string
-	Session                      bool
-	Choices                      []string
+	Command, Description, PatternKey, Surface string
+	Session                                   bool
+	Choices                                   []string
 	// Deadline is the sentence stating Vornik's own deadline.
 	Deadline string
 }
@@ -423,7 +426,7 @@ func (s *Service) hostPageData(r persistence.AgentApprovalRequestRow) *hostPage 
 	if !ok {
 		return nil
 	}
-	p := &hostPage{Command: doc.Command, PatternKey: doc.PatternKey, Choices: HostChoices(r)}
+	p := &hostPage{Command: textutil.EscapeControl(doc.Command), Description: textutil.EscapeControl(doc.Description), PatternKey: textutil.EscapeControl(doc.PatternKey), Choices: HostChoices(r)}
 	for _, c := range p.Choices {
 		p.Session = p.Session || c == ChoiceSession
 	}

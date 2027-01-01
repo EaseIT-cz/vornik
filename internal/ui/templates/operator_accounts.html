@@ -37,6 +37,7 @@
                     <div class="px-4 py-3 flex flex-wrap items-center gap-3 border-b border-dark-700/50">
                         <div class="min-w-0">
                             <div class="text-sm font-medium text-gray-100 truncate">{{$row.DisplayName}}</div>
+                            {{template "accountEmails" $row.Identities}}
                             <div class="text-xs text-gray-500 font-mono truncate">{{$row.UserID}}</div>
                         </div>
                         <div class="flex items-center gap-2">
@@ -53,7 +54,7 @@
                             {{if not $row.Awaiting}}
                                 {{if $row.AllProjects}}all projects{{else if $row.Projects}}{{range $i, $p := $row.Projects}}{{if $i}}, {{end}}<span class="font-mono">{{$p}}</span>{{end}}{{else}}—{{end}}
                             {{end}}
-                            · {{if gt $row.ActiveSessions 0}}<a href="/ui/operator/accounts/{{$row.UserID}}/sessions" class="text-brand-400 hover:text-brand-300">{{$row.ActiveSessions}} session{{if ne $row.ActiveSessions 1}}s{{end}} →</a>{{else}}0 sessions{{end}}
+                            · {{if gt $row.ActiveSessions 0}}<a href="/ui/admin/users/{{$row.UserID}}/sessions" class="text-brand-400 hover:text-brand-300">{{$row.ActiveSessions}} session{{if ne $row.ActiveSessions 1}}s{{end}} →</a>{{else}}0 sessions{{end}}
                         </div>
                     </div>
 
@@ -117,7 +118,7 @@
                             -->
                             {{if $.AssignableKeys}}
                             <form method="post" action="/ui/operator/accounts/{{$row.UserID}}/assign-key" class="flex flex-wrap items-center gap-2">
-                                <select name="key_id" required
+                                <select name="key_id" aria-label="API key" required
                                         class="rounded bg-dark-800 border border-control px-2 py-1 text-xs text-gray-200 w-full min-w-0 sm:w-auto sm:max-w-xs">
                                     <option value="">choose a key…</option>
                                     {{range $.AssignableKeys}}

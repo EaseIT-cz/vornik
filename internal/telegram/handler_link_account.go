@@ -40,9 +40,6 @@ type AccountLinker interface {
 // `/link <code>` meaning exactly what it meant before Phase 4.
 func (b *Bot) SetAccountLinker(l AccountLinker) {
 	b.accountLinker = l
-	if b.redemptionLimiter == nil {
-		b.redemptionLimiter = chatauth.NewRedemptionLimiter()
-	}
 }
 
 // tryAccountLinkCode attempts the §5.2 redemption and reports whether it
@@ -58,15 +55,6 @@ func (b *Bot) tryAccountLinkCode(ctx context.Context, chatID, userID int64, code
 		return false, nil
 	}
 	externalID := strconv.FormatInt(userID, 10)
-	// Redemption is reachable BEFORE authorization (§5.1's exception), so it
-	// is a surface anyone who can message the bot can reach. The code space
-	// makes a blind search hopeless, but that is an arithmetic argument and
-	// this is a mechanism — and the OTP flow it shares a command with has
-	// carried a lockout all along.
-	if !b.redemptionLimiter.Allow("telegram", externalID) {
-		return true, b.sendMessage(ctx, chatID,
-			"Too many link attempts. Wait a few minutes and try again — your code has not been used.")
-	}
 	user, err := b.accountLinker.RedeemLinkCode(ctx, code, "telegram", externalID, externalID)
 	switch {
 	case errors.Is(err, authz.ErrIdentityAlreadyLinked):
@@ -102,6 +90,18 @@ func (b *Bot) tryAccountLinkCode(ctx context.Context, chatID, userID int64, code
 			"This Telegram identity now authorizes through that account: its role and project access apply here, "+
 			"and disabling the account removes access from this chat too.",
 		user.DisplayName))
+}
+
+// refusalMessage says why a person is refused. To link is no remedy for one
+// whose account has no access, nor while the account store does not answer.
+func (b *Bot) refusalMessage(d chatauth.Decision) string {
+	switch {
+	case d.ResolverUnavailable:
+		return "I can't check your access right now. Try again shortly; linking this chat again won't help."
+	case d.NoAccess:
+		return "Your Vornik account has no access to a project. The administrator of this Vornik can give you access."
+	}
+	return b.unauthorizedMessage()
 }
 
 // unauthorizedMessage is the refusal an unlinked speaker sees.

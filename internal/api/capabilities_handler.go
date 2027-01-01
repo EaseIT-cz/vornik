@@ -216,6 +216,9 @@ func (s *Server) featureFlags() map[string]bool {
 		// GitHub #1115 stage 3: subscribe/unsubscribe take a per-key event
 		// webhook (agent admin keys; the push loop delivers it).
 		"companion-subscribe": s.companionSubscriber != nil,
+		// GitHub #1155: propose_schedule, list_schedules, remove_schedule for
+		// a broker-project key; each schedule is approved on the paired phone.
+		"companion-schedules": s.keySchedules.on(),
 		// LLD 22, "Memory the user can see" (GitHub #119 item 6): memory_list
 		// is served. Bundles fall back to recent_memory when it is absent.
 		"companion-memory-list": s.memoryListAdapter() != nil,

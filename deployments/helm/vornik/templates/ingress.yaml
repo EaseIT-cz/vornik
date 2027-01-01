@@ -19,12 +19,26 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
+          {{- if and $.Values.cluster.enabled $.Values.cluster.worker.enabled }}
+          {{- /* A ui node serves no API and runs no task: what reads or steers a
+                 run, reads its files or shows the daemon's own state goes to the
+                 workers. */}}
+          {{- range list "/api" "/v1" "/a2a" "/.well-known/agent.json" "/ui/tasks" "/ui/executions" "/ui/artifacts" "/ui/projects" "/ui/mcp" "/ui/admin" }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "vornik.workerFullname" $ }}
+                port:
+                  number: {{ $.Values.service.port }}
+          {{- end }}
+          {{- end }}
           {{- range .paths }}
           - path: {{ .path }}
             pathType: {{ .pathType }}
             backend:
               service:
-                name: {{ include "vornik.fullname" $ }}
+                name: {{ include "vornik.ingressService" $ }}
                 port:
                   number: {{ $.Values.service.port }}
           {{- end }}

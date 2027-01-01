@@ -43,8 +43,7 @@ func (r ClearResult) Total() int64 { return r.Mentions + r.Edges + r.Entities + 
 //
 // CHUNKS ARE NOT THE WHOLE SURFACE. Deleting chunks cascades entity_mentions by
 // FK and stops. knowledge_entities and knowledge_edges survive, and they are on
-// the retrieval path — internal/memory/query_expander.go seeds expansion from
-// knowledge_entities, and internal/memory/graph/searcher.go searches entities,
+// the retrieval path — internal/memory/graph/searcher.go searches entities,
 // edges and mentions. A chunk-only wipe of the real bench database left 3,545
 // entities and 2,392 edges behind, all still queryable. So the clear covers the
 // graph too, in dependency order.

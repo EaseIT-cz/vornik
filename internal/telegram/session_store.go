@@ -19,12 +19,9 @@ package telegram
 // conversation.ErrSpeakerUnknown without touching the dispatcher,
 // so unauthorised callers can't burn LLM budget.
 //
-// Project-access revocation is NOT handled here — the Bot's
-// HandleMessage layer detects the mid-flight revocation case
-// (operator narrowed the allowlist after a chat pinned a project)
-// and clears the pin before invoking the receiver, so this store
-// can trust that any non-empty activeProjects[chatID] is still
-// permitted.
+// Whether the person may use the chat's active project is asked twice: by
+// Bot.HandleMessage, which answers them (refuseActiveProject), and by Load,
+// which gives a turn without access nothing (GitHub #1446).
 
 import (
 	"context"
@@ -33,6 +30,7 @@ import (
 	"io"
 	"strconv"
 
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/dispatcher"
@@ -86,24 +84,18 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 	// so the rehydrate below reads the row.
 	s.bot.fenceChat(ctx, chatID)
 
-	// Restart / replica-failover rehydrate. On the first touch of a chat with
-	// no in-memory lane, pull the persisted (bare-chat-id = ACTIVE) row — which
-	// restores BOTH the active-project pin and that lane's history — before we
-	// resolve which lane this turn uses. Errors are logged inside the persister
-	// and ignored here (a transient DB blip just degrades to a fresh session).
-	if persister := s.bot.sessionPersisterRef(); persister != nil && !s.bot.hasAnyInMemorySession(chatID) {
-		if hist, ap, found, err := persister.Load(ctx, msg.SessionID); err == nil && found {
-			s.bot.setActiveProject(chatID, ap)
-			s.bot.hydrateSession(chatID, ap, hist)
-		}
-	}
+	// Restart / replica-failover rehydrate, also done before the bot's own
+	// check. Errors are logged inside the persister and ignored here (a
+	// transient DB blip just degrades to a fresh session).
+	s.bot.restoreChat(ctx, chatID)
 	// A task-completion followup pins this turn to the completed task's project
 	// (ChannelSpecific["project_override"]); otherwise use the chat's active
 	// project. This is what makes T-3641's followup run under ITS project's
 	// lead + lane, not whatever the operator switched to afterward.
+	began := s.bot.projectChoice(chatID)
 	project := msg.ChannelSpecific["project_override"]
 	if project == "" {
-		project = s.bot.getActiveProject(chatID)
+		project = began.Project
 	}
 	// SpeakerID is optional on synthetic / system inbounds. Only
 	// parse + check when it's present so server-internal callers
@@ -119,6 +111,12 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 			return dispatcher.Session{}, conversation.ErrSpeakerUnknown
 		}
 	}
+	// The project of the turn can come from the stored row, which is older than
+	// the person's present access: without it neither project nor history is
+	// given (GitHub #1446).
+	if allowed := s.bot.projectsForTurn(chatID, userID, project); project != "" && !authz.ScopeAllows(allowed, project) {
+		return dispatcher.Session{}, conversation.ErrSpeakerUnknown
+	}
 
 	conv := s.bot.getConversation(chatID, project)
 	// MessagesForLLM applies read-path compaction when a compactor is wired
@@ -126,6 +124,13 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 	// payload GetMessages() would. Persistence (Append) still stores raw
 	// history — compaction is a send-time view only.
 	history := conv.MessagesForLLM()
+	// In a group the others' messages are not this person's words (GitHub
+	// #1751). A turn that the bot starts has the access of the group's project
+	// only, and goes on with what was asked.
+	var stored map[string]string
+	if chatID < 0 && userID != 0 {
+		history, stored = markOthers(history, userID)
+	}
 	// The dispatcher runs under THIS turn's project (followup override or the
 	// chat's active pin), which drives the lead persona below.
 	activeProject := project
@@ -133,10 +138,12 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 
 	sess := dispatcher.Session{
 		History:            history,
+		StoredText:         stored,
 		ActiveProject:      activeProject,
+		ProjectChoice:      began.Choice,
 		ChatID:             chatID,
 		FileSender:         artifactChatSender{bot: s.bot, chatID: chatID},
-		AllowedProjects:    s.bot.AllowedProjectsForUser(userID),
+		AllowedProjects:    s.bot.projectsForTurn(chatID, userID, project),
 		ContextTier:        chat.TierFromUsage(estimatedTokens, s.bot.config.MaxHistoryTokens),
 		ContextHeadroomPct: chat.HeadroomPct(estimatedTokens, s.bot.config.MaxHistoryTokens),
 	}
@@ -149,7 +156,7 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 	if s.registry != nil && activeProject != "" {
 		project := s.registry.GetProject(activeProject)
 		if project != nil {
-			sess.AvailableProjects = s.bot.getProjectListForUser(userID)
+			sess.AvailableProjects = s.bot.projectsIn(sess.AllowedProjects)
 			if leadPrompt, _ := dispatcher.ResolveLeadPrompt(s.registry, activeProject); leadPrompt != "" {
 				swarm := s.registry.GetSwarm(project.SwarmID)
 				sess.LeadSystemPrompt = dispatcher.BuildLeadSystemPrompt(project, swarm, leadPrompt, sess.AvailableProjects)
@@ -160,12 +167,29 @@ func (s *SessionStore) Load(ctx context.Context, msg conversation.ChannelMessage
 	return sess, nil
 }
 
-// Append implements dispatcher.SessionStore. Mirrors the legacy
-// waiter goroutine's post-turn side effects: switch_project flips
-// the chat's pin; the dispatcher's full post-turn message slice
-// replaces the chat's conversation history (matches the
-// "dispatcher.Result.Messages is authoritative" contract that the
-// GitHub store also follows).
+// restoreChat loads the stored conversation of a chat that this process does
+// not hold, with its active project (a restart, or another node before). The
+// caller then asks whether the person may use that project.
+func (b *Bot) restoreChat(ctx context.Context, chatID int64) {
+	persister := b.sessionPersisterRef()
+	if persister == nil || b.hasAnyInMemorySession(chatID) {
+		return
+	}
+	if history, project, found, err := persister.Load(ctx, strconv.FormatInt(chatID, 10)); err == nil && found {
+		kept := dispatcher.WithoutOldSwitch(history, project)
+		if cut := len(history) - len(kept); cut > 0 {
+			b.logger.Warn().Int64("chat_id", chatID).Str("project_id", project).Int("messages", cut).
+				Msg("telegram: cut the part of a stored conversation that may come from another project (GitHub #1473)")
+		}
+		b.setActiveProject(chatID, project)
+		b.hydrateSession(chatID, project, chat.WithoutGroupResults(chatID, kept))
+	}
+}
+
+// Append implements dispatcher.SessionStore. The dispatcher's full post-turn
+// message slice replaces the conversation in which the turn began
+// (result.Began), also when the turn switched the project: another project's
+// conversation gets nothing of it (GitHub #1473).
 func (s *SessionStore) Append(ctx context.Context, msg conversation.ChannelMessage, result dispatcher.Result) error {
 	if len(result.Messages) == 0 {
 		// Defensive: empty post-turn Messages would wipe history.
@@ -178,42 +202,67 @@ func (s *SessionStore) Append(ctx context.Context, msg conversation.ChannelMessa
 		return fmt.Errorf("telegram: Append SessionID %q is not a chat_id: %w", msg.SessionID, err)
 	}
 
-	// The project this turn ran under: a followup override, else the chat's
-	// active pin (captured before any switch below).
-	turnProject := msg.ChannelSpecific["project_override"]
-	if turnProject == "" {
-		turnProject = s.bot.getActiveProject(chatID)
-	}
-	// A switch_project within the turn moves the ACTIVE pin and lands the
-	// post-turn history in the destination lane.
-	laneProject := turnProject
-	if result.NewProject != "" && result.NewProject != s.bot.getActiveProject(chatID) {
-		s.bot.setActiveProject(chatID, result.NewProject)
-		laneProject = result.NewProject
-	}
-
-	// Replace the lane's in-memory history with the authoritative post-turn
-	// slice. In-memory-only reset so a NON-active followup lane doesn't delete
-	// the persisted active row.
-	s.bot.resetInMemoryConversation(chatID, laneProject)
-	conv := s.bot.getConversation(chatID, laneProject)
-	for _, m := range result.Messages {
+	messages := chat.WithoutGroupResults(chatID, result.Messages)
+	lane := result.Began.Project
+	s.bot.resetInMemoryConversation(chatID, lane)
+	conv := s.bot.getConversation(chatID, lane)
+	for _, m := range messages {
 		conv.AddMessage(m)
 	}
 
-	// Persist ONLY the ACTIVE lane (bare chat id) so a restart restores the
-	// operator's current conversation. A followup to a non-active project
-	// updates its lane in memory but must not clobber the persisted active row.
-	// Save is an upsert (one row per turn).
-	if laneProject == s.bot.getActiveProject(chatID) {
-		if persister := s.bot.sessionPersisterRef(); persister != nil {
-			if err := persister.Save(ctx, msg.SessionID, laneProject, result.Messages); errors.Is(err, sessionstore.ErrSessionMoved) {
-				// Erased or moved while this turn ran: keep no lane of it.
-				s.bot.dropChatLanes(chatID)
-			}
-		}
+	// Only a person's turn can switch the chat. A follow-up that the bot starts
+	// after a task has no speaker, and nobody asked it to move them.
+	speaker, err := strconv.ParseInt(msg.SpeakerID, 10, 64)
+	asked := err == nil && result.NewProject != ""
+	switched := asked && s.bot.switchAfterTurn(chatID, result.Began, result.NewProject)
+
+	// One row per chat: the active project with its own conversation, so a
+	// restart neither undoes a switch nor a /project sent during the turn. A
+	// conversation that is not active stays in memory only.
+	active := s.bot.getActiveProject(chatID)
+	history := messages
+	if active != lane {
+		history = s.bot.getConversation(chatID, active).GetMessages()
+	}
+	s.saveActive(ctx, chatID, active, history)
+	if asked {
+		s.tellSwitch(ctx, chatID, speaker, active, switched, result)
 	}
 	return nil
+}
+
+// tellSwitch says where the chat's next message goes, after a turn that asked
+// for another project. It says nothing when the chat was there already.
+func (s *SessionStore) tellSwitch(ctx context.Context, chatID, speaker int64, active string, switched bool, result dispatcher.Result) {
+	s.bot.logger.Info().Int64("chat_id", chatID).Str("from", result.Began.Project).Str("to", result.NewProject).
+		Str("active", active).Bool("switched", switched).Msg("telegram: a turn asked for another project")
+	var text string
+	switch {
+	case switched:
+		text = fmt.Sprintf("Switched to project '%s'. The next message continues the conversation of that project.", active)
+	case active != result.NewProject:
+		text = fmt.Sprintf("This chat stays in project '%s', chosen meanwhile.", active)
+	default:
+		return
+	}
+	if err := s.bot.sendMessage(ctx, chatID, text); err != nil {
+		s.bot.logger.Warn().Err(err).Int64("chat_id", chatID).Msg("telegram: the chat was not told which project is active")
+	}
+	if switched {
+		s.bot.offerMission(ctx, chatID, speaker, active)
+	}
+}
+
+// saveActive writes the chat's one stored row.
+func (s *SessionStore) saveActive(ctx context.Context, chatID int64, project string, history []chat.Message) {
+	persister := s.bot.sessionPersisterRef()
+	if persister == nil {
+		return
+	}
+	if err := persister.Save(ctx, strconv.FormatInt(chatID, 10), project, history); errors.Is(err, sessionstore.ErrSessionMoved) {
+		// Erased or moved while this turn ran: keep no lane of it.
+		s.bot.dropChatLanes(chatID)
+	}
 }
 
 // Compile-time guard: *SessionStore satisfies the dispatcher

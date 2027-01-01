@@ -6,11 +6,16 @@ import (
 	"testing"
 
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/persistence"
 )
 
 type stubCommittedChecker struct {
 	committed bool
 	err       error
+}
+
+func (stubCommittedChecker) ListByOperator(context.Context, string, int) ([]*persistence.InstallationOnboardingSession, error) {
+	return nil, nil
 }
 
 func (s stubCommittedChecker) HasCommitted(context.Context) (bool, error) {
@@ -213,5 +218,21 @@ func TestDetector_NilSessions_SkipsDurableCheck(t *testing.T) {
 	status := d.Detect(context.Background())
 	if status.Source != "heuristic" {
 		t.Fatalf("expected heuristic source when sessions is nil, got %q", status.Source)
+	}
+}
+
+// #944 (2026-12-25, both coding agents on a clean VM): after a complete setup
+// with keyword-only memory (#940), setup/status still answered
+// fresh_install:true, so Runbook A4's last check failed and the console kept
+// opening the setup guide.
+func TestDetector_KeywordOnlyMemoryIsASetUpInstall_944(t *testing.T) {
+	cfg := &config.Config{
+		Chat:     config.ChatConfig{Endpoint: "http://chat.example", Model: "gpt-4.1"},
+		Telegram: config.TelegramConfig{DispatcherProjectID: "assistant"},
+		Memory:   config.MemoryConfig{Enabled: true},
+	}
+	status := Detector{Config: cfg}.Detect(context.Background())
+	if status.FreshInstall || !status.Onboarded || len(status.Reasons) != 0 {
+		t.Fatalf("keyword-only memory after a complete setup: got %+v, want onboarded with no reasons", status)
 	}
 }

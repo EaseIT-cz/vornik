@@ -147,6 +147,19 @@ func TestResolveOperatorCheckpointAction(t *testing.T) {
 	})
 }
 
+// GitHub #1464 (found in review): the answer of a person under a restriction is
+// withheld from the run, and the answer to the question before it was taken for
+// the latest one, so its action would have run a second time.
+func TestResolveOperatorCheckpointAction_1464_AnEarlierAnswerDoesNotActAgain(t *testing.T) {
+	first := checkpointMsg(t, []CheckpointOption{{ID: "a", Label: "Other workflow",
+		Action: &CheckpointOptionAction{Type: CheckpointActionRerouteWorkflow, Workflow: "other"}}})
+	thread := []*persistence.TaskMessage{first, answerMsg(checkpointMsgID, "a")}
+	require.NotNil(t, resolveOperatorCheckpointAction(thread))
+	second := checkpointMsg(t, []CheckpointOption{{ID: "b", Label: "Go on"}})
+	second.ID = "cp2"
+	assert.Nil(t, resolveOperatorCheckpointAction(append(thread, second)))
+}
+
 func TestCheckpointAnswerChoice(t *testing.T) {
 	assert.Equal(t, "x", checkpointAnswerChoice(json.RawMessage(`{"choice":"x"}`)))
 	assert.Equal(t, "", checkpointAnswerChoice(nil))

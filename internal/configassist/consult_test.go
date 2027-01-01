@@ -300,3 +300,46 @@ func TestPropose_ConsultToolPresenceAndRecord(t *testing.T) {
 		t.Fatal("consult disabled → no call, no record")
 	}
 }
+
+// GitHub #1486: the switch's own events. The daemon reconciles at the start and
+// after a reload, so a repeated look records nothing, and a change of the peer
+// is recorded as the destination changing.
+func TestReconcileConsultToggle1486(t *testing.T) {
+	ctx, a := context.Background(), &newestFirst{}
+	for i, step := range []struct {
+		enabled bool
+		peer    string
+		rows    int
+		action  string
+	}{
+		{false, "", 0, ""},
+		{true, "one", 1, ConsultActionEnabled},
+		{true, "one", 1, ConsultActionEnabled},
+		{true, "two", 2, ConsultActionEnabled},
+		{false, "two", 3, ConsultActionDisabled},
+		{false, "", 3, ConsultActionDisabled},
+	} {
+		if err := ReconcileConsultToggle(ctx, a, step.enabled, step.peer); err != nil {
+			t.Fatal(err)
+		}
+		if len(a.rows) != step.rows || step.rows > 0 && a.rows[step.rows-1].Action != step.action {
+			t.Fatalf("step %d: %d rows, %+v", i, len(a.rows), a.actions())
+		}
+	}
+	if err := ReconcileConsultToggle(ctx, nil, true, "one"); err == nil {
+		t.Fatal("on, and nothing can record it")
+	}
+	if err := ReconcileConsultToggle(ctx, nil, false, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newestFirst lists as the repositories do.
+type newestFirst struct{ fakeAudit }
+
+func (a *newestFirst) List(_ context.Context, _ persistence.AdminAuditFilter) ([]*persistence.AdminAuditEntry, error) {
+	if len(a.rows) == 0 {
+		return nil, nil
+	}
+	return a.rows[len(a.rows)-1:], nil
+}

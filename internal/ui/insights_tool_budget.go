@@ -199,43 +199,31 @@ type budgetTrigger struct {
 }
 
 // loadBudgetAdvisory reads active/promoted budget-domain instincts from the
-// repo and returns the advisory block. Returns nil when the repo is nil, when
-// there are no matching rows, or on error (fail-soft). projectID may be "" to
-// read all projects.
-func loadBudgetAdvisory(ctx context.Context, repo persistence.InstinctRepository, projectID string) *budgetAdvisoryBlock {
+// repo and builds the advisory block: of the given projects, of all with nil
+// (resolveProjectScope's rule). Nil when the repo is nil, a read fails or there
+// is no row, so the page renders without the block.
+func loadBudgetAdvisory(ctx context.Context, repo persistence.InstinctRepository, projectIDs []string) *budgetAdvisoryBlock {
 	if repo == nil {
 		return nil
 	}
 	domain := persistence.InstinctDomainBudget
-	// Read active instincts.
-	activeStatus := persistence.InstinctStatusActive
-	filterActive := persistence.InstinctFilter{
-		Domain: &domain,
-		Status: &activeStatus,
+	scopes := []*string{nil} // one read without a project filter
+	if projectIDs != nil {
+		scopes = nil
+		for i := range projectIDs {
+			scopes = append(scopes, &projectIDs[i])
+		}
 	}
-	if projectID != "" {
-		filterActive.ProjectID = &projectID
+	var activeRows []*persistence.Instinct
+	for _, project := range scopes {
+		for _, status := range []string{persistence.InstinctStatusActive, persistence.InstinctStatusPromoted} {
+			rows, err := repo.List(ctx, persistence.InstinctFilter{Domain: &domain, Status: &status, ProjectID: project})
+			if err != nil {
+				return nil
+			}
+			activeRows = append(activeRows, rows...)
+		}
 	}
-	activeRows, err := repo.List(ctx, filterActive)
-	if err != nil {
-		// fail-soft: return nil so the page renders without the block
-		return nil
-	}
-	// Read promoted instincts.
-	promotedStatus := persistence.InstinctStatusPromoted
-	filterPromoted := persistence.InstinctFilter{
-		Domain: &domain,
-		Status: &promotedStatus,
-	}
-	if projectID != "" {
-		filterPromoted.ProjectID = &projectID
-	}
-	promotedRows, err := repo.List(ctx, filterPromoted)
-	if err != nil {
-		return nil
-	}
-
-	activeRows = append(activeRows, promotedRows...)
 	if len(activeRows) == 0 {
 		return nil
 	}
@@ -396,9 +384,9 @@ func (s *Server) InsightsToolBudget(w http.ResponseWriter, r *http.Request) {
 
 	// Advisory block: populated whenever the instinct repo is wired,
 	// regardless of whether tool-audit data is available. Nil-guarded
-	// inside loadBudgetAdvisory. Uses the explicit project (advisory is
-	// per-project; for the All view it stays daemon/global as before).
-	data.Advisory = loadBudgetAdvisory(ctx, s.instinctRepo, data.ProjectID)
+	// inside loadBudgetAdvisory. "All" is the caller's projects here too: it
+	// listed every project's rows to a caller limited to some (#1393).
+	data.Advisory = loadBudgetAdvisory(ctx, s.instinctRepo, queryIDs)
 	attachBudgetLift(ctx, s.instinctLiftRepo, data.Advisory)
 
 	s.render(w, "insights_tool_budget.html", data)

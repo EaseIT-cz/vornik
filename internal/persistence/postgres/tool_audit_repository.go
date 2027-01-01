@@ -79,7 +79,7 @@ func (r *ToolAuditRepository) List(ctx context.Context, filter persistence.ToolA
 		argPos++
 	}
 
-	query += " ORDER BY created_at DESC"
+	query += " ORDER BY created_at DESC, id DESC"
 	if filter.PageSize > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argPos)
 		args = append(args, filter.PageSize)

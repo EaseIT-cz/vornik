@@ -45,6 +45,9 @@ func runUIDirective(t *testing.T, status persistence.TaskStatus) (string, *uiDir
 	t.Helper()
 	called := &uiDirectiveCall{}
 	taskRepo := &mocks.MockTaskRepository{
+		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
+			return &persistence.Task{ID: id, ProjectID: "p1", Status: status, MaxAttempts: 6}, nil
+		},
 		RequeueTerminalTaskFunc: func(_ context.Context, _ string, attempt, maxAtts int) (bool, error) {
 			called.requeueTerminal = true
 			called.requeueAttempt = attempt

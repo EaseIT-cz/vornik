@@ -9,12 +9,16 @@ import (
 // forward (GitHub #994).
 const RestrictedCheckpointText = "This checkpoint is restricted under Art 18; answer it in the console."
 
+// restrictedCheckpointMeta names a kind that no chat may answer. Without a kind a
+// withheld budget question looked like a plain one, and a chat could answer it.
+const restrictedCheckpointMeta = `{"kind":"restricted"}`
+
 // RestrictedCheckpoints wraps the task-message repository that channels read
-// open checkpoints from (Telegram, the steering notifier). A checkpoint linked
+// open checkpoints from (Telegram, Slack, the steering notifier). A checkpoint linked
 // to a subject under an active Art 18 restriction comes back with its
 // question replaced by RestrictedCheckpointText and no options (labels can
-// carry the same personal data), so nothing of it leaves the host; a failed
-// check does the same (GitHub #994, GDPR design §4.27.5 item 8). Every other
+// carry the same personal data), so nothing of it leaves the host, and with a
+// kind that steering refuses to answer from a chat; a failed check does the same (GitHub #994, GDPR design §4.27.5 item 8). Every other
 // method passes through, and the console and the API keep the plain
 // repository: the operator reads the checkpoint there, marked.
 type RestrictedCheckpoints struct {
@@ -44,6 +48,6 @@ func (r *RestrictedCheckpoints) GetOpenCheckpoint(ctx context.Context, taskID st
 	}
 	withheld := *cp
 	withheld.Content = RestrictedCheckpointText
-	withheld.Metadata = nil
+	withheld.Metadata = []byte(restrictedCheckpointMeta)
 	return &withheld, nil
 }

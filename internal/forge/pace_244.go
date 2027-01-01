@@ -8,6 +8,7 @@ package forge
 // (forge-provider-design.md §10.2).
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,17 +73,16 @@ func GateFor(key string) *Gate {
 	return g
 }
 
-type errHeld struct{ until time.Time }
-
-func (e errHeld) Error() string {
-	return "forge: the credential is rate-limited until " + e.until.UTC().Format(time.RFC3339) + "; not sent"
+func errHeld(until time.Time) error {
+	return &rateLimitError{until: until,
+		error: errors.New("forge: the credential is rate-limited until " + until.UTC().Format(time.RFC3339) + "; not sent")}
 }
 
 func (g *Gate) admit(write bool, now time.Time) (time.Duration, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if now.Before(g.holdUntil) {
-		return 0, errHeld{until: g.holdUntil}
+		return 0, errHeld(g.holdUntil)
 	}
 	if !write {
 		return 0, nil
@@ -103,7 +103,7 @@ func (g *Gate) held(now time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if now.Before(g.holdUntil) {
-		return errHeld{until: g.holdUntil}
+		return errHeld(g.holdUntil)
 	}
 	return nil
 }

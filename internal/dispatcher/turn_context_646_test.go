@@ -39,7 +39,6 @@ func TestCompactTurnToolResults_646(t *testing.T) {
 	msgs = append(msgs, batch("c2", "get_task_status", "small")...)
 	msgs = append(msgs, batch("c3", "memory_search", big)...)
 	msgs = append(msgs, batch("c4", "web_fetch", big)...)
-	msgs[2].CachePrefix = true
 	orig := append([]chat.Message(nil), msgs...)
 
 	out, stat := compactTurnToolResults(msgs, 6)
@@ -197,7 +196,7 @@ func TestTurnPromptStaysBounded_646(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		p := &sizeRecordingProvider{steps: 5}
 		a := NewAgent(p, nil, nil, nil, nil, WithMaxIterations(10), WithMCPManager(&stubMCP{out: strings.Repeat("r", 25000)}))
-		req := Request{Messages: []chat.Message{{Role: "user", Content: "go"}}, Project: "assistant"}
+		req := Request{Messages: []chat.Message{{Role: "user", Content: "go"}}, Project: "assistant", AllowedProjects: []string{"assistant"}}
 		var res Result
 		if stream {
 			res = a.ProcessStreaming(context.Background(), req, func(string) {})

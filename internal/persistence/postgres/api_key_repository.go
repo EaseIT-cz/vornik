@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
@@ -121,17 +122,17 @@ func createAPIKey(ctx context.Context, q DBTX, key *persistence.APIKey) error {
 // follows finds none to delete.
 func (r *APIKeyRepository) CreateRotated(ctx context.Context, fresh *persistence.APIKey, priorID string) error {
 	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
-		if fresh.AgentAdmin {
-			if _, err := q.ExecContext(ctx, `UPDATE api_keys SET revoked_at = NOW()
-				WHERE id = $1 AND agent_admin AND revoked_at IS NULL`, priorID); err != nil {
-				return mapDBError(err)
-			}
+		// The old key ends here, not in the caller's later revoke: its owner
+		// moves below, and a live key without an owner skips the disabled
+		// account check (GitHub #1193).
+		if _, err := q.ExecContext(ctx, `UPDATE api_keys SET revoked_at = NOW()
+			WHERE id = $1 AND revoked_at IS NULL`, priorID); err != nil {
+			return mapDBError(err)
 		}
 		if err := createAPIKey(ctx, q, fresh); err != nil {
 			return err
 		}
-		_, err := q.ExecContext(ctx, `UPDATE companion_subscriptions SET api_key_id = $1 WHERE api_key_id = $2`, fresh.ID, priorID)
-		return mapDBError(err)
+		return mapDBError(persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(n int) string { return "$" + strconv.Itoa(n) }))
 	})
 }
 

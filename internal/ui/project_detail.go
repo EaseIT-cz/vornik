@@ -17,6 +17,7 @@ import (
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/projectarchive"
 	"vornik.io/vornik/internal/ratelimit"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/textutil"
@@ -115,6 +116,9 @@ type ProjectDetailData struct {
 	NextAutonomyTickISO  string // RFC3339 for the client-side ticker
 	LastAutonomyOutcome  string // most-recent eval outcome string
 	LastAutonomyAgoLabel string // "3m 24s ago" — pre-rendered
+	// AutonomyStopped says why no autonomous task starts, when the last tick
+	// met the open failure circuit (GitHub #1553).
+	AutonomyStopped string
 	// Observe mode (GitHub #602): the would-starts of the last 7 days and
 	// the latest proposals, so the operator sees what autonomy would do.
 	ObserveWouldStart7d int
@@ -217,6 +221,9 @@ type ProjectLifecyclePanel struct {
 	// IsArchived gates whether the banner appears (true) or the
 	// Danger zone panel (false).
 	IsArchived bool
+	// MayChange shows the archive, restore and delete buttons: an
+	// administrator, or a managed instance's owner (GitHub #1437).
+	MayChange bool
 	// ArchivedAt / ScheduledDeleteAt are pre-formatted display
 	// timestamps. ISO RFC3339 ones live in the JS-friendly
 	// fields below.
@@ -238,7 +245,10 @@ type ProjectLifecyclePanel struct {
 	// delete this project failed (GitHub #365). Empty when it has not
 	// failed, or the daemon restarted since (the audit log keeps
 	// project.delete.failed).
-	LastDeleteError    string
+	LastDeleteError string
+	// Restricted says how many records are under a restriction (Art 18), so that
+	// the deletion waits (GitHub #1474). Empty when none are.
+	Restricted         string
 	LastDeleteFailedAt string
 	// GracePresets feeds the archive form's "grace period"
 	// dropdown — fixed list so operators don't have to type a
@@ -364,16 +374,26 @@ type ReminderTileRow struct {
 // failed attempt, when the wired sweeper reports one: without it a failed wipe
 // left the banner reading "due now (sweeper will pick up on next tick)"
 // indefinitely (GitHub #365).
-func (s *Server) projectLifecyclePanel(p *registry.Project) ProjectLifecyclePanel {
+func (s *Server) projectLifecyclePanel(ctx context.Context, p *registry.Project) ProjectLifecyclePanel {
 	panel := buildProjectLifecyclePanel(p)
 	if !panel.IsArchived || p == nil {
 		return panel
+	}
+	if c, ok := s.archiveLifecycle.(archiveRestrictedCounter); ok {
+		held, err := c.RestrictedRecords(ctx, p.ID)
+		switch {
+		case err != nil:
+			s.logger.Warn().Err(err).Str("project_id", p.ID).Msg("archived banner: records under a restriction not counted")
+			panel.Restricted = "Records under a restriction (GDPR Art 18) could not be counted"
+		case held.Records > 0:
+			panel.Restricted = projectarchive.RestrictedText(held)
+		}
 	}
 	rep, ok := s.archiveSweeper.(archiveOutcomeReporter)
 	if !ok {
 		return panel
 	}
-	if o, ok := rep.LastOutcome(p.ID); ok && o.Err != nil {
+	if o, ok := rep.LastOutcome(p.ID); ok && o.Err != nil && projectarchive.Restricted(o.Err) == nil {
 		panel.LastDeleteError = o.Err.Error()
 		panel.LastDeleteFailedAt = o.At.Format("2006-01-02 15:04:05 MST")
 		if panel.Overdue {
@@ -557,6 +577,8 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lifecycle := s.projectLifecyclePanel(r.Context(), project)
+	lifecycle.MayChange = s.mayUseOwnerSurface(r, api.SurfaceProjectLifecycle)
 	data := ProjectDetailData{
 		Title:           projectPageTitle(view, projectID),
 		CurrentPage:     "projects",
@@ -566,7 +588,7 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		SpendSort:       spendSort,
 		SpendDir:        spendDir,
 		SpendBaseURL:    sortBaseURL(r),
-		Lifecycle:       s.projectLifecyclePanel(project),
+		Lifecycle:       lifecycle,
 		FlashArchived:   r.URL.Query().Get("archived") == "1",
 		FlashUnarchived: r.URL.Query().Get("unarchived") == "1",
 		// The slow panels render as placeholders and load from their own
@@ -866,7 +888,7 @@ func truncateSummary(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }
 
 // parseTaskLimit reads the ?limit=N query string and returns the
@@ -1121,6 +1143,9 @@ func (s *Server) populateProjectHomepageAutonomy(ctx context.Context, project *r
 	data.NextAutonomyTickETA = humanizeEta(data.NextAutonomyTickAt.Sub(now))
 	data.NextAutonomyTickISO = data.NextAutonomyTickAt.Format(time.RFC3339)
 	data.LastAutonomyOutcome = last.Outcome
+	if last.Outcome == persistence.AutonomyOutcomeCircuitOpen {
+		data.AutonomyStopped = last.Reason
+	}
 	data.LastAutonomyAgoLabel = humanizeAgo(now.Sub(last.CreatedAt))
 	if project.Autonomy.Observe {
 		s.populateObserveSummary(listCtx, projectID, now, data)

@@ -39,7 +39,6 @@ func (f *fakePromptRepo) Save(_ context.Context, _ persistence.StepPromptPart, b
 func (f *fakePromptRepo) Get(context.Context, string) (*persistence.StepPrompt, error) {
 	return nil, persistence.ErrNotFound
 }
-func (f *fakePromptRepo) PruneUnreferenced(context.Context) (int64, error) { return 0, nil }
 
 // The double keeps the miss contract the real repositories keep: an absent
 // part is ErrNotFound, never (nil, nil).
@@ -60,11 +59,11 @@ func writePromptFile(t *testing.T, dir, content string) {
 func TestReadStepPromptFile_AbsentOrBrokenIsNil(t *testing.T) {
 	dir := t.TempDir()
 	logger := zerolog.Nop()
-	if got := readStepPromptFile(filepath.Join(dir, stepPromptFileName), &logger, "e", "s"); got != nil {
+	if got := readStepPromptFile(dir, &logger, "e", "s"); got != nil {
 		t.Fatalf("absent file must read as nil, got %+v", got)
 	}
 	writePromptFile(t, dir, "{not json")
-	if got := readStepPromptFile(filepath.Join(dir, stepPromptFileName), &logger, "e", "s"); got != nil {
+	if got := readStepPromptFile(dir, &logger, "e", "s"); got != nil {
 		t.Fatalf("unparseable file must read as nil, got %+v", got)
 	}
 	e := &Executor{logger: logger}
@@ -80,7 +79,7 @@ func TestPersistStepPrompt_HashesAreOfTheStoredBytes(t *testing.T) {
 		`"user":{"sha256":"`+persistence.HashStepPrompt(usr)+`","body":"Plan it."},`+
 		`"tools":{"sha256":"`+persistence.HashStepPrompt(tools)+`","body":"[{\"type\":\"function\"}]"}}`)
 	logger := zerolog.Nop()
-	f := readStepPromptFile(filepath.Join(dir, stepPromptFileName), &logger, "e", "s")
+	f := readStepPromptFile(dir, &logger, "e", "s")
 	if f == nil {
 		t.Fatal("file did not read")
 	}
@@ -138,5 +137,21 @@ func TestPersistStepPrompt_MismatchReasons(t *testing.T) {
 	e.stepPromptRepo = &fakePromptRepo{fail: true}
 	if h := e.persistStepPrompt(context.Background(), "e", "s", f); h != (persistence.StepPromptHashes{}) {
 		t.Fatalf("a failing store must yield empty hashes, got %+v", h)
+	}
+}
+
+// GitHub #1591: a prompt file that is a link brought a host file's text into
+// the stored prompt.
+func TestStepPrompt1591_ALinkIsNotRead(t *testing.T) {
+	host, dir := filepath.Join(t.TempDir(), "host.json"), t.TempDir()
+	if err := os.WriteFile(host, []byte(`{"system":{"body":"HOST-ONLY"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, filepath.Join(dir, stepPromptFileName)); err != nil {
+		t.Fatal(err)
+	}
+	logger := zerolog.Nop()
+	if f := readStepPromptFile(dir, &logger, "e", "s"); f != nil {
+		t.Fatalf("the linked file was read: %+v", f)
 	}
 }

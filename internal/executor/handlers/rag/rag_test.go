@@ -28,6 +28,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/artifacts/s3"
+	"vornik.io/vornik/internal/artifacts/s3/s3test"
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/extractor"
 	"vornik.io/vornik/internal/memory"
@@ -238,6 +241,39 @@ func TestExtractHandler_RunsRegisteredExtractor(t *testing.T) {
 	assert.NotEmpty(t, resultObj.Extracted[0].ExtractedDocumentID)
 }
 
+// GitHub #1424 (found at review, 2026-12-25): with S3 storage the extractor was
+// given a path that is on no disk, so no document could be ingested.
+func TestExtractHandler1424_ReadsAStoredFileFromS3(t *testing.T) {
+	base, server := t.TempDir(), s3test.NewClient()
+	server.Objects["p1/e/test.md"] = []byte("hello")
+	store, err := artifacts.New(artifacts.WithBasePath(base),
+		artifacts.WithBackend(s3.NewWithClient(s3.Options{Region: "r", Bucket: "b"}, server)))
+	require.NoError(t, err)
+	reg := extractor.NewRegistry()
+	fake := &readingExtractor{}
+	require.NoError(t, reg.Register(fake, "text/markdown"))
+	h := NewExtractHandler(reg, &extractor.Runner{Repo: &fakeExtractedDocRepo{}, BasePath: t.TempDir()},
+		&fakeArtifactRepo{byID: map[string]*persistence.Artifact{
+			"art_1": newTestArtifact("art_1", "p1", "test.md", "text/markdown", base+"/p1/e/test.md")}}).WithFiles(store)
+
+	_, err = h.Execute(context.Background(), executor.SystemStepInput{
+		Task: &persistence.Task{ID: "t", ProjectID: "p1", Payload: []byte(`{"context":{"inputArtifactIDs":["art_1"]}}`)}})
+	require.NoError(t, err)
+	assert.Equal(t, "hello", fake.read)
+}
+
+// readingExtractor reads its source file.
+type readingExtractor struct {
+	fakeExtractor
+	read string
+}
+
+func (r *readingExtractor) Extract(_ context.Context, src extractor.Source) (extractor.Result, error) {
+	data, err := os.ReadFile(src.FilePath)
+	r.read = string(data)
+	return extractor.Result{Sections: []extractor.Section{{SectionID: "01", Title: "t", Content: r.read}}}, err
+}
+
 // TestExtractHandler_NoExtractorRegistered — unsupported MIME
 // surfaces a clear error so the workflow's on_fail branch can
 // route operator-readable status. Bypassing this would silently
@@ -442,6 +478,98 @@ func TestIndexHandler_SkipsADamagedDocumentAndIngestsTheRest(t *testing.T) {
 		StepID: "index", Step: &registry.WorkflowStep{Type: "system", Handler: "rag.index"}, PrevResult: prev,
 	})
 	require.Error(t, err, "a non-damage indexer error must still fail the step")
+}
+
+// TestIndexHandler_RefusesDocumentFromAnotherProject — GitHub #1643
+// (found at review). A previous step can be an agent's, whose result
+// the agent writes, so rag.index must check the document's project
+// against the task's before reading anything or indexing. The doc-row
+// ProjectID check, as in rag.extract / text.readability's #351 rule.
+func TestIndexHandler_RefusesDocumentFromAnotherProject(t *testing.T) {
+	ctx := context.Background()
+	baseDir := t.TempDir()
+	storagePath := writeExtractedDoc(t, baseDir, "extdoc_other", []extractor.Section{
+		{SectionID: "01", Title: "One", Content: "Other project's text."},
+	})
+	outlineBytes, _ := json.Marshal([]extractor.OutlineEntry{
+		{SectionID: "01", Title: "One", TextBytes: 22},
+	})
+	docRepo := &fakeExtractedDocRepo{
+		byID: map[string]*persistence.ExtractedDocument{
+			"extdoc_other": {
+				ID:               "extdoc_other",
+				ProjectID:        "projB",
+				SourceArtifactID: "art_other",
+				StoragePath:      storagePath,
+				OutlineBlob:      outlineBytes,
+				SectionCount:     1,
+			},
+		},
+	}
+	idx := &fakeIndexer{}
+	h := NewIndexHandler(docRepo, idx)
+
+	prev, _ := json.Marshal(map[string]any{
+		"extracted": []map[string]any{
+			{"artifact_id": "art_other", "extracted_document_id": "extdoc_other"},
+		},
+	})
+	_, err := h.Execute(ctx, executor.SystemStepInput{
+		Task:       &persistence.Task{ID: "task_1", ProjectID: "projA"},
+		Execution:  &persistence.Execution{ID: "exec_1"},
+		StepID:     "index",
+		Step:       &registry.WorkflowStep{Type: "system", Handler: "rag.index"},
+		PrevResult: prev,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "another project")
+	assert.Empty(t, idx.calls, "nothing from another project may be indexed")
+}
+
+// TestIndexHandler_RefusesEscapingSectionID — GitHub #1643. A
+// SectionID with ../ must be refused by safepath.JoinUnder before
+// any read, not read from outside the document's sections/ dir.
+// escape.md exists in the parent, so the old filepath.Join would
+// have read and indexed it.
+func TestIndexHandler_RefusesEscapingSectionID(t *testing.T) {
+	ctx := context.Background()
+	baseDir := t.TempDir()
+	dir := filepath.Join(baseDir, "extdoc_1")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sections"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "escape.md"), []byte("escaped text"), 0o600))
+	outlineBytes, _ := json.Marshal([]extractor.OutlineEntry{
+		{SectionID: "../escape", Title: "Escape", TextBytes: 12},
+	})
+	docRepo := &fakeExtractedDocRepo{
+		byID: map[string]*persistence.ExtractedDocument{
+			"extdoc_1": {
+				ID:               "extdoc_1",
+				ProjectID:        "p1",
+				SourceArtifactID: "art_1",
+				StoragePath:      dir,
+				OutlineBlob:      outlineBytes,
+				SectionCount:     1,
+			},
+		},
+	}
+	idx := &fakeIndexer{}
+	h := NewIndexHandler(docRepo, idx)
+
+	prev, _ := json.Marshal(map[string]any{
+		"extracted": []map[string]any{
+			{"artifact_id": "art_1", "extracted_document_id": "extdoc_1"},
+		},
+	})
+	_, err := h.Execute(ctx, executor.SystemStepInput{
+		Task:       &persistence.Task{ID: "task_1", ProjectID: "p1"},
+		Execution:  &persistence.Execution{ID: "exec_1"},
+		StepID:     "index",
+		Step:       &registry.WorkflowStep{Type: "system", Handler: "rag.index"},
+		PrevResult: prev,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "escapes")
+	assert.Empty(t, idx.calls, "an escaping section must not be indexed")
 }
 
 // TestIndexHandler_NoExtractedDocuments — running rag.index when

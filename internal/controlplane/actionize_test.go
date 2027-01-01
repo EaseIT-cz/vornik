@@ -415,7 +415,7 @@ func TestParseMCPToolName(t *testing.T) {
 
 func TestRenderedChangeSizeCap(t *testing.T) {
 	files := stdFiles()
-	big := strings.Repeat("# pad\n", 20000) // > 64KiB body
+	big := strings.Repeat("# pad\n", 200000) // > 1 MiB, the limit of a whole file (#1632)
 	files["configs/workflows/dev-pipeline.md"] = strings.Replace(wfFixture, "# Dev pipeline body\n", big, 1)
 	a := testActionizer(files)
 	if _, err := a.RenderStepTimeout("dev-pipeline", "implement", 36*time.Minute); err == nil {

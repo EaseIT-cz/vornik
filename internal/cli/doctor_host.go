@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -23,13 +24,17 @@ import (
 
 const hostChecksPointer = "host_checks"
 
-// doctorHostChecks runs the host checks locally. daemonRevision is the
+// doctorHostChecks runs the host checks locally. daemon is the
 // daemon's build revision from its report, which the image-freshness check
 // compares the host's images against. A seam so tests never shell out.
-var doctorHostChecks = func(ctx context.Context, daemonRevision string) []doctorCheck {
+var doctorHostChecks = func(ctx context.Context, daemon doctorDaemon) []doctorCheck {
 	env := loadDoctorHostEnv()
+	user := hostDaemonUser(daemon.UID, env.configPath)
 	var out []doctorCheck
-	checker := hostdoctor.New(env.configsDir, env.usernsMode, daemonRevision)
+	checker := hostdoctor.New(env.configsDir, env.usernsMode, daemon.Revision).WithDaemonUser(user)
+	if doctorFix {
+		checker = checker.WithImageFix(hostdoctor.ImageFix{Version: daemon.Version, UID: user, Timeout: env.imageTimeout})
+	}
 	if env.sandbox != nil {
 		checker = checker.WithSandbox(*env.sandbox)
 	}
@@ -55,8 +60,10 @@ var doctorWorktreeGitCleanup = func(removed []string) []string {
 }
 
 type doctorHostEnv struct {
+	configPath     string
 	configsDir     string
 	usernsMode     string
+	imageTimeout   time.Duration // runtime.image_timeout; 0 = the default
 	workspacesRoot string
 	sandbox        *hostdoctor.SandboxEnv
 	runtime        *hostdoctor.RuntimeEnv
@@ -76,10 +83,12 @@ var (
 // report SKIPPED, rather than failing the whole doctor.
 func loadDoctorHostEnv() doctorHostEnv {
 	doctorHostEnvOnce.Do(func() {
-		cfg, path, err := config.Load()
+		cfg, path, err := loadConfig()
+		doctorHostEnvVal.configPath = path
 		doctorHostEnvVal.configsDir = resolveConfigsDir(path)
 		if err == nil && cfg != nil {
 			doctorHostEnvVal.usernsMode = cfg.Runtime.UserNSMode
+			doctorHostEnvVal.imageTimeout, _ = time.ParseDuration(cfg.Runtime.ImageTimeout)
 			doctorHostEnvVal.workspacesRoot = cfg.Runtime.ProjectWorkspacePath
 			env := sandboxEnvFromConfig(cfg)
 			doctorHostEnvVal.sandbox = &env
@@ -137,7 +146,7 @@ func mergeHostChecks(ctx context.Context, report doctorReport) doctorReport {
 	var merged []doctorCheck
 	for _, c := range report.Checks {
 		if c.Name == hostChecksPointer {
-			merged = append(merged, doctorHostChecks(ctx, report.DaemonRevision)...)
+			merged = append(merged, doctorHostChecks(ctx, report.daemon())...)
 			continue
 		}
 		merged = append(merged, c)
@@ -149,7 +158,7 @@ func mergeHostChecks(ctx context.Context, report doctorReport) doctorReport {
 
 // mergeHostChecksJSON does the same on the daemon's raw body, so --json keeps
 // every field the daemon sent, including ones this CLI has not heard of.
-func mergeHostChecksJSON(ctx context.Context, body []byte, daemonRevision string) ([]byte, error) {
+func mergeHostChecksJSON(ctx context.Context, body []byte, daemon doctorDaemon) ([]byte, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
@@ -174,7 +183,7 @@ func mergeHostChecksJSON(ctx context.Context, body []byte, daemonRevision string
 			statuses = append(statuses, head)
 			continue
 		}
-		for _, local := range doctorHostChecks(ctx, daemonRevision) {
+		for _, local := range doctorHostChecks(ctx, daemon) {
 			enc, err := json.Marshal(local)
 			if err != nil {
 				return nil, err

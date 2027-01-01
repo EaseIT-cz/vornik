@@ -86,6 +86,8 @@ case "\$1 \$2" in
         printf '\n  ],\n  "summary": "x"\n}\n'
         exit 0
       fi
+      [ -f "\$s/doctor_before_none" ] && exit 1
+      [ -f "\$s/doctor_before" ] && { cat "\$s/doctor_before"; exit 1; }
       printf '{"checks":[{"name":"a","status":"OK"},{"name":"b","status": "ERROR"}]}\n'; exit 1 ;;
   "daemon release") [ "\$VORNIK_API_URL" = http://10.0.0.5:8081 ] && [ "\$VORNIK_API_KEY" = sk-current ] || exit 1
       case "\$(cat "\$s/release" 2>/dev/null)" in
@@ -104,11 +106,14 @@ cat > "$work/bin/curl" <<STUB
 s="$s"
 echo "curl \$*" >> "\$s/calls"
 case "\$*" in *http://10.0.0.5:8081/readyz*) ;; *) exit 7 ;; esac
-if [ -f "\$s/readyz" ]; then cat "\$s/readyz"; exit 0; fi
+# readyz is what the held new version answers, readyz_before what the running
+# old one answered before the upgrade (#1245).
+if [ -f "\$s/held" ] && [ -f "\$s/readyz" ]; then cat "\$s/readyz"; exit 0; fi
+if [ ! -f "\$s/held" ] && [ -f "\$s/readyz_before" ]; then cat "\$s/readyz_before"; [ -f "\$s/readyz_before_cut" ] && exit 28; exit 0; fi
 if [ -f "\$s/held" ]; then
   printf '{"checks":[{"name":"database","status":"ok"},{"name":"scheduler_heartbeat","status":"ok"},{"name":"chat_provider","status":"ok"},{"name":"retention_sweeper","status":"ok"}],"overdue":false,"status":"held"}'
 else
-  printf '{"checks":[{"name":"database","status":"ok"}],"status":"ready"}'
+  printf '{"checks":[{"name":"database","status":"ok"},{"name":"chat_provider","status":"ok"}],"status":"ready"}'
 fi
 STUB
 cat > "$work/bin/runuser" <<STUB
@@ -156,10 +161,14 @@ if [ "\$1" = --accept-eula ] && [ -f "$s/accept_fail" ]; then
   exit 1
 fi
 STUB
+cat > "$work/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+echo '  \restrict RESTRICT_KEY'
+STUB
 chmod +x "$work/bin/"*
 
 reset() {
-  rm -rf "$s" "$work/state"; mkdir -p "$s" "$work/state"
+  rm -rf "$s" "$work/state"; mkdir -p "$s" "$work/state"; chmod 0700 "$work/state"; rm -rf "$work/old-state"
   echo -n 1.0-1 > "$s/installed"; touch "$s/active" "$work/new.rpm" "$work/old.rpm"
   # GitHub #1099: the markers live in a directory the library checks; the
   # test owns them, so it passes its own uid where the image uses 0.
@@ -167,7 +176,8 @@ reset() {
   : > "$work/markers/managed-image"; chmod 0644 "$work/markers/managed-image"
 }
 run() { # args...
-  env MU_STATE_DIR="$work/state" MU_MARKER_DIR="$work/markers" MU_MARKER_UID="$(id -u)" \
+  env MU_STATE_DIR="${MU_TEST_STATE_DIR:-$work/state}" MU_OLD_STATE_DIR="$work/old-state" MU_STATE_UID="${MU_TEST_STATE_UID:-$(id -u)}" \
+    MU_STATE_TOP="$work" MU_PSQL="${MU_TEST_PSQL:-$work/bin/psql}" MU_MARKER_DIR="$work/markers" MU_MARKER_UID="$(id -u)" \
     MU_IMAGE_MARKER_LIB="${MU_TEST_MARKER_LIB:-$here/../packaging/scripts/image-marker.sh}" MU_CONFIG="$work/vornik.yaml" \
     MU_GATE="$work/bin/gate" MU_DAEMON="$work/bin/daemon" MU_RPM="$work/bin/rpm" \
     MU_RPM2CPIO="$work/bin/rpm2cpio" MU_CPIO="$work/bin/cpio" MU_SYSTEMCTL="$work/bin/systemctl" \
@@ -411,7 +421,7 @@ reset; rc=$(up)
 check "#909: a held upgrade verifies, releases and is final" 0 '"result":"upgraded"' "$rc"
 order=$(grep -E '^(systemctl start|curl |vornikctl doctor|vornikctl daemon release)' "$s/calls" | cut -d' ' -f1-3 | tr '\n' '|')
 case "$order" in
-  "systemctl start vornik-enterprise|curl"*"vornikctl doctor --json|vornikctl daemon release|vornikctl doctor --json|") echo "managed-upgrade: #909: start, readyz, doctor, release, then the report's doctor — OK" ;;
+  "curl -s -m|vornikctl doctor --json|systemctl start vornik-enterprise|curl"*"vornikctl doctor --json|vornikctl daemon release|vornikctl doctor --json|") echo "managed-upgrade: #909: the reading before (#1245), start, readyz, doctor, release, then the report's doctor — OK" ;;
   *) echo "FAIL: #909: the order: $order"; fail=1 ;;
 esac
 ever "#909: the marker is written as the daemon's user, never by root" "^runuser -u vornik"
@@ -438,6 +448,39 @@ verify_case "an unknown check" '{"checks":['"$ok4"',{"name":"brand_new","status"
 verify_case "no chat_provider" '{"checks":[{"name":"database","status":"ok"}],"overdue":false,"status":"held"}'
 verify_case "an unheld /readyz" '{"checks":['"$ok4"'],"status":"ready"}'
 verify_case "a doctor ERROR" '' doctor_held_error
+
+# GitHub #1245: an instance nobody has set up yet has no chat_provider check
+# and a doctor error, before the upgrade as after it. The verification
+# compares with what the old version answered. Found at: production
+# (vornik.cloud, 2026.12.6 to 2026.12.7).
+no_chat='{"checks":[{"name":"database","status":"ok"}],"overdue":false,"status":"held"}'
+no_chat_before='{"checks":[{"name":"database","status":"ok"}],"status":"ready"}'
+err_before='{"checks":[{"name":"a","status":"OK"},{"name":"config_validation","status": "ERROR"}]}'
+reset; printf '%s' "$no_chat" > "$s/readyz"; printf '%s' "$no_chat_before" > "$s/readyz_before"
+printf '%s' "$err_before" > "$s/doctor_before"; touch "$s/doctor_held_error"; rc=$(up)
+check "#1245: an instance with no model set up upgrades" 0 '"result":"upgraded"' "$rc"
+grep -q "already failing before the upgrade: config_validation" "$work/err" ||
+  { echo "FAIL: #1245: the standing doctor error is not named on stderr"; fail=1; }
+order=$(grep -n -E '^(curl|vornikctl doctor|gate|systemctl stop)' "$s/calls" | head -4 | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ')
+[ "$order" = "curl vornikctl gate systemctl " ] || { echo "FAIL: #1245: the old version is read before the drain: $order"; fail=1; }
+before_case() { # name held-readyz before-readyz before-doctor reason
+  reset; [ -n "$2" ] && printf '%s' "$2" > "$s/readyz"; [ -n "$3" ] && printf '%s' "$3" > "$s/readyz_before"
+  if [ "$4" = none ]; then touch "$s/doctor_before_none"; else printf '%s' "$4" > "$s/doctor_before"; fi
+  touch "$s/doctor_held_error"; rc=$(up)
+  check "#1245: $1 rolls back at verify" 1 '"result":"rolled_back","step":"verify"' "$rc"
+  grep -q -- "$5" "$work/out" || { echo "FAIL: #1245: $1: reason lacks [$5]"; cat "$work/out"; fail=1; }
+}
+before_case "a doctor error under another name" '' '' '{"checks":[{"name":"b","status": "ERROR"}]}' "doctor reports ERROR: config_validation"
+before_case "a name that only contains the failing one" '' '' '{"checks":[{"name":"config_validation_x","status": "ERROR"}]}' "doctor reports ERROR: config_validation"
+before_case "a check that was OK before" '' '' '{"checks":[{"name":"config_validation","status":"OK"}]}' "doctor reports ERROR: config_validation"
+before_case "an old version whose doctor gave no report" '' '' none "doctor reports ERROR: config_validation"
+before_case "chat that was on before and is gone now" "$no_chat" '' "$err_before" "readiness check chat_provider is missing"
+# Review 8d5c F1: an answer cut off after its first check says nothing about
+# chat; curl prints what it has and exits 28.
+reset; printf '%s' "$no_chat" > "$s/readyz"; printf '{"checks":[{"name":"database","status":"ok"},' > "$s/readyz_before"
+touch "$s/readyz_before_cut"; rc=$(up)
+check "#1245: an old /readyz cut off half-way rolls back at verify" 1 'readiness check chat_provider is missing' "$rc"
+before_case "an old /readyz that names no database" "$no_chat" '{"status":"ready"}' "$err_before" "readiness check chat_provider is missing"
 
 reset; printf '{\n  "checks": [\n    {"name": "database", "status": "ok"},\n    {"name": "chat_provider", "status": "ok"}\n  ],\n  "overdue": false,\n  "status": "held"\n}\n' > "$s/readyz"; rc=$(up)
 check "#909: an indented held /readyz verifies (review 37da #2)" 0 '"result":"upgraded"' "$rc"
@@ -479,6 +522,63 @@ check "#909: --rollback on a held unit rolls back" 0 '"result":"rolled_back","st
 
 reset; touch "$s/start_fail_2.0-1"; rc=$(up)
 [ ! -e "$marker" ] || { echo "FAIL: #909: a failed start left the marker"; fail=1; }
+
+# GitHub #1410: the state folder was the daemon's user's to replace, and root
+# restored what lay in it. It is refused when it, or a folder above it, is not
+# root's alone, in an upgrade and in a rollback. The proof with real uids is
+# managed-upgrade-root_test.sh.
+in_progress='{"phase":"installed","from":"1.0-1","to":"2.0-1","snapshot":"x"}'
+untouched() { # name
+  never "#1410: $1: nothing was changed or restored" "^gate \|^systemctl st\|^rpm -U\|^vornikctl"
+}
+for how in link others group open owner parent-link parent-others; do
+  for step in check rollback; do
+    reset; rm -f "$s/active"; mkdir -p "$work/top/dir"; chmod 0755 "$work/top"; chmod 0700 "$work/top/dir"
+    dir="$work/top/dir" uid=$(id -u)
+    case "$how" in
+      link) mv "$dir" "$work/top/real"; ln -s real "$dir"; want="is a link" ;;
+      others) chmod 0702 "$dir"; want="writable for its group or others" ;;
+      group) chmod 0720 "$dir"; want="writable for its group or others" ;;
+      open) chmod 0750 "$dir"; want="is open to others" ;;
+      owner) uid=$((uid + 1)); want="not to root" ;;
+      parent-link) mv "$work/top" "$work/top2"; ln -s top2 "$work/top"; want="is a link" ;;
+      parent-others) chmod 0777 "$work/top"; want="writable for its group or others" ;;
+    esac
+    echo "$in_progress" > "$dir/state.json"
+    if [ "$step" = check ]; then rc=$(MU_TEST_STATE_DIR="$dir" MU_TEST_STATE_UID=$uid up)
+    else rc=$(MU_TEST_STATE_DIR="$dir" MU_TEST_STATE_UID=$uid run --rollback --from-package "$work/old.rpm"); fi
+    check "#1410: a state folder refused ($how, $step)" 1 "\"step\":\"$step\".*$want" "$rc"
+    untouched "$how, $step"
+    [ -f "$dir/state.json" ] || { echo "FAIL: #1410: $how, $step: state.json was removed"; fail=1; }
+    rm -rf "$work/top" "$work/top2"
+  done
+done
+reset; rmdir "$work/state"; rc=$(up)
+# The fake start-held marker lives in the state folder, so only the folder counts here.
+[ "$(stat -c %a "$work/state")" = 700 ] || { echo "FAIL: #1410: a missing state folder was not made 0700"; fail=1; }
+
+for kind in file dangling; do
+  for step in check rollback; do
+    reset; mkdir -p "$work/old-state"; echo snap > "$work/old-state/pre-1.0-1-2.0-1.tgz"
+    if [ "$kind" = file ]; then echo "$in_progress" > "$work/old-state/state.json"; else ln -s /nonexistent/x "$work/old-state/state.json"; fi
+    if [ "$step" = check ]; then rc=$(up); else rm -f "$s/active"; rc=$(run --rollback --from-package "$work/old.rpm"); fi
+    check "#1410: an upgrade in progress in the old folder is not used ($kind, $step)" 1 "\"step\":\"$step\".*root does not use it.*Finish with.*Or check by hand" "$rc"
+    untouched "old folder, $kind, $step"
+    [ -L "$work/old-state/state.json" ] || [ -f "$work/old-state/state.json" ] || { echo "FAIL: #1410: the old state.json was removed"; fail=1; }
+  done
+done
+reset; mkdir -p "$work/old-state"; echo snap > "$work/old-state/pre-0.9-1-1.0-1.tgz"; rc=$(up)
+check "#1410: a finished old folder does not stop an upgrade" 0 '"result":"upgraded"' "$rc"
+[ "$(grep -c "$work/old-state is left" "$work/err")" = 1 ] && [ "$(cat "$work/old-state/pre-0.9-1-1.0-1.tgz")" = snap ] ||
+  { echo "FAIL: #1410: the finished old folder is not named once, or was changed"; fail=1; }
+reset; mkdir -p "$work/old-state"; echo planted > "$work/old-state/state.json"; rm -f "$s/active"
+echo snap > "$work/state/snap.tgz"
+printf '{"phase":"installed","from":"1.0-1","to":"2.0-1","snapshot":"%s"}\n' "$work/state/snap.tgz" > "$work/state/state.json"; rc=$(run --rollback --from-package "$work/old.rpm")
+check "#1410: a file planted in the old folder does not stop this version's own rollback" 0 '"result":"rolled_back"' "$rc"
+
+reset; rc=$(MU_TEST_PSQL=/nonexistent/psql up)
+check "#1410: no psql with a restricted mode stops the upgrade before anything changes" 1 '"step":"check".*no restricted mode' "$rc"
+untouched "an old psql"
 
 [ "$fail" = 0 ] && echo "managed-upgrade_test.sh: PASS"
 exit "$fail"

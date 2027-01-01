@@ -12,7 +12,9 @@
 //
 //	vornik-images            # rows whose condition holds on THIS host
 //	vornik-images -all       # every row, conditions ignored
-//	vornik-images -record F  # write the release image record to F
+//	vornik-images -record F  # write a record of this machine's images to F
+//	vornik-images -record-release V -record-out F
+//	                         # write the image record release V ships to F
 package main
 
 import (
@@ -34,13 +36,13 @@ import (
 func main() {
 	all := flag.Bool("all", false, "print every manifest row, ignoring host conditions")
 	record := flag.String("record", "", "write the release image record from LOCAL images to this path (dev boxes)")
-	recordRegistry := flag.String("record-from-registry", "", "write the release image record from PUBLISHED manifests to this path (releases)")
-	commit := flag.String("commit", "", "source commit for -record-from-registry (40 hex chars); defaults to git HEAD")
+	recordRelease := flag.String("record-release", "", "write the image record that the package of this release ships (needs -record-out)")
+	recordOut := flag.String("record-out", "", "the path -record-release writes to")
 	obtain := flag.Bool("obtain", false, "obtain deployable images (pull by digest where published), then print the rows that still need a local build")
 	flag.Parse()
 
-	if *recordRegistry != "" {
-		if err := writeRegistryRecord(*recordRegistry, *commit); err != nil {
+	if *recordRelease != "" || *recordOut != "" {
+		if err := writeReleaseRecord(*recordOut, *recordRelease); err != nil {
 			fmt.Fprintf(os.Stderr, "vornik-images: %v\n", err)
 			os.Exit(1)
 		}
@@ -161,8 +163,7 @@ func writeRecord(path string) error {
 		// digest recorded here could never match one and would produce a check
 		// that always fails. Registry images carry this machine's architecture
 		// only — the local mode cannot know what other platforms were
-		// published, which is precisely why the registry mode exists and is
-		// the one used for packaged releases.
+		// published. Packages use -record-release instead.
 		entry := imagemanifest.ImageRecord{Tag: img.Tag, SourceCommit: rev}
 		if entry.IsRegistryPinned() {
 			entry.Digests = map[string]string{runtime.GOARCH: digest}
@@ -171,20 +172,7 @@ func writeRecord(path string) error {
 	}
 	rec.Count = len(rec.Images)
 
-	body, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	// The record's usual home is dist/, which is build output and therefore
-	// absent on a clean checkout — `make images-record` failed outright the
-	// first time it ran for exactly this. Create the parent rather than
-	// requiring the caller to, so any path works.
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("cannot create %s: %w", dir, err)
-		}
-	}
-	return os.WriteFile(path, append(body, '\n'), 0o644)
+	return writeRecordFile(path, rec)
 }
 
 func imageDigest(tag string) (string, error) {
@@ -217,49 +205,33 @@ func imageRevision(tag string) (string, error) {
 	return rev, nil
 }
 
-// writeRegistryRecord builds the record from PUBLISHED manifests and writes it.
-//
-// This is the mode releases use. The local mode (-record) reads images on the
-// machine and refuses to write when they are absent, which is right for a dev
-// box and useless for a CI runner that builds packages without ever building
-// images — the reason no package has ever carried a record.
-func writeRegistryRecord(path, commit string) error {
-	if strings.TrimSpace(commit) == "" {
-		out, err := exec.Command("git", "rev-parse", "HEAD").Output()
-		if err != nil {
-			return fmt.Errorf("no -commit given and git HEAD is unreadable: %w", err)
-		}
-		commit = strings.TrimSpace(string(out))
+// writeReleaseRecord writes the record a package ships: the release's name and
+// the commit it is built from. It reads neither images nor a registry, because
+// the release's agent image does not exist yet (GitHub #1246).
+func writeReleaseRecord(path, release string) error {
+	if path == "" || release == "" {
+		return errors.New("-record-release and -record-out go together")
 	}
-
-	idx := imagemanifest.SkopeoIndexReader{
-		Run: func(args ...string) ([]byte, error) {
-			out, err := exec.Command("skopeo", args...).Output()
-			if err != nil {
-				// skopeo puts the useful part on stderr; surface it rather
-				// than the bare "exit status 1" a caller cannot act on.
-				var ee *exec.ExitError
-				if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-					return nil, fmt.Errorf("skopeo %s: %s", strings.Join(args, " "), strings.TrimSpace(string(ee.Stderr)))
-				}
-				return nil, fmt.Errorf("skopeo %s: %w", strings.Join(args, " "), err)
-			}
-			return out, nil
-		},
+	out, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		return fmt.Errorf("cannot read git HEAD: %w", err)
 	}
-
-	rec, err := imagemanifest.BuildRegistryRecord(idx, imagemanifest.All(), commit)
+	rec, err := imagemanifest.BuildReleaseRecord(imagemanifest.All(), release, strings.TrimSpace(string(out)))
 	if err != nil {
 		return err
 	}
+	return writeRecordFile(path, rec)
+}
+
+// writeRecordFile writes a record, creating its directory: build/ and dist/
+// are build output and absent on a clean checkout.
+func writeRecordFile(path string, rec any) error {
 	body, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("cannot create %s: %w", dir, err)
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("cannot create %s: %w", filepath.Dir(path), err)
 	}
 	return os.WriteFile(path, append(body, '\n'), 0o644)
 }

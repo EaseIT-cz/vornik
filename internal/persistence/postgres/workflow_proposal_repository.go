@@ -58,11 +58,11 @@ func (r *WorkflowProposalRepository) Insert(ctx context.Context, p *persistence.
 		INSERT INTO workflow_proposals (
 		    id, workflow_id, status, kind, proposal_yaml, motivation,
 		    evidence_run_ids, instinct_ids, confidence, architect_model,
-		    created_at, notes
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		    created_at, notes, base_hash
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		p.ID, p.WorkflowID, string(p.Status), string(p.Kind), p.ProposalYAML, p.Motivation,
 		pq.Array(p.EvidenceRunIDs), pq.Array(p.InstinctIDs), p.Confidence, p.ArchitectModel,
-		p.CreatedAt, nullable(p.Notes),
+		p.CreatedAt, nullable(p.Notes), p.BaseHash,
 	)
 	if pqErr, ok := err.(*pq.Error); ok && pqErr.Code == "23505" &&
 		strings.Contains(pqErr.Constraint, "pending") {
@@ -77,7 +77,7 @@ func (r *WorkflowProposalRepository) Get(ctx context.Context, id string) (*persi
 		SELECT id, workflow_id, status, kind, proposal_yaml, motivation,
 		       evidence_run_ids, instinct_ids, confidence, architect_model, created_at,
 		       decided_at, decided_by, applied_at, applied_commit,
-		       rollback_commit, notes, pre_apply_yaml
+		       rollback_commit, notes, pre_apply_yaml, base_hash
 		FROM workflow_proposals
 		WHERE id = $1`, id)
 	return scanWorkflowProposal(row.Scan)
@@ -94,7 +94,7 @@ func (r *WorkflowProposalRepository) List(ctx context.Context, filter persistenc
 		SELECT id, workflow_id, status, kind, proposal_yaml, motivation,
 		       evidence_run_ids, instinct_ids, confidence, architect_model, created_at,
 		       decided_at, decided_by, applied_at, applied_commit,
-		       rollback_commit, notes, pre_apply_yaml
+		       rollback_commit, notes, pre_apply_yaml, base_hash
 		FROM workflow_proposals
 		WHERE 1=1`)
 	args := []any{}
@@ -137,10 +137,11 @@ func (r *WorkflowProposalRepository) List(ctx context.Context, filter persistenc
 	return out, rows.Err()
 }
 
-// Decide transitions a proposal from pending → approved or pending →
-// rejected. Stamps decided_at + decided_by; optional notes for the
+// Decide transitions a proposal from pending → approved, or from pending or
+// approved → rejected: an approved proposal nobody will apply must be closable
+// (GitHub #1538). Stamps decided_at + decided_by; optional notes for the
 // operator's rationale. Returns ErrInvalidProposalTransition if the
-// row isn't pending.
+// row is in another status.
 func (r *WorkflowProposalRepository) Decide(ctx context.Context, id string, status persistence.WorkflowProposalStatus, decidedBy, notes string) error {
 	if status != persistence.WorkflowProposalStatusApproved &&
 		status != persistence.WorkflowProposalStatusRejected {
@@ -152,7 +153,7 @@ func (r *WorkflowProposalRepository) Decide(ctx context.Context, id string, stat
 		    decided_at = NOW(),
 		    decided_by = $2,
 		    notes = COALESCE(NULLIF($3, ''), notes)
-		WHERE id = $4 AND status = 'pending'`,
+		WHERE id = $4 AND (status = 'pending' OR (status = 'approved' AND $1 = 'rejected'))`,
 		string(status), decidedBy, notes, id,
 	)
 	if err != nil {
@@ -199,8 +200,9 @@ func (r *WorkflowProposalRepository) MarkApplied(ctx context.Context, id, applie
 // MarkAppliedWithPreApply is MarkApplied that also records the deployed file
 // as it was before the apply (config-drift slice E, migration 197), in the
 // same UPDATE, so the snapshot and the applied status cannot disagree.
-// Optional extension: the applier type-asserts for it and falls back to
-// MarkApplied.
+// Optional extension: the applier type-asserts for it. The applier saw the row
+// approved before it wrote the file; a rejection that arrived during the write is
+// overwritten, because the file is changed and its rollback record is this row.
 func (r *WorkflowProposalRepository) MarkAppliedWithPreApply(ctx context.Context, id, appliedCommit string, preApply []byte) error {
 	if appliedCommit == "" {
 		return fmt.Errorf("workflow_proposal: MarkAppliedWithPreApply requires a commit hash")
@@ -208,7 +210,7 @@ func (r *WorkflowProposalRepository) MarkAppliedWithPreApply(ctx context.Context
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE workflow_proposals
 		SET status = 'applied', applied_at = NOW(), applied_commit = $1, pre_apply_yaml = $2
-		WHERE id = $3 AND status = 'approved'`,
+		WHERE id = $3 AND status IN ('approved', 'rejected')`,
 		appliedCommit, string(preApply), id,
 	)
 	if err != nil {
@@ -221,8 +223,8 @@ func (r *WorkflowProposalRepository) MarkAppliedWithPreApply(ctx context.Context
 	return nil
 }
 
-// MarkRolledBack flips applied → rolled_back + stamps the revert
-// commit.
+// MarkRolledBack flips applied or regressed (applied, then flagged; #1491) →
+// rolled_back + stamps the revert commit.
 func (r *WorkflowProposalRepository) MarkRolledBack(ctx context.Context, id, rollbackCommit string) error {
 	if rollbackCommit == "" {
 		return fmt.Errorf("workflow_proposal: MarkRolledBack requires a commit hash")
@@ -230,7 +232,7 @@ func (r *WorkflowProposalRepository) MarkRolledBack(ctx context.Context, id, rol
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE workflow_proposals
 		SET status = 'rolled_back', rollback_commit = $1
-		WHERE id = $2 AND status = 'applied'`,
+		WHERE id = $2 AND status IN ('applied', 'regressed')`,
 		rollbackCommit, id,
 	)
 	if err != nil {
@@ -304,7 +306,7 @@ func scanWorkflowProposal(scan func(...any) error) (*persistence.WorkflowProposa
 		&p.ID, &p.WorkflowID, &status, &kind, &p.ProposalYAML, &p.Motivation,
 		&evidence, &instincts, &p.Confidence, &p.ArchitectModel, &p.CreatedAt,
 		&decidedAt, &decidedBy, &appliedAt, &appliedCommit,
-		&rollbackCommit, &notes, &preApply,
+		&rollbackCommit, &notes, &preApply, &p.BaseHash,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, persistence.ErrNotFound

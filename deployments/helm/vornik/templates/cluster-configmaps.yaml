@@ -24,6 +24,8 @@ metadata:
 data:
   config.yaml: |
     server:
+      # An agent with no network of its own reaches the daemon here.
+      unix_socket: /run/vornik/vornik.sock
       address: {{ .Values.server.address | quote }}
       read_timeout: {{ .Values.server.readTimeout }}
       write_timeout: {{ .Values.server.writeTimeout }}
@@ -51,24 +53,27 @@ data:
       level: {{ .Values.logging.level | quote }}
       format: {{ .Values.logging.format | quote }}
 
-    api:
-      auth_enabled: {{ .Values.api.authEnabled }}
+    {{- include "vornik.apiAuthConfig" . | nindent 4 }}
 
     metrics:
       enabled: {{ .Values.metrics.enabled }}
       addr: {{ .Values.metrics.addr | quote }}
 
     runtime:
+      # Agents run as uid 1000, which the daemon maps to its own user, so an agent
+      # can read and write its task's files (GitHub #1565).
       run_as_user: "1000:1000"
+      userns_mode: "keep-id"
       project_workspace_path: /var/lib/vornik/workspaces
       agent_llm:
-        endpoint: {{ .Values.agentLLM.endpoint | quote }}
+        endpoint: {{ include "vornik.agentLLMEndpoint" . | quote }}
         model: {{ .Values.agentLLM.model | quote }}
         api_key: "${VORNIK_AGENT_LLM_API_KEY}"
         context_size: {{ .Values.agentLLM.contextSize }}
         max_tokens: {{ .Values.agentLLM.maxTokens }}
 
     chat:
+      enabled: {{ or (ne (.Values.chat.endpoint | default "") "") (not (has (.Values.chat.provider | default "http") (list "http" "openai"))) }}
       {{- if .Values.chat.provider }}
       provider: {{ .Values.chat.provider | quote }}
       {{- end }}
@@ -124,6 +129,9 @@ data:
     # webhook nodes relay events through.
     node:
       profile: worker
+      # The task pages: only a node with an executor can pause, resume or retry.
+      # The ingress sends them here, see ingress.yaml.
+      serve_ui: true
       relay_ingress:
         addr: ":8443"
         server_cert: /etc/vornik/mtls/server.crt
@@ -172,8 +180,7 @@ data:
       level: {{ .Values.logging.level | quote }}
       format: {{ .Values.logging.format | quote }}
 
-    api:
-      auth_enabled: {{ .Values.api.authEnabled }}
+    {{- include "vornik.apiAuthConfig" . | nindent 4 }}
 
     metrics:
       enabled: {{ .Values.metrics.enabled }}
@@ -184,6 +191,7 @@ data:
     # be unnecessary credential exposure (least-privilege).
 
     chat:
+      enabled: {{ or (ne (.Values.chat.endpoint | default "") "") (not (has (.Values.chat.provider | default "http") (list "http" "openai"))) }}
       {{- if .Values.chat.provider }}
       provider: {{ .Values.chat.provider | quote }}
       {{- end }}
@@ -256,16 +264,21 @@ data:
       read_timeout: {{ .Values.server.readTimeout }}
       write_timeout: {{ .Values.server.writeTimeout }}
 
-    # webhook (DMZ) nodes have NO database credentials. The database block
-    # is intentionally absent — any DB config here would violate the least-
-    # privilege DMZ invariant (the firewall rule blocks :5432 from the DMZ).
+    # webhook (DMZ) nodes have NO credentials of the shared database. The daemon
+    # opens a database at start, so it gets a small local file; without this it
+    # looks for a Postgres on localhost and does not start (GitHub #1565).
+    database:
+      driver: sqlite
+      path: /var/lib/vornik/relay.db
 
     logging:
       level: {{ .Values.logging.level | quote }}
       format: {{ .Values.logging.format | quote }}
 
+    # No API is served here, only webhooks whose signature is checked, so this
+    # node carries no key. The ui and worker nodes keep the login on.
     api:
-      auth_enabled: {{ .Values.api.authEnabled }}
+      auth_enabled: false
 
     metrics:
       enabled: {{ .Values.metrics.enabled }}
@@ -289,64 +302,5 @@ data:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}{{/* webhook.enabled */}}
-
-{{/*
-Registry ConfigMaps are shared across cluster mode exactly as in single-node
-mode. Only created when the relevant inline values are non-empty and no
-existing ConfigMap is referenced.
-*/}}
-{{- if and (not .Values.registry.existingProjectsConfigMap) .Values.registry.projects }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-projects
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.projects }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if and (not .Values.registry.existingSwarmsConfigMap) .Values.registry.swarms }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-swarms
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.swarms }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if and (not .Values.registry.existingWorkflowsConfigMap) .Values.registry.workflows }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-workflows
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.workflows }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if .Values.pricing.override }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-pricing
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-  pricing.yaml: |
-{{ .Values.pricing.override | indent 4 }}
-{{- end }}
 
 {{- end }}{{/* cluster.enabled */}}

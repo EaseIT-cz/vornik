@@ -49,7 +49,7 @@ type Metrics struct {
 
 	// RemainingTokens is the post-decision bucket level keyed by
 	// (scope, scope_id). scope_id is per-key for ScopeAPIKey and
-	// per-project for ScopeProject. Cardinality is bounded by the
+	// per-project for ScopeProject; ScopeIP has none. Cardinality is bounded by the
 	// number of active keys/projects — manageable at SaaS scale
 	// because revoked keys are Forget()'d.
 	RemainingTokens *prometheus.GaugeVec
@@ -227,6 +227,11 @@ func (m *Metrics) Observe(scope, scopeID string, d KeyDecision) {
 		outcome = OutcomeWarn
 	}
 	m.DecisionsTotal.WithLabelValues(scope, outcome).Inc()
+	if scope == ScopeIP {
+		// An address is personal data, there is no end of them, and nothing
+		// reads the rest by address (GitHub #1499).
+		return
+	}
 	if scopeID != "" {
 		m.RemainingTokens.WithLabelValues(scope, scopeID).Set(d.RemainingTokens)
 	}

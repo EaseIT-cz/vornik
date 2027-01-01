@@ -152,8 +152,9 @@ type ChatAuditRepository interface {
 
 	// SavePrompt stores a system prompt body and returns its identity: the
 	// sha256 hex digest of the bytes actually stored. Idempotent — the
-	// digest IS the identity check, so a second call with the same body is
-	// a no-op.
+	// digest IS the identity check, so a second call with the same body
+	// changes no text; it renews an old created_at, so the sweep leaves the
+	// prompt for the turn that is about to name it (StepPromptGrace).
 	//
 	// The REPOSITORY hashes, not the caller. Callers used to compute the
 	// digest themselves and pass it in, which put the hash before the

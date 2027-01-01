@@ -47,6 +47,9 @@ func (s *stubIdentityRepo) MigrateIdentityExternalID(context.Context, string, st
 	return nil
 }
 func (s *stubIdentityRepo) RevokeIdentity(context.Context, string, string) error { return nil }
+func (s *stubIdentityRepo) RefreshIdentityLabel(context.Context, string, string, persistence.IdentityLabel) error {
+	return nil
+}
 func (s *stubIdentityRepo) RevokeIdentityOwnedBy(context.Context, string, string, string) error {
 	return nil
 }
@@ -68,8 +71,11 @@ func TestIdentityFeature_RegisteredCommunity(t *testing.T) {
 			if f.Edition != "community" {
 				t.Fatalf("identity must be Community (plan §2), got %q", f.Edition)
 			}
-			if len(f.Gates) != 1 || f.Gates[0].Key != "identity.enabled" {
-				t.Fatalf("identity gate must be identity.enabled, got %+v", f.Gates)
+			// GitHub #1472: identity.enabled is read by nothing, so to set it
+			// and report the feature as switched on was untrue.
+			plan, err := PlanEnable(context.Background(), f, Deps{Identity: &stubIdentityRepo{}})
+			if err != nil || len(f.Gates) != 0 || len(plan.Changes) != 0 {
+				t.Fatalf("enable must write nothing: gates %+v, plan %+v, %v", f.Gates, plan, err)
 			}
 		}
 	}

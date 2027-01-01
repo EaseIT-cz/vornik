@@ -24,7 +24,7 @@
             {{end}}
 
             <div class="glass rounded-xl border border-dark-700 p-5">
-                <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wider mb-3">Counts by new status</h2>
+                <h2 class="text-sm font-medium text-gray-400 mb-3">Counts by new status</h2>
                 {{if .StatusCounts}}
                 <ul class="flex flex-wrap gap-3 text-sm">
                     {{range $st, $n := .StatusCounts}}
@@ -52,7 +52,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Rows}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.ChangedAt.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.ChangedAt.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs"><a class="text-brand-400 font-mono" href="/ui/tasks/{{.TaskID}}">{{shortID .TaskID}}</a></td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.OldStatus}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.NewStatus}}</td>

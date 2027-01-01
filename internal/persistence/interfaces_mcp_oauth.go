@@ -70,6 +70,12 @@ type MCPOAuthToken struct {
 	// would break connections to punish our own missing data.
 	RedirectURI string
 
+	// TokenEndpoint is the token endpoint that issued this grant: the only
+	// origin its refresh token and the client's secret may go to (GitHub
+	// #1709). "" is a grant from before migration 304; its first successful
+	// refresh records one.
+	TokenEndpoint string
+
 	ConnectedBy string
 
 	ConnectedAt time.Time

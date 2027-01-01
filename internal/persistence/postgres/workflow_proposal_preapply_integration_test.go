@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -64,5 +65,38 @@ func TestWorkflowProposal_PreApplySnapshotRoundTrips(t *testing.T) {
 	// The stamp is only an approved → applied transition, like MarkApplied.
 	if err := repo.MarkAppliedWithPreApply(ctx, ids[0], "def", []byte("x")); err == nil {
 		t.Fatal("an applied row was re-stamped")
+	}
+}
+
+// GitHub #1538: an approved proposal can be rejected but not approved again,
+// an applied one can be neither, and the base version round-trips. A rejection
+// that lands while the apply writes the file does not lose the rollback record.
+func TestWorkflowProposal_CloseApprovedAndBaseHash_1538(t *testing.T) {
+	db := newIntegrationDB(t)
+	ctx := context.Background()
+	repo := NewWorkflowProposalRepository(db.DB)
+	id := uniqueSuffix("wpr-1538")
+	if err := repo.Insert(ctx, &persistence.WorkflowProposal{ID: id, WorkflowID: "wf-" + id, ProposalYAML: "x", BaseHash: "abc", EvidenceRunIDs: []string{"r"}}); err != nil {
+		t.Fatal(err)
+	}
+	decide := func(s persistence.WorkflowProposalStatus) error { return repo.Decide(ctx, id, s, "op", "") }
+	if err := decide(persistence.WorkflowProposalStatusApproved); err != nil {
+		t.Fatal(err)
+	}
+	if err := decide(persistence.WorkflowProposalStatusApproved); !errors.Is(err, persistence.ErrInvalidProposalTransition) {
+		t.Fatalf("approved twice: %v", err)
+	}
+	if err := decide(persistence.WorkflowProposalStatusRejected); err != nil {
+		t.Fatalf("an approved proposal cannot be rejected: %v", err)
+	}
+	got, err := repo.Get(ctx, id)
+	if err != nil || got.Status != persistence.WorkflowProposalStatusRejected || got.BaseHash != "abc" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if err := repo.MarkAppliedWithPreApply(ctx, id, "no-git", []byte("before")); err != nil {
+		t.Fatalf("the finished apply lost its rollback record: %v", err)
+	}
+	if err := decide(persistence.WorkflowProposalStatusRejected); !errors.Is(err, persistence.ErrInvalidProposalTransition) {
+		t.Fatalf("an applied proposal was rejected: %v", err)
 	}
 }

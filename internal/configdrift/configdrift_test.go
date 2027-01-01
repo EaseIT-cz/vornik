@@ -312,3 +312,36 @@ func TestCompare_MetadataIsNotATemplate(t *testing.T) {
 		t.Fatalf("template count %d, want 1 (metadata excluded)", r.TemplateFiles)
 	}
 }
+
+// GitHub #1401: a form tells what ships with Vornik from what an operator made.
+func TestShipped_1401(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "x\n"
+		if rel == ".templates/.removed" {
+			content = "workflows/old.md\tr1\t2026-09-01T00:00:00Z\n"
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("workflows/mine.md")
+	write("workflows/old.md")
+	if _, known := Shipped(dir); known {
+		t.Fatal("no baseline, yet it claims to know what ships")
+	}
+	write(".templates/.stamp")
+	if _, known := Shipped(dir); known {
+		t.Fatal("a baseline without a template says nothing about what ships")
+	}
+	write(".templates/workflows/w.md")
+	write(".templates/.removed")
+	got, known := Shipped(dir)
+	if !known || len(got) != 2 || !got["workflows/w.md"] || !got["workflows/old.md"] {
+		t.Fatalf("shipped = %v, %v; want w.md and old.md", got, known)
+	}
+}

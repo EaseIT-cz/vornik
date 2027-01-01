@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/operator/cost-and-caching.md
-      sha256: e51da1ccf7fbac2199080b55800fa982f5b9fd0a2adbe2765d7eb6418690a1d8
+      sha256: 891687931d058086a479cb83e572bd77cc713b8bea229c58b78622f73c2f926e
 ---
 # Cost and Caching
 
@@ -13,7 +13,7 @@ embedding cache, memory consolidation tiers, per-project API keys, and rate
 limits.
 
 Most of the settings here live in your daemon config
-(`~/.config/vornik/vornik.yaml`); spend caps are set per project. See
+(`~/.config/vornik/config.yaml`); spend caps are set per project. See
 [Configuration reference](../reference/configuration.md) for the full list of
 keys and defaults.
 
@@ -21,38 +21,83 @@ keys and defaults.
 
 ## Prompt caching
 
-Most agent turns re-send the same system prompt and tool descriptions on every
-request. Provider-native prompt caching lets the model reuse that unchanged
-prefix instead of re-processing it, which can cut LLM cost substantially on
-busy projects.
+Every agent turn sends the system prompt, the tool descriptions and the whole
+conversation again. Provider-native prompt caching lets the model reuse the
+part it has already seen instead of processing it at full price.
 
-Caching is supported on Anthropic and AWS Bedrock model backends. Other
-backends (Google Vertex, OpenAI-compatible HTTP endpoints, and local Ollama)
-simply ignore the setting — there is no cost or behavior change if you enable
-it while using them.
+Some providers cache only the part a request marks. The setting below makes
+vornik mark it. Others cache by themselves, with or without the setting.
+
+| Provider | Caching | What the setting adds |
+|---|---|---|
+| Claude, with a subscription or an Anthropic API key | marked | the system prompt and the conversation are cached |
+| AWS Bedrock, Claude | marked | the system prompt and the conversation are cached |
+| AWS Bedrock, Amazon Nova | marked | the system prompt is cached |
+| AWS Bedrock, newer models such as Amazon Ergo, GLM 5.3 and Kimi K3 | automatic | nothing |
+| OpenRouter, Claude and some Qwen models | marked | the system prompt and the conversation are cached |
+| OpenRouter, any model | automatic for most vendors | a session id that keeps a role's requests on one upstream provider |
+| Google Vertex (Gemini), Ollama, Ollama Cloud | automatic | nothing |
+| OpenAI-compatible HTTP endpoints, named ones included | depends on the server; OpenAI, vLLM and llama.cpp are automatic | a cache key, which OpenAI uses for routing |
+| Claude CLI, Codex CLI | managed by the CLI | nothing |
+
+Older Bedrock models, such as GLM 5, Kimi K2.5, Qwen3 and DeepSeek, list no
+caching in their AWS model cards. The Qwen models marked on OpenRouter are
+`qwen3-max`, `qwen-plus`, `qwen3.6-plus`, `qwen3-coder-plus` and
+`qwen3-coder-flash`. To get OpenRouter's caching, configure the `openrouter`
+provider, not a generic HTTP endpoint.
 
 ```yaml
 chat:
   # Off by default. Recommended value: "auto".
-  #   "auto"   - cache the system prompt on every request automatically.
-  #   "prefix" - only cache requests the caller explicitly marks.
+  #   "auto" - cache the system prompt and the conversation automatically.
   prompt_cache_mode: "auto"
 ```
 
-Because the setting is a no-op on backends that don't support caching, it is
-safe to turn on globally and let only the projects that benefit pick it up.
+The old value `prefix` still loads and means `auto`.
+
+It is safe to turn on globally: a provider that takes no marks is sent none.
+Writing to the cache on Claude, or on Qwen through OpenRouter, costs 1.25 times
+the normal input price and reading costs less than the normal price, so the
+saving comes from repeated turns. Turning the setting off does not stop a
+provider that caches by itself.
+
+One request to the chat API can switch caching off for itself with
+`"cache_strategy": {"mode": "off"}`.
 
 !!! note "Provider caches have a short lifetime"
-    Cached prefixes are held by the provider for a few minutes between hits. A
+    Many providers hold a cached prefix for only a few minutes between hits. A
     project that runs only occasionally (for example, an autonomy loop that
     ticks every half hour) may let the cache expire between turns and see
     little or no saving. Busy, frequently-running projects benefit the most.
 
+### Using an Anthropic API key
+
+Give the key to the `anthropic` provider. The same key on the `http` provider
+gets no caching, because Anthropic caches on its native API only.
+
+```yaml
+chat:
+  provider: router
+  prompt_cache_mode: "auto"
+  router:
+    anthropic:
+      enabled: true
+      api_key: "${ANTHROPIC_API_KEY}"   # keep the value in ~/.config/vornik/secrets/
+      model: claude-opus-5-6
+```
+
+Restart the daemon to apply it. Models whose name starts with `claude-` then
+use the key. If a Claude subscription is also enabled, it keeps them; to use
+the key instead, add `{ prefix: "claude-", kind: "anthropic" }` under
+`chat.router.routes`.
+
 ### Seeing the effect
 
-The spend dashboard at `/ui/spend` adds two columns once caching is on: a
-cache hit ratio and an estimated dollar saving versus the uncached rate. If a
-project's hit ratio stays at zero, caching isn't helping there — usually
+The spend dashboard at `/ui/spend` shows a cache hit ratio for each API key and
+for each role and model: the share of all input that was read from the cache.
+Under the total it shows what caching saved, after the extra price of cache
+writes, or what it cost if too little was read back. If a
+ratio stays at zero, caching isn't helping there — usually
 because the backend doesn't support it, the project runs too infrequently, or
 your provider plan doesn't include cache capacity for large prompts.
 
@@ -75,9 +120,8 @@ Things to know:
 - The cache is keyed on both the text and the embedding model. If you change
   `memory.embedding_model`, the previously cached vectors no longer match and
   the next ingest pass re-embeds under the new model.
-- The cache stores 1024-dimension vectors. If your embedding model produces a
-  different dimension, leave the cache off and pick a 1024-dimension model, or
-  skip caching.
+- The cache stores 1024-dimension vectors, as memory does. See
+  [Choosing an embedding model](../features/memory-rag.md#choosing-an-embedding-model).
 
 ---
 
@@ -120,11 +164,10 @@ vornikctl memory gist <project-id>
 
 ## Recall reranking (quality vs. latency)
 
-By default, memory recall ranks results with a fast vector + keyword blend (no
-model call). You can optionally add an **LLM reranker** that re-scores the top
-candidates by relevance — it produces sharper ordering, and it is what makes
-**scored-sufficiency** retrieval (widen-and-retry until enough genuinely
-relevant hits) meaningful.
+By default, memory recall ranks results by merging a vector search and a
+keyword search, without a model call. An optional **LLM reranker** scores the
+top candidates by relevance. **Scored sufficiency** needs it: it searches again,
+wider, until enough hits are relevant.
 
 ```yaml
 memory:
@@ -140,16 +183,24 @@ memory:
     max_rounds: 2
 ```
 
-!!! warning "Reranking adds seconds — it is scoped on purpose"
-    The reranker is **one extra LLM call per recall**, and on a small model
-    that is still a few seconds. To keep interactive use snappy, reranking is
-    applied **only to the non-interactive context-assembly path** (the
-    pre-delegation recall hint). The interactive surfaces — the agent's
-    `memory_search` tool and the `recall` command — deliberately stay on the
-    fast ranking and never pay this cost. If a rerank call exceeds
-    `timeout_seconds` it falls back to the fast ranking; results are never
-    dropped. Keep `model` small and watch recall latency; lower
-    `max_candidates` or set `enabled: false` if it bites.
+Set `memory.search_candidates_per_arm` (default 20, at most 200) higher
+together with `sufficiency`. At 20, a further round of a vector and keyword
+search has no new candidates: it costs no model call and finds nothing more.
+Values above 20 can change which notes a search returns, and make it slower.
+
+!!! warning "Reranking adds seconds"
+    The reranker is **one extra model call per recall**, a few seconds even on
+    a small model. It runs in two places: the memory hint a `delegate` returns,
+    and a companion `recall` that asks for `sufficient: true`. The agent's
+    `memory_search` tool and a plain `recall` never pay for it. A call that
+    exceeds `timeout_seconds` falls back to the fast ranking, and no result is
+    dropped. Keep `model` small; lower `max_candidates` or set
+    `enabled: false` if recalls become slow.
+
+Without the reranker, a vector and keyword search gives no hint before a
+delegation. `memory.recall_hint_without_reranker` (default `false`) allows one
+for notes that rank high in both searches and share the words of the prompt. In
+a test it was wrong for 3 of 16 unrelated prompts.
 
 ---
 
@@ -252,6 +303,36 @@ up before requests start failing.
 
 ---
 
+## Where a cost figure comes from
+
+Every call's cost has one of three sources. The spend page shows the total of
+each under **Total spend**.
+
+| Source | Meaning |
+|--------|---------|
+| charged by provider | the cost the provider sent with its reply; today OpenRouter does |
+| calculated | tokens × the model's price in `pricing.yaml` |
+| self-hosted | the same calculation for a model you run yourself; nobody bills for it |
+
+Spend and caps count the provider's cost when there is one and the calculated
+cost otherwise. Vornik stores both, and the spend page compares them per model: a
+steady difference means the price in `pricing.yaml` is wrong. With your own
+vendor key on OpenRouter, the cost is OpenRouter's fee plus the vendor's charge
+when the reply gives both; otherwise it is calculated.
+
+A model counts as self-hosted when it answers from the same machine or a private
+IP address. Set `notional: true` on its `pricing.yaml` entry when your own server
+has a public address or a host name, and `notional: false` when a local relay
+passes calls to a paid provider. A subscription's calls count as calculated.
+Calls recorded before 2027.1.0 show as "not recorded".
+
+A model server you name yourself (`chat.router.endpoints`) can answer with
+another model name than your role uses, for example when its route has
+`strip_prefix`. An agent step is priced by the role's name and the daemon's own
+calls by the name in the reply. If that server charges, give both names a price.
+
+---
+
 ## Hard spend caps
 
 The strongest cost control is a per-project USD cap. Caps are set in the
@@ -272,6 +353,16 @@ budget:
   would exceed it, new tasks are **refused with `429 BUDGET_EXCEEDED`**. The cap
   is enforced identically across every way a task can be created — the API, the
   dispatcher, and autonomy — so a project can't slip past it through a side door.
+- A task that exists already does not start another step over a hard cap, also
+  after a retry or an approval. It **waits for you** in the Inbox: raise the cap,
+  or wait for the next day or month, and choose Resume; it then runs again from its first
+  step. "Abandon" cancels it.
+- **Not stopped by a hard cap:** your conversation with the assistant, and programs that
+  call a model through Vornik's OpenAI-compatible address with a project's key. Their
+  cost counts towards the cap, so it stops new tasks, but the calls go on. To stop
+  such a program, revoke its key.
+- An agent that sees the cap coming in the middle of a step stops there. The step
+  counts as failed, not as done.
 
 A zero on any dimension means "no cap" for that dimension. Set the `timezone` to
 your billing locale so daily and monthly windows reset when you expect. Caps are

@@ -2,6 +2,7 @@ package hostdoctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -12,6 +13,11 @@ import (
 	"vornik.io/vornik/internal/registry"
 )
 
+// podmanInfoLimit is generous: podman info took more than 5 s on a host whose
+// disk builds kept busy (2026-12-26), and the check then called a healthy
+// podman broken, without a reason. A variable for the test.
+var podmanInfoLimit = 20 * time.Second
+
 // checkPodmanConfig verifies podman runtime configuration.
 func (h *Checker) checkPodmanConfig(ctx context.Context) Check {
 	name := "podman_config"
@@ -21,17 +27,21 @@ func (h *Checker) checkPodmanConfig(ctx context.Context) Check {
 		return Check{Name: name, Status: "ERROR", Message: "podman not found in PATH"}
 	}
 
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	checkCtx, cancel := context.WithTimeout(ctx, podmanInfoLimit)
 	defer cancel()
 
 	cmd := exec.CommandContext(checkCtx, podmanPath, "info", "--format",
 		"{{.Host.RemoteSocket.Exists}} {{.Store.GraphRoot}}")
+	cmd.WaitDelay = time.Second // a child that holds the output open does not hold the check
 	output, err := cmd.CombinedOutput()
+	if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+		return Check{Name: name, Status: "WARNING", Message: fmt.Sprintf("podman info did not answer within %s; the machine may be busy, so run the doctor again", podmanInfoLimit)}
+	}
 	if err != nil {
 		return Check{
 			Name:    name,
 			Status:  "ERROR",
-			Message: "podman info failed",
+			Message: "podman info failed: " + err.Error(),
 			Items:   []string{strings.TrimSpace(string(output))},
 		}
 	}

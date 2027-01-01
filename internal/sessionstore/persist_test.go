@@ -83,6 +83,10 @@ func (f *fakeRepo) SaveIfVersion(_ context.Context, kind, sessionID, activeProje
 	return f.next, true, nil
 }
 
+func (*fakeRepo) Rename(context.Context, string, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeRepo) Fenced() bool { return true }
 
 // eraseBehind deletes a row as an erasure in another process would.

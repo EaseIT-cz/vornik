@@ -7,6 +7,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"vornik.io/vornik/internal/agenttools"
+	"vornik.io/vornik/internal/metriclabel"
 	"vornik.io/vornik/internal/pricing"
 	"vornik.io/vornik/internal/stepoutcome"
 )
@@ -376,10 +378,11 @@ type Metrics struct {
 	RetryFromStepSideEffectingUpstreamTotal prometheus.Counter
 
 	// DelegationGuardRejectionsTotal counts intra-task delegation batches
-	// refused by an N4 safety guard, by reason. Labels:
+	// that were refused, by reason. Labels:
 	//   - reason: "fanout" (cumulative per-parent child cap exceeded),
 	//     "depth" (delegation nesting limit reached), "cycle" (looping
-	//     lineage detected).
+	//     lineage detected), "not_allowed" (the role may not delegate),
+	//     "no_prompt" (an entry without a prompt; both GitHub #1428).
 	// LLD: https://docs.vornik.io §3.
 	DelegationGuardRejectionsTotal *prometheus.CounterVec
 
@@ -419,6 +422,9 @@ type Metrics struct {
 	// config-reload while record paths read it concurrently. Nil → no
 	// catalog yet, so labels pass through unbucketed (current behavior).
 	modelCatalog atomic.Pointer[pricing.Table]
+
+	// reportedTools bounds the tool label: the names come from the agent.
+	reportedTools metriclabel.Cap
 }
 
 // SetModelCatalog points the metrics layer at the pricing table whose model
@@ -656,7 +662,7 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 			prometheus.CounterOpts{
 				Namespace: "vornik",
 				Name:      "decide_outcomes_total",
-				Help:      "Decide steps by result: winner, no_passing, winner_not_applicable, commit_failed, verifier (collaborative steps, #606).",
+				Help:      "Decide steps by result: winner, no_passing, winner_not_applicable, commit_failed, verifier, no_record (collaborative steps, #606).",
 			},
 			[]string{"project", "result"},
 		),
@@ -940,7 +946,7 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 			prometheus.CounterOpts{
 				Namespace: "vornik",
 				Name:      "skill_distill_skipped_total",
-				Help:      "Auto-proposed skill drafts suppressed, by reason: a near-duplicate match reason, or a refused task (broker_workflow, broker_project, not_completed, unresolved, lookup_error; the default-deny proof: third_party_system_step, taint_unreadable, lineage_incomplete, goal_origin_unrecorded, goal_third_party, goal_origin_unproven, descendants_unbounded, task_inputs, task_messages, taint_unrecorded, third_party_tools, lineage_unrecorded, third_party_lineage, step_unaudited, step_unrecorded, step_record_truncated), or a failed distiller model call (llm_error, llm_timeout, llm_cancelled, llm_empty), or a post-gate return (rate_limited, empty_input, model_skip, unparseable, incomplete_candidate, duplicate_name, persist_error; GitHub #369).",
+				Help:      "Auto-proposed skill drafts suppressed, by reason: a near-duplicate match reason, or a refused task (broker_workflow, broker_project, not_completed, unresolved, lookup_error; the default-deny proof: third_party_system_step, taint_unreadable, lineage_incomplete, goal_origin_unrecorded, goal_third_party, goal_origin_unproven, descendants_unbounded, task_inputs, task_messages, taint_unrecorded, third_party_tools, lineage_unrecorded, third_party_lineage, step_unaudited, step_unrecorded, step_record_truncated), or a failed distiller model call (llm_error, llm_timeout, llm_cancelled, llm_empty), or a post-gate return (rate_limited, empty_input, model_skip, unparseable, incomplete_candidate, duplicate_name, secret, persist_error; GitHub #369, #1746).",
 			},
 			[]string{"reason"},
 		),
@@ -963,7 +969,7 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 			prometheus.CounterOpts{
 				Namespace: "vornik",
 				Name:      "delegation_guard_rejections_total",
-				Help:      "Intra-task delegation batches refused by an N4 safety guard, by reason: fanout / depth / cycle.",
+				Help:      "Intra-task delegation batches refused, by reason: fanout / depth / cycle / not_allowed / no_prompt.",
 			},
 			[]string{"reason"},
 		),
@@ -1058,7 +1064,8 @@ func (m *Metrics) RecordRetryFromStepSideEffectingUpstream() {
 }
 
 // RecordDelegationGuardRejection counts one intra-task delegation batch
-// refused by an N4 guard. reason ∈ {fanout, depth, cycle}. Nil-safe so
+// refused by an N4 guard. reason ∈ {fanout, depth, cycle,
+// not_allowed, no_prompt}. Nil-safe so
 // executors constructed without metrics (tests) are a no-op.
 func (m *Metrics) RecordDelegationGuardRejection(reason string) {
 	if m == nil {
@@ -1228,6 +1235,9 @@ func (m *Metrics) RecordToolCalls(projectID string, toolCounts map[string]int) {
 		return
 	}
 	for tool, count := range toolCounts {
+		if !agenttools.IsBuiltin(tool) { // a server's tool, or one the model made up
+			tool = m.reportedTools.Value(tool)
+		}
 		m.ToolCallsTotal.WithLabelValues(projectID, tool).Add(float64(count))
 	}
 }
@@ -1250,6 +1260,13 @@ func (m *Metrics) RecordLLMUsage(projectID, role, model string, promptTokens, co
 // by Bedrock + Anthropic providers, so non-cache-capable providers report
 // zeros and the metric series stays clean.
 func (m *Metrics) RecordLLMUsageWithCache(projectID, role, model string, promptTokens, completionTokens, iterations, cacheCreationTokens, cacheReadTokens int, pricingTable *pricing.Table) {
+	m.RecordLLMUsageWithCost(projectID, role, model, promptTokens, completionTokens, iterations, cacheCreationTokens, cacheReadTokens, pricingTable,
+		pricingTable.CostUSDWithCache(model, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens))
+}
+
+// RecordLLMUsageWithCost is RecordLLMUsageWithCache with the cost the ledger
+// counts, which is the provider's where it sent one (GitHub #1240).
+func (m *Metrics) RecordLLMUsageWithCost(projectID, role, model string, promptTokens, completionTokens, iterations, cacheCreationTokens, cacheReadTokens int, pricingTable *pricing.Table, cost float64) {
 	if m == nil {
 		return
 	}
@@ -1277,17 +1294,16 @@ func (m *Metrics) RecordLLMUsageWithCache(projectID, role, model string, promptT
 		m.LLMIterationsTotal.WithLabelValues(projectID, role, modelLbl).Add(float64(iterations))
 	}
 
+	if cost > 0 {
+		m.LLMCostUSDTotal.WithLabelValues(projectID, role, modelLbl).Add(cost)
+		m.ModelCostUSDTotal.WithLabelValues(role, modelLbl).Add(cost)
+		m.statsMu.Lock()
+		entry := m.entryLocked(role, modelLbl)
+		entry.costUSD += cost
+		m.updateModelGaugesLocked(entry)
+		m.statsMu.Unlock()
+	}
 	if pricingTable != nil {
-		cost := pricingTable.CostUSDWithCache(model, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens)
-		if cost > 0 {
-			m.LLMCostUSDTotal.WithLabelValues(projectID, role, modelLbl).Add(cost)
-			m.ModelCostUSDTotal.WithLabelValues(role, modelLbl).Add(cost)
-			m.statsMu.Lock()
-			entry := m.entryLocked(role, modelLbl)
-			entry.costUSD += cost
-			m.updateModelGaugesLocked(entry)
-			m.statsMu.Unlock()
-		}
 		if saved := pricingTable.CacheSavingsUSD(model, cacheReadTokens); saved > 0 {
 			m.LLMCacheSavingsUSDTotal.WithLabelValues(role, modelLbl).Add(saved)
 		}

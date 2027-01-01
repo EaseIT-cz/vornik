@@ -80,7 +80,7 @@ func TestScanContentStore_RekeysAndRepoints(t *testing.T) {
 	})
 
 	store := contentStores[0] // chat_system_prompts
-	res, err := scanContentStore(ctx, db, store, scanTargetsDetector(t), time.Time{}, true, allRules(), 0)
+	res, err := scanContentStore(ctx, postgresScanEnv(db), store, scanTargetsDetector(t), time.Time{}, true, allRules(), 0)
 	if err != nil {
 		t.Fatalf("scanContentStore: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestScanContentStore_RekeysAndRepoints(t *testing.T) {
 	}
 
 	// Idempotent: a second pass finds nothing to do.
-	res2, err := scanContentStore(ctx, db, store, scanTargetsDetector(t), time.Time{}, true, allRules(), 0)
+	res2, err := scanContentStore(ctx, postgresScanEnv(db), store, scanTargetsDetector(t), time.Time{}, true, allRules(), 0)
 	if err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestScanContentStore_CollisionCollapsesOntoOneRow(t *testing.T) {
 		_, _ = db.Exec(`DELETE FROM chat_system_prompts WHERE hash = ANY($1)`, pqArray(hashA, hashB))
 	})
 
-	if _, err := scanContentStore(ctx, db, contentStores[0], scanTargetsDetector(t), time.Time{}, true, allRules(), 0); err != nil {
+	if _, err := scanContentStore(ctx, postgresScanEnv(db), contentStores[0], scanTargetsDetector(t), time.Time{}, true, allRules(), 0); err != nil {
 		t.Fatalf("scanContentStore: %v", err)
 	}
 

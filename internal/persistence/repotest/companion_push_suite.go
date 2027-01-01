@@ -43,6 +43,7 @@ func RunCompanionPushSuite(t *testing.T, h CompanionPushHarness) {
 	t.Run("Abandoned_pushes_are_listed_1149", func(t *testing.T) { pushAbandonedListed(t, h) })
 	t.Run("Abandoned_question_push_clears_on_resume_1149", func(t *testing.T) { pushAbandonedQuestionClears(t, h) })
 	t.Run("Abandoned_bare_input_push_clears_on_resume_1149", func(t *testing.T) { pushAbandonedBareInputClears(t, h) })
+	t.Run("Closing_a_waiting_task_is_pushed_once_1257", func(t *testing.T) { pushClosed(t, h) })
 	t.Run("A_re_park_clears_one_task_1150", func(t *testing.T) { pushReParkClearsOneTask(t, h) })
 }
 
@@ -78,8 +79,8 @@ func pushAbandonedListed(t *testing.T, h CompanionPushHarness) {
 	if actions == 0 {
 		t.Fatal("an abandoned action push is listed with its action id")
 	}
-	if few, _, err := lister.AbandonedPushes(ctx, 1); err != nil || len(few) != 1 {
-		t.Fatalf("limit 1 gives %d rows (%v)", len(few), err)
+	if few, all, err := lister.AbandonedPushes(ctx, 1); err != nil || len(few) != 1 || all != total {
+		t.Fatalf("limit 1 gives %d rows of %d (%v), want 1 of %d", len(few), all, err, total)
 	}
 }
 
@@ -588,5 +589,47 @@ func pushActionWithoutConfig(t *testing.T, h CompanionPushHarness) {
 	_, _ = h.Actions.PromoteStaged(ctx, a2aTask)
 	if pushDueAction(t, h, b.ActionID) != nil {
 		t.Fatal("an A2A task's actions are never pushed by the outbox")
+	}
+}
+
+// GitHub #1257: a task closed while it waits tells its subscriber that it
+// ended; a task whose end was told is closed later without a second notice.
+func pushClosed(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	for _, source := range []string{"COMPANION", "SCHEDULED"} {
+		id := uniqueID("pclosed")
+		h.SeedTask(t, id, "push-p", source, "AWAITING_INPUT")
+		_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/c"})
+		d := pushDueTask(t, h, id)
+		if d == nil {
+			t.Fatal("the question is due")
+		}
+		pushMarkDue(t, h, d)
+		h.SetStatus(t, id, "CLOSED")
+		if d = pushDueTask(t, h, id); d == nil || d.State != "CLOSED" {
+			t.Fatalf("%s: closing a waiting task is due, got %+v", source, d)
+		}
+		pushMarkDue(t, h, d)
+		if pushDueTask(t, h, id) != nil {
+			t.Fatal("the close is pushed once")
+		}
+	}
+	for end, source := range map[string]string{"COMPLETED": "COMPANION", "FAILED": "SCHEDULED", "CANCELLED": "COMPANION"} {
+		for _, prefix := range []string{"", persistence.PushAbandonedPrefix} {
+			id := uniqueID("pclosed-after")
+			h.SeedTask(t, id, "push-p", source, end)
+			_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/c"})
+			d := pushDueTask(t, h, id)
+			if d == nil {
+				t.Fatalf("%s is due", end)
+			}
+			if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, prefix+d.PushedName); err != nil || !ok {
+				t.Fatalf("mark: %v %v", ok, err)
+			}
+			h.SetStatus(t, id, "CLOSED")
+			if d := pushDueTask(t, h, id); d != nil {
+				t.Fatalf("closing a task told as %q sends %+v", prefix+end, d)
+			}
+		}
 	}
 }

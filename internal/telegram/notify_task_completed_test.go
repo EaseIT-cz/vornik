@@ -39,6 +39,8 @@ func (s *stubWatcherRepo) GetWatchers(ctx context.Context, taskID string) ([]int
 	}
 	return nil, nil
 }
+func (s *stubWatcherRepo) WatchedTasks(context.Context) ([]string, error) { return nil, nil }
+
 func (s *stubWatcherRepo) RemoveWatchers(ctx context.Context, taskID string) error {
 	s.removed = append(s.removed, taskID)
 	if s.removeFn != nil {
@@ -102,8 +104,8 @@ func TestNotifyTaskCompleted_ShortMode_Success(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("expected 1 call; got %d", len(*calls))
 	}
-	if !strings.Contains((*calls)[0].Body, "COMPLETED") {
-		t.Errorf("expected COMPLETED in body; got %q", (*calls)[0].Body)
+	if !strings.Contains((*calls)[0].Body, "Completed") {
+		t.Errorf("expected Completed in body; got %q", (*calls)[0].Body)
 	}
 }
 
@@ -125,8 +127,8 @@ func TestNotifyTaskCompleted_ShortMode_FailureIncludesReason(t *testing.T) {
 		t.Fatalf("expected 1 call; got %d", len(*calls))
 	}
 	body := (*calls)[0].Body
-	if !strings.Contains(body, "FAILED") {
-		t.Errorf("expected FAILED in body; got %q", body)
+	if !strings.Contains(body, "Failed") {
+		t.Errorf("expected Failed in body; got %q", body)
 	}
 	if !strings.Contains(body, "container OOM") {
 		t.Errorf("expected reason in body; got %q", body)
@@ -167,7 +169,7 @@ func TestNotifyTaskCompleted_DefaultMode_FullPath(t *testing.T) {
 		t.Fatalf("expected at least one call; got none")
 	}
 	body := (*calls)[0].Body
-	if !strings.Contains(body, "COMPLETED") {
-		t.Errorf("expected COMPLETED in body; got %q", body)
+	if !strings.Contains(body, "Completed") {
+		t.Errorf("expected Completed in body; got %q", body)
 	}
 }

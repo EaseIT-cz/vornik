@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/mcpauth"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // CallbackHandler serves the OAuth redirect URI.
@@ -118,7 +119,7 @@ func optionalDetail(s string) string {
 		return ""
 	}
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		s = textutil.TruncateBytes(s, 200) + "…"
 	}
 	return " (" + s + ")"
 }

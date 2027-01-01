@@ -150,7 +150,7 @@ func TestChatCompletions_ResponseDoesNotWaitForSlowUsageSink(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.ChatCompletions(w, req)
+		s.ChatCompletions(w, asModelCaller(req))
 	}()
 
 	// Make sure the handler actually reached the sink before we judge

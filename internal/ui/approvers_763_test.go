@@ -24,6 +24,7 @@ import (
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/approverdevice"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/httpx/realip"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -136,7 +137,7 @@ func TestApprovers763_AdminListsPairsRevokesRemoves(t *testing.T) {
 
 	s, f = approversServer763(2)
 	if rec := serve763(s, post763("/settings/approvers/"+dev763+"/revoke", auth.RoleAdmin)); rec.Code != http.StatusSeeOther ||
-		rec.Header().Get("Location") != "/ui/settings/approvers?notice=Revoked" || len(f.revoked) != 1 {
+		noticeIn(t, rec.Header().Get("Location")) != "Revoked" || len(f.revoked) != 1 {
 		t.Fatalf("revoke: %d to %q, %v", rec.Code, rec.Header().Get("Location"), f.revoked)
 	}
 	if rec := serve763(s, post763("/settings/approvers/"+dev763+"/revoke", auth.RoleAdmin)); rec.Code != http.StatusConflict {
@@ -227,7 +228,7 @@ func TestApprovers763_UnrecordedRevokeIsSaid(t *testing.T) {
 	f.unrecorded = true
 	rec := serve763(s, post763("/settings/approvers/"+dev763+"/revoke", auth.RoleAdmin))
 	if rec.Code != http.StatusSeeOther || len(f.revoked) != 1 ||
-		rec.Header().Get("Location") != "/ui/settings/approvers?notice="+url.QueryEscape("Revoked, but the admin audit could not record it") {
+		noticeIn(t, rec.Header().Get("Location")) != "Revoked, but the admin audit could not record it" {
 		t.Fatalf("unrecorded revoke: %d to %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
@@ -259,5 +260,25 @@ func TestApprovers833_MarksItsOwnNavEntry(t *testing.T) {
 	mine := regexp.MustCompile(`href="/ui/account"[^>]*panel-item-active`)
 	if rec.Code != http.StatusOK || !own.MatchString(body) || mine.MatchString(body) {
 		t.Fatalf("%d: approvers entry active %v, My account active %v", rec.Code, own.MatchString(body), mine.MatchString(body))
+	}
+}
+
+// GitHub #1495, found at review: the pairing link said https because the
+// browser's own request claimed it. Only a trusted proxy's word counts.
+func TestApprovers1495_TheLinkFollowsTheTrustedProxy(t *testing.T) {
+	for _, tc := range []struct {
+		trusted bool
+		want    string
+	}{{false, "http://"}, {true, "https://"}} {
+		s, _ := approversServer763(0)
+		r := post763("/settings/approvers/pair", auth.RoleAdmin)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		if tc.trusted {
+			r = r.WithContext(realip.WithTrustedPeer(r.Context()))
+		}
+		rec := serve763(s, r)
+		if want := tc.want + r.Host + "/ui/pair"; rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("trusted proxy %v: the page (%d) does not link to %s", tc.trusted, rec.Code, want)
+		}
 	}
 }

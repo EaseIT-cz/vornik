@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -139,7 +141,7 @@ func TestAdminAuditRepository_List_AllFilters(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("FROM admin_audit WHERE 1=1")).
 		WithArgs(
 			"mcp.refresh",
-			"sk-admin",
+			pq.Array([]string{"sk-admin"}),
 			`100\%`+"%", // escaped + suffix
 			time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 			time.Date(2026, 5, 18, 0, 0, 0, 0, time.UTC),
@@ -197,6 +199,31 @@ func TestEscapeLikePrefix(t *testing.T) {
 		if got := escapeLikePrefix(tc.in); got != tc.want {
 			t.Errorf("escapeLikePrefix(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestAdminAuditRepository_List_OrdersByTimeThenIDWithOffset — #1599
+// guard: the query must order by ts DESC, id DESC and append OFFSET
+// (with the offset as the argument after LIMIT) when Offset > 0.
+// Reverting either half must fail this test.
+func TestAdminAuditRepository_List_OrdersByTimeThenIDWithOffset(t *testing.T) {
+	db, mock, cleanup := newMockDBTX(t)
+	defer cleanup()
+	repo := NewAdminAuditRepository(db)
+
+	mock.ExpectQuery(`ORDER BY ts DESC, id DESC LIMIT \$1 OFFSET \$2`).
+		WithArgs(2, 20).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "ts", "principal", "source", "action", "target",
+			"before_state", "after_state", "ip", "user_agent",
+		}))
+
+	_, err := repo.List(context.Background(), persistence.AdminAuditFilter{PageSize: 2, Offset: 20})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
 	}
 }
 

@@ -11,11 +11,17 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"vornik.io/vornik/internal/metriclabel"
 	"vornik.io/vornik/internal/outputguard"
 )
 
 // APIMetrics holds Prometheus metrics for the HTTP API.
 type APIMetrics struct {
+	// Routes, when set, is the router whose registered patterns the path label
+	// names (GitHub #1499). Set before the first request.
+	Routes *http.ServeMux
+	paths  metriclabel.Cap
+
 	RequestsTotal   *prometheus.CounterVec
 	RequestDuration *prometheus.HistogramVec
 	ActiveRequests  prometheus.Gauge
@@ -159,7 +165,7 @@ func NewAPIMetrics(reg *prometheus.Registry) *APIMetrics {
 			Namespace: "vornik",
 			Subsystem: "api",
 			Name:      "cost_attribution_total",
-			Help:      "External-API cost rows grouped by attribution source. source labels: key-bound (DB-backed key, trustworthy), header (legacy X-Vornik-Project-ID — client-supplied, not trustworthy), fallback (daemon-wide pin), anonymous (_external sentinel). The key-bound fraction is the migration KPI — drive it to 100% to retire the legacy paths.",
+			Help:      "External-API cost rows grouped by attribution source. source labels: key-bound (DB-backed key, trustworthy), header (legacy X-Vornik-Project-ID — client-supplied, not trustworthy), scope (the only project the caller holds), fallback (daemon-wide pin), anonymous (_external sentinel). The key-bound fraction is the migration KPI — drive it to 100% to retire the legacy paths.",
 		}, []string{"source"}),
 		MCPResultGuardFindingsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "vornik",
@@ -315,12 +321,67 @@ func (m *APIMetrics) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 
 		m.ActiveRequests.Dec()
-		path := normalizePath(r.URL.Path)
+		method, path := methodLabel(r.Method), m.pathLabel(r)
 		status := strconv.Itoa(sw.status)
-		m.RequestsTotal.WithLabelValues(r.Method, path, status).Inc()
-		m.RequestDuration.WithLabelValues(r.Method, path).Observe(time.Since(start).Seconds())
+		m.RequestsTotal.WithLabelValues(method, path, status).Inc()
+		m.RequestDuration.WithLabelValues(method, path).Observe(time.Since(start).Seconds())
 	})
 }
+
+// methodLabel is the request's method, or "other" for one the caller made up.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace:
+		return method
+	}
+	return metriclabel.Other
+}
+
+// pathLabel names the route a request reached. The middleware also sees
+// requests nobody signed in for, so nothing of the path is copied unless it is
+// known: the registered pattern, and below it the words in routeWords
+// (GitHub #1499).
+func (m *APIMetrics) pathLabel(r *http.Request) string {
+	if m.Routes == nil {
+		return m.paths.Value(normalizePath(r.URL.Path))
+	}
+	_, pattern := m.Routes.Handler(r)
+	if _, after, ok := strings.Cut(pattern, " "); ok { // "GET /path"
+		pattern = after
+	}
+	if pattern == "" || pattern == "/" {
+		return metriclabel.Other
+	}
+	label := strings.TrimRight(pattern, "/")
+	if rest, ok := strings.CutPrefix(r.URL.Path, pattern); ok && strings.HasSuffix(pattern, "/") {
+		for i, seg := range strings.Split(strings.Trim(rest, "/"), "/") {
+			switch {
+			case seg == "":
+			case i > 0 && routeWords[seg]:
+				label += "/" + seg
+			case !strings.HasSuffix(label, "/{id}/{id}"): // a long tail adds nothing
+				label += "/{id}"
+			}
+		}
+	}
+	return m.paths.Value(label)
+}
+
+// routeWords are the parts of a path that the handlers of a registered prefix
+// tell apart themselves. A word that is missing here shows as {id}.
+var routeWords = func() map[string]bool {
+	words := map[string]bool{}
+	for _, w := range strings.Fields(`amend answer api approve archive artifacts audit.csv autonomy call cancel
+		close config delete-now diff-part doctor enable epochs evaluations events executions explain extract
+		feedback fetch forge fork-from-step gist health hints issues keys live logs mcp memory messages missions
+		pause providers quarantine query ratelimit-status rating reject resume retry retry-from-step rollback
+		rollbacks search skills spend.csv summarize summary tasks tasks.csv tools unarchive verify webhooks
+		info refs git-upload-pack git-receive-pack`) {
+		words[w] = true
+	}
+	return words
+}()
 
 type statusWriter struct {
 	http.ResponseWriter

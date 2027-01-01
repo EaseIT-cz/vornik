@@ -145,7 +145,7 @@ func (s *Server) renderConsoleError(w http.ResponseWriter, r *http.Request, stat
 	if r.Method == http.MethodHead {
 		return
 	}
-	if err := s.templates.ExecuteTemplate(w, "console_error.html", d); err != nil {
+	if err := s.executePage(w, r, "console_error.html", d); err != nil {
 		s.logger.Error().Err(err).Msg("console error page: render failed")
 	}
 }

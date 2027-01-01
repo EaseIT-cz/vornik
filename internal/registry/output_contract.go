@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"vornik.io/vornik/internal/agenttools"
 )
 
 // FileWritingTools are the built-in tools that create or change a file in
@@ -38,15 +40,13 @@ var NotFileWritingTools = map[string]string{
 	"forge_move_label":        "acts outside the workspace (the forge)",
 }
 
-// roleCanWriteFiles reports whether a role could ever write a file: an
-// empty tool list gets the executor's default set, which includes
-// file_write; a declared list must name a FileWritingTools entry.
-func roleCanWriteFiles(role SwarmRole) bool {
-	if len(role.Permissions.AllowedTools) == 0 {
-		return true
-	}
-	for _, t := range role.Permissions.AllowedTools {
-		if _, ok := FileWritingTools[strings.TrimSpace(t)]; ok {
+// canWriteFiles reports whether a role could ever write a file in its
+// project: one of its own entries (or of the executor's default set, which
+// includes file_write) names a FileWritingTools entry the project admits.
+func canWriteFiles(lists agenttools.Allowlist) bool {
+	for _, t := range lists.Declared() {
+		t = strings.TrimSpace(t)
+		if _, ok := FileWritingTools[t]; ok && lists.ProjectAdmits(t) {
 			return true
 		}
 	}
@@ -83,25 +83,25 @@ func OutputContractViolations(r *Registry) []string {
 			if wf == nil {
 				continue
 			}
-			out = append(out, stepContractViolations(p.ID, wf, roles)...)
+			out = append(out, stepContractViolations(p, wf, roles)...)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-func stepContractViolations(projectID string, wf *Workflow, roles map[string]SwarmRole) []string {
+func stepContractViolations(p *Project, wf *Workflow, roles map[string]SwarmRole) []string {
 	var out []string
 	for stepID, st := range wf.Steps {
 		if (st.Type != "agent" && st.Type != "plan") || strings.TrimSpace(st.RequireOutputGlob) == "" || st.Role == "" {
 			continue
 		}
 		role, ok := roles[st.Role]
-		if !ok || roleCanWriteFiles(role) {
+		if !ok || canWriteFiles(p.ToolAllowlist(role)) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("project %q workflow %q step %q: require_output_glob needs a file, but role %q holds no tool that writes one (add file_write)",
-			projectID, wf.ID, stepID, st.Role))
+		out = append(out, fmt.Sprintf("project %q workflow %q step %q: require_output_glob needs a file, but role %q holds no tool that writes one (add file_write to the role, and to the project's permissions.allowedTools when it has that list)",
+			p.ID, wf.ID, stepID, st.Role))
 	}
 	return out
 }

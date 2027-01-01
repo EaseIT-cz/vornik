@@ -19,20 +19,34 @@ import (
 	"vornik.io/vornik/internal/playbook"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/report"
+	"vornik.io/vornik/internal/startedby"
 )
 
 type TaskDetailData struct {
 	Title       string
 	CurrentPage string
 	Task        *persistence.Task
-	Project     *registry.Project
-	Execution   *persistence.Execution // most recent execution
+	// StartedBy says who started the task, as this viewer may read it.
+	StartedBy startedby.Starter
+	Project   *registry.Project
+	Execution *persistence.Execution // most recent execution
+	// EndMessage is what the workflow says about the completed end the task
+	// reached (registry.EndMessage, GitHub #1268).
+	EndMessage string
+	// Unpublished is the daemon's own note on work a mission's job kept and did
+	// not publish (GitHub #1359).
+	Unpublished string
+	// PauseText: see taskPauseText.
+	PauseText string
+	// ApprovalStep is the approval step the newest run waits at. The task
+	// still reads PENDING then, which told nobody to decide (GitHub #1541).
+	ApprovalStep string
 	// Rating is the caller's own verdict on that execution, and the run it
 	// applies to. nil when no rating repo is wired — the control is optional.
 	Rating     *TaskRatingView
 	Executions []*persistence.Execution // all executions (newest first)
 	Artifacts  []*persistence.Artifact
-	// Credentials are tool-issued access credentials (e.g. a PageDrop viewing
+	// Credentials are tool-issued access credentials (e.g. a published page's viewing
 	// password) captured for this task (latest execution only), rendered
 	// code-formatted + copyable in the Artifacts panel. Read server-side from
 	// the trusted store — never agent prose — so it bypasses the chat redactor.
@@ -51,6 +65,8 @@ type TaskDetailData struct {
 	// this task (nil when the project hasn't enabled judging or
 	// the verdict hasn't landed yet — judges run async).
 	JudgeVerdict *TaskJudgeVerdictRow
+	// WriteDecisions is what the write judge said about this task's writes.
+	WriteDecisions []persistence.WriteDecision
 	// PostMortem is the cached failure explainer (one paragraph
 	// LLM summary). Nil for non-failed tasks, or for failed
 	// tasks the operator hasn't generated a post-mortem for
@@ -69,9 +85,9 @@ type TaskDetailData struct {
 	// Controls is which status controls the page offers, decided once for
 	// both the desktop header row and the phone action bar (GitHub #375).
 	Controls TaskStatusControls
-	// Notice carries the toast banner text from the action redirect
-	// (e.g. "answer-sent"). Empty unless the URL has ?notice=...
-	Notice string
+	// Notice says what the action that led here did (taskNotices, by the
+	// code in ?notice=). Its Text is empty when there is nothing to say.
+	Notice taskNotice
 	// Sibling navigation — IDs of the prev/next task in the same
 	// project ordered by created_at. Empty when at the boundaries.
 	// Phase 79.
@@ -83,11 +99,6 @@ type TaskDetailData struct {
 	// failure" button on failed tasks that don't yet have a
 	// cached post-mortem.
 	PostMortemAvailable bool
-	// PostMortemError is set after a synchronous Generate call
-	// that failed (LLM timeout, missing chat config, etc).
-	// Surfaced as an inline hint on the panel so the operator
-	// sees what went wrong instead of a silent re-render.
-	PostMortemError string
 	// Playbook is the rule-based remediation list for the
 	// task's last_error_class. Populated only on failed tasks
 	// where LastErrorClass is set; nil otherwise. Renders
@@ -327,6 +338,7 @@ func (s *Server) TaskDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Task = task
 		data.Title = "Task: " + taskID
+		data.StartedBy = s.startedBy(ctx, r, task)[task.ID]
 		if s.projectReg != nil {
 			data.Project = s.projectReg.GetProject(task.ProjectID)
 		}
@@ -355,6 +367,10 @@ func (s *Server) TaskDetail(w http.ResponseWriter, r *http.Request) {
 			if err == nil && len(execs) > 0 {
 				data.Executions = execs
 				data.Execution = execs[0] // most recent
+				data.EndMessage = registry.EndMessage(data.Task, data.Execution)
+				data.Unpublished = registry.UnpublishedNote(data.Task, data.Execution)
+				data.PauseText = taskPauseText(task, data.Execution)
+				_, data.ApprovalStep, _ = executionPause(data.Execution)
 				// The control rates the run being displayed, so it is loaded
 				// from the same execution the page just chose.
 				data.Rating = s.loadTaskRating(ctx, r, data.Execution)
@@ -388,11 +404,19 @@ func (s *Server) TaskDetail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if s.writeDecisions != nil {
+			rows, err := s.writeDecisions.ForTask(ctx, taskID)
+			if err != nil {
+				s.logger.Warn().Err(err).Str("task_id", taskID).Msg("failed to load the write judge's decisions")
+			}
+			data.WriteDecisions = rows
+		}
+
 		// Phase 26+27 — conversation thread + scratchpad + open
 		// checkpoint card. Best-effort: a read failure leaves the
 		// section empty rather than failing the page.
 		data.Conversation = s.loadConversationView(ctx, task)
-		data.Notice = strings.TrimSpace(r.URL.Query().Get("notice"))
+		data.Notice = taskNotices[r.URL.Query().Get("notice")]
 
 		// Post-mortem: load the cached explainer, if any. Showing
 		// the button requires both the repo (to render the cache)
@@ -451,14 +475,8 @@ func (s *Server) TaskDetail(w http.ResponseWriter, r *http.Request) {
 			if task.LastErrorClass != nil {
 				class = *task.LastErrorClass
 			}
-			data.RecoveryActions = RecoveryActionsFor(class, task.ID)
+			data.RecoveryActions = RecoveryActionsFor(class, task.ID, task.ProjectID)
 			data.SteerPrefill = SteerPrefillFor(class)
-		}
-		// Surface a recent generate error from the redirect URL
-		// (handler stashes it as ?post_mortem_error=…). One-shot:
-		// the next page navigation drops it.
-		if errMsg := r.URL.Query().Get("post_mortem_error"); errMsg != "" {
-			data.PostMortemError = errMsg
 		}
 
 		// Get artifacts for this task.
@@ -688,6 +706,9 @@ func (s *Server) scrubTaskDetailErrors(r *http.Request, data *TaskDetailData) {
 		return
 	}
 	data.Task = scrubbedTask(data.Task, view)
+	if data.EndMessage != "" {
+		data.EndMessage = view(data.EndMessage)
+	}
 	resultView := s.resultViewFor(r)
 	current, replaced := data.Execution, false
 	if len(data.Executions) > 0 {

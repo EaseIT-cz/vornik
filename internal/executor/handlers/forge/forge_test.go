@@ -238,7 +238,7 @@ type fakeTaintGate struct {
 	called bool
 }
 
-func (g *fakeTaintGate) ReviewForgeWrite(_ context.Context, _, _ string) (*executor.TaintReviewSignal, error) {
+func (g *fakeTaintGate) ReviewForgeWrite(_ context.Context, _ executor.ForgeWrite) (*executor.TaintReviewSignal, error) {
 	g.called = true
 	return g.sig, g.err
 }

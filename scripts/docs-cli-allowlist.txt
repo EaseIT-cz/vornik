@@ -13,6 +13,7 @@ project
 swarm
 workflow
 task
+mission
 execution
 tail
 key
@@ -43,3 +44,5 @@ companion
 pair-device
 devices
 credential
+# deps: install, inspect and prune the packages a project declares (the zero-egress guide).
+deps

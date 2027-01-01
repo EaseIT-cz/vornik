@@ -1,12 +1,17 @@
 package persistence
 
 import (
+	"fmt"
+	"strings"
+	"time"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 )
 
-// StepPromptPart names one of the three parts of a step's initial model input.
+// StepPromptPart names one of the five stored parts of a step: the three of its
+// initial model input, and the two files at its boundary (input and result).
 type StepPromptPart string
 
 const (
@@ -69,14 +74,55 @@ type StepPromptRepository interface {
 	// Save stores a part and returns the sha256 hex of the STORED bytes. The
 	// repository computes the hash rather than trusting one: the decorated
 	// repository redacts first, so the hash names what is in the table and a
-	// Get can verify what it returns. Idempotent — a second Save of the same
-	// bytes is a no-op returning the same hash.
+	// Get can verify what it returns. Idempotent: a second Save of the same
+	// bytes returns the same hash, and renews created_at when the row is older
+	// than StepPromptRenewAfter, so the sweep leaves it for the step to name.
 	Save(ctx context.Context, part StepPromptPart, body string) (hash string, err error)
 	// Get fetches one part by hash. ErrNotFound when absent.
 	Get(ctx context.Context, hash string) (*StepPrompt, error)
-	// PruneUnreferenced deletes every row no surviving execution_step_outcomes
-	// row references through any of its five hash columns, and reports how
-	// many it removed. Content-addressed rows live exactly as long as something
-	// points at them, so the prompt horizon IS the outcome horizon.
-	PruneUnreferenced(ctx context.Context) (int64, error)
+}
+
+// A step's texts are saved before the outcome row that names them. So a text that
+// nothing names stays for StepPromptGrace after its created_at, and Save renews
+// that time only past StepPromptRenewAfter: a prompt that every step repeats is
+// written at most twice an hour and only read otherwise. At least 30 minutes
+// remain to write the outcome row (GitHub #1475, 2026-12-26). The system prompt of
+// a chat is saved before its turn's row in the same way, so the two times are
+// chat_system_prompts' too.
+//
+// see LLD § https://docs.vornik.io "Amendment 2026-12-26"
+const (
+	StepPromptGrace      = time.Hour
+	StepPromptRenewAfter = StepPromptGrace / 2
+)
+
+// SaveTextSQL is the statement that saves a row of step_prompts or
+// chat_system_prompts, or renews its created_at. Its parameters are the hash, the
+// extra columns, created_at, and the time before which a row is renewed. The names
+// are constants of this program, never input.
+func SaveTextSQL(table string, extra ...string) string {
+	columns := append(append([]string{"hash"}, extra...), "created_at")
+	marks := make([]string, len(columns))
+	for i := range columns {
+		marks[i] = fmt.Sprintf("$%d", i+1)
+	}
+	return fmt.Sprintf(`INSERT INTO %[1]s (%[2]s)
+		SELECT %[3]s WHERE NOT EXISTS (SELECT 1 FROM %[1]s WHERE hash = $1 AND created_at >= $%[4]d)
+		ON CONFLICT (hash) DO UPDATE SET created_at = excluded.created_at`,
+		table, strings.Join(columns, ", "), strings.Join(marks, ", "), len(columns)+1)
+}
+
+// StepPromptHashColumns are the columns of execution_step_outcomes that name a
+// step_prompts row.
+var StepPromptHashColumns = []string{"prompt_system_hash", "prompt_user_hash", "prompt_tools_hash", "input_hash", "result_hash"}
+
+// StepPromptUnnamed is the condition for a step_prompts row that no outcome row
+// names; and limits which outcome rows count (alias o). PostgreSQL uses the
+// partial index of a column only when the probe repeats its condition (<> ”).
+func StepPromptUnnamed(and string) string {
+	var probes []string
+	for _, c := range StepPromptHashColumns {
+		probes = append(probes, "NOT EXISTS (SELECT 1 FROM execution_step_outcomes o WHERE o."+c+" = step_prompts.hash AND o."+c+" <> ''"+and+")")
+	}
+	return strings.Join(probes, " AND ")
 }

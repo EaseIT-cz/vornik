@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/fieldguard"
 	"vornik.io/vornik/internal/registry"
@@ -67,7 +68,8 @@ type wizardWorkflowEnvelope struct {
 }
 
 // WizardGenerate is the POST handler. Authority chain:
-//  1. method = POST.
+//  1. method = POST, by an administrator or a managed
+//     instance's owner (GitHub #1437).
 //  2. project exists in the registry.
 //  3. project has a PROJECT.md brief.
 //  4. project.Autonomy.Enabled && !RequireApproval (full-
@@ -88,6 +90,12 @@ func (s *Server) WizardGenerate(w http.ResponseWriter, r *http.Request, projectI
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeWizardJSON(w, http.StatusMethodNotAllowed, wizardResponse{Error: "method not allowed"})
+		return
+	}
+	// GitHub #1437: the wizard writes a swarm and a workflow and repoints the
+	// project at them, so it asks what saving the brief asks.
+	if !s.mayUseOwnerSurface(r, api.SurfaceProjectBrief) {
+		writeWizardJSON(w, http.StatusForbidden, wizardResponse{Error: "only an administrator can start the wizard"})
 		return
 	}
 	if s.projectReg == nil {
@@ -237,7 +245,7 @@ func (s *Server) WizardGenerate(w http.ResponseWriter, r *http.Request, projectI
 	// Repoint project.yaml at the new artifacts.
 	// CodeQL go/path-injection (2026-07-18): reuse the cleaned project id
 	// validated above and confine it under the config tree.
-	projectPath, err := safepath.JoinUnder(configDir, "projects", cleanProjectID+".yaml")
+	projectPath, err := projectFilePath(configDir, cleanProjectID)
 	if err != nil {
 		writeWizardJSON(w, http.StatusInternalServerError, wizardResponse{Error: "repoint refused: " + err.Error()})
 		return

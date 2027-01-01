@@ -154,3 +154,15 @@ func TestManifest802_ConvertRefusals(t *testing.T) {
 		t.Error("a conversion past the deadline returned no error")
 	}
 }
+
+// GitHub #1404: the address holds the one-time code that buys the new App's
+// private key, and a failed call named it.
+func TestManifest802_1404_AFailedCallDoesNotNameTheCode(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	for _, base := range []string{srv.URL, "http://not a host"} {
+		if _, err := ConvertManifestCode(context.Background(), http.DefaultClient, base, "SECRETcode"); err == nil || strings.Contains(err.Error(), "SECRETcode") {
+			t.Errorf("%s: error %v, want one without the code", base, err)
+		}
+	}
+}

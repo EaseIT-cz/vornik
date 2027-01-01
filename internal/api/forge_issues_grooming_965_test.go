@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -70,9 +71,9 @@ func groomServer(t *testing.T) (*Server, *groomTestProvider, *stubAuditRepo) {
 	iss.EvidenceLabels = []string{"release:current"}
 	iss.CommentsEnabled, iss.MaxCommentsPerRun = true, 2
 	iss.MaxLabelWritesPerRun = 3
-	s.agentRoleAllowlistForTest = func(context.Context, string) ([]string, mcpGapReason) {
-		return []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels",
-			"forge_close_issue", "forge_add_comment", "forge_move_label"}, mcpGapNone
+	s.agentRoleAllowlistForTest = func(context.Context, string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels",
+			"forge_close_issue", "forge_add_comment", "forge_move_label"}}, mcpGapNone
 	}
 	return s, p, audit
 }

@@ -3,11 +3,14 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"vornik.io/vornik/internal/secrethygiene"
 )
 
 // Restart-only config fields: values the running process reads ONCE and cannot pick up
@@ -39,6 +42,10 @@ type restartOnlyPath struct {
 	value  func(*Config) string
 }
 
+// memoryModelReason: internal/service builds every memory step once, from the
+// start-up config (container_scheduler.go, container_autonomy.go; GitHub #1192).
+const memoryModelReason = "each memory step is built with its model once at start"
+
 // restartOnlyPaths enumerates the verified read-once fields.
 var restartOnlyPaths = []restartOnlyPath{
 	// GitHub #1217 (onboarding-hardening design D7): the agent runtime manager
@@ -64,6 +71,28 @@ var restartOnlyPaths = []restartOnlyPath{
 		path:   "runtime.default_network",
 		reason: "the agent runtime manager takes it once at start; containers keep the old network until a restart",
 		value:  func(c *Config) string { return fmt.Sprint(c.Runtime.DefaultNetwork) },
+	},
+	{
+		path:   "runtime.agent_image_update",
+		reason: "the agent image is checked against the release from start on (GitHub #1291)",
+		value:  func(c *Config) string { return c.Runtime.AgentImageUpdate },
+	},
+	// Both are read from the start-up config on every write; a project's own
+	// values are in its file and follow a reload.
+	{
+		path:   "taint_lineage.enforcement_mode",
+		reason: "the daemon's mode is the one it started with; writes are held or let through as before until a restart",
+		value:  func(c *Config) string { m, _ := c.TaintLineage.TaintLineageMode(); return m },
+	},
+	{
+		path:   "taint_lineage.judge_model",
+		reason: "the daemon's judge model is the one it started with",
+		value:  func(c *Config) string { return c.TaintLineage.JudgeModel },
+	},
+	{
+		path:   "taint_lineage.include_subtasks",
+		reason: "every run of a task reads the daemon's value from the start-up config",
+		value:  func(c *Config) string { return fmt.Sprint(c.TaintLineage.IncludeSubtasks) },
 	},
 	{
 		path: "bench.instance",
@@ -98,6 +127,71 @@ var restartOnlyPaths = []restartOnlyPath{
 		path:   "memory.titler.auto_backfill_batch_size",
 		reason: "passed to the title-backfill loop as a parameter at start",
 		value:  func(c *Config) string { return itoa(c.Memory.Titler.AutoBackfillBatchSize) },
+	},
+	{
+		path:   "memory.embedding_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.EmbeddingModel },
+	},
+	{
+		path:   "memory.embedding_dimension",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return itoa(c.Memory.EmbeddingDimension) },
+	},
+	{
+		path:   "memory.embedding_shorten",
+		reason: "the embedder takes it once at start (GitHub #1191)",
+		value:  func(c *Config) string { return fmt.Sprint(c.Memory.EmbeddingShorten) },
+	},
+	{
+		path:   "memory.search_candidates_per_arm",
+		reason: "the memory store takes it once at start (GitHub #1318)",
+		value:  func(c *Config) string { return itoa(c.Memory.SearchCandidatesPerArm) },
+	},
+	{
+		path:   "memory.recall_hint_without_reranker",
+		reason: "the API server takes it once at start (GitHub #1318)",
+		value:  func(c *Config) string { return fmt.Sprint(c.Memory.RecallHintWithoutReranker) },
+	},
+	{
+		path:   "memory.reranker.model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Reranker.Model },
+	},
+	{
+		path:   "memory.classifier.model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Classifier.Model },
+	},
+	{
+		path:   "memory.titler.model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Titler.Model },
+	},
+	{
+		path:   "memory.llm_consolidate_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.LLMConsolidateModel },
+	},
+	{
+		path:   "memory.graph.extractor_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Graph.ExtractorModel },
+	},
+	{
+		path:   "memory.graph.relationship_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Graph.RelationshipModel },
+	},
+	{
+		path:   "memory.graph.resolver_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Graph.ResolverModel },
+	},
+	{
+		path:   "memory.graph.validator_model",
+		reason: memoryModelReason,
+		value:  func(c *Config) string { return c.Memory.Graph.ValidatorModel },
 	},
 	{
 		path: "memory.provenance.forges",
@@ -145,6 +239,11 @@ var restartOnlyPaths = []restartOnlyPath{
 		path:   "chat.model",
 		reason: "the chat router is built once at start",
 		value:  func(c *Config) string { return c.Chat.Model },
+	},
+	{
+		path:   "chat.router.endpoints",
+		reason: "the chat router is built once at start",
+		value:  func(c *Config) string { return c.Chat.Router.endpointHosts() },
 	},
 	{
 		path:   "telegram.bot_token",
@@ -206,6 +305,11 @@ var restartOnlyPaths = []restartOnlyPath{
 		reason: "the companion whoami reads it from the start-time config, which a " +
 			"reload never swaps (GitHub #1045)",
 		value: func(c *Config) string { return c.InstanceRole },
+	},
+	{
+		path:   "missions.enabled",
+		reason: "the missions loop is built once at start (GitHub #1230)",
+		value:  func(c *Config) string { return strconv.FormatBool(c.Missions.Enabled) },
 	},
 }
 
@@ -278,7 +382,36 @@ func RestartOnlySnapshotOf(cfg *Config) map[string]string {
 	for _, f := range restartOnlyPaths {
 		out[f.path] = f.value(cfg)
 	}
+	addChatRouterLeaves(out, cfg)
 	return out
+}
+
+const (
+	chatRouterPrefix = "chat.router."
+	chatRouterReason = "the chat router is built once at start"
+)
+
+// addChatRouterLeaves adds every setting of chat.router (GitHub #1272), read
+// from its structure so a new one is included. Named endpoints have an entry
+// of their own. A setting with a secret's name is only "set" or "unset", and an
+// address is shown without its user and password.
+func addChatRouterLeaves(out map[string]string, cfg *Config) {
+	WalkKeys(reflect.ValueOf(cfg.Chat.Router), false, func(key string, _ reflect.StructField, v reflect.Value) {
+		if key == "endpoints" {
+			return
+		}
+		value := OneLineYAML(v.Interface())
+		if v.Kind() == reflect.String {
+			value = v.String()
+		}
+		switch {
+		case secrethygiene.IsSecretBearingName(key[strings.LastIndex(key, ".")+1:]):
+			value = secretSetOrUnset(value)
+		case v.Kind() == reflect.String && strings.Contains(value, "://"):
+			value = withoutUserInfo(value)
+		}
+		out[chatRouterPrefix+key] = value
+	})
 }
 
 // RestartOnlyChange is one field whose on-disk value no longer matches what the running
@@ -361,7 +494,11 @@ func RestartOnlyWarning(changed []RestartOnlyChange) string {
 	b.WriteString(" — the value below is on disk, the one in parentheses is what is still running:")
 	for _, c := range changed {
 		fmt.Fprintf(&b, "\n  %s = %s (running: %s)", c.Path, c.Now, c.Was)
-		if r := reasons[c.Path]; r != "" {
+		r := reasons[c.Path]
+		if r == "" && strings.HasPrefix(c.Path, chatRouterPrefix) {
+			r = chatRouterReason
+		}
+		if r != "" {
 			fmt.Fprintf(&b, " — %s", r)
 		}
 	}

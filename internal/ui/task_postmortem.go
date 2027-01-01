@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"vornik.io/vornik/internal/api"
@@ -67,10 +66,9 @@ func (s *Server) TaskPostMortemGenerate(w http.ResponseWriter, r *http.Request, 
 	res, err := s.postMortemExplainer.Generate(ctx, taskID, forceRefresh)
 	if err != nil {
 		s.logger.Warn().Err(err).Str("task_id", taskID).Msg("post-mortem generate failed")
-		http.Redirect(w, r,
-			fmt.Sprintf("/ui/tasks/%s?post_mortem_error=%s", taskID, url.QueryEscape(truncateError(err))),
-			http.StatusSeeOther,
-		)
+		// The error stays in the log: the page is read by people who may not
+		// see error text, and the address is stored in the browser's history.
+		http.Redirect(w, r, fmt.Sprintf("/ui/tasks/%s?notice=post-mortem-failed", taskID), http.StatusSeeOther)
 		return
 	}
 	suffix := "&post_mortem=generated"
@@ -78,18 +76,4 @@ func (s *Server) TaskPostMortemGenerate(w http.ResponseWriter, r *http.Request, 
 		suffix = "&post_mortem=cached"
 	}
 	http.Redirect(w, r, fmt.Sprintf("/ui/tasks/%s?notice=post-mortem-ready%s", taskID, suffix), http.StatusSeeOther)
-}
-
-// truncateError keeps the redirect URL short — long error
-// messages would overflow URL length limits and look ugly in
-// the address bar.
-func truncateError(err error) string {
-	if err == nil {
-		return ""
-	}
-	s := err.Error()
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
-	return s
 }

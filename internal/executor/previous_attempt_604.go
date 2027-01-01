@@ -8,8 +8,10 @@ package executor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -63,7 +65,7 @@ func (e *Executor) previousAttemptNote(ctx context.Context, task *persistence.Ta
 		}
 		note = &PreviousAttempt{ExecutionID: execution.ID, Ended: "interrupted by a restart", Step: step,
 			CompletedSteps: append([]string(nil), execution.CompletedSteps...)}
-		counts, note.CountsTruncated, err = e.stepToolCounts(ctx, execution.ID, step)
+		counts, note.CountsTruncated, err = e.stepToolCounts(ctx, execution.ID, step, time.Time{})
 	} else {
 		prev := e.latestEarlierExecution(ctx, task.ID, execution.ID)
 		if prev == nil || (prev.Status != persistence.ExecutionStatusFailed && prev.Status != persistence.ExecutionStatusCancelled) {
@@ -117,9 +119,9 @@ func (e *Executor) latestEarlierExecution(ctx context.Context, taskID, current s
 	return latest
 }
 
-// stepToolCounts counts one step's calls in one execution by paging the audit,
-// up to previousAttemptMaxRows rows (truncated reports hitting that bound).
-func (e *Executor) stepToolCounts(ctx context.Context, executionID, step string) (map[string]int64, bool, error) {
+// stepToolCounts counts one step's calls since a time (zero: all) in one
+// execution by paging the audit, up to previousAttemptMaxRows rows (truncated reports hitting that bound).
+func (e *Executor) stepToolCounts(ctx context.Context, executionID, step string, since time.Time) (map[string]int64, bool, error) {
 	counts := map[string]int64{}
 	eid, sid := executionID, step
 	for offset := 0; offset < previousAttemptMaxRows; offset += previousAttemptPage {
@@ -129,7 +131,7 @@ func (e *Executor) stepToolCounts(ctx context.Context, executionID, step string)
 			return nil, false, err
 		}
 		for _, r := range rows {
-			if r != nil && r.ToolName != "" {
+			if r != nil && r.ToolName != "" && !r.CreatedAt.Before(since) {
 				counts[r.ToolName]++
 			}
 		}
@@ -208,4 +210,50 @@ func (e *Executor) attachPreviousAttempt(ctx context.Context, task *persistence.
 		return
 	}
 	opts.PreviousAttempt = e.previousAttemptNote(ctx, task, execution, e.isRecoveredRun(task.ID))
+}
+
+// stepTries is what one visit of a step has tried so far: the step ids its
+// containers ran under, and when the first began.
+type stepTries struct {
+	since time.Time
+	ids   []string
+}
+
+// withEarlierTries records that the step is tried under stepID, and returns the
+// options for it: when an earlier try of the same visit called tools, they
+// carry the note that says which (GitHub #1381). The options share the record,
+// so a corrective or a fallback try is told of the tries before it too.
+func (e *Executor) withEarlierTries(ctx context.Context, executionID, stepID string, opts *agentInputOpts) *agentInputOpts {
+	if e.auditRepo == nil || opts == nil {
+		return opts
+	}
+	if opts.tries == nil {
+		opts.tries = &stepTries{since: time.Now()}
+	}
+	earlier := opts.tries.ids
+	if !slices.Contains(earlier, stepID) { // a corrective try uses the ids again; counted once
+		opts.tries.ids = append(opts.tries.ids, stepID)
+	}
+	counts := map[string]int64{}
+	truncated := false
+	for _, id := range earlier {
+		calls, more, err := e.stepToolCounts(ctx, executionID, id, opts.tries.since)
+		if err != nil {
+			e.logger.Warn().Err(err).Str("execution_id", executionID).Str("step", stepID).
+				Msg("previous-attempt note: the tool audit could not be read; the step is repeated without the note (#1381)")
+			return opts
+		}
+		truncated = truncated || more
+		for tool, n := range calls {
+			counts[tool] += n
+		}
+	}
+	if len(counts) == 0 {
+		return opts
+	}
+	told := *opts
+	told.EarlierTries = &PreviousAttempt{ExecutionID: executionID, Ended: "the step did not finish and is tried again",
+		Step: earlier[0], CountsTruncated: truncated, Instruction: previousAttemptInstruction}
+	told.EarlierTries.ToolCalls, told.EarlierTries.MoreTools = topToolCounts(counts)
+	return &told
 }

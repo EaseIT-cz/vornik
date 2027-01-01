@@ -78,9 +78,9 @@ func TestOllamaBuffered667_NoProviderText(t *testing.T) {
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
 			if path == "/api/chat" {
-				s.OllamaChat(rr, req)
+				s.OllamaChat(rr, asModelCaller(req))
 			} else {
-				s.OllamaGenerate(rr, req)
+				s.OllamaGenerate(rr, asModelCaller(req))
 			}
 			if rr.Code != c.status || !strings.Contains(rr.Body.String(), `"code":"`+c.code+`"`) {
 				t.Errorf("%s %d: got %d %s", path, c.status, rr.Code, rr.Body.String())
@@ -137,9 +137,9 @@ func TestOllamaStream667_NoProviderText(t *testing.T) {
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
 			if path == "/api/chat" {
-				s.OllamaChat(rr, req)
+				s.OllamaChat(rr, asModelCaller(req))
 			} else {
-				s.OllamaGenerate(rr, req)
+				s.OllamaGenerate(rr, asModelCaller(req))
 			}
 			dr := lastDoneReason667(t, rr)
 			if !strings.HasPrefix(dr, c.wantPrefix) {

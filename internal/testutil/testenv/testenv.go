@@ -28,6 +28,7 @@ var inherited = []string{
 	"GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN",
 	"GOCOVERDIR", // a -cover daemon writes the e2e coverage profile here
 	"CONTAINER_HOST",
+	"CONTAINERS_CONF_OVERRIDE", // the CI VM gate marks its containers with it (#1144)
 }
 
 // GitMaintenanceForeground is the GIT_CONFIG_PARAMETERS value Clean adds

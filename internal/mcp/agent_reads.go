@@ -23,9 +23,10 @@ import (
 // call would use.
 
 // ErrReadToolChangesThings refuses an agent project's read call whose tool
-// the server now describes as one that changes things, or no longer lists.
+// is now judged to change things (by what the server says of it or, when it
+// says nothing, by its name: GitHub #1256), or is no longer listed.
 // Nothing was sent.
-var ErrReadToolChangesThings = errors.New("the tool is suspended: the server now describes it as a tool that changes things")
+var ErrReadToolChangesThings = errors.New("the tool is suspended: Vornik now judges it a tool that changes things")
 
 // agentReadEntry reports whether (projectID, serverName) is an agent
 // project's read entry: an agent namespace project, and not its "-write"
@@ -60,11 +61,11 @@ func (c *Client) readRefusal(tool string) error {
 	switch {
 	case !listed:
 		return fmt.Errorf("%w (MCP server %q no longer lists %s, so nothing says it only reads; it can be approved again only by "+
-			"removing the server and adding it again)", ErrReadToolChangesThings, c.config.Name, tool)
+			"removing the server and adding it again. %s %s)", ErrReadToolChangesThings, c.config.Name, tool, agentns.ReadHint, agentns.RemovalCost)
 	case mutating:
-		return fmt.Errorf("%w (MCP server %q now describes %s as a tool that changes things, so it no longer runs as a read; "+
-			"it can be approved again only as a write: remove the server and add it again naming it in write_tools)",
-			ErrReadToolChangesThings, c.config.Name, tool)
+		return fmt.Errorf("%w (on MCP server %q, what the server says of %s, or its name when the server says nothing, marks a change, so it no longer runs as a read; "+
+			"to use it, the agent removes the server and adds it again: as a read once the server declares that, or named in write_tools to propose changes with it. %s %s)",
+			ErrReadToolChangesThings, c.config.Name, tool, agentns.ReadHint, agentns.RemovalCost)
 	}
 	return nil
 }

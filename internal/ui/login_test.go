@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -46,17 +47,22 @@ func TestLogin_NoProvidersShowsOnlyKeyPath(t *testing.T) {
 	}
 }
 
+// The key sign-in sends the browser on to the page it wanted, where the auth
+// middleware asks for the key; it never sends it back to the login page. The
+// whole walk is TestTheConsolesSignInDoors in test/e2e/testbed (#1381).
 func TestLogin_MethodKeyBreakGlass(t *testing.T) {
 	srv := NewServer(WithLoginProviders([]string{"github"}))
-	req := httptest.NewRequest(http.MethodGet, "/login?method=key", nil)
-	rec := httptest.NewRecorder()
-	srv.Login(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", rec.Code)
-	}
-	if got := rec.Header().Get("WWW-Authenticate"); !strings.Contains(got, "Basic") {
-		t.Errorf("WWW-Authenticate = %q, want Basic challenge", got)
+	for next, want := range map[string]string{
+		"":                             "/ui/?method=key",
+		"/ui/tasks?status=FAILED":      "/ui/tasks?method=key&status=FAILED",
+		"/ui/login?method=key":         "/ui/?method=key",
+		"https://elsewhere.example/ui": "/ui/?method=key",
+	} {
+		rec := httptest.NewRecorder()
+		srv.Login(rec, httptest.NewRequest(http.MethodGet, "/login?method=key&next="+url.QueryEscape(next), nil))
+		if got := rec.Header().Get("Location"); rec.Code != http.StatusFound || got != want {
+			t.Errorf("next %q: %d to %q, want 302 to %q", next, rec.Code, got, want)
+		}
 	}
 }
 

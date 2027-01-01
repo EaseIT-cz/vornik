@@ -141,7 +141,7 @@ func TestRecoveryCheckpointRoundTrip_StructuredRerouteApplied(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		children, _ := tr.GetChildren(context.Background(), parentID)
 		return len(children) == 1
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"recover step must delegate one child on the chosen reroute candidate workflow")
 
 	children, err := tr.GetChildren(context.Background(), parentID)

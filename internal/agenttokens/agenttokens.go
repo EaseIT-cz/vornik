@@ -27,6 +27,11 @@ import (
 	"vornik.io/vornik/internal/secretstore"
 )
 
+// ErrUnreadable means that Get or ListForProject found a grant and cannot open
+// its tokens: the store's key is missing or is not the one they were sealed
+// with, or the value is not a sealed one. It is never "no grant" (GitHub #1496).
+var ErrUnreadable = errors.New("the stored tokens cannot be opened")
+
 // Sealer seals and opens values for a namespace; *secretstore.Store is one.
 type Sealer interface {
 	Seal(ns, label string, plain []byte) (string, error)
@@ -105,7 +110,7 @@ func (r *Repo) sealer(write bool) (Sealer, error) {
 func (r *Repo) open(t *persistence.MCPOAuthToken) (*persistence.MCPOAuthToken, error) {
 	s, err := r.sealer(false)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	out := *t
 	for _, f := range []struct {
@@ -114,7 +119,7 @@ func (r *Repo) open(t *persistence.MCPOAuthToken) (*persistence.MCPOAuthToken, e
 	}{{&out.AccessToken, "access"}, {&out.RefreshToken, "refresh"}} {
 		plain, err := openField(s, t, f.name, *f.dst)
 		if err != nil {
-			return nil, fmt.Errorf("agenttokens: %s/%s %s token: %w", t.ProjectID, t.ServerName, f.name, err)
+			return nil, fmt.Errorf("agenttokens: %s/%s %s token: %w: %w", t.ProjectID, t.ServerName, f.name, ErrUnreadable, err)
 		}
 		*f.dst = string(plain)
 	}

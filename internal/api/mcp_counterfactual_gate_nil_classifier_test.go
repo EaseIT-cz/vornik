@@ -28,6 +28,7 @@ import (
 type fakeClassifier struct{ safe map[string]bool }
 
 func (f *fakeClassifier) IsReplaySafe(tool string) bool { return f.safe[tool] }
+func (f *fakeClassifier) SetTools([]string)             {}
 
 // replayPayloadWithTool builds a counterfactual.Payload that looks like a
 // replay task whose original trace included toolName. Used by gate tests that

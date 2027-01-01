@@ -5,156 +5,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/steering"
 	"vornik.io/vornik/internal/taskcancel"
+	"vornik.io/vornik/internal/taskstatus"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Phase 28 of the conversational task lifecycle (LLD §5.2).
 //
 // Telegram becomes a per-task interactive surface. Notifications
 // posted by NotifyTaskCompleted record their (chat_id, message_id)
-// → task_id mapping. When the operator REPLIES to that
-// notification, the bot routes the reply to task_messages — as
-// an `answer` if the task has an open checkpoint, otherwise as
-// a `directive` (course correction) or `message`.
+// → task_id mapping (internal/taskreply, #1382). When the operator REPLIES to
+// a question's notice, the bot records the reply as the `answer`. A
+// reply to any other notice goes to the assistant with the task named.
 //
 // Also adds /inbox: a single command that lists every task in
 // AWAITING_INPUT across projects.
 
-// taskNotifKey identifies one outbound notification by chat +
-// telegram message id.
-type taskNotifKey struct {
-	ChatID    int64
-	MessageID int64
-}
-
-// taskNotifEntry is the per-key value: which task this
-// notification is about + when it was sent. Old entries get
-// pruned periodically so the map doesn't grow unbounded.
-type taskNotifEntry struct {
-	TaskID    string
-	ProjectID string
-	SentAt    time.Time
-}
-
-// taskNotifTracker is the in-memory message-id → task-id map.
-// Survives the bot's lifetime (cleared on restart). 7-day TTL is
-// long enough for slow vendor cycles, short enough that the map
-// stays small.
-type taskNotifTracker struct {
-	mu      sync.RWMutex
-	entries map[taskNotifKey]taskNotifEntry
-}
-
-func newTaskNotifTracker() *taskNotifTracker {
-	return &taskNotifTracker{entries: make(map[taskNotifKey]taskNotifEntry)}
-}
-
-// remember records a notification's mapping. ttlPrune runs each
-// remember to keep the map bounded.
-func (t *taskNotifTracker) remember(chatID, msgID int64, taskID, projectID string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.entries[taskNotifKey{ChatID: chatID, MessageID: msgID}] = taskNotifEntry{
-		TaskID:    taskID,
-		ProjectID: projectID,
-		SentAt:    time.Now().UTC(),
-	}
-	t.prune()
-}
-
-// lookup returns the task associated with the (chat, msg) pair
-// or empty strings when none.
-func (t *taskNotifTracker) lookup(chatID, msgID int64) (taskID, projectID string, ok bool) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	e, found := t.entries[taskNotifKey{ChatID: chatID, MessageID: msgID}]
-	if !found {
-		return "", "", false
-	}
-	return e.TaskID, e.ProjectID, true
-}
-
-// prune drops entries older than 7 days. Caller holds the write
-// lock. O(n) but n stays small (one-per-notification, ~hundreds
-// per week in production).
-func (t *taskNotifTracker) prune() {
-	cutoff := time.Now().Add(-7 * 24 * time.Hour)
-	for k, e := range t.entries {
-		if e.SentAt.Before(cutoff) {
-			delete(t.entries, k)
-		}
-	}
-}
-
-// routeReplyToTask is called from HandleMessage when the operator
-// replied to a notification we tracked. Decides whether the
-// inbound text is an `answer` to an open checkpoint or a generic
-// `message` / `directive`, writes the task_message, and
-// (conditionally) re-queues the task.
-//
-// Returns (handled, err). handled=true means the reply was
-// fully processed by this function and HandleMessage should not
-// fall through to the dispatcher LLM. handled=false means the
-// caller should try the normal dispatch path.
-func (b *Bot) routeReplyToTask(ctx context.Context, msg *Message, taskID, projectID string) (bool, error) {
-	if b.taskMessageRepo == nil || b.taskRepo == nil {
-		return false, nil
-	}
-
-	task, err := b.taskRepo.Get(ctx, taskID)
-	if err != nil {
-		// Task vanished — fall through to dispatcher.
-		b.logger.Warn().Err(err).Str("task_id", taskID).Msg("telegram: replied-to task no longer exists; falling through")
-		return false, nil
-	}
-
-	// Per-project authorization. A reply (via reply-id or forum
-	// topic) must not inject an operator directive/answer into a
-	// task whose project the user isn't scoped for. Use the loaded
-	// task.ProjectID as authoritative — on the forum path the
-	// projectID argument is the thread-row UUID, not a project id.
-	// Returning (true, nil) prevents fall-through to the dispatcher.
-	if task.ProjectID != "" && !b.UserCanAccessProject(msg.UserID, task.ProjectID) {
-		const deny = "You are not authorized for this task's project."
-		if msg.MessageThreadID != 0 && b.forumEnabled() {
-			if _, ferr := b.sendForumMessage(ctx, msg.MessageThreadID, deny); ferr != nil {
-				_ = b.sendMessage(ctx, msg.ChatID, deny)
-			}
-		} else {
-			_ = b.sendMessage(ctx, msg.ChatID, deny)
-		}
-		return true, nil
-	}
-
-	// Decide kind: open checkpoint → answer; otherwise directive
-	// (operator replied because they have a course-correction).
-	kind := persistence.TaskMessageKindDirective
-	var checkpointID string
-	if task.OpenCheckpointID != nil {
-		kind = persistence.TaskMessageKindAnswer
-		checkpointID = *task.OpenCheckpointID
-	}
-
+// replyAuthorAndMeta is who wrote a reply and how it reached the task.
+func replyAuthorAndMeta(msg *Message) (string, map[string]any) {
 	authorID := msg.Username
 	if authorID == "" {
 		authorID = fmt.Sprintf("tg:%d", msg.UserID)
 	}
 
-	// Best-effort choice extraction: when the operator's text
-	// matches one of the checkpoint's option labels (case-insensitive,
-	// trimmed), record it as the structured choice in metadata.
-	choice := ""
-	if kind == persistence.TaskMessageKindAnswer && task.OpenCheckpointID != nil {
-		if cp, gerr := b.taskMessageRepo.GetOpenCheckpoint(ctx, taskID); gerr == nil && cp != nil && len(cp.Metadata) > 0 {
-			choice = matchChoiceFromText(cp.Metadata, msg.Text)
-		}
-	}
 	meta := map[string]any{
 		"source":              "telegram",
 		"chat_id":             msg.ChatID,
@@ -166,9 +47,45 @@ func (b *Bot) routeReplyToTask(ctx context.Context, msg *Message, taskID, projec
 		meta["source"] = "telegram_forum"
 		meta["thread_id"] = msg.MessageThreadID
 	}
-	if choice != "" {
-		meta["choice"] = choice
+	return authorID, meta
+}
+
+// routeReplyToTask gives a message of a task's forum topic to the task: as the
+// `answer` to its open checkpoint, else as a `directive`, which re-queues the
+// task when its state allows. A swiped reply in a chat never becomes a
+// directive (takeTaskReply, #1382).
+//
+// Returns (handled, err). handled=true means the message was
+// fully processed by this function and HandleMessage should not
+// fall through to the dispatcher LLM. handled=false means the
+// caller should try the normal dispatch path.
+func (b *Bot) routeReplyToTask(ctx context.Context, msg *Message, taskID string) (bool, error) {
+	if b.taskMessageRepo == nil || b.taskRepo == nil {
+		return false, nil
 	}
+
+	task, err := b.taskRepo.Get(ctx, taskID)
+	if err != nil {
+		// Task vanished — fall through to dispatcher.
+		b.logger.Warn().Err(err).Str("task_id", taskID).Msg("telegram: replied-to task no longer exists; falling through")
+		return false, nil
+	}
+
+	// Per-project authorization. A message in a forum topic must not
+	// inject an operator directive/answer into a
+	// task whose project the user isn't scoped for. Use the loaded
+	// task.ProjectID as authoritative. Returning (true, nil)
+	// prevents fall-through to the dispatcher.
+	if !b.mayReplyToTask(ctx, msg, task) {
+		return true, nil
+	}
+	if handled, aerr := b.answerOpenQuestion(ctx, msg, task, ""); handled {
+		return true, aerr
+	}
+	// With no question open any more, the words are a directive.
+	authorID, meta := replyAuthorAndMeta(msg)
+
+	kind := persistence.TaskMessageKindDirective
 	metaBytes, _ := json.Marshal(meta)
 
 	tmsg := &persistence.TaskMessage{
@@ -180,91 +97,117 @@ func (b *Bot) routeReplyToTask(ctx context.Context, msg *Message, taskID, projec
 		Metadata:    metaBytes,
 		CreatedAt:   time.Now().UTC(),
 	}
-	if checkpointID != "" {
-		tmsg.ParentID = &checkpointID
-	}
 	if err := b.taskMessageRepo.Insert(ctx, tmsg); err != nil {
 		_ = b.sendMessage(ctx, msg.ChatID, "⚠️ Could not record your reply: "+err.Error())
 		return true, err
 	}
 
-	// Resolve checkpoint + transition if applicable.
+	// Mirror the API/UI handler's re-queue policy (LLD §7.0).
+	// Waiting states keep their attempt counter; terminal
+	// states (FAILED / CANCELLED / COMPLETED) reset attempt=1
+	// via RequeueTerminalTask so the corrected task gets a
+	// fresh max_attempts budget and last_error is cleared.
+	// CLOSED is excluded — archival is one-way.
 	requeued := false
-	if kind == persistence.TaskMessageKindAnswer && checkpointID != "" {
-		_ = b.taskMessageRepo.MarkCheckpointResolved(ctx, taskID, checkpointID)
-		ok, terr := b.taskRepo.TransitionConditional(ctx, taskID,
-			[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput},
+	switch task.Status {
+	case persistence.TaskStatusAwaitingInput,
+		persistence.TaskStatusAwaitingExternal:
+		ok, _ := b.taskRepo.TransitionConditional(ctx, taskID,
+			[]persistence.TaskStatus{task.Status},
 			persistence.TaskStatusQueued,
 			persistence.TransitionOpts{ClearLease: true})
-		if terr == nil && ok {
-			requeued = true
+		requeued = ok
+	case persistence.TaskStatusFailed,
+		persistence.TaskStatusCancelled,
+		persistence.TaskStatusCompleted:
+		ok, detachErr, err := taskcancel.Reopen(ctx, b.taskRepo, b.taskTeardown, task)
+		if detachErr != nil || err != nil {
+			b.logger.Warn().Err(errors.Join(detachErr, err)).Str("task_id", taskID).Msg("reply: re-queue of an ended task")
 		}
-	} else if kind == persistence.TaskMessageKindDirective {
-		// Mirror the API/UI handler's re-queue policy (LLD §7.0).
-		// Waiting states keep their attempt counter; terminal
-		// states (FAILED / CANCELLED / COMPLETED) reset attempt=1
-		// via RequeueTerminalTask so the corrected task gets a
-		// fresh max_attempts budget and last_error is cleared.
-		// CLOSED is excluded — archival is one-way.
-		switch task.Status {
-		case persistence.TaskStatusAwaitingInput,
-			persistence.TaskStatusAwaitingExternal:
-			ok, _ := b.taskRepo.TransitionConditional(ctx, taskID,
-				[]persistence.TaskStatus{task.Status},
-				persistence.TaskStatusQueued,
-				persistence.TransitionOpts{ClearLease: true})
-			requeued = ok
-		case persistence.TaskStatusFailed,
-			persistence.TaskStatusCancelled,
-			persistence.TaskStatusCompleted:
-			ok, _ := b.taskRepo.RequeueTerminalTask(ctx, taskID, 1, task.MaxAttempts)
-			requeued = ok
-		}
+		requeued = ok
 	}
 	if requeued && b.rescheduler != nil {
 		b.rescheduler.Wake()
 	}
 
-	// Acknowledge to the operator. When the reply came from a
-	// forum topic, the ack goes back to the same topic via
-	// sendForumMessage so the thread stays self-contained;
-	// otherwise it lands in the main chat.
 	ack := "✓ recorded as " + kind
 	if requeued {
 		ack += "; task re-queued"
 	}
-	if msg.MessageThreadID != 0 && b.forumEnabled() {
-		if _, err := b.sendForumMessage(ctx, msg.MessageThreadID, ack); err != nil {
-			b.logger.Warn().Err(err).
-				Int64("chat_id", msg.ChatID).
-				Int64("thread_id", msg.MessageThreadID).
-				Msg("forum: failed to ack in topic; falling back to main chat")
-			_ = b.sendMessage(ctx, msg.ChatID, ack)
-		}
-	} else {
-		_ = b.sendMessage(ctx, msg.ChatID, ack)
-	}
+	b.ackReply(ctx, msg, ack)
 	return true, nil
+}
+
+// mayReplyToTask tells a person without access to the task's project so.
+func (b *Bot) mayReplyToTask(ctx context.Context, msg *Message, task *persistence.Task) bool {
+	if task.ProjectID == "" || b.UserCanAccessProject(msg.UserID, task.ProjectID) {
+		return true
+	}
+	b.ackReply(ctx, msg, "You are not authorized for this task's project.")
+	return false
+}
+
+// answerOpenQuestion answers the task's open question through the one shared
+// path, which refuses the kinds that need the web UI and notices when somebody
+// answered first (GitHub #1321). asked is the question the replied-to message
+// asked, "" when that is not known. False means that no question is open.
+func (b *Bot) answerOpenQuestion(ctx context.Context, msg *Message, task *persistence.Task, asked string) (bool, error) {
+	if task.OpenCheckpointID == nil {
+		return false, nil
+	}
+	// A reply to an older question's notice does not answer this one
+	// (GitHub #1326).
+	if asked != "" && asked != *task.OpenCheckpointID {
+		b.ackReply(ctx, msg, steering.OlderQuestion)
+		return true, nil
+	}
+	authorID, meta := replyAuthorAndMeta(msg)
+	source, _ := meta["source"].(string)
+	ack, err := steering.NewAnswerer(b.taskMessageRepo, b.taskRepo, b.rescheduler, b.taskTeardown).AnswerInWords(ctx, task, msg.Text, authorID, source, meta)
+	if errors.Is(err, steering.ErrNoOpenCheckpoint) {
+		return false, nil
+	}
+	if err != nil {
+		b.logger.Error().Err(err).Str("task_id", task.ID).Msg("telegram: an answer could not be recorded")
+	}
+	b.ackReply(ctx, msg, ack)
+	return true, err
+}
+
+// ackReply answers in the forum topic the reply came from, so the thread stays
+// self-contained; otherwise, or when that fails, in the main chat.
+func (b *Bot) ackReply(ctx context.Context, msg *Message, ack string) {
+	if msg.MessageThreadID != 0 && b.forumEnabled() {
+		_, err := b.sendForumMessage(ctx, msg.MessageThreadID, ack)
+		if err == nil {
+			return
+		}
+		b.logger.Warn().Err(err).
+			Int64("chat_id", msg.ChatID).
+			Int64("thread_id", msg.MessageThreadID).
+			Msg("forum: failed to ack in topic; falling back to main chat")
+	}
+	_ = b.sendMessage(ctx, msg.ChatID, ack)
 }
 
 // routeForumReplyIfApplicable handles inbound messages posted
 // inside a Telegram Forum Topic. When forum routing is enabled
 // and the (chat_id, message_thread_id) pair maps to a known task,
 // the reply is routed straight to task_messages via
-// routeReplyToTask — bypassing both the in-memory notifTracker
+// routeReplyToTask — bypassing both the record of task messages
 // and the dispatcher LLM.
 //
 // Returns (handled, err). handled=true means HandleMessage
 // should not fall through to subsequent routing. handled=false
 // means: not a forum message, or thread not mapped to a task —
-// the existing notifTracker / dispatcher paths take over.
+// the reply and dispatcher paths take over.
 func (b *Bot) routeForumReplyIfApplicable(ctx context.Context, msg *Message) (bool, error) {
 	if !b.forumEnabled() || msg == nil || msg.MessageThreadID == 0 {
 		return false, nil
 	}
 	// Slash-command escape hatch: an operator inside a topic who
 	// types /help wants help, not to record "/help" as a directive
-	// on the task. Mirrors the notifTracker path's slash-prefix
+	// on the task. Mirrors the reply path's slash-prefix
 	// guard.
 	if strings.HasPrefix(strings.TrimSpace(msg.Text), "/") {
 		return false, nil
@@ -282,39 +225,7 @@ func (b *Bot) routeForumReplyIfApplicable(ctx context.Context, msg *Message) (bo
 		}
 		return false, nil
 	}
-	return b.routeReplyToTask(ctx, msg, thread.TaskID, thread.ID)
-}
-
-// matchChoiceFromText scans a checkpoint's options for one whose
-// id or label matches the operator's text (case-insensitive,
-// substring-or-prefix). Returns the option id, or empty string
-// when no clear match.
-func matchChoiceFromText(meta []byte, text string) string {
-	var raw struct {
-		Options []struct {
-			ID    string `json:"id"`
-			Label string `json:"label"`
-		} `json:"options"`
-	}
-	if err := json.Unmarshal(meta, &raw); err != nil || len(raw.Options) == 0 {
-		return ""
-	}
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return ""
-	}
-	for _, o := range raw.Options {
-		if strings.EqualFold(o.ID, lower) || strings.EqualFold(o.Label, lower) {
-			return o.ID
-		}
-	}
-	// Looser: option id appears as a word in the message.
-	for _, o := range raw.Options {
-		if strings.Contains(lower, strings.ToLower(o.ID)) {
-			return o.ID
-		}
-	}
-	return ""
+	return b.routeReplyToTask(ctx, msg, thread.TaskID)
 }
 
 // renderInbox lists the operator's awaiting-input tasks across
@@ -323,20 +234,22 @@ func matchChoiceFromText(meta []byte, text string) string {
 // Filter: status = AWAITING_INPUT only (deliberately leaves
 // AWAITING_EXTERNAL out — operator action isn't blocking those,
 // time/event is). Limit 25 for chat readability.
-func (b *Bot) renderInbox(ctx context.Context, userID int64) (string, error) {
+func (b *Bot) renderInbox(ctx context.Context, chatID, userID int64) (string, error) {
 	if b.taskRepo == nil {
 		return "Inbox unavailable: task repository not configured.", nil
 	}
 	awaiting := persistence.TaskStatusAwaitingInput
-	// Per-user project scoping. AllowedProjectsForUser returns nil for an
-	// unrestricted user (no allowlist / wildcard) — no filtering then. A
-	// non-nil set (possibly empty = deny-all) restricts results so a
-	// scoped operator never sees other projects' awaiting-input tasks.
+	// Per-user project scoping: a scoped operator never sees other projects'
+	// awaiting-input tasks.
 	// TaskFilter narrows only by status, so when a scope applies we widen
 	// PageSize and post-filter, then trim back to 25 for chat readability.
 	allowed := b.AllowedProjectsForUser(userID)
+	if len(allowed) == 0 {
+		return NoProjectText, nil
+	}
+	every := slices.Contains(allowed, authz.AllProjects)
 	pageSize := 25
-	if allowed != nil {
+	if !every {
 		pageSize = 200
 	}
 	tasks, err := b.taskRepo.List(ctx, persistence.TaskFilter{
@@ -346,14 +259,10 @@ func (b *Bot) renderInbox(ctx context.Context, userID int64) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("list awaiting tasks: %w", err)
 	}
-	if allowed != nil {
-		permitted := make(map[string]bool, len(allowed))
-		for _, p := range allowed {
-			permitted[p] = true
-		}
+	if !every {
 		filtered := tasks[:0]
 		for _, t := range tasks {
-			if permitted[t.ProjectID] {
+			if authz.ScopeAllows(allowed, t.ProjectID) {
 				filtered = append(filtered, t)
 			}
 		}
@@ -367,8 +276,9 @@ func (b *Bot) renderInbox(ctx context.Context, userID int64) (string, error) {
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "📬 %d task(s) awaiting your input:\n\n", len(tasks))
+	view := b.taskTextView(ctx, chatID)
 	for _, t := range tasks {
-		title := taskTitleFromPayload(t.Payload, 80)
+		title := taskTitleFromPayload(t.Payload, 80, view)
 		if title == "" {
 			title = t.ID
 		}
@@ -382,29 +292,13 @@ func (b *Bot) renderInbox(ctx context.Context, userID int64) (string, error) {
 	return sb.String(), nil
 }
 
-// taskTitleFromPayload extracts payload.context.prompt and trims it
-// to a human-readable, maxLen-bounded title. Returns empty string
-// when the payload has no prompt — caller substitutes the task ID
-// (or another fallback) in that case. Used by /inbox and by the
-// forum-topic naming path.
-func taskTitleFromPayload(payload []byte, maxLen int) string {
-	if len(payload) == 0 {
-		return ""
-	}
-	var pl struct {
-		Context struct {
-			Prompt string `json:"prompt"`
-		} `json:"context"`
-	}
-	if err := json.Unmarshal(payload, &pl); err != nil {
-		return ""
-	}
-	p := strings.TrimSpace(pl.Context.Prompt)
-	if p == "" {
-		return ""
-	}
+// taskTitleFromPayload is the start of the task's prompt, through the chat's
+// view (taskTextView) and then cut to maxLen, for /tasks and /inbox. Empty when
+// the payload has no prompt: the caller shows the task's id.
+func taskTitleFromPayload(payload []byte, maxLen int, view func(string) string) string {
+	p := view(promptFromPayload(payload))
 	if maxLen > 3 && len(p) > maxLen {
-		p = p[:maxLen-3] + "..."
+		p = textutil.TruncateBytes(p, maxLen-3) + "..."
 	}
 	return p
 }
@@ -418,7 +312,7 @@ func taskTitleFromPayload(payload []byte, maxLen int) string {
 
 // handleTasksCmd implements /tasks [project] — recent tasks for the active or
 // named project, scoped to the user's allowed projects.
-func (b *Bot) handleTasksCmd(ctx context.Context, userID int64, parts []string) string {
+func (b *Bot) handleTasksCmd(ctx context.Context, chatID, userID int64, parts []string) string {
 	if b.taskRepo == nil {
 		return "Tasks unavailable: task repository not configured."
 	}
@@ -429,11 +323,11 @@ func (b *Bot) handleTasksCmd(ctx context.Context, userID int64, parts []string) 
 			return fmt.Sprintf("You are not authorized for project '%s'.", project)
 		}
 		filter.ProjectID = &project
-	} else if allowed := b.AllowedProjectsForUser(userID); allowed != nil {
+	} else if allowed := b.AllowedProjectsForUser(userID); !slices.Contains(allowed, authz.AllProjects) {
 		// Scoped user, no explicit project: constrain to the allowlist in one
-		// query. An empty allowlist (deny-all) yields no rows.
+		// query. The filter reads an empty list as every project.
 		if len(allowed) == 0 {
-			return "📭 No tasks — you have no project access."
+			return NoProjectText
 		}
 		filter.ProjectIDs = allowed
 	}
@@ -447,12 +341,13 @@ func (b *Bot) handleTasksCmd(ctx context.Context, userID int64, parts []string) 
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "🗂 %d recent task(s):\n\n", len(tasks))
+	view := b.taskTextView(ctx, chatID)
 	for _, t := range tasks {
-		title := taskTitleFromPayload(t.Payload, 60)
+		title := taskTitleFromPayload(t.Payload, 60, view)
 		if title == "" {
 			title = t.ID
 		}
-		fmt.Fprintf(&sb, "• [%s] %s\n  /status %s\n\n", t.Status, title, t.ID)
+		fmt.Fprintf(&sb, "• [%s] %s\n  /status %s\n\n", taskstatus.Label(t.Status), title, t.ID)
 	}
 	return sb.String()
 }
@@ -491,7 +386,7 @@ func (b *Bot) handleStatusCmd(ctx context.Context, chatID, userID int64, parts [
 		return msg
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Task %s\n  Project: %s\n  Status: %s", t.ID, t.ProjectID, t.Status)
+	fmt.Fprintf(&sb, "Task %s\n  Project: %s\n  Status: %s", t.ID, t.ProjectID, taskstatus.Label(t.Status))
 	if t.MaxAttempts > 0 {
 		fmt.Fprintf(&sb, "  (attempt %d/%d)", t.Attempt, t.MaxAttempts)
 	}
@@ -548,7 +443,7 @@ func (b *Bot) cancelScopedTask(ctx context.Context, t *persistence.Task) string 
 		if gerr != nil || fresh == nil {
 			return fmt.Sprintf("Task %s was not cancelled; its current status could not be read.", t.ID)
 		}
-		return fmt.Sprintf("Task %s was not cancelled: %s.", t.ID, taskcancel.RefusalReason(fresh.Status, from))
+		return fmt.Sprintf("Task %s was not cancelled: %s.", t.ID, taskcancel.RefusalReasonInWords(fresh.Status, from))
 	}
 	if outcome.TeardownErr != nil {
 		b.logger.Error().Err(outcome.TeardownErr).Str("task_id", t.ID).
@@ -567,13 +462,16 @@ func (b *Bot) handleRetryCmd(ctx context.Context, userID int64, parts []string) 
 	if t == nil {
 		return msg
 	}
-	ok, err := b.taskRepo.RequeueTerminalTask(ctx, t.ID, 1, t.MaxAttempts)
+	ok, detachErr, err := taskcancel.Retry(ctx, b.taskRepo, b.taskTeardown, t.ID, 1, t.MaxAttempts)
+	if detachErr != nil {
+		b.logger.Warn().Err(detachErr).Str("task_id", t.ID).Msg("/retry: the last attempt's children could not be detached")
+	}
 	if err != nil {
 		b.logger.Error().Err(err).Str("task_id", t.ID).Msg("/retry: requeue failed")
 		return msgRetryUnavailable
 	}
 	if !ok {
-		return fmt.Sprintf("Task %s can't be retried in status %s (only failed / cancelled / completed tasks).", t.ID, t.Status)
+		return fmt.Sprintf("Task %s can't be retried in status %s (only failed / cancelled / completed tasks).", t.ID, taskstatus.Label(t.Status))
 	}
 	if b.rescheduler != nil {
 		b.rescheduler.Wake()

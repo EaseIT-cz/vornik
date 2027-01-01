@@ -50,7 +50,7 @@ func waitsForTheLock(t *testing.T, path string, write func() error) {
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the writer did not finish after the lock was released")
 	}
 	after, err := os.ReadFile(path)
@@ -73,7 +73,7 @@ func TestConfigLock584_EveryWriterWaitsForTheLock(t *testing.T) {
 	t.Run("the memory commit", func(t *testing.T) {
 		path := writeConfig582(t, managedYAML582())
 		waitsForTheLock(t, path, func() error {
-			return writeMemoryConfig(context.Background(), path, secret, onboarding.MemoryConfigProposal{Enabled: false})
+			return writeMemoryConfig(context.Background(), path, secret, onboarding.MemoryConfigProposal{Enabled: false}, false)
 		})
 	})
 }

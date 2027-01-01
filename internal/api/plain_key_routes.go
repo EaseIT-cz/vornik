@@ -83,7 +83,7 @@ var memoryDaemonRoutes = map[string]bool{
 
 func keyManagementRefusal() (code, message string) {
 	return "KEY_MANAGEMENT_OPERATOR_ONLY",
-		"a database key cannot create, list or change keys; use a static key or the UI"
+		"a database key cannot create, list or change keys; use an administrator's key or the console"
 }
 
 // memoryRefusal applies the C2 rule: GET or HEAD reads memory, any other

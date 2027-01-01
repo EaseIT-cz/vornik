@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/projectdoctor"
 )
 
@@ -12,12 +13,32 @@ type ProjectSetupData struct {
 	CurrentPage string
 	ProjectID   string
 	Report      projectdoctor.Report
+	// StartMission: link on to a first mission in it (GitHub #1379).
+	StartMission bool
+	// MayEnterSecrets shows the form for a missing secret (GitHub #1437).
+	MayEnterSecrets bool
+}
+
+// whoEntersSecrets is what a caller reads who may not enter a secret here.
+const whoEntersSecrets = "An administrator, or the owner of a managed instance, enters the missing values."
+
+// mayEnterSecrets is the Credentials page's check: the setup page stores into
+// the same installation-wide place (#626), so a value entered for one project
+// is the value every project uses (GitHub #1437).
+func (s *Server) mayEnterSecrets(r *http.Request) bool {
+	return s.mayUseOwnerSurface(r, api.SurfaceOperatorCredentials)
+}
+
+func (s *Server) renderSetupCheck(w http.ResponseWriter, r *http.Request, projectID string, res projectdoctor.CheckResult) {
+	s.render(w, "project_setup_check.html", projectSetupCheckData{ProjectID: projectID, Check: res, MayEnterSecrets: s.mayEnterSecrets(r)})
 }
 
 // projectSetupCheckData backs the per-check fragment (project_setup_check.html).
 type projectSetupCheckData struct {
 	ProjectID string
 	Check     projectdoctor.CheckResult
+	// MayEnterSecrets shows the form for a missing secret (GitHub #1437).
+	MayEnterSecrets bool
 }
 
 // ProjectSetup renders the readiness checklist page. Project scope is
@@ -35,6 +56,9 @@ func (s *Server) ProjectSetup(w http.ResponseWriter, r *http.Request, projectID 
 		CurrentPage: "projects",
 		ProjectID:   projectID,
 		Report:      s.projectDoctor.Run(r.Context(), projectID),
+
+		StartMission:    s.mayUseMissions(r),
+		MayEnterSecrets: s.mayEnterSecrets(r),
 	}
 	s.render(w, "project_setup.html", data)
 }
@@ -52,7 +76,7 @@ func (s *Server) ProjectSetupCheck(w http.ResponseWriter, r *http.Request, proje
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.render(w, "project_setup_check.html", projectSetupCheckData{ProjectID: projectID, Check: res})
+	s.renderSetupCheck(w, r, projectID, res)
 }
 
 // ProjectSetupSecret handles the inline masked-secret fix: set the
@@ -62,6 +86,9 @@ func (s *Server) ProjectSetupCheck(w http.ResponseWriter, r *http.Request, proje
 func (s *Server) ProjectSetupSecret(w http.ResponseWriter, r *http.Request, projectID string) {
 	if s.projectDoctor == nil {
 		http.Error(w, "project doctor not wired", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.requireOwnerSurface(w, r, api.SurfaceOperatorCredentials, whoEntersSecrets) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -83,7 +110,7 @@ func (s *Server) ProjectSetupSecret(w http.ResponseWriter, r *http.Request, proj
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.render(w, "project_setup_check.html", projectSetupCheckData{ProjectID: projectID, Check: res})
+	s.renderSetupCheck(w, r, projectID, res)
 }
 
 // ProjectSetupSmoke triggers a smoke run then renders the smoke fragment
@@ -103,5 +130,5 @@ func (s *Server) ProjectSetupSmoke(w http.ResponseWriter, r *http.Request, proje
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.render(w, "project_setup_check.html", projectSetupCheckData{ProjectID: projectID, Check: res})
+	s.renderSetupCheck(w, r, projectID, res)
 }

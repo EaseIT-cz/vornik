@@ -302,6 +302,12 @@ func LoadFromPathWithProvenance(path string, opts ...LoadOption) (*Config, *Prov
 	// Recorded AFTER sourcing the env files and before expansion, which
 	// destroys the evidence by turning ${VAR} into "".
 	applyPlaceholders(cfg, prov, rawConfigBytes, o.credentials)
+	if cfg.API.APIKeys, err = splitKeyLists("api.api_keys", cfg.API.APIKeys); err != nil {
+		return nil, nil, err
+	}
+	if cfg.Admin.AllowedKeys, err = splitKeyLists("admin.allowed_keys", cfg.Admin.AllowedKeys); err != nil {
+		return nil, nil, err
+	}
 
 	// 5. Environment overrides, from the table.
 	applyEnvOverridesRecording(cfg, func(keys []string, env string, err error) {

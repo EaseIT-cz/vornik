@@ -41,7 +41,7 @@ func (h *DoctorHandlers) checkModelRouteCoverage() DoctorCheck {
 	}
 
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v", err)}
 	}
 

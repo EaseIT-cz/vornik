@@ -92,7 +92,7 @@ func TestE2E_ReadArtifact_FirstPartyInjection_NotRedacted(t *testing.T) {
 	ar := fakeArtifactRepoWithContent(t, "report.md", persistence.ArtifactOriginTaskOutput, injectionPayload)
 	te := e2eExecutor(t, ar)
 
-	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"report.md"}`, nil)
+	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"report.md"}`, []string{"*"})
 	if tr.Provenance != outputguard.ProvenanceFirstParty {
 		t.Fatalf("readArtifact(task_output) provenance = %v, want ProvenanceFirstParty", tr.Provenance)
 	}
@@ -131,7 +131,7 @@ func TestE2E_ReadArtifact_ThirdPartyInjection_Redacted(t *testing.T) {
 			ar := fakeArtifactRepoWithContent(t, "data.txt", tc.origin, injectionPayload)
 			te := e2eExecutor(t, ar)
 
-			tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"data.txt"}`, nil)
+			tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"data.txt"}`, []string{"*"})
 			if tr.Provenance != outputguard.ProvenanceThirdParty {
 				t.Fatalf("readArtifact(%s) provenance = %v, want ProvenanceThirdParty", tc.name, tr.Provenance)
 			}
@@ -181,7 +181,7 @@ func TestE2E_ReadArtifact_FirstPartySecret_StillRedacted(t *testing.T) {
 	ar := fakeArtifactRepoWithContent(t, "output.txt", persistence.ArtifactOriginTaskOutput, body)
 	te := e2eExecutor(t, ar)
 
-	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"output.txt"}`, nil)
+	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"output.txt"}`, []string{"*"})
 	if tr.Provenance != outputguard.ProvenanceFirstParty {
 		t.Fatalf("readArtifact(task_output) provenance = %v, want ProvenanceFirstParty", tr.Provenance)
 	}
@@ -212,7 +212,7 @@ func TestE2E_ReadArtifact_FirstPartySecret_StillRedacted(t *testing.T) {
 	ar2 := fakeArtifactRepoWithContent(t, "summary.txt", persistence.ArtifactOriginTaskOutput, dataURLBody)
 	te2 := e2eExecutor(t, ar2)
 
-	tr2 := te2.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"summary.txt"}`, nil)
+	tr2 := te2.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"summary.txt"}`, []string{"*"})
 	if tr2.Provenance != outputguard.ProvenanceFirstParty {
 		t.Fatalf("readArtifact(task_output) provenance = %v, want ProvenanceFirstParty", tr2.Provenance)
 	}
@@ -246,7 +246,7 @@ func TestE2E_ReadArtifact_FirstPartyRoleSwap_NotRedacted(t *testing.T) {
 	ar := fakeArtifactRepoWithContent(t, "agent-out.txt", persistence.ArtifactOriginTaskOutput, roleSwapPayload)
 	te := e2eExecutor(t, ar)
 
-	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"agent-out.txt"}`, nil)
+	tr := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"agent-out.txt"}`, []string{"*"})
 	if tr.Provenance != outputguard.ProvenanceFirstParty {
 		t.Fatalf("readArtifact(task_output) provenance = %v, want ProvenanceFirstParty", tr.Provenance)
 	}

@@ -51,7 +51,7 @@ func TestComposedMCPExecutor_NonConsultFallsThrough(t *testing.T) {
 	c := &ComposedMCPExecutor{Consult: consult.New(
 		map[string]config.A2APeer{"x": {URL: "https://h/a"}}, config.A2AConsultConfig{}, a2aclient.New(), nil,
 	)}
-	if _, err := c.Execute(context.Background(), "proj", "mcp__pagedrop__publish", `{}`); err == nil {
+	if _, err := c.Execute(context.Background(), "proj", "mcp__pages__publish", `{}`); err == nil {
 		t.Fatal("a non-consult name with no External should error, not be swallowed by consult")
 	}
 }

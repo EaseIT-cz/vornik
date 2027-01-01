@@ -97,26 +97,8 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "run_shell"
-    - "file_edit"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "git_status"
-    - "git_diff"
-    - "git_log"
-    - "git_show"
-    - "test_run"
-    - "lint_run"
-    - "typecheck_run"
-    - "set_reminder"
-    - "cancel_reminder"
-    - "update_reminder"
-    - "update_operator_profile"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # mcp:
 #   # Each server's tools are namespaced mcp__{name}__{tool} and visible

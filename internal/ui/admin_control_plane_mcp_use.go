@@ -106,17 +106,20 @@ func mcpUseRoleOf(r registry.SwarmRole, server string, tools []MCPRegistryTool) 
 	return out
 }
 
-// mcpUseAccess is a role's access line for the current grants table.
-func mcpUseAccess(role mcpUseRole, tools []MCPRegistryTool) string {
-	switch role.Mode {
-	case mcpUseFree:
-		return "every tool (this role declares no allowlist)"
-	case mcpUsePattern:
-		return "every tool, by pattern"
+// mcpUseAccess is a role's access line for the current grants table: what its
+// list and the project's both allow (GitHub #1275).
+func mcpUseAccess(role mcpUseRole, lists agenttools.Allowlist, server string, tools []MCPRegistryTool) string {
+	if lists.ProjectAdmits(mcpQualified(server, "*")) {
+		switch role.Mode {
+		case mcpUseFree:
+			return "every tool (this role declares no allowlist)"
+		case mcpUsePattern:
+			return "every tool, by pattern"
+		}
 	}
 	var names []string
 	for _, t := range tools {
-		if role.Granted[t.Name] {
+		if lists.Admits(mcpQualified(server, t.Name)) {
 			names = append(names, t.Name)
 		}
 	}
@@ -165,7 +168,7 @@ func (s *Server) mcpUseBuild(ctx context.Context, server, project string) MCPUse
 		}
 		if sw := s.projectReg.GetSwarm(p.SwarmID); sw != nil {
 			for _, r := range sw.Roles {
-				data.Grants = append(data.Grants, mcpUseGrantRow{Project: p.ID, Role: r.Name, Access: mcpUseAccess(mcpUseRoleOf(r, server, tools), tools)})
+				data.Grants = append(data.Grants, mcpUseGrantRow{Project: p.ID, Role: r.Name, Access: mcpUseAccess(mcpUseRoleOf(r, server, tools), p.ToolAllowlist(r), server, tools)})
 			}
 		}
 	}
@@ -378,7 +381,7 @@ func (s *Server) mcpUsePlan(server, project string, data MCPUseData, want map[st
 	}
 	out.granted = granted
 	if anyTick {
-		projectPath, err := safepath.JoinUnder(configDir, "projects", project+".yaml")
+		projectPath, err := projectFilePath(configDir, project)
 		if err != nil {
 			return out, err
 		}
@@ -428,7 +431,7 @@ func (s *Server) mcpUseFile(r *http.Request, server, project string, data MCPUse
 	if err != nil {
 		return "", err
 	}
-	actor := keysActor(r)
+	actor := adminPrincipal(r)
 	ev := map[string]any{"read_set": readSet, "actor": actor}
 	if source != "" {
 		ev["source"], ev["ack_shared"] = source, ackShared
@@ -504,7 +507,8 @@ func encodeYAMLDoc(root *yaml.Node) ([]byte, error) {
 }
 
 // editProjectMCPSubscription subscribes the project file to server when it
-// is not, and adds tools to a narrowed allowed_tools (U2). An unchanged
+// is not, and adds tools to a narrowed allowed_tools (U2) and to the project's
+// own tool list when it has one (GitHub #1275). An unchanged
 // file is returned as it was.
 func editProjectMCPSubscription(content []byte, server string, tools []string) ([]byte, error) {
 	var root yaml.Node
@@ -544,6 +548,9 @@ func editProjectMCPSubscription(content []byte, server string, tools []string) (
 				changed = true
 			}
 		}
+	}
+	if registry.AllowMCPToolsInProjectList(doc, server, tools) {
+		changed = true
 	}
 	if !changed {
 		return content, nil

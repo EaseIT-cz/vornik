@@ -18,7 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,7 +66,7 @@ func (s *Server) ListReminders(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.reminderRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED",
-			"reminders repository not wired on this deployment")
+			"reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	q := r.URL.Query()
@@ -76,8 +78,9 @@ func (s *Server) ListReminders(w http.ResponseWriter, r *http.Request) {
 	// the override since single-tenant has no operator boundary.
 	operatorFilter := q.Get("operator")
 	if IsAuthEnabledFromContext(r.Context()) &&
-		!s.adminConfig.IsAdminKey(APIKeyFromContext(r.Context())) {
-		operatorFilter = requestOperatorID(r)
+		!s.isAdminClassKey(APIKeyFromContext(r.Context())) {
+		// A session's rows are filtered one by one below.
+		operatorFilter = apiKeyPrincipalFromContext(r.Context())
 	}
 	filter := persistence.ReminderListFilter{
 		OperatorID: operatorFilter,
@@ -85,9 +88,17 @@ func (s *Server) ListReminders(w http.ResponseWriter, r *http.Request) {
 		Status:     persistence.ReminderStatus(q.Get("status")),
 	}
 	if v := q.Get("limit"); v != "" {
-		if n, err := parseLimit(v, 1, 500); err == nil {
-			filter.PageSize = n
+		n, err := parseLimit(v, 1, 500)
+		if err != nil {
+			respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "limit must be a number of 1 or more (500 is the most returned)")
+			return
 		}
+		filter.PageSize = n
+	}
+	if filter.Status != "" && !slices.Contains(persistence.ReminderStatuses, filter.Status) {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
+			fmt.Sprintf("unknown status %q; valid: %v", filter.Status, persistence.ReminderStatuses))
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -113,7 +124,7 @@ func (s *Server) ShowReminder(w http.ResponseWriter, r *http.Request, id string)
 		return
 	}
 	if s.reminderRepo == nil {
-		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders repository not wired")
+		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -121,14 +132,14 @@ func (s *Server) ShowReminder(w http.ResponseWriter, r *http.Request, id string)
 	rem, err := s.reminderRepo.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "fetch failed")
 		return
 	}
 	if !s.reminderVisibleToRequest(r, rem) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "access denied to reminder")
+		reminderNotFound(w)
 		return
 	}
 	respondJSON(w, http.StatusOK, reminderToJSON(rem))
@@ -143,7 +154,7 @@ func (s *Server) CancelReminder(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	if s.reminderRepo == nil {
-		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders repository not wired")
+		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -151,14 +162,14 @@ func (s *Server) CancelReminder(w http.ResponseWriter, r *http.Request, id strin
 	rem, err := s.reminderRepo.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "fetch failed")
 		return
 	}
 	if !s.reminderVisibleToRequest(r, rem) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "access denied to reminder")
+		reminderNotFound(w)
 		return
 	}
 	if err := s.reminderRepo.Cancel(ctx, id); err != nil {
@@ -168,7 +179,7 @@ func (s *Server) CancelReminder(w http.ResponseWriter, r *http.Request, id strin
 	// Audit. Best-effort. Same shape the UI emits so
 	// /ui/admin/audit shows both surfaces in one timeline.
 	if s.adminAuditRepo != nil {
-		principal := apiArchivePrincipal(r)
+		principal := requestOperatorID(r)
 		if principal == "" {
 			principal = "api-anonymous"
 		}
@@ -202,7 +213,7 @@ func (s *Server) PauseReminder(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	if s.reminderRepo == nil {
-		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders repository not wired")
+		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -210,14 +221,14 @@ func (s *Server) PauseReminder(w http.ResponseWriter, r *http.Request, id string
 	rem, err := s.reminderRepo.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "fetch failed")
 		return
 	}
 	if !s.reminderVisibleToRequest(r, rem) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "access denied to reminder")
+		reminderNotFound(w)
 		return
 	}
 	if err := s.reminderRepo.Pause(ctx, id); err != nil {
@@ -230,7 +241,7 @@ func (s *Server) PauseReminder(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	if s.adminAuditRepo != nil {
-		principal := apiArchivePrincipal(r)
+		principal := requestOperatorID(r)
 		if principal == "" {
 			principal = "api-anonymous"
 		}
@@ -253,21 +264,16 @@ func (s *Server) PauseReminder(w http.ResponseWriter, r *http.Request, id string
 	respondJSON(w, http.StatusOK, reminderToJSON(updated))
 }
 
-// ResumeReminder handles POST /api/v1/reminders/{id}/resume. Re-arms
-// a paused reminder (paused -> pending), recomputing fire_at from the
-// row's cron expression relative to now. One-shot reminders (no
-// cron_expr) have no schedule to resume onto and are refused with
-// 400 — pausing a one-shot doesn't happen from this API (Pause
-// itself would also apply to one-shots, but resuming one is
-// meaningless since there's no recurrence rule to re-derive fire_at
-// from).
+// ResumeReminder handles POST /api/v1/reminders/{id}/resume. Re-arms a paused
+// reminder (paused -> pending) at the time reminders.ResumeAt gives. A one-shot
+// reminder whose time has passed is refused with 409.
 func (s *Server) ResumeReminder(w http.ResponseWriter, r *http.Request, id string) {
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
 		return
 	}
 	if s.reminderRepo == nil {
-		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders repository not wired")
+		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -275,21 +281,21 @@ func (s *Server) ResumeReminder(w http.ResponseWriter, r *http.Request, id strin
 	rem, err := s.reminderRepo.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "fetch failed")
 		return
 	}
 	if !s.reminderVisibleToRequest(r, rem) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "access denied to reminder")
+		reminderNotFound(w)
 		return
 	}
-	if rem.CronExpr == "" {
-		respondError(w, http.StatusBadRequest, "NOT_RECURRING", "one-shot reminders can't be resumed")
+	next, err := reminders.ResumeAt(rem, time.Now())
+	if errors.Is(err, reminders.ErrTimePassed) {
+		respondError(w, http.StatusConflict, "TIME_PASSED", "this one-shot reminder can't be resumed: "+err.Error())
 		return
 	}
-	next, err := reminders.NextFireAt(rem.CronExpr, time.Now())
 	if err != nil {
 		respondError(w, http.StatusBadRequest, "INVALID_CRON", "cannot compute next fire time: "+err.Error())
 		return
@@ -303,7 +309,7 @@ func (s *Server) ResumeReminder(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	if s.adminAuditRepo != nil {
-		principal := apiArchivePrincipal(r)
+		principal := requestOperatorID(r)
 		if principal == "" {
 			principal = "api-anonymous"
 		}
@@ -338,7 +344,7 @@ func (s *Server) DeleteReminder(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	if s.reminderRepo == nil {
-		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders repository not wired")
+		respondError(w, http.StatusServiceUnavailable, "REMINDERS_DISABLED", "reminders are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -346,26 +352,26 @@ func (s *Server) DeleteReminder(w http.ResponseWriter, r *http.Request, id strin
 	rem, err := s.reminderRepo.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "fetch failed")
 		return
 	}
 	if !s.reminderVisibleToRequest(r, rem) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "access denied to reminder")
+		reminderNotFound(w)
 		return
 	}
 	if err := s.reminderRepo.Delete(ctx, id); err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "reminder not found")
+			reminderNotFound(w)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "delete failed: "+err.Error())
 		return
 	}
 	if s.adminAuditRepo != nil {
-		principal := apiArchivePrincipal(r)
+		principal := requestOperatorID(r)
 		if principal == "" {
 			principal = "api-anonymous"
 		}
@@ -480,7 +486,7 @@ func (s *Server) reminderVisibleToRequest(r *http.Request, rem *persistence.Remi
 	if rem == nil {
 		return false
 	}
-	if s.adminConfig.IsAdminKey(APIKeyFromContext(r.Context())) {
+	if s.isAdminClassKey(APIKeyFromContext(r.Context())) {
 		return true
 	}
 	// Session-admin parity (2026-06-06 post-auth-flip regression): a

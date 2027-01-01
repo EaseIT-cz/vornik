@@ -45,6 +45,7 @@ type keyCreatedResponse struct {
 	KeyPrefix string  `json:"key_prefix"`
 	CreatedAt string  `json:"created_at"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
+	Warning   string  `json:"warning,omitempty"`
 }
 
 var keyCmd = &cobra.Command{
@@ -116,6 +117,7 @@ var (
 	keyUpdateDisallowPush    bool
 	keyUpdateBudgetUSD       float64
 	keyUpdateNoBudgetCap     bool
+	keyRevokeYes             bool
 )
 
 var keyUpdateCmd = &cobra.Command{
@@ -182,6 +184,7 @@ func init() {
 
 	keyRevokeCmd.Flags().StringVarP(&keyProject, "project", "p", "", "Project ID (required)")
 	_ = keyRevokeCmd.MarkFlagRequired("project")
+	keyRevokeCmd.Flags().BoolVar(&keyRevokeYes, "yes", false, "Do not ask for confirmation at a terminal")
 
 	keyRemoveCmd.Flags().StringVarP(&keyProject, "project", "p", "", "Project ID (required)")
 	_ = keyRemoveCmd.MarkFlagRequired("project")
@@ -236,6 +239,9 @@ func runKeyCreate(cmd *cobra.Command, args []string) error {
 	// Human-readable. The secret is what the operator NEEDS to
 	// capture; print it on its own line with a clear warning so
 	// it can't be missed in a scroll-back.
+	if out.Warning != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n\n", out.Warning)
+	}
 	fmt.Printf("Created API key for project %q:\n\n", out.ProjectID)
 	fmt.Printf("  id:         %s\n", out.ID)
 	fmt.Printf("  name:       %s\n", out.Name)
@@ -373,7 +379,10 @@ func runKeyRotate(cmd *cobra.Command, args []string) error {
 	if keyJSONFlag {
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
-	fmt.Printf("Rotated key (old revoked). New key for project %q:\n\n", out.ProjectID)
+	if out.Warning != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n\n", out.Warning)
+	}
+	fmt.Printf("Rotated key. New key for project %q:\n\n", out.ProjectID)
 	fmt.Printf("  id:     %s\n", out.ID)
 	fmt.Printf("  name:   %s\n", out.Name)
 	fmt.Printf("  prefix: %s\n\n", out.KeyPrefix)
@@ -617,6 +626,9 @@ func runKeyUpdate(cmd *cobra.Command, args []string) error {
 }
 
 func runKeyRevoke(cmd *cobra.Command, args []string) error {
+	if err := confirmOnTerminal(keyRevokeYes, fmt.Sprintf("Revoke key %s of project %s? Everything that uses it is refused at once, and it cannot be brought back.", args[0], keyProject)); err != nil {
+		return err
+	}
 	client := ClientFromEnv()
 	resp, err := client.Do(http.MethodDelete,
 		fmt.Sprintf("/api/v1/projects/%s/keys/%s", keyProject, args[0]),
@@ -710,7 +722,7 @@ func runKeyUpdateBudgetCap(keyID string) error {
 	if out.BudgetCapUSD != nil {
 		capStr = fmt.Sprintf("cap %.2f USD", *out.BudgetCapUSD)
 	}
-	spentStr := "spend unknown"
+	spentStr := "spend not shown" // the daemon could not read it, or it is not yours to see
 	if out.BudgetSpentUSD != nil {
 		spentStr = fmt.Sprintf("spent %.2f USD", *out.BudgetSpentUSD)
 	}

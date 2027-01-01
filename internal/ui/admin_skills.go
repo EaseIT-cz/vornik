@@ -11,6 +11,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/skills"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Knowledge-skill browser (EE UI surface — learning-loop design). Surveys
@@ -278,7 +279,7 @@ func skillBodyPreview(body string, n int) string {
 	if len(body) <= n {
 		return body
 	}
-	return body[:n] + "…"
+	return textutil.TruncateBytes(body, n) + "…"
 }
 
 func skillReviewFlash(done string) string {

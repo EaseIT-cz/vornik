@@ -25,19 +25,14 @@ import (
 )
 
 // blackboxTriggerDetailURL composes the detail page URL with an
-// optional action_error query param. Pulled out so the POST
-// handlers and the test fixtures stay in sync.
-func blackboxTriggerDetailURL(id, actionErr string) string {
-	base := "/ui/admin/blackbox/triggers/" + url.PathEscape(id)
-	if actionErr == "" {
-		return base
-	}
+// optional signed action_error notice. Pulled out so the POST
+// handlers and the test fixtures stay in sync. A plain (unsigned)
+// action_error is not shown, so a link cannot plant its own text.
+func (s *Server) blackboxTriggerDetailURL(id, actionErr string) string {
 	if len(actionErr) > 200 {
 		actionErr = actionErr[:200]
 	}
-	q := url.Values{}
-	q.Set("action_error", actionErr)
-	return base + "?" + q.Encode()
+	return s.signedNoticeURL("/ui/admin/blackbox/triggers/"+url.PathEscape(id), "action_error", actionErr)
 }
 
 // BlackBoxIndexData backs /ui/admin/blackbox (the landing page).
@@ -145,7 +140,7 @@ func (s *Server) AdminBlackBox(w http.ResponseWriter, r *http.Request) {
 		Available:           s.blackboxService != nil,
 		PrefilledTask:       strings.TrimSpace(r.URL.Query().Get("task_id")),
 		TriggersAvailable:   s.healingTriggerRepo != nil,
-		TriggersActionError: strings.TrimSpace(r.URL.Query().Get("action_error")),
+		TriggersActionError: s.signedNoticeKind(r, "action_error"),
 	}
 	if s.healingTriggerRepo != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -317,9 +312,9 @@ func (s *Server) AdminBlackBoxTriggerDetail(w http.ResponseWriter, r *http.Reque
 	}
 	data.Trigger = healingTriggerToRow(t)
 	data.Evidence = t.EvidenceExecutionIDs
-	data.BaselineWindow = t.BaselineStart.Local().Format("2006-01-02 15:04") +
+	data.BaselineWindow = t.BaselineStart.Local().Format("2006-01-02 15:04 MST") +
 		" → " + t.BaselineEnd.Local().Format("2006-01-02 15:04 MST")
-	data.ComparisonWindow = t.ComparisonStart.Local().Format("2006-01-02 15:04") +
+	data.ComparisonWindow = t.ComparisonStart.Local().Format("2006-01-02 15:04 MST") +
 		" → " + t.ComparisonEnd.Local().Format("2006-01-02 15:04 MST")
 	data.ProposalID = t.ProposalID
 	if t.ResolvedAt != nil {
@@ -327,9 +322,7 @@ func (s *Server) AdminBlackBoxTriggerDetail(w http.ResponseWriter, r *http.Reque
 	}
 	data.CanDismiss = t.Status == persistence.HealingTriggerStatusOpen
 	data.CanGenerate = data.CanDismiss && data.HasArchitect
-	if msg := strings.TrimSpace(r.URL.Query().Get("action_error")); msg != "" {
-		data.ActionError = msg
-	}
+	data.ActionError = s.signedNoticeKind(r, "action_error")
 	// Firing history — past triggers for the same (project, workflow),
 	// EXCLUDING the current row. List returns newest-first so the
 	// panel reads as a regression timeline. A list-call failure
@@ -376,12 +369,12 @@ func (s *Server) AdminBlackBoxTriggerDismiss(w http.ResponseWriter, r *http.Requ
 			// both into ErrNotFound. Send the operator back with
 			// a friendly message rather than a bare 404 page.
 			http.Redirect(w, r,
-				blackboxTriggerDetailURL(id, "trigger already resolved or not found"),
+				s.blackboxTriggerDetailURL(id, "trigger already resolved or not found"),
 				http.StatusSeeOther)
 			return
 		}
 		s.logger.Warn().Err(err).Str("trigger_id", id).Msg("trigger dismiss failed")
-		http.Redirect(w, r, blackboxTriggerDetailURL(id, err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, s.blackboxTriggerDetailURL(id, err.Error()), http.StatusSeeOther)
 		return
 	}
 	if s.adminAuditRepo != nil {
@@ -396,10 +389,10 @@ func (s *Server) AdminBlackBoxTriggerDismiss(w http.ResponseWriter, r *http.Requ
 		})
 	}
 	if cpHubReturnRequested(r) {
-		http.Redirect(w, r, cpHubOverviewURL("trigger-dismissed", ""), http.StatusSeeOther)
+		http.Redirect(w, r, s.cpHubOverviewURLSigned("trigger-dismissed", ""), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, blackboxTriggerDetailURL(id, ""), http.StatusSeeOther)
+	http.Redirect(w, r, s.blackboxTriggerDetailURL(id, ""), http.StatusSeeOther)
 }
 
 // AdminBlackBoxTriggersBulkDismiss handles
@@ -605,7 +598,7 @@ func (s *Server) renderGenerateCandidateError(w http.ResponseWriter, r *http.Req
 	case errors.Is(err, ErrUITriggerNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, ErrUITriggerNotOpen):
-		http.Redirect(w, r, blackboxTriggerDetailURL(id,
+		http.Redirect(w, r, s.blackboxTriggerDetailURL(id,
 			"trigger already resolved; only open triggers can generate candidates"), http.StatusSeeOther)
 	case errors.As(err, &stamp):
 		// The proposal exists — send the operator to it rather than losing
@@ -615,10 +608,10 @@ func (s *Server) renderGenerateCandidateError(w http.ResponseWriter, r *http.Req
 		http.Redirect(w, r, "/ui/admin/workflow-proposals/"+url.PathEscape(stamp.ProposalID)+"?"+q.Encode(),
 			http.StatusSeeOther)
 	case errors.Is(err, ErrUIProducerUnavailable):
-		http.Redirect(w, r, blackboxTriggerDetailURL(id,
+		http.Redirect(w, r, s.blackboxTriggerDetailURL(id,
 			"no healing candidate producer is wired on this deployment"), http.StatusSeeOther)
 	default:
 		s.logger.Warn().Err(err).Str("trigger_id", id).Msg("trigger generate-candidate failed")
-		http.Redirect(w, r, blackboxTriggerDetailURL(id, err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, s.blackboxTriggerDetailURL(id, err.Error()), http.StatusSeeOther)
 	}
 }

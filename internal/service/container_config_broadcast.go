@@ -10,7 +10,7 @@ package service
 // (~5s polling window) or they receive their own reload
 // request. With it: A's successful reload fires
 // NOTIFY vornik_config_reloaded; every instance has a LISTEN
-// goroutine that calls reloader.Reload() on receipt, idempotent
+// goroutine that calls reloader.ReloadFromPeer() on receipt, idempotent
 // on its own YAML state.
 //
 // Self-broadcast suppression: the NOTIFY payload carries this
@@ -127,14 +127,15 @@ func (c *Container) runConfigReloadListener(ctx context.Context, dsn, ownHolderI
 			// whose payload matches THIS instance's holderID.
 			// Otherwise instance A's own NOTIFY would arrive at
 			// A's LISTEN goroutine and trigger a recursive
-			// reload → another NOTIFY → loop.
+			// reload → another NOTIFY → loop. ReloadFromPeer below keeps
+			// two instances from doing the same to each other.
 			if n.Extra == ownHolderID {
 				continue
 			}
 			logger.Info().
 				Str("peer", n.Extra).
 				Msg("peer config-reload broadcast received; reloading local caches")
-			if err := c.ConfigReloader.Reload(); err != nil {
+			if err := c.ConfigReloader.ReloadFromPeer(); err != nil {
 				// Soft-fail: a peer's reload broadcast means
 				// SOME instance succeeded; ours might fail for
 				// local reasons (e.g. stale file cache, race

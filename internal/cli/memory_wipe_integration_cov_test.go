@@ -262,3 +262,37 @@ func TestIntegration_MemoryWipe_KeepGraphPreservesEntities(t *testing.T) {
 		t.Errorf("chunks should still be wiped: %d", chunks)
 	}
 }
+
+// GitHub #1515: a wipe left no record of who deleted the project's memory.
+func TestIntegration_MemoryWipe_LeavesAnAuditRow_1515(t *testing.T) {
+	db := dbcovSetup(t)
+	memoryWipe_reset()
+	t.Setenv("USER", "wiper1515")
+	proj := dbcovUniqueProject("wipe-audit")
+	dbcovCleanupProject(t, db, proj)
+	wipeSeedAll(t, db, proj)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM admin_audit WHERE target=$1`, "project:"+proj) })
+
+	memoryWipeProject = proj
+	memoryWipeDryRun = true
+	if _, err := dbcovCapture(t, func() error { return runMemoryWipe(memoryWipeCmd, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM admin_audit WHERE target=$1`, "project:"+proj).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("audit rows after a dry run = %d (%v), want 0", rows, err)
+	}
+
+	memoryWipeDryRun, memoryWipeYes = false, true
+	if _, err := dbcovCapture(t, func() error { return runMemoryWipe(memoryWipeCmd, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	var who, action, after string
+	if err := db.QueryRow(`SELECT principal, action, after_state::text FROM admin_audit WHERE target=$1`, "project:"+proj).Scan(&who, &action, &after); err != nil {
+		t.Fatalf("no audit row of the wipe: %v", err)
+	}
+	if who != "cli:wiper1515" || action != "memory.wipe" ||
+		!strings.Contains(after, `"project_memory_chunks": 1`) || !strings.Contains(after, `"confirm_restricted": false`) {
+		t.Errorf("audit row = %s %s %s", who, action, after)
+	}
+}

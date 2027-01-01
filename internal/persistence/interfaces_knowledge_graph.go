@@ -128,7 +128,9 @@ type EntityMentionRepository interface {
 // (resolver short-circuits the next time, edges merge source_chunks).
 type ChunkGraphExtractionRepository interface {
 	// FetchUnextracted returns up to `limit` chunks where
-	// needs_graph_extraction = TRUE, oldest first. Reading directly
+	// needs_graph_extraction = TRUE, oldest first. Replaced and refuted text
+	// is left out: no search returns it (GitHub #1460). It keeps its flag, so
+	// text that a rollback restores is read then. Reading directly
 	// (no row-level lock) is safe because MarkExtracted is the
 	// only writer of the flag and the worker is currently single-
 	// instance; multi-instance deploys would add SKIP LOCKED.
@@ -170,7 +172,8 @@ type ChunkGraphExtractionRepository interface {
 	// worker calls it on a non-transient failure (the provider was up).
 	ResetTransientFailures(ctx context.Context, chunkID string) error
 
-	// PendingCount reports how many chunks still need extraction.
+	// PendingCount reports how many chunks FetchUnextracted has still to
+	// return (restricted ones included; replaced and refuted text is not).
 	// Powers the worker's "still draining" gauge so dashboards can
 	// show backlog burn-down.
 	PendingCount(ctx context.Context) (int, error)
@@ -263,13 +266,34 @@ func MergeQuarantineReflag(census []QuarantineReflagCount, reflagged map[string]
 // interest; per-project breakdown isn't carried because the
 // pipeline drains globally with one worker.
 type KGStats struct {
-	ChunksPending  int
-	ChunksDone     int
+	ChunksPending int // still flagged, replaced text included
+	ChunksDone    int
+	// ReplacedPending and ReplacedDone are the parts of the two that a newer
+	// version replaced or a person refuted: a search does not find them (#1460).
+	ReplacedPending int
+	ReplacedDone    int
+
 	Entities       int
 	Edges          int
 	Mentions       int
 	EntitiesByType map[string]int
 }
+
+// CurrentText returns the extraction's progress over the text a search can
+// find: the chunks still to read, all of them, and the percentage read.
+func (s KGStats) CurrentText() (pending, total int, percent float64) {
+	pending = s.ChunksPending - s.ReplacedPending
+	done := s.ChunksDone - s.ReplacedDone
+	total = pending + done
+	if total > 0 {
+		percent = 100 * float64(done) / float64(total)
+	}
+	return pending, total, percent
+}
+
+// ReplacedChunkSQL is true for a chunk that a newer version replaced or that
+// was refuted; no search returns one.
+const ReplacedChunkSQL = `(validation_status IN ('superseded','refuted'))`
 
 // ChunkForExtraction is the minimal slice of project_memory_chunks
 // the worker needs. Distinct from MemoryChunk in internal/memory

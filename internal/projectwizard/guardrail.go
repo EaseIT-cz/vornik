@@ -111,9 +111,12 @@ func applyGuardrails(mb *materializedBundle, plan ComposedPlan, toolViolations [
 			// Delegation off in v1 composed roles (§5.4) — a
 			// mechanical clamp, not something the plan's narrative
 			// depends on, so it's a fill rather than a violation.
-			if role.Permissions.DelegationAllowed || role.Permissions.AutonomousTaskCreation {
-				role.Permissions.DelegationAllowed = false
-				role.Permissions.AutonomousTaskCreation = false
+			// Stated, not left out: left out means allowed (GitHub #1428).
+			asked := role.Permissions.AutonomousTaskCreation ||
+				(role.Permissions.DelegationAllowed != nil && *role.Permissions.DelegationAllowed)
+			role.Permissions.DelegationAllowed = new(bool)
+			role.Permissions.AutonomousTaskCreation = false
+			if asked {
 				res.DefaultsApplied = append(res.DefaultsApplied, fmt.Sprintf("role %s: delegation disabled (composed roles are non-delegating in v1)", role.Name))
 			}
 		}

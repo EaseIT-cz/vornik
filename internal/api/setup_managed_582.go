@@ -308,7 +308,7 @@ func (s *Server) managedSetupReady(w http.ResponseWriter, r *http.Request) (setu
 // parseManagedSetup decodes and checks the body; code is "" when it is good.
 func (s *Server) parseManagedSetup(r *http.Request) (managedSetupRequest, string, string) {
 	var req managedSetupRequest
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return req, "BAD_BODY", "the body must be {identity, models}: " + err.Error()

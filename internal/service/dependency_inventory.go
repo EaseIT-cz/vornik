@@ -15,8 +15,10 @@ import (
 // tree, the project's role images it was not installed for. It reads only: the
 // daemon never installs (dependency provisioning design §8.2).
 //
-// The ROOT is the project's main checkout, the one `vornikctl deps install`
-// installs from; the mount path plans over the task's worktree when there is
+// The ROOT is the project's main checkout. `vornikctl deps install` and `status`
+// also read origin's branch when tasks start from it (GitHub #1324); a doctor run
+// is a request and may not start git (process-spawn law), so it says what it did
+// not read. The mount path plans over the task's worktree when there is
 // one. The planner and the content-addressed key are shared, so an unchanged
 // lockfile gives the SAME key in both; a worktree whose lockfile differs is the
 // named branch-lockfile limitation (§8.3), and its step refuses with the
@@ -31,6 +33,7 @@ func dependencyInventory(reg *registry.Registry, workspaceRoot, cacheDir string)
 		}
 		st := api.ProjectDependencyStatus{
 			ProjectID: p.ID,
+			Upstream:  p.DependencyUpstream().Tracked,
 			Plans:     resolver.Plan(filepath.Join(workspaceRoot, p.ID), p.Dependencies),
 		}
 		images := roleImages(reg, p.ID)

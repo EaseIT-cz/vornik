@@ -394,7 +394,7 @@ func supportsTextChat(s bedrockctltypes.FoundationModelSummary) bool {
 // translates the response back. Cost metrics land via the parsed
 // TokenUsage so the executor's spend dashboard stays accurate.
 func (p *BedrockProvider) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return p.complete(ctx, messages, nil)
+	return p.sent(p.complete(ctx, messages, nil))
 }
 
 // CompleteWithTools translates the OpenAI tools into Bedrock's
@@ -403,7 +403,7 @@ func (p *BedrockProvider) Complete(ctx context.Context, messages []Message) (*Ch
 // ToolCalls being non-empty, not the FinishReason — a model that
 // emits both text + a tool call gets both surfaced.
 func (p *BedrockProvider) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return p.complete(ctx, messages, tools)
+	return p.sent(p.complete(ctx, messages, tools))
 }
 
 // CompleteWithToolsStream uses Bedrock's ConverseStream to deliver
@@ -428,13 +428,20 @@ func (p *BedrockProvider) CompleteWithToolsStream(ctx context.Context, messages 
 		return nil, fmt.Errorf("bedrock: cannot CompleteWithToolsStream with empty messages")
 	}
 
+	// The stream request below carries no answer schema. A Claude model's
+	// call with one goes through Converse, and the answer comes whole. Other
+	// families still stream without it: they may refuse the forced tool.
+	if syntheticEmitResponseName(ctx) != "" && bedrockClaudeModel(p.model) != "" {
+		return p.sent(p.completeAsStream(ctx, messages, tools, onText))
+	}
+
 	// Mirror the non-streaming path's response_format handling:
 	// json_object on a text-only request gets a system nudge.
 	if rf := ResponseFormatFromContext(ctx); rf == "json_object" && len(tools) == 0 {
 		messages = appendJSONOnlySystemHint(messages)
 	}
 
-	system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model)
+	system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model, len(tools) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -493,14 +500,7 @@ func (p *BedrockProvider) CompleteWithToolsStream(ctx context.Context, messages 
 				Err(err).
 				Msg("bedrock: ConverseStream failed; falling back to non-streaming Converse")
 		}
-		resp, fallbackErr := p.complete(ctx, messages, tools)
-		if fallbackErr != nil {
-			return nil, fallbackErr
-		}
-		if onText != nil && len(resp.Choices) > 0 {
-			onText(resp.Choices[0].Message.Content)
-		}
-		return resp, nil
+		return p.sent(p.completeAsStream(ctx, messages, tools, onText))
 	}
 
 	stream := out.GetStream()
@@ -519,6 +519,19 @@ func (p *BedrockProvider) CompleteWithToolsStream(ctx context.Context, messages 
 	p.recordMetrics(dur, usage, err)
 	if err != nil {
 		return nil, bedrockGatewayError("ConverseStream", p.model, err)
+	}
+	return p.sent(resp, nil)
+}
+
+// completeAsStream answers a streaming caller through Converse, with one
+// onText call for the whole text.
+func (p *BedrockProvider) completeAsStream(ctx context.Context, messages []Message, tools []Tool, onText StreamCallback) (*ChatResponse, error) {
+	resp, err := p.complete(ctx, messages, tools)
+	if err != nil {
+		return nil, err
+	}
+	if onText != nil && len(resp.Choices) > 0 {
+		onText(resp.Choices[0].Message.Content)
 	}
 	return resp, nil
 }
@@ -614,11 +627,8 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 			stopReason = e.Value.StopReason
 
 		case *bedrocktypes.ConverseStreamOutputMemberMetadata:
-			if e.Value.Usage != nil {
-				resp.Usage.PromptTokens = int(aws.ToInt32(e.Value.Usage.InputTokens))
-				resp.Usage.CompletionTokens = int(aws.ToInt32(e.Value.Usage.OutputTokens))
-				resp.Usage.TotalTokens = int(aws.ToInt32(e.Value.Usage.TotalTokens))
-			}
+			applyBedrockUsage(resp, e.Value.Usage)
+
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -663,6 +673,7 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 		},
 		FinishReason: bedrockStopReasonToOpenAI(stopReason),
 	})
+	countAllReasoning(resp)
 	return resp, nil
 }
 
@@ -743,7 +754,7 @@ func (p *BedrockProvider) complete(ctx context.Context, messages []Message, tool
 	msg, _ := out.Output.(*bedrocktypes.ConverseOutputMemberMessage)
 	resp := bedrockOutputToChatResponse(msg, p.model, out.StopReason, out.Usage, requestIDFromMetadata(out))
 	// Item 7 (Bedrock path) — when buildConverseInput registered a
-	// synthetic emit_response tool and pinned ToolChoice to it, the
+	// synthetic emit_response tool, the
 	// model emits its final answer as the tool's arguments. Unwrap
 	// that single tool_call back into Message.Content so the agent
 	// harness sees a regular assistant reply and doesn't try to
@@ -754,9 +765,7 @@ func (p *BedrockProvider) complete(ctx context.Context, messages []Message, tool
 	// call() method). The schema name is surfaced via the same ctx
 	// the request builder consulted, so the unwrap key matches
 	// whatever the executor configured.
-	if name := syntheticEmitResponseName(ctx); name != "" {
-		unwrapEmitResponseToolCall(resp, name)
-	}
+	unwrapAnswerCall(resp, syntheticEmitResponseName(ctx))
 	// Surface partial tool-call extraction failures. Pre-fix these
 	// were silently swallowed: a single malformed smithy document on
 	// one tool call dropped every tool call in the turn, and the
@@ -821,10 +830,10 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 
 	// json_schema enforcement: synthesise a tool whose input
 	// schema IS the user-supplied JSON Schema, then force
-	// tool_choice to that tool. The model literally cannot return
-	// invalid JSON — every response goes through the SDK's tool-
-	// args validator before reaching us. Strongest portable
-	// structured-output guarantee on Bedrock today.
+	// tool_choice to that tool where the model takes that.
+	// Strongest portable structured-output guarantee on Bedrock
+	// today. A model that is only offered the tool may answer in
+	// text, which the executor's schema check then judges.
 	//
 	// Sits before the non-tool nudge path: when json_schema is set,
 	// we ALWAYS go through the tool-choice path even if the caller
@@ -848,20 +857,27 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 		if err != nil {
 			return nil, fmt.Errorf("bedrock: translate tools: %w", err)
 		}
-		system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model)
+		// false: an answer with a schema ends the step, so nothing would read
+		// what a mark in the conversation writes (GitHub #1330).
+		system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model, false)
 		if err != nil {
 			return nil, err
 		}
 		input := &bedrockruntime.ConverseInput{
-			ModelId:  aws.String(p.profiles.invocationID(p.model)),
-			Messages: bedrockMsgs,
-			System:   system,
-			ToolConfig: &bedrocktypes.ToolConfiguration{
-				Tools: bedrockTools,
-				ToolChoice: &bedrocktypes.ToolChoiceMemberTool{
-					Value: bedrocktypes.SpecificToolChoice{Name: aws.String(name)},
-				},
-			},
+			ModelId:    aws.String(p.profiles.invocationID(p.model)),
+			Messages:   bedrockMsgs,
+			System:     system,
+			ToolConfig: &bedrocktypes.ToolConfiguration{Tools: bedrockTools},
+		}
+		// The newest Claude models refuse a forced tool (GitHub #1266);
+		// they, and a Claude model not known here, are only offered it. So
+		// is any Claude model beside the caller's own tools, which a forced
+		// reply could never use.
+		// No thinking budget is ever sent here, so none stands in the way.
+		if claude := bedrockClaudeModel(p.model); claude == "" || len(tools) == 0 && claudeTakesForcedTool(claude) {
+			input.ToolConfig.ToolChoice = &bedrocktypes.ToolChoiceMemberTool{
+				Value: bedrocktypes.SpecificToolChoice{Name: aws.String(name)},
+			}
 		}
 		applyMaxTokens(ctx, p, input)
 		return input, nil
@@ -882,7 +898,7 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 		}
 	}
 
-	system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model)
+	system, bedrockMsgs, err := openAIMessagesToBedrockWithCache(messages, CacheStrategyFromContext(ctx), p.model, len(tools) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -919,7 +935,7 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 		// shape contract without blocking termination.
 		//
 		// The json_schema path (handled earlier in this function)
-		// still pins ToolChoice to the synthetic emit_response
+		// pins ToolChoice, where the model takes that, to the synthetic emit_response
 		// tool — there the synthetic tool IS the final answer
 		// carrier, so forcing it is correct.
 		input.ToolConfig = &bedrocktypes.ToolConfiguration{Tools: bedrockTools}
@@ -1149,17 +1165,6 @@ func requestIDFromMetadata(out *bedrockruntime.ConverseOutput) string {
 // beside the OpenAI-compatible ones (GitHub #869).
 func (p *BedrockProvider) bedrockRefusalEndpoint() string { return "bedrock:" + p.region }
 
-// isBedrockReasoningRefusal reports whether err is Bedrock's answer to a
-// model that does not accept the reasoning field: a ValidationException
-// naming reasoning_effort. Any other ValidationException is not one.
-func isBedrockReasoningRefusal(err error) bool {
-	var api smithy.APIError
-	if !errors.As(err, &api) || api.ErrorCode() != "ValidationException" {
-		return false
-	}
-	return strings.Contains(strings.ToLower(api.ErrorMessage()), "reasoning_effort")
-}
-
 // converseWithReasoning is converse with the reasoning-refusal rules
 // (reasoning control design B4, B16, B17).
 func (p *BedrockProvider) converseWithReasoning(ctx context.Context, input *bedrockruntime.ConverseInput) (*bedrockruntime.ConverseOutput, error) {
@@ -1183,47 +1188,45 @@ func (p *BedrockProvider) converseStreamWithReasoning(ctx context.Context, input
 
 // withReasoningRules makes call with the reasoning hint in *fields, which
 // carries only that hint (applyReasoningEffort), so replacing or dropping it
-// changes nothing else. A model that refused the field gets none (B16). A
-// model that refused the value "none" gets "low" for off (B17). A first
-// refusal of either kind is remembered and retried once.
+// changes nothing else. A model that refused the value "none" gets "low" for
+// off (B17); one that refused a level gets the next lower it takes, or none
+// (GitHub #1259, #1452). Each refusal is
+// remembered and the call made again with what the model takes.
 func (p *BedrockProvider) withReasoningRules(ctx context.Context, fields *bedrockdoc.Interface, call func() error) error {
 	if *fields == nil {
 		return call()
 	}
 	endpoint := p.bedrockRefusalEndpoint()
-	if reasoningRefused(endpoint, p.model) {
-		*fields = nil
-		return call()
-	}
-	off := openAIReasoningEffort(ctx) == "none"
-	if off && reasoningOffAsLowFor(endpoint, p.model) {
-		*fields = reasoningEffortDocument(ReasoningEffortLow)
-		off = false // already low: a refusal now is not of "none"
-	}
-	err := call()
-	switch {
-	case off && isBedrockNoneRefusal(err):
-		if rememberReasoningOffAsLow(endpoint, p.model) {
-			p.logger.Warn().Str("model", p.model).
-				Msg("the model refused reasoning_effort \"none\"; sending \"low\", the nearest level it takes, for off on this model until restart")
+	for {
+		level := reasoningLevelToSend(endpoint, p.model, ReasoningEffortFromContext(ctx))
+		switch level {
+		case "":
+			*fields = nil
+		case ReasoningEffortOff:
+			*fields = reasoningEffortDocument("none")
+		default:
+			*fields = reasoningEffortDocument(level)
 		}
-		*fields = reasoningEffortDocument(ReasoningEffortLow)
-		return call()
-	case isBedrockReasoningRefusal(err):
-		if rememberReasoningRefusal(endpoint, p.model) {
-			p.logger.Warn().Str("model", p.model).
-				Msg("the model refused the reasoning field; retrying without it, and not sending it to this model again until restart. Remove the role's or model's reasoning setting for this model")
+		err := call()
+		var api smithy.APIError
+		switch {
+		case level == ReasoningEffortOff && isBedrockNoneRefusal(err):
+			if rememberReasoningOffAsLow(endpoint, p.model) {
+				p.logger.Warn().Str("model", p.model).
+					Msg("the model refused reasoning_effort \"none\"; sending \"low\", the nearest level it takes, for off on this model until restart")
+			}
+		case errors.As(err, &api) && api.ErrorCode() == "ValidationException" &&
+			learnReasoningRefusal(p.logger, endpoint, p.model, level, refusal{text: api.ErrorMessage()}):
+		default:
+			return err
 		}
-		*fields = nil
-		return call()
 	}
-	return err
 }
 
 // isBedrockNoneRefusal reports whether err is Bedrock's answer to a model
 // that takes reasoning_effort but not the value "none" (GLM 5.3, B17): a
 // ValidationException that quotes 'none' as unsupported. The message does
-// not name the field, so isBedrockReasoningRefusal does not match it.
+// not name the field, so refusal.names does not match it.
 func isBedrockNoneRefusal(err error) bool {
 	var api smithy.APIError
 	if !errors.As(err, &api) || api.ErrorCode() != "ValidationException" {

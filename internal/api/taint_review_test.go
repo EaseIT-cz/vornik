@@ -11,6 +11,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
+	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 	"vornik.io/vornik/internal/taintlineage"
 )
 
@@ -69,8 +70,10 @@ func cleanRootTaskRepo() *mocks.MockTaskRepository {
 	}
 }
 
-func taintServer(mode string, rows map[string][]persistence.TaintedStepRow, msgRepo persistence.TaskMessageRepository) *Server {
+func taintServer(t *testing.T, mode string, rows map[string][]persistence.TaintedStepRow, msgRepo persistence.TaskMessageRepository) *Server {
+	t.Helper()
 	return &Server{
+		observedSources:  persistence.NewObservedSources(sqlitetest.Memory(t).DB),
 		taintDefaultMode: mode,
 		stepOutcomeRepo:  &taintStubOutcomeRepo{rows: rows},
 		taskRepo:         cleanRootTaskRepo(),
@@ -79,7 +82,7 @@ func taintServer(mode string, rows map[string][]persistence.TaintedStepRow, msgR
 }
 
 func TestResolveTaintReview_Off_NoQuery(t *testing.T) {
-	srv := taintServer("off", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
+	srv := taintServer(t, "off", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
 	res := srv.resolveTaintReview(context.Background(), "p", "t")
 	if res.mode != taintlineage.ModeOff || res.park || res.requiresReview {
 		t.Fatalf("off must not park/flag: %+v", res)
@@ -95,7 +98,7 @@ func TestResolveTaintReview_Enforce_UnwiredFailsClosed(t *testing.T) {
 }
 
 func TestResolveTaintReview_Enforce_MissingTaskIDFailsClosed(t *testing.T) {
-	srv := taintServer("enforce", nil, &tcStubMessageRepo{})
+	srv := taintServer(t, "enforce", nil, &tcStubMessageRepo{})
 	res := srv.resolveTaintReview(context.Background(), "p", "")
 	if !res.park || !res.requiresReview {
 		t.Fatalf("missing task identity must not bypass enforce mode: %+v", res)
@@ -103,7 +106,7 @@ func TestResolveTaintReview_Enforce_MissingTaskIDFailsClosed(t *testing.T) {
 }
 
 func TestResolveTaintReview_Advisory_FlagNoPark(t *testing.T) {
-	srv := taintServer("advisory", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
+	srv := taintServer(t, "advisory", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
 	res := srv.resolveTaintReview(context.Background(), "p", "t")
 	if res.park {
 		t.Fatalf("advisory must not park")
@@ -114,7 +117,7 @@ func TestResolveTaintReview_Advisory_FlagNoPark(t *testing.T) {
 }
 
 func TestResolveTaintReview_Enforce_HighParks(t *testing.T) {
-	srv := taintServer("enforce", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
+	srv := taintServer(t, "enforce", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, &tcStubMessageRepo{})
 	res := srv.resolveTaintReview(context.Background(), "p", "t")
 	if !res.park || !res.requiresReview {
 		t.Fatalf("enforce + High must park+requireReview: %+v", res)
@@ -137,7 +140,7 @@ func TestResolveTaintReview_Enforce_MatchingLatch_NoPark(t *testing.T) {
 			}}, nil
 		},
 	}
-	srv := taintServer("enforce", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, msgRepo)
+	srv := taintServer(t, "enforce", map[string][]persistence.TaintedStepRow{"t": {taintHighRow()}}, msgRepo)
 	res := srv.resolveTaintReview(context.Background(), "p", "t")
 	if res.park {
 		t.Fatalf("matching latch (complete walk) must suppress the park (D7): %+v", res)

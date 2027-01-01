@@ -55,6 +55,14 @@ const (
 // equals persistence.JournalReadSetAbsent (pinned by a test).
 const ReadSetAbsent = "ABSENT"
 
+// CallerText is one text of the requester and Vornik's words for what it is.
+type CallerText struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
+const purposeLabel = "The purpose the request gives"
+
 // Change is one rendered verb call.
 type Change struct {
 	Verb      string
@@ -73,8 +81,13 @@ type Change struct {
 	// Locks are the paths and entity IDs the change holds while pending
 	// (plan amendment 3).
 	Locks []string
-	// Sentence is the approval sentence, rendered from typed fields only.
+	// Sentence is the approval sentence, rendered from typed fields only: it
+	// is pushed as Vornik's words, so a change that goes to the phone keeps
+	// the requester's own text in CallerText (GitHub #1737).
 	Sentence string
+	// CallerText is text the requester wrote that the approval page shows,
+	// marked as not checked. Part of Rendered.
+	CallerText []CallerText
 	// Rendered is the canonical JSON of the typed change shown behind the
 	// approval page's disclosure.
 	Rendered []byte

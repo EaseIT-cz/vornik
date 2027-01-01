@@ -52,9 +52,15 @@ type RelationshipMetrics struct {
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
-	ProposedKept     int
-	ProposedDropped  int
-	DropsByReason    map[string]int
+	// Input the provider wrote to and served from its prompt cache; not part
+	// of PromptTokens.
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ProviderCostUSD     *float64 // what the provider said it charged (GitHub #1240)
+	Recipient           string   // who received the prompt (GitHub #819); "" on a cache hit
+	ProposedKept        int
+	ProposedDropped     int
+	DropsByReason       map[string]int
 }
 
 // DropReason* are the stable identifiers under which
@@ -139,13 +145,19 @@ func (re *RelationshipExtractor) Extract(ctx context.Context, content string, en
 		{Role: "system", Content: relationshipSystemPrompt},
 		{Role: "user", Content: user},
 	}, maxAttempts)
+	// Before the error: an answer that was cut off comes with one, and was paid.
+	if resp != nil {
+		metrics.PromptTokens = resp.Usage.PromptTokens
+		metrics.CompletionTokens = resp.Usage.CompletionTokens
+		metrics.CacheCreationTokens, metrics.CacheReadTokens = resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens
+		metrics.ProviderCostUSD = resp.Usage.ProviderCostUSD
+		metrics.Recipient = resp.Recipient
+		if resp.Model != "" {
+			metrics.Model = resp.Model
+		}
+	}
 	if err != nil {
 		return nil, metrics, fmt.Errorf("relationship LLM call failed: %w", err)
-	}
-	metrics.PromptTokens = resp.Usage.PromptTokens
-	metrics.CompletionTokens = resp.Usage.CompletionTokens
-	if resp.Model != "" {
-		metrics.Model = resp.Model
 	}
 	if len(resp.Choices) == 0 {
 		return nil, metrics, fmt.Errorf("relationship returned no choices")

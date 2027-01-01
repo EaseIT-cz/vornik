@@ -228,7 +228,7 @@ func (a *replayEngineAdapter) waitForSettle(ctx context.Context, taskID string) 
 		if err != nil {
 			return fmt.Errorf("poll replay task %s: %w", taskID, err)
 		}
-		if task != nil && isTerminalStatus(task.Status) {
+		if task != nil && task.Status.IsTerminal() {
 			return nil
 		}
 		select {
@@ -238,19 +238,5 @@ func (a *replayEngineAdapter) waitForSettle(ctx context.Context, taskID string) 
 			return fmt.Errorf("replay task %s did not settle within %s", taskID, a.opts.PollTimeout)
 		case <-ticker.C:
 		}
-	}
-}
-
-// isTerminalStatus reports whether a task status is terminal (the
-// replay has stopped running and a trace can be assembled).
-func isTerminalStatus(s persistence.TaskStatus) bool {
-	switch s {
-	case persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled,
-		persistence.TaskStatusClosed:
-		return true
-	default:
-		return false
 	}
 }

@@ -430,6 +430,10 @@ type Channel struct {
 
 	recvMu sync.RWMutex
 	recv   conversation.Receiver
+	// refusedSince is when the first mention was refused because no receiver
+	// was bound yet; Start asks GitHub for it (GitHub #1593). Under recvMu.
+	refusedSince   time.Time
+	redeliverDelay time.Duration // redeliverAfterStart, set by New
 
 	// installations holds the resolved set of routes the channel
 	// serves. installationsByID indexes the same set by
@@ -453,7 +457,8 @@ type Channel struct {
 	// A mention turn runs after the delivery is acknowledged, on a context
 	// detached from the request. turnsCtx is the parent every such turn is
 	// cancelled with: it ends when Start's context ends (daemon shutdown) or
-	// on Stop. inFlight counts running turns so shutdown can drain them.
+	// on Stop. inFlight counts running turns, and the
+	// request for refused mentions, so shutdown can drain them.
 	// Built lazily by turnsParent, so a Channel constructed as a struct
 	// literal (tests, the service's orphan checks) is safe too.
 	turnsOnce   sync.Once
@@ -597,6 +602,7 @@ func New(cfg Config) (*Channel, error) {
 		secretBytes:       []byte(cfg.WebhookSecret),
 		apiBaseURL:        apiBase,
 		httpClient:        httpClient,
+		redeliverDelay:    redeliverAfterStart,
 		logger:            cfg.Logger,
 		sessions:          make(map[string]*sessionEntry),
 		installations:     installs,
@@ -754,6 +760,17 @@ func (c *Channel) Logger() *zerolog.Logger { return &c.logger }
 func (c *Channel) Start(ctx context.Context, recv conversation.Receiver) error {
 	c.recvMu.Lock()
 	c.recv = recv
+	refused := c.refusedSince
+	c.refusedSince = time.Time{}
+	if !refused.IsZero() {
+		c.inFlight.Add(1)
+		go func() {
+			defer c.inFlight.Done()
+			if err := conversation.Guarded(func() error { c.redeliverRefused(ctx, refused); return nil }); err != nil {
+				c.logger.Error().Err(err).Msg("github-app: a program fault ended the redelivery of refused mentions")
+			}
+		}()
+	}
 	c.recvMu.Unlock()
 	c.verifyInstallationPermissions(ctx)
 	<-ctx.Done()
@@ -1185,8 +1202,9 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			c.handleIssueLabeled(r.Context(), event, delivery, payload, inst)
 		}
 	case "issue_comment":
-		if payload.Action == "created" {
-			c.handleIssueComment(r.Context(), event, delivery, payload, inst)
+		if payload.Action == "created" && !c.handleIssueComment(r.Context(), event, delivery, payload, inst) {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
 		}
 	case "pull_request":
 		// Every action that means "there is (new) code here worth
@@ -1410,13 +1428,14 @@ func issueLabels(labels []struct {
 // handleIssueComment fires when a new issue or PR comment arrives.
 // Routes to the @vornik reply path when (a) the body contains the
 // mention (case-insensitive) and (b) the sender is on the
-// installation's SenderAllowlist (or the allowlist is empty).
-func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string, p eventPayload, inst *installation) {
+// installation's SenderAllowlist (or the allowlist is empty). It reports false
+// when the mention is for Vornik and nobody can take it yet.
+func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string, p eventPayload, inst *installation) bool {
 	if p.Issue == nil || p.Comment == nil {
-		return
+		return true
 	}
 	if !mentionsHandle(p.Comment.Body, inst.mentionHandle) {
-		return // quiet discard; not all comments are for us
+		return true // quiet discard; not all comments are for us
 	}
 	// LOOP GUARD, BEFORE ANYTHING ELSE (design §7.1). The review this system
 	// posts is itself a pull-request comment; if a bot-authored comment could
@@ -1426,7 +1445,7 @@ func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string
 			Str("delivery", delivery).
 			Str("sender", p.Comment.User.Login).
 			Msg("github-app: mention authored by a bot; ignoring before parsing")
-		return
+		return true
 	}
 	if _, err := c.resolveSpeakerForInstallation(inst, p.Comment.User.Login); err != nil {
 		c.logger.Warn().
@@ -1435,7 +1454,7 @@ func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string
 			Str("sender", p.Comment.User.Login).
 			Str("project_id", inst.projectID).
 			Msg("github-app: @vornik mention from sender not on installation allowlist; dropping")
-		return
+		return true
 	}
 
 	msg := c.buildCommentChannelMessage(p, delivery)
@@ -1459,7 +1478,7 @@ func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string
 	// review on the latter.
 	if p.Issue.PullRequest != nil {
 		if handled := c.handleReviewCommand(ctx, event, delivery, p, inst); handled {
-			return
+			return true
 		}
 	}
 	// ACK FIRST, THEN THE TURN (GitHub #142 #22, outcome-quality LLD §S6).
@@ -1471,27 +1490,33 @@ func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string
 	// now returns 200 at once and the turn runs on a detached context, the
 	// shape the Slack channel adopted on 2026-07-30 for its 3-second budget.
 	//
-	// Order: no receiver → drop, remember nothing (a later delivery of the
+	// Order: no receiver → refuse, remember nothing (a later delivery of the
 	// same id with a receiver bound must run); duplicate id → ack, no turn;
 	// otherwise remember the id and launch. inFlight.Add happens under recvMu,
 	// and only while a receiver is bound, so it can never race stopTurns'
 	// Wait (which unbinds under the same lock first). acceptDelivery's
 	// check-and-remember is atomic under deliveriesMu.
-	c.recvMu.RLock()
+	c.recvMu.Lock()
 	recv := c.recv
 	if recv == nil {
-		c.recvMu.RUnlock()
-		c.logger.Warn().Str("delivery", delivery).Msg("github-app: @vornik mention received but no Receiver bound; dropping")
-		return
+		// The daemon listens before its receivers are bound, and a 200 here
+		// would lose the mention (GitHub #1593).
+		if c.refusedSince.IsZero() {
+			c.refusedSince = time.Now()
+		}
+		c.recvMu.Unlock()
+		c.logger.Warn().Str("delivery", delivery).
+			Msg("github-app: mention refused until the receiver is bound; with the App's private key, GitHub is asked for it after the start")
+		return false
 	}
 	if !c.acceptDelivery(delivery, time.Now()) {
-		c.recvMu.RUnlock()
+		c.recvMu.Unlock()
 		c.logger.Info().Str("delivery", delivery).Str("project_id", inst.projectID).
 			Msg("github-app: duplicate @vornik mention delivery acknowledged; no second turn")
-		return
+		return true
 	}
 	c.inFlight.Add(1)
-	c.recvMu.RUnlock()
+	c.recvMu.Unlock()
 	turnCtx, release := c.detachedTurnContext(ctx)
 	turnCtx, replied := conversation.WithReplyMarker(turnCtx)
 	go func() {
@@ -1516,6 +1541,7 @@ func (c *Channel) handleIssueComment(ctx context.Context, event, delivery string
 			ev.Msg("github-app: Receiver.Receive returned error")
 		}
 	}()
+	return true
 }
 
 // handlePullRequestOpened fires on `pull_request.opened`. Honours

@@ -54,7 +54,7 @@ func TestInflight_CountsOpenChatStream(t *testing.T) {
 	done := make(chan int)
 	go func() {
 		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody()))
+		h(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody())))
 		done <- w.Code
 	}()
 	<-prov.entered
@@ -75,7 +75,7 @@ func TestInflight_DrainRefusesNewChatRequestWith503(t *testing.T) {
 	s := &Server{logger: zerolog.Nop(), chatProvider: stub}
 	s.SetDraining(true)
 	w := httptest.NewRecorder()
-	s.trackLongRequest(s.ChatCompletions)(w, httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", chatBody()))
+	s.trackLongRequest(s.ChatCompletions)(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", chatBody())))
 
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", w.Code)
@@ -101,7 +101,7 @@ func TestInflight_DrainLetsOpenStreamFinish(t *testing.T) {
 	done := make(chan int)
 	go func() {
 		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody()))
+		h(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", chatBody())))
 		done <- w.Code
 	}()
 	<-prov.entered
@@ -258,7 +258,7 @@ func TestInflight_DrainBetweenAdmissionHalvesIsNeverMissed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.EndOperatorDrain() })
 	w := httptest.NewRecorder()
-	s.trackLongRequest(s.ChatCompletions)(w, httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", chatBody()))
+	s.trackLongRequest(s.ChatCompletions)(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", chatBody())))
 
 	if gateRead == -1 {
 		t.Fatal("the admission seam did not run")

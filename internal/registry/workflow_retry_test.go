@@ -205,7 +205,7 @@ func TestRetryBackoffAcceptsSupportedAndEmpty(t *testing.T) {
 	}
 }
 
-// stepFieldNames reflects over WorkflowStep's tags to decide which keys are
+// unknownKeys reflects over WorkflowStep's tags to decide which keys are
 // known. That loop does not traverse embedded structs, so if one is ever
 // added its fields would silently become "unknown" and every config using
 // them would fail to load. Fail here instead, at the point the mistake is made.
@@ -213,7 +213,7 @@ func TestWorkflowStepHasNoEmbeddedFields(t *testing.T) {
 	tp := reflect.TypeOf(WorkflowStep{})
 	for i := 0; i < tp.NumField(); i++ {
 		if tp.Field(i).Anonymous {
-			t.Fatalf("WorkflowStep gained an embedded field %q; stepFieldNames does not "+
+			t.Fatalf("WorkflowStep gained an embedded field %q; unknownKeys does not "+
 				"traverse embedded structs, so its fields would be rejected as unknown keys",
 				tp.Field(i).Name)
 		}

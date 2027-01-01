@@ -90,7 +90,7 @@ func overviewTaskRepo(awaitingInput, recentFailed int) *mocks.MockTaskRepository
 func getProjectPage(t *testing.T, srv *Server, path string) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	srv.Handler().ServeHTTP(rec, withAuthOff(withAuthOff(httptest.NewRequest(http.MethodGet, path, nil))))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%s: status %d", path, rec.Code)
 	}

@@ -1,6 +1,10 @@
 package api
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"github.com/prometheus/client_golang/prometheus"
+
+	"vornik.io/vornik/internal/metriclabel"
+)
 
 // TradingMetrics holds Prometheus counters for the broker→daemon
 // audit-channel ingest path. The broker MCP posts one row per
@@ -37,6 +41,7 @@ type TradingMetrics struct {
 	// Non-zero means a wire contract has drifted (the filled_qty class,
 	// 2026-09-24).
 	IngestUnknownFieldsTotal *prometheus.CounterVec
+	unknownFields            metriclabel.Cap // the field label comes from the request
 }
 
 // NewTradingMetrics registers the trading ingest metrics on the

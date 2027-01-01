@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -208,6 +209,7 @@ func TestAdoptionKeys_ReportsHowManyCredentialsAreNotShown(t *testing.T) {
 
 	st := &adoptionStats{}
 	s.resolveEphemeralKeys(context.Background(), st, []string{"p1"})
+	st.showRows(api.CredentialUse{All: true})
 
 	if len(st.Keys) != 20 {
 		t.Fatalf("rendered %d rows, want the 20-row cap", len(st.Keys))

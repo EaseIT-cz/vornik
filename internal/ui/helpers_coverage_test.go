@@ -82,41 +82,22 @@ func TestWriteJSON_IndentsAndSetsHeaders(t *testing.T) {
 	}
 }
 
-// TestCanonicalPipelineGates_LayoutStable — the SVG positions
-// are baked into the rendering layer (the template positions
-// the rects from the returned X/Y). A silent x/y shift would
-// break the flow diagram. Pin the gate name order + first node
-// position so a refactor surfaces here.
-func TestCanonicalPipelineGates_LayoutStable(t *testing.T) {
-	got := canonicalPipelineGates(map[string]int{"schema_match": 3, "secret_scan": 1})
-	if len(got) < 7 {
-		t.Fatalf("expected ≥7 gates; got %d", len(got))
-	}
-	if got[0].Name != "schema_match" {
-		t.Errorf("first gate = %q, want schema_match", got[0].Name)
-	}
-	// Trip counts must flow from the input map.
-	for _, n := range got {
-		if n.Name == "schema_match" && n.Trips != 3 {
-			t.Errorf("schema_match count = %d, want 3", n.Trips)
+// The gates stand in the order they run in, each with the project's count; an
+// unknown count is 0.
+func TestCanonicalPipeline(t *testing.T) {
+	for _, counts := range []map[string]int{nil, {"schema_match": 3, "secret_scan": 1}} {
+		var names []string
+		for _, stage := range canonicalPipeline(counts) {
+			for _, gate := range stage.Gates {
+				names = append(names, gate.Name)
+				if gate.Trips != counts[gate.Name] {
+					t.Errorf("%s: %d, want %d", gate.Name, gate.Trips, counts[gate.Name])
+				}
+			}
 		}
-		if n.Name == "secret_scan" && n.Trips != 1 {
-			t.Errorf("secret_scan count = %d, want 1", n.Trips)
-		}
-	}
-}
-
-// TestCanonicalPipelineGates_NilMapSafe — defensive: a nil input
-// map MUST NOT panic (zero counts everywhere is the right
-// fallback).
-func TestCanonicalPipelineGates_NilMapSafe(t *testing.T) {
-	got := canonicalPipelineGates(nil)
-	if len(got) < 7 {
-		t.Fatalf("expected ≥7 gates; got %d", len(got))
-	}
-	for _, n := range got {
-		if n.Trips != 0 {
-			t.Errorf("nil map should give 0 counts, got %d on %q", n.Trips, n.Name)
+		want := "schema_match provenance_complete secret_scan policy_match min_content class_known dedup_hash near_dup_supersede"
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("the gates are %s, want %s", got, want)
 		}
 	}
 }

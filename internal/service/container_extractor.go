@@ -146,5 +146,6 @@ func (c *Container) initExtractorPipeline() {
 		// nil until wireComponentMetrics runs at boot; the Runner is
 		// nil-safe so an early lazy-init simply doesn't emit.
 		Metrics: c.extractorMetrics,
+		Logger:  &c.Logger,
 	}
 }

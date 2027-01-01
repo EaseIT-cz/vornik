@@ -34,20 +34,20 @@
                 <!-- ===== Overview ===== -->
                 <p class="text-xs text-gray-500 max-w-3xl">
                     What the control plane is doing right now. It watches health signals,
-                    diagnoses failures, and proposes changes — but never applies anything
-                    without you. Open proposals wait for your review on the Proposals tab.
+                    diagnoses failures, and proposes changes. It applies nothing without you,
+                    unless you switched on automatic apply for cost tuning or for the configuration assistant. Proposals wait for your review on the Proposals tab, under Pending.
                 </p>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div class="rounded-lg bg-dark-800 border border-dark-700 p-4">
                         <div class="text-2xl font-semibold text-gray-100">{{.OpenTotal}}</div>
-                        <div class="text-xs text-gray-500 mt-1">open proposals awaiting review</div>
+                        <div class="text-xs text-gray-500 mt-1">proposals waiting for your review</div>
                     </div>
                     <div class="rounded-lg bg-dark-800 border border-dark-700 p-4">
                         <div class="text-2xl font-semibold text-gray-100">{{len .OpenIncidents}}</div>
                         <div class="text-xs text-gray-500 mt-1">open self-heal incidents</div>
                     </div>
                     <div class="rounded-lg bg-dark-800 border border-dark-700 p-4 flex flex-col justify-center gap-1">
-                        <a href="/ui/admin/control-plane?section=proposals" class="text-xs text-brand-400 hover:text-brand-300">Review proposals →</a>
+                        <a href="/ui/admin/control-plane?section=proposals&amp;status=DRAFT" class="text-xs text-brand-400 hover:text-brand-300">Review proposals →</a>
                         {{if not .DiagnoseLocked}}<a href="/ui/admin/control-plane?section=diagnose" class="text-xs text-brand-400 hover:text-brand-300">Run a diagnosis →</a>{{end}}
                         <a href="/ui/admin/control-plane?section=mcp" class="text-xs text-brand-400 hover:text-brand-300">Manage MCP servers →</a>
                     </div>
@@ -55,10 +55,10 @@
 
                 {{if .SourceCounts}}
                 <div>
-                    <h2 class="text-sm font-semibold text-gray-200 mb-2">Open proposals by source</h2>
+                    <h2 class="text-sm font-semibold text-gray-200 mb-2">Waiting proposals by source</h2>
                     <div class="flex flex-wrap gap-2">
                         {{range .SourceCounts}}
-                        <a href="/ui/admin/control-plane?section=proposals" class="rounded-md bg-dark-800 border border-dark-700 px-3 py-1.5 text-xs text-gray-300 hover:bg-dark-700">
+                        <a href="/ui/admin/control-plane?section=proposals&amp;status=DRAFT&amp;source={{.Source}}" class="rounded-md bg-dark-800 border border-dark-700 px-3 py-1.5 text-xs text-gray-300 hover:bg-dark-700">
                             {{.Label}} <span class="ml-1 font-semibold text-gray-100">{{.Open}}</span>
                         </a>
                         {{end}}
@@ -129,7 +129,8 @@
                     Human-gated change proposals from the operator and the control-plane
                     workers. Approve/reject a draft; apply an approved change (hot-reload,
                     auto-rolls-back if the config is rejected); roll an applied change back.
-                    Nothing is applied without you.
+                    Nothing is applied without you,
+                    unless you switched on automatic apply for cost tuning or for the configuration assistant.
                 </p>
                 <div class="flex flex-wrap gap-1.5 border-b border-dark-700 pb-2">
                     {{range .Tabs}}
@@ -159,14 +160,14 @@
                 {{end}}
                 {{if .FocusMissing}}
                     <div class="text-sm text-amber-700 dark:text-amber-300">Proposal <span class="font-mono">{{.FocusProposal}}</span> was not found. It may have been removed, or the link may be stale.</div>
-                {{else if not .Rows}}
+                {{else if .LoadFailed}}{{else if not .Rows}}
                     <div class="text-sm text-gray-400">No proposals in this view.</div>
                 {{else}}
                 <div class="space-y-4">
                     {{range .Rows}}
                     <details data-proposal-row class="vk-disc"{{if $.FocusProposal}} open{{end}}>
                         <summary class="vk-disc-sum vk-row-sum">
-                                    <div data-sum-desc class="basis-full font-mono text-sm text-gray-100">{{.Title}}</div>
+                                    <div data-sum-desc class="basis-full break-words font-mono text-sm text-gray-100">{{.Title}}</div>
                                     <span class="px-1.5 py-0.5 text-xs font-semibold rounded
                                         {{if eq .Status "APPLIED"}}bg-green-700/15 text-green-800 dark:bg-green-700/30 dark:text-green-300 border border-green-700
                                         {{else if eq .Status "APPROVED"}}bg-emerald-600/15 text-emerald-800 dark:bg-emerald-600/30 dark:text-emerald-300 border border-emerald-700
@@ -178,9 +179,10 @@
                                     {{if .LiveApply}}<span class="px-1.5 py-0.5 text-xs font-semibold rounded bg-green-700/30 text-green-700 border border-green-700 dark:text-green-300" title="LIVE-APPLY: applies live — skips the busy gate, no idle window needed">Applies without a restart</span>{{end}}
                         </summary>
                         <div class="flex flex-col sm:flex-row sm:items-start gap-3 px-4 pb-4">
-                            <div class="min-w-0 flex-1">
+                            <div class="min-w-0 flex-1 break-words">
                                 {{if .IsDaemon}}<div class="text-xs text-amber-700 mt-1 dark:text-amber-400">⚠ Daemon-scope — affects every project.</div>{{end}}
-                                {{if .Regressed}}<div class="text-xs text-amber-700 mt-1 dark:text-amber-400">⚠ Regressed after apply — review it on the detail page (re-propose / rollback happen there).</div>{{end}}
+                                {{if .OutcomeNote}}<div class="text-xs mt-1 {{if .Regressed}}text-amber-700 dark:text-amber-400{{else}}text-gray-400{{end}}">{{.OutcomeNote}}</div>{{end}}
+                                {{if .OutcomeReason}}<div class="text-xs text-gray-400 mt-1">Recorded reason: {{.OutcomeReason}}</div>{{end}}
                                 {{if .LiveApply}}<div class="text-xs text-green-700 mt-1 dark:text-green-400">↻ Applies live — no idle window needed (non-disruptive to running tasks).</div>{{end}}
                                 {{if .Source}}
                                 <div class="text-xs text-gray-500 mt-1">
@@ -205,7 +207,7 @@
                                 {{if .ReviewOnly}}<div class="text-xs text-gray-500 mt-1">Review-only — no applyable change; action it by hand.</div>{{end}}
                                 {{if .DiagnoseHref}}<div class="text-xs mt-1"><a href="{{.DiagnoseHref}}" class="text-brand-400 hover:text-brand-300" title="Open the Diagnose tab pre-filled with this project">Diagnose ↗</a></div>{{end}}
                             </div>
-                            <div class="flex flex-wrap sm:flex-col gap-2 shrink-0">
+                            <div class="flex flex-wrap sm:flex-col gap-2 min-w-0 sm:shrink-0">
                                 {{if eq .Source "architect"}}
                                 {{/* Memetic rows: actions post to the EXISTING
                                      workflow-proposal endpoints — gates + audit
@@ -236,7 +238,6 @@
                                     <button type="submit" class="v-btn v-btn--danger">Rollback</button>
                                 </form>
                                 {{end}}
-                                <a href="{{.DetailHref}}" class="text-xs text-brand-400 hover:text-brand-300">View details →</a>
                                 {{else if eq .Source "healing"}}
                                 {{/* Healing rows drive the candidate lifecycle via
                                      the EXISTING blackbox endpoints; promote is
@@ -250,9 +251,9 @@
                                      is the cheap check; replay re-runs real recorded
                                      evidence and is the one that gates promotion. */}}
                                 {{if .CanRunTrial}}
-                                <form method="POST" action="/ui/admin/blackbox/candidates/{{.CandidateID}}/run-trial" class="flex items-center gap-1.5">
+                                <form method="POST" action="/ui/admin/blackbox/candidates/{{.CandidateID}}/run-trial" class="flex flex-wrap items-center gap-1.5 min-w-0">
                                     <input type="hidden" name="return_to" value="control-plane">
-                                    <select name="mode" aria-label="Trial mode" class="bg-dark-700 border border-control text-gray-300 text-xs rounded-md px-1.5 py-1 font-mono">
+                                    <select name="mode" aria-label="Trial mode" class="min-w-0 max-w-full bg-dark-700 border border-control text-gray-300 text-xs rounded-md px-1.5 py-1 font-mono">
                                         <option value="static">static — shape check</option>
                                         <option value="replay">replay — gates promotion</option>
                                     </select>
@@ -271,7 +272,12 @@
                                     <button type="submit" class="v-btn v-btn--danger">Reject</button>
                                 </form>
                                 {{end}}
-                                <a href="{{.DetailHref}}" class="text-xs text-brand-400 hover:text-brand-300">View details →</a>
+                                {{if .CanRollback}}
+                                <form method="POST" action="/ui/admin/workflow-proposals/{{.ID}}/rollback" data-confirm="Are you sure? This cannot be undone from here.">
+                                    <input type="hidden" name="return_to" value="control-plane">
+                                    <button type="submit" class="v-btn v-btn--danger">Rollback</button>
+                                </form>
+                                {{end}}
                                 {{else}}
                                 {{if .CanApprove}}
                                 <form method="POST" action="/ui/admin/control-plane">
@@ -307,14 +313,23 @@
                                     <button type="submit" class="v-btn v-btn--danger">Rollback</button>
                                 </form>
                                 {{end}}
+                                {{if .CanDismiss}}
+                                <form method="POST" action="/ui/admin/control-plane">
+                                    <input type="hidden" name="id" value="{{.ID}}">
+                                    <input type="hidden" name="status" value="{{$.Filter}}">{{if $.FocusProposal}}<input type="hidden" name="proposal" value="{{$.FocusProposal}}">{{end}}
+                                    <input type="hidden" name="action" value="dismiss">
+                                    <button type="submit" class="v-btn v-btn--secondary">Dismiss</button>
+                                </form>
                                 {{end}}
+                                {{end}}
+                                {{if .DetailHref}}<a href="{{.DetailHref}}" class="text-xs text-brand-400 hover:text-brand-300">View details →</a>{{end}}
                             </div>
                         </div>
                     </details>
                     {{end}}
                 </div>
                 {{end}}
-                {{if not .FocusProposal}}{{template "pagination" .Paginator}}{{end}}
+                {{if not (or .FocusProposal .LoadFailed)}}{{template "pagination" .Paginator}}{{end}}
                 {{end}}{{/* end section=proposals */}}
 
                 {{if eq .Section "diagnose"}}
@@ -363,7 +378,7 @@
                 <!-- ===== MCP servers ===== -->
                 <p class="text-xs text-gray-500 max-w-3xl">
                     Third-party MCP servers available to the daemon (Home Assistant,
-                    PageDrop, network/cluster tooling, …). Add or remove one here and it
+                    network/cluster tooling, …). Add or remove one here and it
                     files a daemon-scope change <em>proposal</em> — review the diff and
                     apply it on the Proposals tab (nothing changes until you do). Projects
                     then opt in from their config form.
@@ -392,10 +407,11 @@
                 {{if .MCPRows}}
                 <div class="space-y-2">
                     {{range .MCPRows}}
-                    <div class="rounded-lg bg-dark-800 border border-dark-700 p-3 flex items-start gap-3">
-                        <div class="min-w-0 flex-1">
+                    <div class="rounded-lg bg-dark-800 border border-dark-700 p-3 flex flex-wrap items-start gap-3">
+                        {{/* The buttons go below the text when they do not fit beside it (#1493). */}}
+                        <div class="min-w-0 grow basis-64">
                             <div class="flex items-center gap-2 flex-wrap">
-                                <div class="font-mono text-sm text-gray-100">{{.Name}}</div>
+                                <div class="font-mono text-sm text-gray-100 break-all">{{.Name}}</div>
                                 <span class="px-1.5 py-0.5 text-xs font-semibold rounded {{if .Reachable}}bg-green-700/30 text-green-700 border border-green-700{{else if .NotDialled}}bg-amber-900/30 text-amber-700 border border-amber-800{{else if .NeverChecked}}bg-dark-700 text-gray-400 border border-dark-600{{else if .AuthChallenged}}bg-amber-900/30 text-amber-700 border border-amber-800{{else}}bg-red-900/30 text-red-700 border border-red-800{{end}} dark:text-green-300 dark:text-amber-300 dark:text-amber-300 dark:text-red-300">{{if .Reachable}}reachable{{else if .NotDialled}}not connected, no grant{{else if .NeverChecked}}checking…{{else if .AuthChallenged}}needs authentication{{else}}unreachable{{end}}</span>
                                 <span class="text-xs text-gray-500">{{.Transport}} · {{.ToolCount}} tools</span>
                                 {{/* The reachability badge above is AUTH-BLIND: a server that 401s on
@@ -406,7 +422,9 @@
                                 <span class="px-1.5 py-0.5 text-xs font-semibold rounded bg-dark-700 text-gray-300 border border-dark-600">auth: {{.AuthMode}}</span>
                                 {{end}}
                                 {{if eq .AuthMode "oauth"}}
-                                {{if .NeedsReconnect}}
+                                {{if .GrantUnreadable}}
+                                <span class="px-1.5 py-0.5 text-xs font-semibold rounded bg-amber-900/30 text-amber-700 border border-amber-800 dark:text-amber-300">sign-in cannot be read</span>
+                                {{else if .NeedsReconnect}}
                                 <span class="px-1.5 py-0.5 text-xs font-semibold rounded bg-amber-900/30 text-amber-700 border border-amber-800 dark:text-amber-300">needs reconnect</span>
                                 {{else if .Connected}}
                                 <span class="px-1.5 py-0.5 text-xs font-semibold rounded bg-green-700/30 text-green-700 border border-green-700 dark:text-green-300">connected</span>
@@ -419,11 +437,12 @@
                             {{if .Endpoint}}<div class="text-xs text-gray-500 mt-1 font-mono truncate">{{.Endpoint}}</div>{{end}}
                             {{/* "not yet refreshed" is the registry's placeholder, not a fault, so it
                                  must not render in fault red alongside a "checking…" badge. */}}
-                            {{if .Error}}<div class="text-xs mt-1 {{if or .NeverChecked .NotDialled}}text-gray-500{{else}}text-red-400{{end}}">{{.Error}}</div>{{end}}
+                            {{if .Error}}<div class="text-xs mt-1 {{if or .NeverChecked .NotDialled}}text-gray-500{{else}}text-red-400{{end}} break-words">{{.Error}}</div>{{end}}
                             {{if .Connected}}<div class="text-xs text-gray-500 mt-1">consented by {{.ConnectedBy}}{{if .TokenExpiresAt}} · token expires {{.TokenExpiresAt}}{{end}}</div>{{end}}
                             {{if .ConnectBlockedReason}}<div class="text-xs text-amber-700 mt-1 dark:text-amber-400">{{.ConnectBlockedReason}}</div>{{end}}
                             {{if .LastCheck}}<div class="text-xs text-gray-600 mt-1">last checked {{.LastCheck}}</div>{{end}}
                         </div>
+                        <div class="flex flex-wrap items-center gap-2">
                         {{/* Connect/Disconnect are ACTIONS on an already-applied server, not config
                              mutations — an authorization code lives seconds to minutes, so gating
                              consent on a second operator's approval would guarantee it expired. The
@@ -436,7 +455,7 @@
                             <button type="submit" {{if not .CanConnect}}disabled title="{{.ConnectBlockedReason}}"{{end}}
                                     class="px-2.5 py-1 text-xs rounded-md {{if .CanConnect}}bg-brand-600 hover:bg-brand-500 text-white{{else}}bg-dark-700 text-gray-500 border border-dark-600 cursor-not-allowed{{end}}">{{if .Connected}}Reconnect{{else}}Connect{{end}}</button>
                         </form>
-                        {{if .Connected}}
+                        {{if or .Connected .GrantLocked}}
                         <form method="POST" action="/ui/admin/control-plane/mcp/connect" data-confirm="Revoke Vornik&#39;s stored grant for {{.Name}}? Tools needing it stop working until you reconnect. This does NOT revoke the authorization at the vendor.">
                             <input type="hidden" name="action" value="disconnect">
                             <input type="hidden" name="name" value="{{.Name}}">
@@ -453,6 +472,7 @@
                             <button type="submit" class="px-2.5 py-1 text-xs rounded-md bg-dark-700 hover:bg-red-900/40 text-gray-300 border border-dark-600">Remove…</button>
                         </form>
                         {{end}}
+                        </div>
                     </div>
                     {{end}}
                 </div>
@@ -472,7 +492,7 @@
                         </div>
                         <div>
                             <label class="block text-xs text-gray-400 mb-1">Transport</label>
-                            <select name="transport" class="w-full rounded-md bg-dark-900 border border-control px-3 py-1.5 text-sm text-gray-100 focus:border-brand-500 focus:outline-none">
+                            <select name="transport" aria-label="Transport" class="w-full rounded-md bg-dark-900 border border-control px-3 py-1.5 text-sm text-gray-100 focus:border-brand-500 focus:outline-none">
                                 <option value="streamable-http">streamable-http</option>
                                 <option value="sse">sse</option>
                                 <option value="stdio">stdio</option>
@@ -518,13 +538,13 @@
                                     <label class="block text-xs text-gray-400 mb-1" for="mcp-auth-value-from">Value from</label>
                                     <input type="text" id="mcp-auth-value-from" name="auth_value_from" placeholder="secret://N8N_MCP_TOKEN"
                                            class="w-full rounded-md bg-dark-900 border border-control px-3 py-1.5 text-sm text-gray-100 focus:border-brand-500 focus:outline-none">
-                                    <p class="text-xs text-gray-500 mt-1">A name without a namespace (UPPER_SNAKE_CASE) comes from the daemon's environment, then from <a href="/ui/credentials" class="text-brand-400 hover:text-brand-300">Credentials</a>. The server is not registered until the value exists: provision it there, or type it below.</p>
+                                    <p class="text-xs text-gray-500 mt-1">A name without a namespace (UPPER_SNAKE_CASE) comes from the daemon's environment{{if credentialsPage}}, then from <a href="/ui/credentials" class="text-brand-400 hover:text-brand-300">Credentials</a>. The server is not registered until the value exists: provision it there, or type it below.{{else}}. The server is not registered until the value exists there.{{end}}</p>
                                 </div>
-                                <div>
+                                {{if credentialsPage}}<div>
                                     <label class="block text-xs text-gray-400 mb-1" for="mcp-auth-credential-value">Credential value <span class="text-gray-600">(optional; stored encrypted under the name above when you submit, never shown again)</span></label>
                                     <input type="password" id="mcp-auth-credential-value" name="auth_credential_value" autocomplete="off" maxlength="16384"
                                            class="w-full rounded-md bg-dark-900 border border-control px-3 py-1.5 text-sm text-gray-100 focus:border-brand-500 focus:outline-none">
-                                </div>
+                                </div>{{end}}
                                 <div>
                                     <label class="block text-xs text-gray-400 mb-1" for="mcp-auth-value-prefix">Value prefix <span class="text-gray-600">(e.g. "Bearer " — the trailing space matters)</span></label>
                                     <input type="text" id="mcp-auth-value-prefix" name="auth_value_prefix" placeholder="Bearer "

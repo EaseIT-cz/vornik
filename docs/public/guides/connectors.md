@@ -15,7 +15,13 @@ connection on a Vornik page, and the app receives tokens that expire
 
 ## Turn it on
 
-In `config.yaml`:
+On the setup page (`/ui/setup`), open **Connect AI apps**, enter the public
+address and choose what an app may do. Vornik restarts itself once, about 30
+seconds, and shows the address to give the app. By default an app can search
+the project's memory and save notes to it; letting it start work is a separate
+choice and needs a spending limit. (From version 2027.1.0.)
+
+Or set it in `config.yaml`, which also covers several projects and other apps:
 
 ```yaml
 companion:
@@ -202,7 +208,9 @@ and lists the requests to run from outside.
 - The table describes each app as tested on 2026-12-06. At each release a
   person signs in from the tested apps; between releases the automated
   test only replays recorded steps, so it still passes after an app
-  changes.
+  changes. For 2027.1.0, on 2026-12-31, that was Claude and ChatGPT, and
+  both signed in. Claude registered with a metadata document this time;
+  Vornik accepts both ways.
 - Vornik also speaks the stateless MCP revision 2026-07-28, on the same
   address, and an automated test signs in with a 2026-07-28 client; none
   of the apps in the table uses that revision yet.

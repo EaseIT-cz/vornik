@@ -6,104 +6,6 @@ import (
 	"testing"
 )
 
-func TestBindAuthenticatedIdentity(t *testing.T) {
-	b, err := BindAuthenticatedIdentity("user-1", "telegram", "12345")
-	if err != nil {
-		t.Fatalf("BindAuthenticatedIdentity: %v", err)
-	}
-	if len(b.Identifiers) != 2 {
-		t.Fatalf("want user_id + channel identifiers, got %+v", b.Identifiers)
-	}
-	// Authentication is the only basis entitled to claim certainty; keeping the
-	// entitlement narrow is what stops `certain` becoming meaningless.
-	for _, id := range b.Identifiers {
-		if id.Confidence != ConfidenceCertain {
-			t.Errorf("%s should be certain, got %q", id.Kind, id.Confidence)
-		}
-	}
-	if b.Identifiers[1].Value != "telegram:12345" {
-		t.Errorf("channel identifier = %q, want telegram:12345", b.Identifiers[1].Value)
-	}
-	if len(b.Links) != 1 || b.Links[0].Exclusivity != ExclusiveRow {
-		t.Errorf("the identity row is about one person: %+v", b.Links)
-	}
-}
-
-// A bare channel name identifies nobody, so it must not become an identifier.
-func TestBindAuthenticatedIdentity_PartialChannelIsNotAnIdentifier(t *testing.T) {
-	b, err := BindAuthenticatedIdentity("user-1", "telegram", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range b.Identifiers {
-		if id.Kind == KindChannel {
-			t.Errorf("a channel with no external id must not be an identifier: %+v", id)
-		}
-	}
-}
-
-func TestBindAuthenticatedIdentity_RequiresUserID(t *testing.T) {
-	if _, err := BindAuthenticatedIdentity("  ", "telegram", "1"); err == nil {
-		t.Fatal("an empty user id must be refused")
-	}
-}
-
-func TestBindOperatorLink(t *testing.T) {
-	b, err := BindOperatorLink("op-1", "telegram:999")
-	if err != nil {
-		t.Fatalf("BindOperatorLink: %v", err)
-	}
-	if len(b.Links) != 1 || b.Links[0].Table != TableOperatorProfile {
-		t.Fatalf("want an operator_profile link, got %+v", b.Links)
-	}
-	// A profile is about one person by construction, so it is one of the few
-	// rows erasure may delete without the shared-row decision.
-	if b.Links[0].Exclusivity != ExclusiveRow {
-		t.Errorf("operator_profile should be exclusive, got %q", b.Links[0].Exclusivity)
-	}
-}
-
-// The address is a fact off the wire; that it denotes a particular human is an
-// inference. A shared mailbox or a role address makes it a poor proxy, so this
-// binder must not claim certainty.
-func TestBindEmailEnvelope_IsProbableNotCertain(t *testing.T) {
-	b, err := BindEmailEnvelope("Jane Doe <Jane.Doe@Example.COM>", "msg-1", "assistant")
-	if err != nil {
-		t.Fatalf("BindEmailEnvelope: %v", err)
-	}
-	if len(b.Identifiers) != 1 || b.Identifiers[0].Kind != KindEmail {
-		t.Fatalf("want one email identifier, got %+v", b.Identifiers)
-	}
-	if b.Identifiers[0].Confidence != ConfidenceProbable {
-		t.Errorf("an envelope address must be probable, not %q", b.Identifiers[0].Confidence)
-	}
-	if b.Identifiers[0].Value != "jane.doe@example.com" {
-		t.Errorf("address not normalised: %q", b.Identifiers[0].Value)
-	}
-	// An email concerns its recipients and anyone discussed in it, not only the
-	// sender — claiming exclusivity would authorise deleting their data on the
-	// sender's request.
-	if len(b.Links) != 1 || b.Links[0].Exclusivity != SharedRow {
-		t.Errorf("an email message must be linked as shared: %+v", b.Links)
-	}
-	if b.Links[0].ProjectID != "assistant" {
-		t.Errorf("project scope lost: %+v", b.Links[0])
-	}
-}
-
-func TestBindEmailEnvelope_NoRowStillYieldsTheIdentifier(t *testing.T) {
-	b, err := BindEmailEnvelope("someone@example.com", "", "")
-	if err != nil {
-		t.Fatalf("BindEmailEnvelope: %v", err)
-	}
-	if len(b.Identifiers) != 1 || len(b.Links) != 0 {
-		t.Errorf("want an identifier and no links, got %+v / %+v", b.Identifiers, b.Links)
-	}
-}
-
-// Normalisation must fold case and display names, and must NOT canonicalise
-// further. On this axis a false MERGE is worse than a false split: a split
-// loses coverage, a merge discloses one person's data to another.
 func TestNormaliseEmail(t *testing.T) {
 	for in, want := range map[string]string{
 		"Jane Doe <Jane.Doe@Example.COM>": "jane.doe@example.com",
@@ -171,46 +73,17 @@ func TestBinding_Validate(t *testing.T) {
 
 // Every binder's output must pass Validate, or a binder could persist evidence
 // the rest of the system considers malformed.
-func TestAllBindersProduceValidBindings(t *testing.T) {
-	bindings := []func() (Binding, error){
-		func() (Binding, error) { return BindAuthenticatedIdentity("u", "telegram", "1") },
-		func() (Binding, error) { return BindOperatorLink("op", "telegram:1") },
-		func() (Binding, error) { return BindEmailEnvelope("a@b.co", "m1", "p") },
-	}
-	for i, fn := range bindings {
-		b, err := fn()
-		if err != nil {
-			t.Errorf("binder %d returned an error: %v", i, err)
-			continue
-		}
-		if err := b.Validate(); err != nil {
-			t.Errorf("binder %d produced an invalid binding: %v", i, err)
-		}
-	}
-}
-
 // GitHub #478, GDPR design §7 "binder determinism": the same input produces the
-// same links with the same source and confidence. Binders 1 and 2 have no
-// production caller that persists them yet, so this is the level they are
-// observed at; binder 3's persisted path is pinned on the Postgres lane by
-// TestIntegrationKGBind_SameInputSameLinks. Each binder runs twice per input,
-// including inputs that normalise to one value (case, whitespace, a display
-// name around an address, a confidence above the source ceiling), and the
-// bindings must be identical.
+// same links with the same source and confidence. The persisted path is pinned
+// on the Postgres lane by TestIntegrationKGBind_SameInputSameLinks. Each binder
+// runs twice per input, including inputs that normalise to one value
+// (whitespace, a confidence above the source ceiling), and the bindings must be
+// identical.
 func TestBinders_SameInputSameBinding(t *testing.T) {
 	cases := []struct {
 		name string
 		a, b func() (Binding, error)
 	}{
-		{"authenticated",
-			func() (Binding, error) { return BindAuthenticatedIdentity("u-1", "telegram", "12345") },
-			func() (Binding, error) { return BindAuthenticatedIdentity(" u-1 ", " telegram", "12345 ") }},
-		{"operator link",
-			func() (Binding, error) { return BindOperatorLink("op-1", "telegram:1") },
-			func() (Binding, error) { return BindOperatorLink("op-1 ", " telegram:1") }},
-		{"email envelope",
-			func() (Binding, error) { return BindEmailEnvelope("Jane <Jane.Doe@Example.COM>", "m1", "p") },
-			func() (Binding, error) { return BindEmailEnvelope("jane.doe@example.com", "m1", "p") }},
 		{"kg extraction",
 			func() (Binding, error) { return BindKGExtraction("ent-1", "chunk-1", "p", ConfidencePossible) },
 			func() (Binding, error) { return BindKGExtraction("ent-1", "chunk-1", "p", ConfidenceCertain) }},

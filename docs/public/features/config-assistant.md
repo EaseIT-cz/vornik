@@ -68,9 +68,10 @@ credential per day. A key it cannot classify is class E.
 | the control-plane console | all, E human-approved |
 | a linked chat sender (`/assist …`) | A and B2 only |
 
-The chat door opens only when the [identity core](identity.md) is on, and it
-refuses to serve while account resolution is unavailable rather than falling
-back to a sender allowlist.
+The chat door opens only with `config_assistant.chat_entrypoint: true` and for a
+sender who is linked to an account ([identity core](identity.md)). It refuses to
+serve while account resolution is unavailable rather than falling back to a
+sender allowlist.
 
 ## The judge
 
@@ -88,6 +89,10 @@ outright.
 - `config_assistant.disabled_classes: [C, D]` refuses those classes entirely.
 - a project, swarm or workflow can carry `config_assistant_enabled: false`.
 
+The first two are in `config.yaml`. A reload of the configuration applies them,
+without a restart. A request that is already running when you pause still
+finishes and files its proposal; it is not applied by itself.
+
 ## Turning it on
 
 ```bash
@@ -99,7 +104,13 @@ is configured; the store honours the durable-commit contract the multi-file
 apply journal relies on; and `config_assistant.model` and
 `config_assistant.judge_model` resolve to different provider families.
 
+The doctor writes the change, reloads the configuration and reads the setting
+back. The assistant is open at once.
+
 ## Configuration
+
+A reload applies all of these keys. When `config_assistant.model` is empty the
+assistant uses `chat.model`, and a change of that key needs a restart.
 
 | key | default | meaning |
 |---|---|---|
@@ -111,7 +122,7 @@ apply journal relies on; and `config_assistant.model` and
 | `config_assistant.max_output_bytes` | `262144` | overlay cap; exceeding it refuses |
 | `config_assistant.max_tool_turns` | `40` | edit-loop cap per request |
 | `config_assistant.request_timeout` | `5m` | per-request deadline |
-| `config_assistant.reasoning` | — | reasoning level asked of the model on every call: `off`, `low`, `medium` or `high`; empty keeps the model's default |
+| `config_assistant.reasoning` | — | reasoning level asked of the model on every call: `off`, `low`, `medium`, `high`, `xhigh` or `max`; empty keeps the model's default |
 | `config_assistant.class_e_daily_cap` | `5` | class-E proposals per credential per day |
 | `config_assistant.auto_apply.<project>.classes` | — | opt-in for A, B1, B2 |
 | `config_assistant.chat_entrypoint` | `false` | enable the chat entrypoint (A, B2) |

@@ -90,7 +90,7 @@ func TestClusteringIntegration_HeartbeatThenPruneLifecycle(t *testing.T) {
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-e2e-%d", time.Now().UnixNano())
 	nodeID := prefix + "-node1"
@@ -176,7 +176,7 @@ func TestClusteringIntegration_LeaseHolderSurvivesPrune(t *testing.T) {
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-e2e-%d", time.Now().UnixNano())
 	// instance_id and holder_id are the same value per the join in pruneOnce.
@@ -242,7 +242,7 @@ func TestClusteringIntegration_TwoElectorsLeaderHandover(t *testing.T) {
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-e2e-%d", time.Now().UnixNano())
 	workerID := prefix + "-wk"
@@ -310,7 +310,7 @@ func TestClusteringIntegration_SkewImmuneViaDBClock(t *testing.T) {
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-skew-%d", time.Now().UnixNano())
 	nodeID := prefix + "-node1"
@@ -388,7 +388,7 @@ func TestClusteringIntegration_DMZByProxyDelayedHeartbeatStampedByDB(t *testing.
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-dmz-%d", time.Now().UnixNano())
 	nodeID := prefix + "-webhook1"
@@ -446,7 +446,7 @@ func TestClusteringIntegration_ByProxyHeartbeatRegistersWebhookNode(t *testing.T
 	skipIfNoDB(t)
 
 	db := connectDB(t)
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	prefix := fmt.Sprintf("cl-e2e-%d", time.Now().UnixNano())
 	nodeID := prefix + "-webhook1"

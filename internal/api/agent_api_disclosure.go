@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"vornik.io/vornik/internal/aidisclosure"
@@ -71,10 +72,12 @@ func (s *Server) publicationDisclosureFields(provider, path string) []string {
 //   - case-insensitive          — "/POSTS" must not evade a gate on "/posts"
 //   - query + fragment stripped — "/posts?draft=1" is the same route
 //   - empty segments dropped    — "//posts/" is the same route
+//   - "." segments dropped      — "/./posts" is the same route
 //   - percent-encoding → GATED  — cannot be reasoned about, so never exempted
+//   - "..", ";", "\\" → GATED    — some servers resolve them to another route
 //   - empty path → GATED        — degenerate input is not an operator exemption
 //
-// The three "→ GATED" rules mean the exemption list can only ever exempt a route
+// The "→ GATED" rules mean the exemption list can only ever exempt a route
 // somebody deliberately named. Every ambiguity resolves toward enforcement: an
 // over-gated call is a refused tool call the agent retries, while an under-gated
 // one is undisclosed AI text in front of a person.
@@ -87,10 +90,16 @@ func disclosurePathMatches(patterns []string, path string) bool {
 	// another, so the gate cannot reason about which route the upstream will
 	// actually serve — and decoding first would just move the ambiguity. Refuse
 	// to guess: gate it.
-	if strings.Contains(path, "%") {
+	//
+	// The same for ";" (a server may drop it and what follows) and a backslash
+	// (a server may read it as "/").
+	if strings.ContainsAny(path, `%;\`) {
 		return true
 	}
 	segs := disclosurePathSegments(path)
+	if slices.Contains(segs, "..") {
+		return true
+	}
 	// A path that normalises to nothing is degenerate input, not a route the
 	// operator chose to exempt. Gate it, so the exemption list can only ever
 	// exempt routes someone actually named.
@@ -138,10 +147,11 @@ func disclosurePathSegments(p string) []string {
 		p = p[:i]
 	}
 	p = strings.ToLower(strings.Trim(p, "/"))
-	// Drop empty segments so "//posts" and "posts//" compare equal to "posts".
+	// Drop empty and "." segments so "//posts", "posts//" and "/./posts" compare
+	// equal to "posts".
 	var segs []string
 	for _, s := range strings.Split(p, "/") {
-		if s = strings.TrimSpace(s); s != "" {
+		if s = strings.TrimSpace(s); s != "" && s != "." {
 			segs = append(segs, s)
 		}
 	}

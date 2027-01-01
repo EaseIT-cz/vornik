@@ -26,9 +26,10 @@ var controlPlaneCmd = &cobra.Command{
 	Long: `Review and decide control-plane change proposals.
 
 A proposal is a human-gated suggested change (a config diff, a model swap)
-raised by the operator or a Tune detector. Phase 1 lets you propose, list,
-show, approve, and reject; applying an approved change is done by hand (gated
-auto-apply is a later phase).`,
+raised by the operator or a Tune detector. You propose, list, show, approve,
+reject, apply and roll back. Two settings, both off by default, apply some
+proposals without you: control_plane.cost_tuning_auto_apply and
+config_assistant.auto_apply.`,
 }
 
 var cpProposalsCmd = &cobra.Command{
@@ -122,8 +123,8 @@ func init() {
 	// `make docs-gen` produce host-specific output (swarm-control locally vs
 	// runner in CI → docs/public perpetually "stale"). $USER is resolved at
 	// run time via resolveCPActor() instead.
-	cpApproveCmd.Flags().StringVar(&cpActor, "author", "", "Approver identity, must differ from the proposer (defaults to $USER)")
-	cpRejectCmd.Flags().StringVar(&cpActor, "author", "", "Rejecter identity (defaults to $USER)")
+	cpApproveCmd.Flags().StringVar(&cpActor, "author", "", "A name for you; the ledger records who signed in instead. A name equal to the proposer's is refused (defaults to $USER)")
+	cpRejectCmd.Flags().StringVar(&cpActor, "author", "", "Accepted for older scripts; the ledger records who signed in")
 
 	cpProposeCmd.Flags().StringVarP(&cpProposeProject, "project", "p", "", "Affected project (omit for a daemon-scope proposal)")
 	cpProposeCmd.Flags().StringVar(&cpProposeKind, "kind", "config", "config | model | scaffold")
@@ -133,7 +134,7 @@ func init() {
 	cpProposeCmd.Flags().StringVar(&cpProposeRationale, "rationale", "", "Why")
 	_ = cpProposeCmd.MarkFlagRequired("title")
 
-	cpApplyCmd.Flags().StringVar(&cpActor, "author", "", "Operator identity applying the change (defaults to $USER)")
+	cpApplyCmd.Flags().StringVar(&cpActor, "author", "", "Accepted for older scripts; the ledger records who signed in")
 	cpApplyCmd.Flags().BoolVar(&cpApplyAck, "ack-daemon", false, "Acknowledge a daemon-scope change affects every project")
 
 	cpDiagnoseCmd.Flags().BoolVar(&cpDiagnosePropose, "propose", false, "File a review-only DRAFT proposal from the diagnosis (never auto-applied)")

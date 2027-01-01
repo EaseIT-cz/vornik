@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
+
+	"vornik.io/vornik/internal/httpx/urlhost"
 )
 
 // attemptTimeout bounds one POST (design §7).
@@ -75,7 +77,7 @@ func (c *client) post(ctx context.Context, url, token string, body []byte, allow
 	ctx = context.WithValue(ctx, allowedKey{}, allowed)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return urlhost.RedactError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "vornik-companion-push/1")
@@ -84,7 +86,7 @@ func (c *client) post(ctx context.Context, url, token string, body []byte, allow
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return urlhost.RedactError(err) // the address can hold a token (#1404)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()

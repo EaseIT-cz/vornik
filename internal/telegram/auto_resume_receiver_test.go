@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
+	"vornik.io/vornik/internal/taskcancel"
 )
 
 func sizePtr(n int64) *int64 { return &n }
@@ -529,4 +530,38 @@ func TestTriggerFollowup_NilTask_NoOp(t *testing.T) {
 	// Should not panic and should not fire anything.
 	// No explicit assert: panic-free run is the assertion.
 	_ = context.Background()
+}
+
+// GitHub #1250, recheck: cancelling a waiting task asked the model what to do
+// next about the work the person had just cancelled. An end nobody asked for
+// still resumes the chat.
+func TestTriggerFollowup1250_NotAfterAPersonEndsTheTask(t *testing.T) {
+	for _, tc := range []struct {
+		status  persistence.TaskStatus
+		message string
+		resumes bool
+	}{
+		{persistence.TaskStatusCancelled, taskcancel.CancelledNotice, false},
+		{persistence.TaskStatusClosed, taskcancel.ClosedNotice, false},
+		{persistence.TaskStatusCancelled, taskcancel.AbortedReason(""), false}, // GitHub #1409
+		{persistence.TaskStatusCancelled, taskcancel.AbortedReason("wrong month"), false},
+		{persistence.TaskStatusCancelled, "every delegated subtask was cancelled: [c1]", true},
+		{persistence.TaskStatusFailed, "boom", true},
+	} {
+		bot := newBareTestBot(t, BotConfig{Token: "t"})
+		r := &handleMessageReceiver{done: make(chan struct{}, 1)}
+		bot.SetReceiver(r)
+		bot.RegisterFollowup(100, "t", "p1")
+		bot.NotifyTaskCompleted(context.Background(), &persistence.Task{ID: "t", Status: tc.status}, false, tc.message)
+		wait := 2 * time.Second
+		if !tc.resumes {
+			wait = 100 * time.Millisecond
+		}
+		if got := r.waitReceive(t, wait); got != tc.resumes {
+			t.Errorf("%s %q: resumed=%v, want %v", tc.status, tc.message, got, tc.resumes)
+		}
+		if _, pending := bot.claimFollowup("t"); pending {
+			t.Errorf("%s: the follow-up is still registered", tc.status)
+		}
+	}
 }

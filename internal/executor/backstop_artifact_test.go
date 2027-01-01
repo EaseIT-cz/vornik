@@ -297,6 +297,10 @@ func (f *fakeArtifactStore) StoreFile(ctx context.Context, projectID, executionI
 	return f.Store(ctx, projectID, executionID, taskID, name, src.Name())
 }
 
+func (f *fakeArtifactStore) StoreInput(context.Context, string, string, string) (*persistence.Artifact, error) {
+	return nil, errors.New("not used")
+}
+
 // Retrieve satisfies the ArtifactStore interface for tests that
 // don't need to read; backstop tests verify the Store side only.
 func (f *fakeArtifactStore) Retrieve(_ context.Context, _ string) ([]byte, error) {

@@ -14,16 +14,51 @@ import (
 // sources', the GitHub App's, forge CI's and autonomy's. These are the
 // references a project copy repoints.
 func ProjectFileWorkflowRefs(p *Project) []string {
+	var ids []string
+	for _, f := range projectWorkflowFields(p) {
+		ids = append(ids, f.id)
+	}
+	return uniqueNonEmpty(ids)
+}
+
+// ProjectWorkflowRefFields returns the settings of p's project file that name
+// workflowID.
+func ProjectWorkflowRefFields(p *Project, workflowID string) []string {
+	var fields []string
+	for _, f := range projectWorkflowFields(p) {
+		if f.id == workflowID {
+			fields = append(fields, f.field)
+		}
+	}
+	return uniqueNonEmpty(fields)
+}
+
+type workflowField struct{ field, id string }
+
+func projectWorkflowFields(p *Project) []workflowField {
 	if p == nil {
 		return nil
 	}
-	ids := []string{p.DefaultWorkflowID, p.GitHubApp.ReplyWorkflowID, p.GitHubApp.PRReviewWorkflowID,
-		p.GitHubApp.CIWorkflowID, p.Forge.CI.SuccessWorkflowID, p.Autonomy.WorkflowID}
-	ids = append(ids, p.AdaptiveCandidateWorkflows...)
-	for _, src := range p.Webhooks.Sources {
-		ids = append(ids, src.WorkflowID, src.ReplyWorkflowID, src.ChangeRequestWorkflowID, src.CIWorkflowID)
+	out := []workflowField{
+		{"defaultWorkflowId", p.DefaultWorkflowID},
+		{"github_app.reply_workflow_id", p.GitHubApp.ReplyWorkflowID},
+		{"github_app.pr_review_workflow_id", p.GitHubApp.PRReviewWorkflowID},
+		{"github_app.ci_workflow_id", p.GitHubApp.CIWorkflowID},
+		{"forge.ci.success_workflow_id", p.Forge.CI.SuccessWorkflowID},
+		{"autonomy.workflow_id", p.Autonomy.WorkflowID},
 	}
-	return uniqueNonEmpty(ids)
+	for _, id := range p.AdaptiveCandidateWorkflows {
+		out = append(out, workflowField{"adaptiveCandidateWorkflows", id})
+	}
+	for _, id := range p.Missions.Workflows {
+		out = append(out, workflowField{"missions.workflows", id})
+	}
+	for _, src := range p.Webhooks.Sources {
+		at := "webhooks.sources[" + src.Name + "]."
+		out = append(out, workflowField{at + "workflow_id", src.WorkflowID}, workflowField{at + "reply_workflow_id", src.ReplyWorkflowID},
+			workflowField{at + "change_request_workflow_id", src.ChangeRequestWorkflowID}, workflowField{at + "ci_workflow_id", src.CIWorkflowID})
+	}
+	return out
 }
 
 // StepWorkflowRefs returns the workflow ids w's steps name: a delegation
@@ -98,6 +133,9 @@ func stripInvalidOwnership(cfg *ConfigSet) []error {
 		}
 	}
 	for pid, p := range cfg.projects {
+		if p.IsArchived() { // see stripInvalidProjects
+			continue
+		}
 		if s, ok := cfg.swarms[p.SwarmID]; ok && s.OwnerProject != "" && s.OwnerProject != pid {
 			errs = append(errs, fmt.Errorf("project '%s' references swarm '%s', which project '%s' owns", pid, p.SwarmID, s.OwnerProject))
 			delete(cfg.projects, pid)

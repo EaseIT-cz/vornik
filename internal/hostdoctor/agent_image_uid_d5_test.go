@@ -279,6 +279,7 @@ func TestAgentImageUID_D5_MountOwnerComparedWithConfiguredUser(t *testing.T) {
 	h := d5Checker(t, &d5Calls{})
 	h.hostIdentityFunc = func() (int, int, bool) { return d5UID, d5GID, false }
 	h.runAsUser = "1000:1000"
+	h.usernsMode = "" // with keep-id a root daemon maps the owner (GitHub #1565)
 	ws := t.TempDir()
 	h.workspacesRoot = ws
 	if err := os.MkdirAll(filepath.Join(ws, "p"), 0o755); err != nil {
@@ -348,4 +349,25 @@ func TestDependencyMountPaths_PlansLikeTheExecutor(t *testing.T) {
 	if got := (&Checker{}).dependencyMountPaths(p, projDir); got != nil {
 		t.Fatalf("no cache dir configured yet mounts: %v", got)
 	}
+}
+
+// GitHub #1565: a cluster's worker runs as root in its container, with keep-id
+// and a configured user. The check asked for /etc/subuid entries of root, which
+// that mode does not use, and so reported an ERROR on a node whose agents run.
+func TestAgentImageUID1565_ARootDaemonMapsTheIDsItself(t *testing.T) {
+	h := d5Checker(t, &d5Calls{})
+	h.hostIdentityFunc = func() (int, int, bool) { return 0, 0, false }
+	h.usernsMode = "keep-id"
+	h.runAsUser = "1000:1000"
+	h.subuidOKFunc = func() bool { return false }
+	ws := t.TempDir()
+	h.workspacesRoot = ws
+	if err := os.MkdirAll(filepath.Join(ws, "p"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owner := 0
+	h.ownerUIDFunc = func(string) (int, error) { return owner, nil }
+	wantStatus(t, h.checkAgentImageUID(context.Background()), "OK", "runs as 1000:1000")
+	owner = 4711 // a workspace of someone else is still found
+	wantStatus(t, h.checkAgentImageUID(context.Background()), "WARNING", "2 owned by another uid")
 }

@@ -25,9 +25,12 @@ const (
 	// CapsCookieName is a JS-readable capability marker, on the same
 	// terms: it changes what the nav offers, never what the server allows.
 	CapsCookieName = "vornik_session_caps"
-	// CSRFCookieName is the double-submit token. Readable by design —
-	// the defence is that an attacker's page cannot READ it to echo it
-	// back in a header, not that it is secret from the page that owns it.
+	// ChatCookieName ties a browser to its web chat (internal/ui/chat.go sets
+	// it). It is here because a logout ends it (web-chat-design.md §10).
+	ChatCookieName = "vornik_chat_session"
+	// CSRFCookieName carries CSRFToken of the session to the console's own
+	// scripts. Readable by design. The server never compares a request with
+	// this cookie, because a sibling subdomain can overwrite it (#1707).
 	CSRFCookieName = "vornik_csrf"
 	// CSRFHeaderName is where a mutating request echoes the token.
 	CSRFHeaderName = "X-Vornik-CSRF"

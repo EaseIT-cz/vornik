@@ -167,7 +167,7 @@ func stageAndCommitBundle(liveConfigDir, sessionID string, files map[string]stri
 	if strings.TrimSpace(liveConfigDir) == "" {
 		return errors.New("no live config directory wired for bundle commit")
 	}
-	if !isSafeProjectID(sessionID) {
+	if !IsSafeProjectID(sessionID) {
 		return errors.New("unsafe session id for bundle commit")
 	}
 	if len(files) == 0 {
@@ -411,7 +411,7 @@ func (w *Wizard) commitBundleSession(ctx context.Context, session *persistence.P
 	w.Metrics.recordBundleValidated(bundleValidationResultValid)
 
 	projectID := mb.Project.ID
-	if projectID == "" || !isSafeProjectID(projectID) {
+	if projectID == "" || !IsSafeProjectID(projectID) {
 		return nil, w.failBundleCommit(ctx, session, "the build's project id is invalid")
 	}
 

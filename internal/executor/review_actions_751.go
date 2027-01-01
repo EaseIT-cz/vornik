@@ -9,12 +9,12 @@ package executor
 import (
 	"context"
 	"fmt"
-	"io"
-	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"vornik.io/vornik/internal/pipeline"
+	"vornik.io/vornik/internal/safepath"
 )
 
 const (
@@ -73,7 +73,9 @@ func wordCount(lines []string) int {
 // reviewActionsProblem says what the review's opening lacks, or "" when it
 // has a Verdict: line and then either a numbered ## Actions list or "No
 // action: ship.", ending within the first reviewActionsWordBound words.
-func reviewActionsProblem(text string) string {
+// onlyLong means that everything is there and in its place, and the list
+// alone runs past the bound: the reader can act on such a review (#1628).
+func reviewActionsProblem(text string) (problem string, onlyLong bool) {
 	lines := strings.Split(text, "\n")
 	verdictAt := -1
 	for i, l := range lines {
@@ -85,17 +87,19 @@ func reviewActionsProblem(text string) string {
 	a := findReviewActions(lines)
 	switch {
 	case a.start < 0 && verdictAt < 0:
-		return "no Verdict: line"
+		return "no Verdict: line", false
 	case a.start < 0:
-		return "no action list (## Actions, or No action: ship.)"
+		return "no action list (## Actions, or No action: ship.)", false
 	case verdictAt < 0 || verdictAt > a.start:
-		return "no Verdict: line before the actions"
+		return "no Verdict: line before the actions", false
 	case !a.noAction && a.items == 0:
-		return "an ## Actions heading with no numbered item"
+		return "an ## Actions heading with no numbered item", false
+	case wordCount(lines[:a.start]) > reviewActionsWordBound:
+		return fmt.Sprintf("the action list does not begin within the first %d words", reviewActionsWordBound), false
 	case wordCount(lines[:a.end]) > reviewActionsWordBound:
-		return fmt.Sprintf("the action list does not end within the first %d words", reviewActionsWordBound)
+		return fmt.Sprintf("the action list does not end within the first %d words", reviewActionsWordBound), true
 	}
-	return ""
+	return "", false
 }
 
 // reviewActionsParticipant enforces the format on a step that opted in with
@@ -113,19 +117,26 @@ func (e *Executor) reviewActionsParticipant(_ context.Context, in *StepOutcome) 
 	if path == "" {
 		return pipeline.Verdict{}
 	}
-	f, err := os.Open(path)
+	root, _ := contractRoot(in.WorkspaceDir, in.ProjectDir, strings.TrimSpace(in.Step.RequireOutputGlob))
+	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		logUnread(err)
 		return pipeline.Verdict{}
 	}
-	defer func() { _ = f.Close() }() // read-only; a close error changes nothing
-	head, err := io.ReadAll(io.LimitReader(f, reviewActionsReadCap))
+	head, err := safepath.ReadFileIn(root, rel, reviewActionsReadCap, true)
 	if err != nil {
 		logUnread(err)
 		return pipeline.Verdict{}
 	}
-	problem := reviewActionsProblem(string(head))
+	problem, onlyLong := reviewActionsProblem(string(head))
 	if problem == "" {
+		return pipeline.Verdict{}
+	}
+	// Length alone costs one corrective retry, never the review (#1628). A
+	// repeat after an outside failure (_infra_retryN) was not corrected yet.
+	if onlyLong && (strings.Contains(in.StepID, "_shape_retry") || strings.Contains(in.StepID, "_model_fallback")) {
+		e.logger.Warn().Str("step", in.StepID).Str("problem", problem).
+			Msg("review actions: accepted although the action list is too long (#1628)")
 		return pipeline.Verdict{}
 	}
 	return pipeline.Verdict{Refused: true, Reason: fmt.Sprintf(

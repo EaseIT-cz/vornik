@@ -66,6 +66,7 @@ func (s *Searcher) widenLoop(
 	opts SearchOptions,
 	cfg RetrievalRoutingConfig,
 ) ([]SearchResult, *RoutingVerdict, error) {
+	opts.reranked = &rerankMemo{}
 	run := func(o SearchOptions) ([]SearchResult, error) {
 		return s.searchInternal(ctx, projectID, query, o)
 	}
@@ -127,6 +128,7 @@ func betterRound(cand, best RoutingVerdict) bool {
 // searchInternal directly (no recursion).
 func widenRoutingOptions(base SearchOptions, round int) SearchOptions {
 	o := base
+	o.widenRound = round + 1
 	if o.Limit <= 0 {
 		o.Limit = 10
 	}

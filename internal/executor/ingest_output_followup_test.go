@@ -208,6 +208,36 @@ func TestIngestOutputArtifacts_QueuePath(t *testing.T) {
 		"producer_role must be derived from the workflow step → role mapping")
 }
 
+// TestIngestOutputArtifacts_CreditsTheSwarmsOwnLead_1373: a plan step names the
+// role "lead", and this swarm's lead has another name. The note was credited to
+// the real name only because the executor wrote it into the registry's shared
+// workflow. That write is gone (GitHub #1373); the credit must stay.
+func TestIngestOutputArtifacts_CreditsTheSwarmsOwnLead_1373(t *testing.T) {
+	p := writeArtifactFile(t, t.TempDir(), "doc.md", "a plan")
+	loaded := &registry.Workflow{ID: "wf-x", Steps: map[string]registry.WorkflowStep{"start": {Type: "plan", Role: "lead"}}}
+	q := &stubIngestQueue{}
+	e := &Executor{
+		memoryIndexer: &stubMemoryIndexer{},
+		artifactRepo: &inMemArtifactRepo{artifacts: []*persistence.Artifact{
+			{ID: "a1", Name: "doc.md", ArtifactClass: persistence.ArtifactClassOutput, StoragePath: p},
+		}},
+		ingestQueue: q,
+		workflows: &MockWorkflowResolver{
+			projects:  map[string]*registry.Project{"p": {ID: "p", SwarmID: "s"}},
+			swarms:    map[string]*registry.Swarm{"s": {ID: "s", LeadRole: "coordinator", Roles: []registry.SwarmRole{{Name: "coordinator"}}}},
+			workflows: map[string]*registry.Workflow{"wf-x": loaded},
+		},
+		logger: zerolog.Nop(),
+	}
+	e.ingestOutputArtifacts(context.Background(),
+		&persistence.Task{ID: "t", ProjectID: "p", Status: persistence.TaskStatusCompleted},
+		&persistence.Execution{ID: "x", WorkflowID: "wf-x", CompletedSteps: []string{"start"}})
+
+	require.Len(t, q.items, 1)
+	assert.Equal(t, "coordinator", q.items[0].ProducerRole)
+	assert.Equal(t, "lead", loaded.Steps["start"].Role, "the registry's workflow stays as its file says")
+}
+
 // TestIngestOutputArtifacts_QueueErrorFallsBackToSync — when
 // Enqueue fails, the helper falls back to IngestText. The
 // fallback recorder (a counter callback) must fire so dashboards

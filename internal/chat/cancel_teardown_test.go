@@ -68,3 +68,6 @@ func TestAction_TeardownIsNotDecodable(t *testing.T) {
 		t.Fatal("Teardown must not be decodable from JSON")
 	}
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*chatTeardownSpy) ClaimEndNotice(string) func(string) { return nil }

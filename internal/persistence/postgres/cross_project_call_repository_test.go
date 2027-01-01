@@ -111,6 +111,60 @@ func TestCrossProjectCall_MarkRejected_DistinctFromFailed(t *testing.T) {
 	}
 }
 
+// TestCrossProjectCall_List_OrdersByTimeThenIDWithOffset — #1599
+// guard: the query must order by created_at DESC, id DESC and append
+// OFFSET (with the offset as the argument after LIMIT) when Offset > 0.
+// Reverting either half must fail this test.
+func TestCrossProjectCall_List_OrdersByTimeThenIDWithOffset(t *testing.T) {
+	db, mock, cleanup := newMockDBTX(t)
+	defer cleanup()
+	repo := NewCrossProjectCallRepository(db)
+
+	mock.ExpectQuery(`ORDER BY created_at DESC, id DESC LIMIT \$1 OFFSET \$2`).
+		WithArgs(20, 20).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "caller_task_id", "caller_step_id", "caller_project",
+			"callee_project", "callee_workflow", "callee_task_id",
+			"payload", "expected_schema", "status", "result_envelope",
+			"error_message", "timeout_at", "created_at", "resolved_at",
+			"cancel_on_timeout",
+		}))
+
+	_, err := repo.List(context.Background(), persistence.CPCListFilter{PageSize: 20, Offset: 20})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+// TestCrossProjectCall_List_NoOffsetWhenZero — #1599: Offset 0 must
+// emit no OFFSET clause and pass only the limit argument.
+func TestCrossProjectCall_List_NoOffsetWhenZero(t *testing.T) {
+	db, mock, cleanup := newMockDBTX(t)
+	defer cleanup()
+	repo := NewCrossProjectCallRepository(db)
+
+	mock.ExpectQuery(`ORDER BY created_at DESC, id DESC LIMIT \$1$`).
+		WithArgs(200).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "caller_task_id", "caller_step_id", "caller_project",
+			"callee_project", "callee_workflow", "callee_task_id",
+			"payload", "expected_schema", "status", "result_envelope",
+			"error_message", "timeout_at", "created_at", "resolved_at",
+			"cancel_on_timeout",
+		}))
+
+	_, err := repo.List(context.Background(), persistence.CPCListFilter{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
 // TestCrossProjectCall_Get_NotFound asserts ErrNotFound is
 // returned for missing rows (the executor's resolve hook
 // uses Get on every callee terminal — most tasks AREN'T CPC

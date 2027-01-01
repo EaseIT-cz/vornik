@@ -193,17 +193,12 @@ func matchLearned(in *persistence.Instinct, class, role, workflow string) (learn
 	return tr, true
 }
 
-// ExplorationLessonForWorkflow picks the lesson retry exploration may show
+// ExplorationLessonAmong picks the lesson retry exploration may show
 // (GitHub #1062 A; instinct layer design, amendment 2026-12-09 #1062 A,
 // item 3): the highest-confidence recovery instinct of the project that
 // matches the failure, carries fix text (distilled), is not a retry-resolved
-// lesson, and is candidate, active or promoted. Nil when none qualifies.
-func ExplorationLessonForWorkflow(ctx context.Context, repo LearnedRemediationLister, class, project, role, workflow string) (*persistence.Instinct, error) {
-	return ExplorationLessonAmong(ctx, repo, class, project, role, workflow, nil)
-}
-
-// ExplorationLessonAmong is ExplorationLessonForWorkflow restricted to the
-// lessons allow accepts (nil accepts all). With replay-verified lessons on,
+// lesson, is candidate, active or promoted, and is accepted by allow (nil
+// accepts all). Nil when none qualifies. With replay-verified lessons on,
 // allow is the project's admitted set, applied before the highest-confidence
 // lesson is chosen, so an unadmitted lesson cannot hide an admitted one
 // (#1069 §2.3).

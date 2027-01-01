@@ -13,7 +13,9 @@
                     <h1 class="text-xl font-semibold text-gray-100">Workflows</h1>
                     <span class="text-xs text-gray-500">{{len .Rows}}</span>
                 </div>
+                {{if .MayCreate}}
                 <a href="/ui/workflows/new" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent-600 hover:bg-accent-500 text-white transition-colors">New workflow</a>
+                {{end}}
             </div>
 
             {{if .Rows}}

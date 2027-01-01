@@ -252,7 +252,11 @@ const (
 // two differ whenever the row's pending head was empty or the job's own head
 // won, and comparing the wrong one would refuse transitions nothing superseded.
 func (h *FetchDiffHandler) diffForJob(ctx context.Context, provider forgeapi.ForgeProvider, projectID string, job *forgeapi.ForgeJob) ([]byte, string, string, pendingObservation, error) {
-	head := job.HeadSHA
+	current := h.currentHead(ctx, provider, job)
+	head := current
+	if head == "" {
+		head = job.HeadSHA
+	}
 	observed := pendingObservation{}
 	full := func() ([]byte, string, string, pendingObservation, error) {
 		d, err := provider.FetchDiff(ctx, job.Repo, job.Number)
@@ -268,13 +272,15 @@ func (h *FetchDiffHandler) diffForJob(ctx context.Context, provider forgeapi.For
 			// compare-and-set here would leave the dropped-push hole open on
 			// the one command a human explicitly asked for.
 			//
-			// The head it RECORDS stays the job's own, deliberately. An
+			// The head it RECORDS is the one the forge named before the
+			// fetch (#1161), else the job's own; never the pending head. An
 			// incremental review names its upper bound in the request
 			// (CompareDiff base..head) so it can claim that head; a full fetch
 			// returns whatever the forge had at some instant during the call,
-			// which we cannot name. Claiming the pending head would assert
-			// coverage of commits we only hope were included. Under-claiming
-			// costs a repeated finding; over-claiming loses a commit.
+			// which includes a head read just before it and may include more.
+			// Claiming the pending head would assert coverage of commits we
+			// only hope were included. Under-claiming costs a repeated
+			// finding; over-claiming loses a commit.
 			if st, err := h.reviewState.Get(ctx, projectID, job.Repo, job.Number); err == nil {
 				observed = observePending(st)
 			}
@@ -298,8 +304,17 @@ func (h *FetchDiffHandler) diffForJob(ctx context.Context, provider forgeapi.For
 	// further push arrives, never reviewed at all. That is the dropped-push
 	// failure coalescing must not introduce, and it is what §5 means by "the
 	// running review picks up the latest SHA when it fetches the diff".
+	//
+	// The pending head is the last delivery to ARRIVE, and deliveries can
+	// cross, so it stands in when the forge did not name the head itself
+	// (#1161), or when the forge's answer is older than it: a lagging read
+	// must not lose the delivered commit.
+	delivered := job.HeadSHA
 	if st != nil && st.PendingHeadSHA != "" {
-		head = st.PendingHeadSHA
+		delivered = st.PendingHeadSHA
+	}
+	if delivered != "" && (current == "" || h.isAhead(ctx, provider, job.Repo, delivered, current)) {
+		head = delivered
 	}
 	// A COMMENT COMMAND CARRIES NO HEAD. GitHub's issue_comment payload has an
 	// issue object, and an issue has no head commit — so `@vornik review`
@@ -329,6 +344,43 @@ func (h *FetchDiffHandler) diffForJob(ctx context.Context, provider forgeapi.For
 		return full()
 	}
 	return d, scopeIncremental, head, observed, nil
+}
+
+// isAhead reports whether delivered is current plus more commits, that is,
+// whether the forge's answer lagged behind the delivery. delivered..current
+// decides: content means current has commits delivered lacks (GitHub answers
+// a diverged pair this way too), so the forge's answer stands; none means
+// delivered contains it. GitLab refuses a base that is not an ancestor, and
+// any compare can fail in passing, so on an error current..delivered is asked:
+// content means delivered is ahead. When both fail (diverged on GitLab, or an
+// outage) the forge's answer stands. Called only when the heads differ.
+func (h *FetchDiffHandler) isAhead(ctx context.Context, provider forgeapi.ForgeProvider, repo, delivered, current string) bool {
+	if delivered == current {
+		return false
+	}
+	missing, err := provider.CompareDiff(ctx, repo, delivered, current)
+	if err == nil {
+		return len(missing) == 0
+	}
+	ahead, err := provider.CompareDiff(ctx, repo, current, delivered)
+	return err == nil && len(ahead) > 0
+}
+
+// currentHead asks the forge for the change request's head now, "" when the
+// provider cannot say. A failed read is not fatal: the recorded heads still
+// name a commit to review, as they did before #1161.
+func (h *FetchDiffHandler) currentHead(ctx context.Context, provider forgeapi.ForgeProvider, job *forgeapi.ForgeJob) string {
+	r, ok := provider.(forgeapi.HeadReader)
+	if !ok {
+		return ""
+	}
+	head, err := r.HeadSHA(ctx, job.Repo, job.Number)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("repo", job.Repo).Int("number", job.Number).
+			Msg("forge.fetch_diff: could not read the current head from the forge; reviewing the head the last delivery named")
+		return ""
+	}
+	return head
 }
 
 // pendingObservation distinguishes "the row says there is no pending head" from

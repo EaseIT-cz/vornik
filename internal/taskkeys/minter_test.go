@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"vornik.io/vornik/internal/apikey"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
 )
@@ -128,44 +127,6 @@ func TestTaskKeyMinter_MintTaskKey_KeyExpiry(t *testing.T) {
 	// CreatedBy must identify the executor subsystem.
 	if row.CreatedBy != "executor" {
 		t.Errorf("CreatedBy = %q, want executor", row.CreatedBy)
-	}
-}
-
-// TestTaskKeyMinter_MintProjectScopedKey_IsProjectScopedNotTaskScoped —
-// Finding B1(b). Warm-pool keys must be PROJECT-scoped: the persisted
-// key carries a name that does NOT match persistence.TaskIDFromKeyName,
-// so the audit handlers / CallMCPTool never treat a warm key as bound to
-// a bogus task. The raw key still embeds the project (apikey shape) so
-// requestAllowsProject accepts it for the pool's project only.
-func TestTaskKeyMinter_MintProjectScopedKey_IsProjectScopedNotTaskScoped(t *testing.T) {
-	stub := &inMemAPIKeyRepo{}
-	m := New(stub)
-
-	raw, err := m.MintProjectScopedKey(context.Background(), "proj-warm", "coder")
-	if err != nil {
-		t.Fatalf("MintProjectScopedKey: %v", err)
-	}
-	if raw == "" || raw[:9] != "sk-vornik" {
-		t.Fatalf("raw key shape unexpected: %q", raw)
-	}
-	pid, _, perr := apikey.Parse(raw)
-	if perr != nil || !apikey.MatchesProject(pid, "proj-warm") {
-		t.Fatalf("raw key must resolve to the pool project; got segment=%q err=%v", pid, perr)
-	}
-	if len(stub.rows) != 1 {
-		t.Fatalf("expected 1 inserted row, got %d", len(stub.rows))
-	}
-	row := stub.rows[0]
-	// MUST NOT be task-scoped — otherwise audit/MCP paths would bind it
-	// to a nonexistent task and reject every warm call.
-	if _, isTask := persistence.TaskIDFromKeyName(row.Name); isTask {
-		t.Errorf("warm key name %q must NOT match TaskIDFromKeyName (project-scoped, not task-scoped)", row.Name)
-	}
-	if row.ClientKind != "" {
-		t.Errorf("ClientKind = %q, want empty (avoids companion middleware path)", row.ClientKind)
-	}
-	if row.ExpiresAt == nil {
-		t.Error("expires_at must be set")
 	}
 }
 

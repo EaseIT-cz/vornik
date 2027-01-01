@@ -53,7 +53,7 @@ type Repo struct {
 //
 // trustedTools carries the operator's secrets.trusted_output_tools prefixes:
 // for those tools the OUTPUT is a daemon-proxied response the agent cannot
-// forge, so its HEURISTIC findings are dropped (a PageDrop viewing password is
+// forge, so its HEURISTIC findings are dropped (a published page's viewing password is
 // the motivating case). Strong prefix-anchored patterns are never dropped, and
 // the agent-supplied INPUT is never exempt — otherwise the exemption becomes a
 // labelled exfil channel.

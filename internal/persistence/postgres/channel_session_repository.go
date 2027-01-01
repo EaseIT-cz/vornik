@@ -110,6 +110,46 @@ RETURNING version`, kind, sessionID, ap, historyJSON, *expect)
 	return v, true, nil
 }
 
+// Rename gives a web chat a new id in one statement with everything that names
+// it (web-chat-design.md §10, GitHub #1416): the data-subject links, so an
+// erasure, an export and a restriction still find it, and the audit rows of its
+// turns, which say whose the chat is and where a task's notice goes. A link
+// holds "<kind>/<id>", or the bare id in rows written before that form.
+func (r *ChannelSessionRepository) Rename(ctx context.Context, kind, from, to string, version int64) (bool, error) {
+	if kind == "" || from == "" || to == "" {
+		return false, fmt.Errorf("channel_session: kind, from and to required")
+	}
+	const q = `
+WITH moved AS (
+    UPDATE channel_sessions SET session_id = $3
+    WHERE kind = $1 AND session_id = $2 AND version = $4
+      AND NOT EXISTS (SELECT 1 FROM channel_sessions WHERE kind = $1 AND session_id = $3)
+    RETURNING session_id
+), unlinked AS (
+    DELETE FROM data_subject_links
+    WHERE table_name = $5 AND row_id IN ($1::text || '/' || $2::text, $2::text)
+      AND EXISTS (SELECT 1 FROM moved)
+    RETURNING *
+), relinked AS (
+    -- One person can hold both forms of the link: one is kept, first the one
+    -- that does not call the chat theirs alone.
+    INSERT INTO data_subject_links
+        (subject_id, table_name, row_id, project_id, source, confidence, exclusivity, created_at)
+    SELECT subject_id, table_name, $1::text || '/' || $3::text, project_id, source, confidence, exclusivity, created_at
+    FROM unlinked ORDER BY exclusivity = 'exclusive'
+    ON CONFLICT (subject_id, table_name, row_id) DO NOTHING
+), turns AS (
+    UPDATE chat_audit_log SET chat_id = $6::text || $3::text
+    WHERE chat_id = $6::text || $2::text AND EXISTS (SELECT 1 FROM moved)
+)
+SELECT COUNT(*) FROM moved`
+	var n int
+	if err := r.db.QueryRowContext(ctx, q, kind, from, to, version, persistence.LinkedTableChannelSessions, persistence.WebChatAuditPrefix).Scan(&n); err != nil {
+		return false, fmt.Errorf("channel_session: rename: %w", err)
+	}
+	return n == 1, nil
+}
+
 // Fenced is true: the Postgres table carries versions.
 func (r *ChannelSessionRepository) Fenced() bool { return true }
 

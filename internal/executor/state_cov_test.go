@@ -12,10 +12,8 @@ import (
 	"vornik.io/vornik/internal/persistence"
 )
 
-// TestStateCov_ResumeTaskWrapsResumeError — ResumeTask is the
-// error-only wrapper the UI's ExecutorInterface needs. When the
-// underlying Resume fails (here: task already being executed) the
-// wrapper must surface that error rather than swallowing it.
+// TestStateCov_ResumeTaskWrapsResumeError — a task that is still being executed
+// is refused, and the error says why.
 func TestStateCov_ResumeTaskWrapsResumeError(t *testing.T) {
 	e, _, _, _, tr := setup()
 	tr.AddTask(&persistence.Task{ID: "t1", ProjectID: "p1", CreatedAt: time.Now()})
@@ -23,15 +21,14 @@ func TestStateCov_ResumeTaskWrapsResumeError(t *testing.T) {
 	e.activeExecutions["t1"] = &executionHandle{taskID: "t1"}
 	e.mu.Unlock()
 
-	err := e.ResumeTask("t1")
+	_, err := e.ResumeTask("t1")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already being executed")
 }
 
-// TestStateCov_ResumeTaskHappyPathReturnsNil — the wrapper drops the
-// ResumeStatus payload and returns nil on success. Mirror of the
-// Resume happy-path setup (cancelled ctx so the spawned goroutine
-// exits immediately).
+// TestStateCov_ResumeTaskHappyPathReturnsNil — a paused execution goes on.
+// Mirror of the Resume happy-path setup (cancelled ctx so the spawned
+// goroutine exits immediately).
 func TestStateCov_ResumeTaskHappyPathReturnsNil(t *testing.T) {
 	e, _, er, _, tr := setup()
 	tr.AddTask(&persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusPaused, CreatedAt: time.Now()})
@@ -45,7 +42,9 @@ func TestStateCov_ResumeTaskHappyPathReturnsNil(t *testing.T) {
 	e.cancel = cancel
 	e.mu.Unlock()
 
-	assert.NoError(t, e.ResumeTask("t1"))
+	st, err := e.ResumeTask("t1")
+	require.NoError(t, err)
+	assert.Equal(t, persistence.TaskStatusRunning, st.TaskStatus)
 }
 
 // TestStateCov_ResumeTaskGetError — when the task lookup fails, Resume
@@ -53,7 +52,7 @@ func TestStateCov_ResumeTaskHappyPathReturnsNil(t *testing.T) {
 func TestStateCov_ResumeTaskGetError(t *testing.T) {
 	e, _, _, _, tr := setup()
 	tr.err = errors.New("db down")
-	err := e.ResumeTask("t1")
+	_, err := e.ResumeTask("t1")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to get task")
 }

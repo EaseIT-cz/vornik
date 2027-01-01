@@ -70,7 +70,8 @@ func TestIdentityRepository_BindIdentity_UpsertShape(t *testing.T) {
 		`INSERT INTO user_identities (id, user_id, channel, external_id, display, created_at)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (channel, external_id)
-DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL
+DO UPDATE SET user_id = EXCLUDED.user_id, display = EXCLUDED.display, revoked_at = NULL,
+    email = NULL, email_verified = FALSE
 WHERE user_identities.revoked_at IS NOT NULL
    OR user_identities.user_id = EXCLUDED.user_id`)).
 		WithArgs("uident_1", "user_1", "google", "vadim@vornik.io", "Vadim", sqlmock.AnyArg()).

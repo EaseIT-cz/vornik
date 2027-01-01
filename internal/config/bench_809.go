@@ -31,7 +31,7 @@ type BenchLearningConfig struct {
 // arm's config hash; only Enabled is the learning axis.
 type BenchLearningTrigger struct {
 	Enabled    bool    `yaml:"enabled" doc:"Evaluate the bench trigger." since:"2026.11.7"`
-	Every      int     `yaml:"every" doc:"Evaluate after every N completed tasks (0 = 5)." since:"2026.11.7"`
+	Every      int     `yaml:"every" doc:"Has no effect today." since:"2026.11.7"`
 	MinSamples int     `yaml:"min_samples" doc:"Runs a workflow needs before it is evaluated (0 = 5)." since:"2026.11.7"`
 	Threshold  float64 `yaml:"threshold" doc:"Failure rate at or above which a trigger is written (0 = 0.3)." since:"2026.11.7"`
 }

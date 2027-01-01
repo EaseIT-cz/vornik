@@ -181,30 +181,51 @@ func TestAgentReadOnlyRoot569_VolumesGoWithTheContainer(t *testing.T) {
 	assertVolumesGone(t, thirdVols, "the sweep")
 }
 
-func TestAgentReadOnlyRoot569_WarmContainerSurvivesTheSweep(t *testing.T) {
+// GitHub #1468: a container that was created and never started, and a paused
+// one, are swept with their volumes once their task has been finished for more
+// than 10 minutes. Found at: review; an operator would see them in podman ps.
+func TestOrphanSweep1468_CreatedAndPausedGo(t *testing.T) {
 	m := hardenedManager569(t)
 	ctx, cancel := context.WithTimeout(context.Background(), agentRunTimeout)
 	defer cancel()
-	cfg := &runtime.ContainerConfig{Image: publishedAgentImageD5, ProjectID: "e2e-569", Role: "coder",
-		TaskID: "warm-" + strconv.FormatInt(time.Now().UnixNano(), 10), InputDir: t.TempDir(), OutputDir: t.TempDir()}
-	id := startWaitExited569(t, ctx, m, cfg)
-	defer func() { _ = m.RemoveContainer(context.Background(), id, true) }()
-	var looked []string
-	// Unknown for everything: this sweep runs against the host's real podman,
-	// where other daemons' containers live, so nothing here may answer
-	// "terminal" for a task it does not own.
-	lookup := func(_ context.Context, taskID string) (runtime.OrphanTask, error) {
-		looked = append(looked, taskID)
-		return runtime.OrphanTask{}, nil
-	}
-	m.SweepOrphans(ctx, lookup, time.Now())
-	m.SweepOrphans(ctx, lookup, time.Now())
-	if err := exec.Command("podman", "container", "exists", id).Run(); err != nil {
-		t.Fatal("the sweep removed a warm container")
-	}
-	for _, l := range looked {
-		if l == cfg.TaskID {
-			t.Fatal("the sweep looked up a warm container's task id")
+	podman := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "podman", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("podman %v: %v\n%s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
+	}
+	task := "never-" + stamp569()
+	create := func(suffix string) string {
+		id := podman("create", "--quiet", "--name", "e2e-1468-"+task+suffix, "--network=none",
+			"--label", runtime.LabelManaged+"="+runtime.LabelValueTrue, "--label", runtime.LabelTaskID+"="+task,
+			"--volume", "/tmp", "--volume", "/var/tmp", "--volume", "/home/vornik",
+			"--entrypoint", "sleep", publishedAgentImageD5, "300")
+		t.Cleanup(func() { _ = exec.Command("podman", "rm", "--force", "--ignore", "--volumes", id).Run() })
+		return id
+	}
+	created, paused := create("-created"), create("-paused")
+	podman("start", paused)
+	podman("pause", paused)
+	vols := []map[string]string{volumesByDestination(t, created), volumesByDestination(t, paused)}
+
+	ended := time.Now()
+	lookup := func(_ context.Context, id string) (runtime.OrphanTask, error) {
+		// Every other container on this host: unknown, kept.
+		return runtime.OrphanTask{Found: id == task, Terminal: id == task, UpdatedAt: ended}, nil
+	}
+	m.SweepOrphans(ctx, lookup, ended.Add(9*time.Minute))
+	for _, id := range []string{created, paused} {
+		if err := exec.Command("podman", "container", "exists", id).Run(); err != nil {
+			t.Fatalf("the sweep removed %s before the 10 minutes were over", id)
+		}
+	}
+	m.SweepOrphans(ctx, lookup, ended.Add(11*time.Minute))
+	for i, id := range []string{created, paused} {
+		if err := exec.Command("podman", "container", "exists", id).Run(); err == nil {
+			t.Errorf("the sweep left %s, whose task ended 11 minutes ago", id)
+		}
+		assertVolumesGone(t, vols[i], "the sweep")
 	}
 }

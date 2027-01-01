@@ -44,8 +44,8 @@ const Unauthenticated = "unauthenticated"
 // SameOrigin is THE same-origin ladder for mutating browser requests:
 // Sec-Fetch-Site when the browser sends it, otherwise an Origin whose host
 // equals the request host, otherwise refuse. The daemon's CSRF middleware
-// (internal/api isCSRFSafe) and every approval handler call this; there is no
-// second copy.
+// (internal/api isCSRFSafe) calls this, and every approval handler calls
+// SameOriginStrict, which is built on it; there is no second copy.
 //
 // Amended 2026-10-21 (GitHub #448, cloudflare-real-ip-design "Amendment
 // 2026-10-21 (#494, #448)"): Sec-Fetch-Site "none" means no page initiated
@@ -77,7 +77,7 @@ func SameOrigin(r *http.Request) bool {
 // on behalf of another site: an unsafe method, a browser origin signal
 // (Sec-Fetch-Site or Origin present), the ladder refused, and no header-borne
 // credential. The ladder here is same-ORIGIN: same-site does not pass
-// (sameOriginStrict). It is the CSRF gate of a daemon with api.auth_enabled false
+// (SameOriginStrict). It is the CSRF gate of a daemon with api.auth_enabled false
 // (GitHub #494, cloudflare-real-ip-design "Amendment 2026-10-21 (#494,
 // #448)"), where no credential tells a browser from a CLI: a request without
 // either header is not a browser's, and is not refused.
@@ -100,15 +100,16 @@ func CrossSiteWrite(r *http.Request) bool {
 	if a := strings.TrimSpace(r.Header.Get("Authorization")); a != "" && !hasBasicScheme(a) {
 		return false
 	}
-	return !sameOriginStrict(r)
+	return !SameOriginStrict(r)
 }
 
-// sameOriginStrict is SameOrigin without its same-site rung (review d85e F1):
+// SameOriginStrict is SameOrigin without its same-site rung (review d85e F1):
 // Sec-Fetch-Site same-site is true for another port of the same IP or host,
 // such as a page on 127.0.0.1:3000 posting to the daemon on 127.0.0.1:8080.
 // The auth-on cookie path keeps same-site because its double-submit token
-// closes that; with auth off nothing does.
-func sameOriginStrict(r *http.Request) bool {
+// closes that; with auth off, or with Basic credentials (GitHub #1767), nothing
+// does.
+func SameOriginStrict(r *http.Request) bool {
 	if r.Header.Get("Sec-Fetch-Site") == "same-site" {
 		return false
 	}
@@ -123,12 +124,14 @@ func hasBasicScheme(v string) bool {
 }
 
 // CheckRequest is the first half of the gate, run before any row is read:
-// POST only, and a same-origin signal.
+// POST only, and a same-origin signal. Same-site is not enough: the
+// approver-device pages carry no token, and their SameSite=Strict cookie is
+// still sent from a sibling subdomain or another port (GitHub #1706).
 func CheckRequest(r *http.Request) error {
 	if r.Method != http.MethodPost {
 		return ErrMethod
 	}
-	if !SameOrigin(r) {
+	if !SameOriginStrict(r) {
 		return ErrCrossSite
 	}
 	return nil

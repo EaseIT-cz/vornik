@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -997,4 +998,59 @@ func (r *resultExecRepo) GetByTaskIDs(_ context.Context, ids []string) (map[stri
 		}
 	}
 	return out, nil
+}
+
+// GitHub #1594: a link in p1's folder to p2's backlog stays in the folder of all
+// projects, so p1's tick took p2's item and marked it.
+func TestTickBacklog_LinkToAnotherProjectRejected_1594(t *testing.T) {
+	ws := t.TempDir()
+	const others = "- [ ] an item of p2\n"
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "p1"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "p2"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "p2", "BACKLOG.md"), []byte(others), 0o600))
+	require.NoError(t, os.Symlink("../p2/BACKLOG.md", filepath.Join(ws, "p1", "BACKLOG.md")))
+	repo := &stubEvalRepo{}
+	m := New(nil, &registry.Registry{}, &mockTaskRepo{}, nil,
+		WithEvaluationRepository(repo), WithWorkspacePath(ws), WithBacklogStore(backlogfile.NewStore()))
+
+	require.NoError(t, m.tickBacklog(context.Background(), &registry.Project{ID: "p1"}, time.Now()))
+	require.Len(t, repo.recorded, 1)
+	assert.Equal(t, persistence.AutonomyOutcomeParseError, repo.recorded[0].Outcome)
+	got, err := os.ReadFile(filepath.Join(ws, "p2", "BACKLOG.md"))
+	require.NoError(t, err)
+	assert.Equal(t, others, string(got))
+}
+
+// GitHub #1594: an agent that left its context file as a link got the start of any
+// file the daemon can read into the lead's prompt. A pipe held the tick for ever.
+func TestBuildStateContext_ContextFileThatIsNoFileOfTheProject_1594(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "admin-key.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("words of the server"), 0o600))
+	for name, plant := range map[string]func(path string) error{
+		"a link out":              func(path string) error { return os.Symlink(secret, path) },
+		"a link to another one":   func(path string) error { return os.Symlink("../../p2/notes.md", path) },
+		"a pipe without a writer": func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			for _, dir := range []string{"p1/.autonomy", "p2"} {
+				require.NoError(t, os.MkdirAll(filepath.Join(ws, dir), 0o755))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(ws, "p2", "notes.md"), []byte("words of p2"), 0o600))
+			require.NoError(t, plant(filepath.Join(ws, "p1", ".autonomy", "PROJECT_CONTEXT.md")))
+			m := New(nil, &registry.Registry{}, &mockTaskRepo{}, nil, WithWorkspacePath(ws))
+			done := make(chan string, 1)
+			go func() {
+				got, _, _ := m.buildStateContext(context.Background(), &registry.Project{ID: "p1"})
+				done <- got
+			}()
+			select {
+			case got := <-done:
+				assert.NotContains(t, got, "words of")
+				assert.Contains(t, got, "NOT FOUND")
+			case <-time.After(20 * time.Second):
+				t.Fatal("the tick waits for the pipe")
+			}
+		})
+	}
 }

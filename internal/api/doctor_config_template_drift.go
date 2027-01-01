@@ -232,7 +232,7 @@ func (h *DoctorHandlers) baselineCurrency(r *configdrift.Report) (bool, string) 
 		// it; the message's baseline revision lets the operator judge.
 		return true, ""
 	}
-	if !stampMatches(r.Stamp, rev, dirty) {
+	if !stampMatches(r.Stamp, rev, dirty) && !h.stampIsThisRelease(r.Stamp) {
 		shown := rev
 		if dirty {
 			shown += "-dirty"
@@ -240,6 +240,13 @@ func (h *DoctorHandlers) baselineCurrency(r *configdrift.Report) (bool, string) 
 		return false, fmt.Sprintf("stale (recorded by %s; this daemon is %s)", shortRevision(r.Stamp), shown)
 	}
 	return true, ""
+}
+
+// stampIsThisRelease: the package's postinstall has no commit to stamp and
+// writes the release's name, as `vornik-enterprise --version` prints it. Until
+// 2026-12-26 every package install read its own fresh baseline as stale.
+func (h *DoctorHandlers) stampIsThisRelease(stamp string) bool {
+	return h.server != nil && version.IsStamped(h.server.BuildVersion()) && stamp == strings.TrimSpace(h.server.BuildVersion())
 }
 
 // stampMatches compares the installer's stamp — the FULL sha from `git

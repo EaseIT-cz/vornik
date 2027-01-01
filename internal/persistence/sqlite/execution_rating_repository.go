@@ -91,7 +91,7 @@ func (r *ExecutionRatingRepository) Delete(ctx context.Context, executionID, rat
 	_, err := r.db.ExecContext(ctx,
 		`DELETE FROM execution_ratings WHERE execution_id = ? AND rater_id = ?`,
 		executionID, raterID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // DeleteOlderThan prunes by the rating's own horizon and returns the count.

@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -47,6 +44,9 @@ under a subject's request would put a false claim in the audit trail.
 
 Dry-run by DEFAULT. It deletes personal data, and the operator sees the count
 and its composition before anything happens.
+
+An entity of a person whose data is restricted (GDPR Art 18) is not counted and
+stays, and so does every entity it has a relation to.
 
 Deletes in batches. The row lock this needs is the same one an ingest takes to
 record a mention, so locking a project's whole stranded population at once would
@@ -92,15 +92,15 @@ func previewByType(counts []postgres.OrphanedEntityCount) string {
 }
 
 func runMemoryPruneOrphaned(_ *cobra.Command, _ []string) error {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	ctx, stop := untilStopped()
+	defer stop()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -148,6 +148,18 @@ func runMemoryPruneOrphaned(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 
+	return pruneAndRecord(ctx, repo, postgres.NewAdminAuditRepository(db), scope, counts, total, embedded)
+}
+
+// orphanPruner is the delete of the repository, for the tests.
+type orphanPruner interface {
+	PruneOrphanedEntities(ctx context.Context, projectID string) (entities, edges int, err error)
+}
+
+// pruneAndRecord deletes the previewed entities and writes the admin_audit row,
+// also when the delete was stopped halfway (GitHub #1451: the row went out on
+// the context whose end had stopped the delete, and was lost).
+func pruneAndRecord(ctx context.Context, repo orphanPruner, audit persistence.AdminAuditRepository, scope string, counts []postgres.OrphanedEntityCount, total, embedded int) error {
 	// The prune runs in batches and returns what it deleted even when a later
 	// batch fails, so pruneErr is handled AFTER the audit row is written. Rows
 	// removed by the batches that succeeded are gone whether or not the run
@@ -168,8 +180,9 @@ func runMemoryPruneOrphaned(_ *cobra.Command, _ []string) error {
 	// itself a compliance failure. A failure to write it is reported, not
 	// swallowed — the rows are already gone and the operator has to know the
 	// trail is incomplete.
-	audit := postgres.NewAdminAuditRepository(db)
-	if err := audit.Insert(ctx, &persistence.AdminAuditEntry{
+	recCtx, cancel := recordContext(ctx)
+	defer cancel()
+	if err := audit.Insert(recCtx, &persistence.AdminAuditEntry{
 		Principal: cliPrincipal(),
 		Source:    "cli",
 		Action:    "memory.prune-orphaned-entities",

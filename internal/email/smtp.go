@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
@@ -362,24 +365,48 @@ func NewNetSMTPSender(host string, port int, username, password string) SMTPSend
 		addr: fmt.Sprintf("%s:%d", host, port),
 		host: host,
 		auth: smtp.PlainAuth("", username, password, host),
+		idle: smtpIdleTimeout,
+		last: smtpAcceptTimeout,
+		tls:  &tls.Config{ServerName: host},
 	}
+}
+
+const (
+	// smtpIdleTimeout is how long a send waits for a mail server that says
+	// nothing. It bounds each read and write, not the whole send.
+	smtpIdleTimeout = 60 * time.Second
+	// smtpAcceptTimeout is the wait for the answer to the message itself. The
+	// server may still be receiving or scanning it, and giving up early has it
+	// sent twice; RFC 5321, 4.5.3.2.6 asks for ten minutes.
+	smtpAcceptTimeout = 10 * time.Minute
+)
+
+// idleConn fails a read or write that takes longer than idle.
+type idleConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(p)
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(c.idle))
+	return c.Conn.Write(p)
 }
 
 type netSMTPSender struct {
 	addr string
 	host string
 	auth smtp.Auth
+	idle time.Duration // smtpIdleTimeout
+	last time.Duration // smtpAcceptTimeout
+	tls  *tls.Config
 }
 
 func (s *netSMTPSender) Send(ctx context.Context, req SMTPSendRequest) error {
-	// net/smtp doesn't take a context — best we can do is short-
-	// circuit if the caller's context is already cancelled and
-	// rely on the per-connection timeouts inside the stdlib. A
-	// real production hardening pass (slice 2) would wrap a Dialer
-	// with the context's deadline.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	// SMTP envelope (MAIL FROM / RCPT TO) must be bare addresses
 	// per RFC 5321. Display-name forms like
 	// `"Assistant <bot@vornik.io>"` are only valid in the RFC
@@ -393,7 +420,68 @@ func (s *netSMTPSender) Send(ctx context.Context, req SMTPSendRequest) error {
 	for i, addr := range req.To {
 		to[i] = envelopeAddress(addr)
 	}
-	return smtp.SendMail(s.addr, s.auth, from, to, req.Payload)
+	err := s.deliver(ctx, from, to, req.Payload)
+	if err != nil && ctx.Err() != nil {
+		// The connection was closed under the send: say why.
+		return fmt.Errorf("%w: %v", ctx.Err(), err)
+	}
+	return err
+}
+
+// deliver is smtp.SendMail with an end: that function takes no context and
+// sets no deadline, so one silent server held up every reminder (GitHub #1264).
+// One more difference: a server that knows only HELO is refused, where SendMail
+// sent without the configured login.
+func (s *netSMTPSender) deliver(ctx context.Context, from string, to []string, payload []byte) error {
+	raw, err := (&net.Dialer{Timeout: s.idle}).DialContext(ctx, "tcp", s.addr)
+	if err != nil {
+		return err
+	}
+	conn := &idleConn{Conn: raw, idle: s.idle}
+	defer func() { _ = conn.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+
+	c, err := smtp.NewClient(conn, s.host)
+	if err != nil {
+		return err
+	}
+	if err := c.Hello("localhost"); err != nil {
+		return err
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(s.tls); err != nil {
+			return err
+		}
+	}
+	if ok, _ := c.Extension("AUTH"); !ok {
+		return errors.New("smtp: server doesn't support AUTH")
+	}
+	if err := c.Auth(s.auth); err != nil {
+		return err
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	for _, addr := range to {
+		if err := c.Rcpt(addr); err != nil {
+			return err
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return err
+	}
+	conn.idle = s.last
+	if err := w.Close(); err != nil {
+		return err
+	}
+	conn.idle = s.idle
+	// The server has the message. An error now would have it sent twice.
+	_ = c.Quit()
+	return nil
 }
 
 func (s *netSMTPSender) Close() error { return nil }

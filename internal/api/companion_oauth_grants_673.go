@@ -217,6 +217,14 @@ func (s *Server) CompanionOAuthRevokeClient(w http.ResponseWriter, r *http.Reque
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "no such companion key in this project")
 		return
 	}
+	// An app may end its own access, never another app's (GitHub #1742).
+	if app, ok := oauthClientOfRequest(r); ok && app != req.ClientID {
+		respondError(w, http.StatusForbidden, "FORBIDDEN", "an app may disconnect only itself")
+		return
+	}
+	if !s.requireKeyManager(w, r, key) {
+		return
+	}
 	revoked, err := RevokeCompanionOAuthGrant(r.Context(), s.companionOAuth, s.adminAuditRepo, key, req.ClientID, callerForAudit(r), "api", r, time.Now().UTC())
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to revoke")

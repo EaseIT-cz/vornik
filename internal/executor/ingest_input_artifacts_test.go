@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
@@ -24,6 +25,10 @@ func (s *stubArtifactStore) Store(_ context.Context, _, _, _, _, _ string) (*per
 }
 func (s *stubArtifactStore) StoreFile(_ context.Context, _, _, _, _ string, _ *os.File) (*persistence.Artifact, error) {
 	return nil, nil
+}
+
+func (s *stubArtifactStore) StoreInput(context.Context, string, string, string) (*persistence.Artifact, error) {
+	return nil, errors.New("not used")
 }
 func (s *stubArtifactStore) Retrieve(_ context.Context, id string) ([]byte, error) {
 	return s.bytesByID[id], nil

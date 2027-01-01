@@ -113,8 +113,8 @@ func TestParseHallucinationSignals_HappyPath(t *testing.T) {
 	if !strings.Contains(r.EvidenceSearched, "tool_audit") {
 		t.Errorf("EvidenceSearched lost: %q", r.EvidenceSearched)
 	}
-	if r.RecordedAt != "2026-05-20 15:30:00" {
-		t.Errorf("RecordedAt format: %q (want '2026-05-20 15:30:00')", r.RecordedAt)
+	if r.RecordedAt != "2026-05-20 15:30:00 UTC" {
+		t.Errorf("RecordedAt format: %q (want '2026-05-20 15:30:00 UTC')", r.RecordedAt)
 	}
 }
 

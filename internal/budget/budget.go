@@ -88,15 +88,9 @@ func Check(ctx context.Context, repo Repo, project *registry.Project, now time.T
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	dayStart, monthStart := windowStarts(b.Timezone, now)
-
-	daily, err := repo.SumCostByProject(ctx, project.ID, dayStart, time.Time{})
+	daily, monthly, err := Spent(ctx, repo, project, now)
 	if err != nil {
-		return Decision{}, fmt.Errorf("sum daily spend: %w", err)
-	}
-	monthly, err := repo.SumCostByProject(ctx, project.ID, monthStart, time.Time{})
-	if err != nil {
-		return Decision{}, fmt.Errorf("sum monthly spend: %w", err)
+		return Decision{}, err
 	}
 
 	d := Decision{DailyUSD: daily, MonthlyUSD: monthly}
@@ -124,6 +118,19 @@ func Check(ctx context.Context, repo Repo, project *registry.Project, now time.T
 	return d, nil
 }
 
+// Spent is what the project spent in the current day and month of its budget's
+// time zone: the two sums that the limits are compared with.
+func Spent(ctx context.Context, repo Repo, project *registry.Project, now time.Time) (daily, monthly float64, err error) {
+	dayStart, monthStart := windowStarts(project.Budget.Timezone, now)
+	if daily, err = repo.SumCostByProject(ctx, project.ID, dayStart, time.Time{}); err != nil {
+		return 0, 0, fmt.Errorf("sum daily spend: %w", err)
+	}
+	if monthly, err = repo.SumCostByProject(ctx, project.ID, monthStart, time.Time{}); err != nil {
+		return 0, 0, fmt.Errorf("sum monthly spend: %w", err)
+	}
+	return daily, monthly, nil
+}
+
 // windowStarts returns the UTC instants of the current day-start and
 // month-start, computed in the project's configured timezone. This matters
 // most at the edges: an Europe/Prague midnight reset happens at 22:00 or
@@ -142,6 +149,16 @@ func windowStarts(tz string, now time.Time) (dayStart, monthStart time.Time) {
 // (safe-side); the reservation is dropped when the task settles and the real
 // cost is what counts.
 const DefaultReservationEstimateUSD = 1.00
+
+// ReservationEstimateUSD is what one task of project is taken to cost before
+// it reports its spend: the project's own figure, else the default. The
+// project's hard cap and an API key's cap (GitHub #1757) count with it.
+func ReservationEstimateUSD(project *registry.Project) float64 {
+	if project != nil && project.Budget.ReservationEstimateUSD > 0 {
+		return project.Budget.ReservationEstimateUSD
+	}
+	return DefaultReservationEstimateUSD
+}
 
 // ReservationRepo is the subset of persistence.BudgetReservationRepository
 // the admission + settlement paths need. Narrowed here so callers and test
@@ -173,21 +190,13 @@ func Reserve(ctx context.Context, resRepo ReservationRepo, usageRepo Repo, proje
 	if b.DailyHardUSD == 0 && b.MonthlyHardUSD == 0 {
 		return Decision{}, nil // no hard cap configured → nothing to reserve against
 	}
-	estimate := b.ReservationEstimateUSD
-	if estimate <= 0 {
-		estimate = DefaultReservationEstimateUSD
-	}
+	estimate := ReservationEstimateUSD(project)
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	dayStart, monthStart := windowStarts(b.Timezone, now)
-	daily, err := usageRepo.SumCostByProject(ctx, project.ID, dayStart, time.Time{})
+	daily, monthly, err := Spent(ctx, usageRepo, project, now)
 	if err != nil {
-		return Decision{}, fmt.Errorf("sum daily spend: %w", err)
-	}
-	monthly, err := usageRepo.SumCostByProject(ctx, project.ID, monthStart, time.Time{})
-	if err != nil {
-		return Decision{}, fmt.Errorf("sum monthly spend: %w", err)
+		return Decision{}, err
 	}
 	out, err := resRepo.Reserve(ctx, persistence.ReserveRequest{
 		ProjectID:           project.ID,
@@ -212,6 +221,21 @@ func Reserve(ctx context.Context, resRepo ReservationRepo, usageRepo Repo, proje
 		}
 	}
 	return d, nil
+}
+
+// Release drops the reservation of a task that was never created: a repeat of
+// a request with the same idempotency key, or a failed insert. No task end
+// settles it, so without this it holds the project's money until the watchdog's
+// stale sweep, 6 hours. It runs also when the caller has gone, which is one
+// reason for a failed insert.
+func Release(ctx context.Context, resRepo ReservationRepo, taskID string) error {
+	if resRepo == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := resRepo.SettleByTask(ctx, taskID, time.Now().UTC())
+	return err
 }
 
 // resolveLocation parses an IANA timezone name, falling back to UTC if the

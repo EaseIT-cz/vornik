@@ -34,10 +34,13 @@ func TestDefineWorkflow_Schedule(t *testing.T) {
 	if !strings.Contains(c.Ops[0].Content, "schedule:") || !strings.Contains(c.Ops[0].Content, `"0 8 1 * *"`) {
 		t.Fatalf("rendered:\n%s", c.Ops[0].Content)
 	}
-	for _, want := range []string{"automatically", "at 08:00 on day 1 of every month", "Europe/Prague", `"month":"previous"`} {
+	for _, want := range []string{"automatically", "at 08:00 on day 1 of every month", "Europe/Prague", "with the inputs shown on the approval page"} {
 		if !strings.Contains(c.Sentence, want) {
 			t.Errorf("the approval sentence does not say %q: %s", want, c.Sentence)
 		}
+	}
+	if len(c.CallerText) != 1 || c.CallerText[0].Text != `{"month":"previous"}` {
+		t.Errorf("the approval page does not get the inputs: %+v", c.CallerText)
 	}
 	tr.apply(c)
 	tr.mustClass(scheduledWF(tr, monthly), Inert)

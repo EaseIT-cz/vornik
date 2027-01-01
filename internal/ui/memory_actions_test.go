@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,6 +35,8 @@ func (s *uiStubEpochRepo) RollbackTo(ctx context.Context, projectID, target, by,
 func (s *uiStubEpochRepo) CountRollbackRestorable(context.Context, string, string) (int, int, error) {
 	return 0, 0, nil
 }
+
+func (s *uiStubEpochRepo) ListActive(context.Context, string) ([]string, error) { return nil, nil }
 
 func (s *uiStubEpochRepo) Deactivate(context.Context, string, string, string) error {
 	return nil
@@ -164,14 +167,14 @@ func TestUIMemoryRollbackAction_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/ui/memory/p1/rollback",
 		strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-User", "alice")
+	req.Header.Set("X-User", "alice") // any client can send it (GitHub #1542)
 	rec := httptest.NewRecorder()
 	srv.MemoryRollbackAction(rec, req, "p1")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: got %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if gotBy != "ui:alice" {
-		t.Errorf("by: got %q, want ui:alice", gotBy)
+	if want := srv.memoryActor(req); gotBy != want || strings.Contains(gotBy, "alice") {
+		t.Errorf("by: got %q, want %q", gotBy, want)
 	}
 	if !strings.Contains(rec.Header().Get("Location"), "/ui/memory/p1") {
 		t.Errorf("location: %q", rec.Header().Get("Location"))
@@ -215,7 +218,7 @@ func TestUIMemoryQuarantineAction_MissingFields(t *testing.T) {
 func TestUIMemoryQuarantineAction_NotFound(t *testing.T) {
 	srv := NewServer(WithMemoryQuarantineRepository(&uiStubQuarantineRepo{
 		getFn: func(_ context.Context, _ string) (*persistence.MemoryQuarantineItem, error) {
-			return nil, errors.New("not found")
+			return nil, sql.ErrNoRows
 		},
 	}))
 	form := url.Values{"id": []string{"q1"}, "action": []string{"drop"}}
@@ -241,7 +244,7 @@ func TestUIMemoryQuarantineAction_ProjectMismatch(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	srv.MemoryQuarantineAction(rec, req, "p1")
-	if rec.Code != http.StatusForbidden {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status: got %d", rec.Code)
 	}
 }

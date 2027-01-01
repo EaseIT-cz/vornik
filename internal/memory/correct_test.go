@@ -53,57 +53,6 @@ func TestMarkRefutedByIDs_NoopOnEmptyInput(t *testing.T) {
 	}
 }
 
-// TestInsertOperatorCorrection_LandsAsVerifiedDecision — the
-// canonical correction shape. validation_status='verified'
-// AND content_class='decision' AND producer_role='operator_
-// correction' are the three SQL constants that make retrieval
-// rank this chunk authoritatively against any prior refuted
-// chunks for the same topic.
-func TestInsertOperatorCorrection_LandsAsVerifiedDecision(t *testing.T) {
-	db, mock, _ := sqlmock.New()
-	defer func() { _ = db.Close() }()
-	repo := NewRepository(db)
-
-	// repo_scope (migration 75) added 2026-05-29 audit fix — pass
-	// empty string here to land NULL via the nullableString helper,
-	// preserving the legacy lenient-scope behaviour this test pinned.
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_memory_chunks")).
-		WithArgs("chunk_1", "family", "operator_correction_20260516", "Alice was born in 1990.", "deadbeef", nil).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	err := repo.insertOperatorCorrection(context.Background(), &operatorCorrectionRow{
-		ID: "chunk_1", ProjectID: "family",
-		SourceName: "operator_correction_20260516",
-		Content:    "Alice was born in 1990.", ContentHash: "deadbeef",
-	})
-	if err != nil {
-		t.Fatalf("insertOperatorCorrection: %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet sql expectations: %v", err)
-	}
-}
-
-// TestInsertOperatorCorrection_RejectsMissingFields — defensive:
-// empty ID / project / content must error rather than land a
-// malformed row.
-func TestInsertOperatorCorrection_RejectsMissingFields(t *testing.T) {
-	db, _, _ := sqlmock.New()
-	defer func() { _ = db.Close() }()
-	repo := NewRepository(db)
-
-	for _, tc := range []*operatorCorrectionRow{
-		nil,
-		{ID: "", ProjectID: "p", Content: "x"},
-		{ID: "c", ProjectID: "", Content: "x"},
-		{ID: "c", ProjectID: "p", Content: ""},
-	} {
-		if err := repo.insertOperatorCorrection(context.Background(), tc); err == nil {
-			t.Errorf("expected error for %+v, got nil", tc)
-		}
-	}
-}
-
 // TestListUnverifiedChunks_DefaultStatusesAreUnverifiedAndLegacy
 // — the default audit lens. Operators running `vornikctl memory
 // audit` without flags want to see both freshly-ingested chunks
@@ -244,34 +193,6 @@ func TestCorrector_RefuteByClaim_RejectsMissingArgs(t *testing.T) {
 	}
 	if _, err := c.RefuteByClaim(context.Background(), "p", "", 5); err == nil {
 		t.Error("empty claim: expected error")
-	}
-}
-
-// TestCorrector_InsertCorrection_StoresVerifiedDecision — the
-// canonical write. Pins that the insertion goes through the
-// correct repo path AND that the embed-queue enqueue follows so
-// vector search picks up the new chunk on the next tick.
-func TestCorrector_InsertCorrection_StoresVerifiedDecision(t *testing.T) {
-	db, mock, _ := sqlmock.New()
-	defer func() { _ = db.Close() }()
-
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_memory_chunks")).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	// EnqueueForEmbedding uses INSERT ... SELECT with a chunk-id
-	// IN-list; match the prefix.
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_embed_queue")).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	c := NewCorrector(NewRepository(db), &stubSearcher{})
-	id, err := c.InsertCorrection(context.Background(), "family", "Alice was born in 1990.", "")
-	if err != nil {
-		t.Fatalf("InsertCorrection: %v", err)
-	}
-	if !strings.HasPrefix(id, "chunk_") {
-		t.Errorf("chunk id shape: %q", id)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet sql expectations: %v", err)
 	}
 }
 

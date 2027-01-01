@@ -241,4 +241,39 @@ cmp -s "$original_msgs" "$tmp/negative-threshold.json" || {
 VORNIK_TOOL_RAW_COMPACT_CHARS=20
 TOOL_RAW_COMPACT_CHARS=20
 
+# The note that names removed calls (GitHub #1313): bounded, a repeated call
+# once, a parallel batch never split, and an earlier note taken over.
+note_msgs="$tmp/note.messages.json"
+jq -n '[{"role":"system","content":"sys"},{"role":"user","content":"work"}]
+  + ([range(60)] | map(. as $i |
+      {"role":"assistant","content":null,"tool_calls":[
+        {"id":("n\($i)"),"type":"function","function":{"name":"file_read","arguments":("{\"path\":\"f\($i % 50)\"}")}},
+        {"id":("m\($i)"),"type":"function","function":{"name":"grep","arguments":"{\"pattern\": \n \"same\"}"}}]},
+      {"role":"tool","tool_call_id":("n\($i)"),"content":"body"},
+      {"role":"tool","tool_call_id":("m\($i)"),"content":"body"}))' > "$note_msgs"
+printf 'body' > "$tmp/.tool_results/n58.txt"
+remove_old_exchanges "$note_msgs" 2
+# 182 messages; keep 2 would split the last batch, so all 3 of it stay.
+jq -e 'length == 6 and .[3].tool_calls[0].id == "n59" and .[5].tool_call_id == "m59"' "$note_msgs" >/dev/null
+note="$(jq -r '.[2].content' "$note_msgs")"
+[ "$(grep -c '^- ' <<<"$note")" = 40 ]
+[ "$(grep -c '^- grep {"pattern": "same"}' <<<"$note")" = 1 ]
+[ "$(sed -n 3p <<<"$note")" = '- file_read {"path":"f8"} [tool_call_id=n58]' ]
+grep -q 'compacted: 177 earlier messages' <<<"$note"
+grep -q '^11 older calls are not listed\.$' <<<"$note"
+
+jq '. + [{"role":"assistant","content":null,"tool_calls":[{"id":"z","type":"function","function":{"name":"web_fetch","arguments":("žluť " * 100)}}]},
+         {"role":"tool","tool_call_id":"z","content":"b"},{"role":"assistant","content":"done"}]' "$note_msgs" > "$tmp/note2.json"
+remove_old_exchanges "$tmp/note2.json" 1
+note="$(jq -r '.[2].content' "$tmp/note2.json")"
+grep -q 'compacted: 182 earlier messages' <<<"$note"
+grep -q '^- web_fetch žluť .*\.\.\.$' <<<"$note"
+grep -q 'n58' <<<"$note"
+grep -Eq '^1[0-9] older calls are not listed\.$' <<<"$note"
+
+jq -n '[{"role":"system","content":"s"},{"role":"user","content":"w"}] + [range(60) |
+  {"role":"assistant","content":null,"tool_calls":[{"id":"l\(.)","type":"function","function":{"name":"run_shell","arguments":("\(.)" + ("x" * 400))}}]}]' > "$tmp/note3.json"
+remove_old_exchanges "$tmp/note3.json" 1
+[ "$(jq '.[2].content | length' "$tmp/note3.json")" -lt 6500 ]
+
 echo "OK: tool-result hygiene preserves transcript structure and rehydrates raw results"

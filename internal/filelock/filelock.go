@@ -73,9 +73,21 @@ func WithExclusiveContext(ctx context.Context, lockPath string, fn func() error)
 	if lockPath == "" {
 		return fn()
 	}
+	return exclusiveContext(ctx, lockPath, fn, func(error) error { return fn() })
+}
+
+// ExclusiveContext is WithExclusiveContext with Exclusive's contract: fn never
+// runs without the lock, whatever kept it from being taken.
+func ExclusiveContext(ctx context.Context, lockPath string, fn func() error) error {
+	return exclusiveContext(ctx, lockPath, fn, func(err error) error { return fmt.Errorf("lock %s: %w", lockPath, err) })
+}
+
+// exclusiveContext is both; cannotLock answers for a file that cannot be
+// opened or locked at all.
+func exclusiveContext(ctx context.Context, lockPath string, fn func() error, cannotLock func(error) error) error {
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return fn()
+		return cannotLock(err)
 	}
 	defer func() { _ = f.Close() }()
 	wait := 25 * time.Millisecond
@@ -85,7 +97,7 @@ func WithExclusiveContext(ctx context.Context, lockPath string, fn func() error)
 			break
 		}
 		if !busy {
-			return fn()
+			return cannotLock(err)
 		}
 		t := time.NewTimer(wait)
 		select {

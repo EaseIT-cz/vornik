@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
@@ -334,5 +337,71 @@ func TestRedactedConfigYAML_MapInput(t *testing.T) {
 	}
 	if strings.Contains(yml, "hunter2") {
 		t.Errorf("password leaked:\n%s", yml)
+	}
+}
+
+// failing1654Writer takes the first 10 bytes and then fails.
+type failing1654Writer struct {
+	header http.Header
+	body   []byte
+}
+
+func (f *failing1654Writer) Header() http.Header {
+	if f.header == nil {
+		f.header = http.Header{}
+	}
+	return f.header
+}
+func (f *failing1654Writer) Write(b []byte) (int, error) {
+	n := min(10-len(f.body), len(b))
+	f.body = append(f.body, b[:n]...)
+	return n, errors.New("write failed")
+}
+func (f *failing1654Writer) WriteHeader(int) {}
+
+// GitHub #1654: a cut-off final copy must surface as an error, not success.
+func TestStreamSupportBundle_CopyErrorIsReturned(t *testing.T) {
+	res := &supportbundle.Result{
+		Files:    map[string][]byte{"a.txt": []byte("hello")},
+		Manifest: supportbundle.Manifest{Mode: "window"},
+	}
+	if _, _, err := streamSupportBundle(&failing1654Writer{}, res); err == nil {
+		t.Fatal("expected non-nil error when the final copy fails")
+	}
+}
+
+// GitHub #1654: max_size above the ceiling is rejected with 400.
+func TestSupportReport_MaxSizeAboveCeilingRejected(t *testing.T) {
+	s := newSupportTestServer(t, "p1")
+	req := withAdminKeyContext(
+		httptest.NewRequest(http.MethodPost, "/api/v1/support-report",
+			strings.NewReader(`{"since":"1h","max_size":`+strconv.Itoa(defaultSupportMaxSize+1)+`}`)),
+		"sk-admin")
+	rec := httptest.NewRecorder()
+	s.SupportReport(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status: %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "VALIDATION_ERROR") {
+		t.Fatalf("body: %s", rec.Body.String())
+	}
+}
+
+// GitHub #1654: a bundle that was cut off is not counted, no error text is put
+// behind the archive's first part, and the length tells the client.
+func TestSupportReport_ACutBundleIsNoSuccess_1654(t *testing.T) {
+	s := newSupportTestServer(t, "p1")
+	var log bytes.Buffer
+	s.logger = zerolog.New(&log)
+	w := &failing1654Writer{}
+	s.SupportReport(w, withAdminKeyContext(httptest.NewRequest(http.MethodPost, "/api/v1/support-report", strings.NewReader(`{"since":"1h"}`)), "sk-admin"))
+	if !strings.Contains(log.String(), "support report was cut off") || strings.Contains(log.String(), "support report generated") {
+		t.Errorf("log: %s", log.String())
+	}
+	if len(w.body) != 10 || bytes.Contains(w.body, []byte("error")) {
+		t.Errorf("body = %q, want the first 10 bytes of the archive", w.body)
+	}
+	if n, _ := strconv.Atoi(w.Header().Get("Content-Length")); n <= 10 {
+		t.Errorf("Content-Length = %d, want the size of the whole archive", n)
 	}
 }

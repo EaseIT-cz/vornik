@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/projectdoctor"
 	"vornik.io/vornik/internal/registry"
 )
@@ -33,6 +34,7 @@ func (b uiSessionBackend) Authenticate(context.Context, auth.Credential) (*auth.
 func sessionUserUIRequest(method, target string, projects []string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	// Simulate a real same-origin browser request. Audit A3 made the
 	// CSRF gate fail closed for cookie-authed mutating requests that
 	// carry no Sec-Fetch-Site / Origin; browsers always send

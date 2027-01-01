@@ -108,13 +108,19 @@ func registerGitRoutes(mux *http.ServeMux, server *Server, authEnabled bool, cap
 	// Build the auth middleware. When auth is disabled, gitHTTPAuth stamps
 	// anonymous context and calls next; when enabled it validates the key
 	// and (for the receive service) the allow_push capability.
+	//
+	// Decided, GitHub #1387: only the admin surface's key list (Enterprise)
+	// counts here, not isAdminClassKey. In Community an admin key is an
+	// ordinary git credential, so this does not widen who can push.
 	adminCheck := func(rawKey string) bool {
 		if server.adminConfig.Enabled {
 			return server.adminConfig.IsAdminKey(rawKey)
 		}
 		return false
 	}
-	authMW := gitHTTPAuth(server.apiKeyRepo, adminCheck, authEnabled)
+	authConfig := BuildAuthConfig(nil, serverAuthOptions(server)...)
+	authConfig.Enabled = authEnabled
+	authMW := gitHTTPAuth(authConfig, adminCheck)
 	uploadHandler := authMW(gitServiceUpload, http.HandlerFunc(server.GitHTTPBackend))
 	receiveHandler := authMW(gitServiceReceive, http.HandlerFunc(server.GitHTTPBackend))
 
@@ -216,15 +222,16 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		metricsHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := extractAPIKey(r)
 			// Accept the dedicated read-only scrape token (constant-time)
-			// OR the admin key. The scrape token lets Prometheus
-			// authenticate without holding admin.
+			// OR the operator's admin key, in both editions (GitHub #1387).
+			// The scrape token lets Prometheus authenticate without
+			// holding admin.
 			// apikey.SecretEqual compares digests, so the timing does not
 			// give away the token's length (GitHub #445); both are checked,
 			// so it does not say which one matched either.
 			okCurrent := apikey.SecretEqual(key, scrapeToken)
 			okPrevious := apikey.SecretEqual(key, previousScrapeToken)
 			okToken := okCurrent || okPrevious
-			if !okToken && (key == "" || !server.adminConfig.IsAdminKey(key)) {
+			if !okToken && (key == "" || !server.isAdminClassKey(key)) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="vornik-metrics"`)
 				http.Error(w, "metrics authentication required (audit A5): present the scrape token or admin key", http.StatusUnauthorized)
 				return
@@ -558,6 +565,10 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		mux.HandleFunc("/api/v1/setup/managed", server.operatorOnly(SurfaceSetupManaged, server.SetupManaged))
 		// GitHub #758: one restart, done by the daemon, when idle and supervised.
 		mux.HandleFunc("/api/v1/setup/apply", server.operatorOnly(SurfaceSetupApply, server.SetupApply))
+		// GitHub #1184: is the running daemon ready for a first question?
+		mux.HandleFunc("/api/v1/setup/health", server.operatorOnly(SurfaceSetupHealth, server.SetupHealth))
+		// GitHub #1164: turn on app sign-in (companion.oauth) from setup.
+		mux.HandleFunc("/api/v1/setup/connect-apps", server.operatorOnly(SurfaceSetupConnectApps, server.SetupConnectApps))
 		mux.HandleFunc("/api/v1/memory/backfill-titles", server.MemoryBackfillTitles)
 		mux.HandleFunc("/api/v1/memory/reclassify-llm", server.MemoryReclassifyLLM)
 		// KG re-flag — operator-driven backfill of isolated entities.
@@ -587,9 +598,9 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		mux.HandleFunc("/api/v1/swarms/", server.apiV1SwarmsHandler)
 		mux.HandleFunc("/api/v1/workflows", server.ListWorkflows)
 		mux.HandleFunc("/api/v1/workflows/", server.apiV1WorkflowsHandler)
-		// Fleet observability — slice C1. Read-only; no admin gate required
-		// (cluster topology is non-sensitive operational data).
-		mux.HandleFunc("/api/v1/cluster", server.ClusterStatus)
+		// Fleet observability (slice C1), read-only. An operator surface: it
+		// lists the nodes' addresses (GitHub #1549).
+		mux.HandleFunc("/api/v1/cluster", server.operatorOnly(SurfaceClusterStatus, server.ClusterStatus))
 
 		// Git smart-HTTP read path (Slice 1). The catch-all prefix route
 		// /api/v1/git/ is registered here; authentication and service-suffix
@@ -627,39 +638,13 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 			// is intentionally NOT guarded.
 			// a2aCallerLimits then bounds the key's rate, budget and daily
 			// quota (#617, amendment 2026-11-06).
-			mux.HandleFunc("/a2a/v1/agents/", a2aScopeGuard(server.a2aCallerLimits(server.a2aHandler.HandleAgentRoute)))
+			// a2aCallerKey keeps a key to the tasks it created (#1745).
+			mux.HandleFunc("/a2a/v1/agents/", a2aScopeGuard(server.a2aCallerLimits(server.a2aCallerKey(server.a2aHandler.HandleAgentRoute))))
 		}
 	} // end region 3: ServeAPI
 
-	// Region 4: provider-webhook ingress (GitHub App, Slack) — on ServeAPI OR ServeWebhooks.
-	if caps.ServeAPI || caps.ServeWebhooks {
-
-		// GitHub App webhook — mounted only when an operator has
-		// configured a github_app block on at least one project and
-		// the service container has wired the handler via
-		// WithGitHubAppWebhookHandler. Leaving the route unmounted
-		// when unconfigured 404s deliveries, which is a clearer
-		// failure mode than a 401 from a stub handler.
-		if server.githubAppWebhook != nil {
-			mux.HandleFunc("/api/v1/github-app/webhook", server.githubAppWebhook)
-		}
-		// Slack Events API webhook — mounted only when an operator has
-		// configured a slack block on at least one project and the
-		// service container has wired the handler via
-		// WithSlackWebhookHandler. Same 404-when-unmounted posture as
-		// the GitHub App route above.
-		if server.slackWebhook != nil {
-			mux.HandleFunc("/api/v1/slack/webhook", server.slackWebhook)
-		}
-
-		// Slack interactivity (steering-button taps). Mounted only when the
-		// parser is wired, so a deployment without Slack 404s rather than
-		// exposing an endpoint that cannot verify anything.
-		if server.slackInteractions != nil {
-			mux.HandleFunc("/api/v1/slack/interactions", server.HandleSlackInteraction)
-		}
-
-	} // end region 4: ServeAPI || ServeWebhooks
+	// Region 4: provider-webhook ingress (GitHub App, Slack).
+	registerProviderWebhookRoutes(mux, server, caps)
 
 	// Region 5: chat proxy, Ollama compat, playbook, internal agent endpoints — only on ServeAPI.
 	if caps.ServeAPI {
@@ -724,6 +709,9 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		// request can start uncounted before the restart (GitHub #290).
 		// POST drains (a TTL lease), DELETE undrains. Admin-class only.
 		mux.HandleFunc("/api/v1/daemon/drain", server.DaemonDrain)
+		// The task drain (GitHub #1340): the scheduler starts no queued task
+		// while it lasts. Same lease, same admin-class check.
+		mux.HandleFunc("/api/v1/daemon/drain/tasks", server.DaemonTaskDrain)
 		// The held start (GitHub #586): GET reports the hold, DELETE releases
 		// it (reload, remove the marker, start work). Admin-class only; one of
 		// the few routes the hold gate lets through (hold.go HoldAllowed).
@@ -798,6 +786,7 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 	// Wrap with API metrics middleware if Prometheus registry is available.
 	if server.metricsRegistry != nil {
 		apiMetrics := NewAPIMetrics(server.metricsRegistry)
+		apiMetrics.Routes = mux
 		server.apiMetrics = apiMetrics
 		handler = apiMetrics.Middleware(handler)
 	}
@@ -1165,6 +1154,10 @@ func (s *Server) apiV1ProjectsHandler(w http.ResponseWriter, r *http.Request) {
 		// delete time so the sweeper picks the project up on the
 		// next tick. Requires the project to be archived first.
 		s.ProjectDeleteNow(w, r, projectID)
+		return
+	} else if rest, ok := strings.CutPrefix(remaining, "/missions"); ok && (rest == "" || rest[0] == '/') {
+		// /projects/{id}/missions... — missions (GitHub #1230)
+		s.Missions(w, r, projectID, rest)
 		return
 	} else if remaining == "/autonomy/evaluations" || remaining == "/autonomy/evaluations/" {
 		// GET /projects/{id}/autonomy/evaluations — list autonomy audit rows
@@ -1599,6 +1592,9 @@ func serverAuthOptions(server *Server) []AuthConfigOption {
 	if server != nil && server.sessionBackend != nil {
 		opts = append(opts, WithSessionBackend(server.sessionBackend))
 	}
+	if server != nil && server.previewHandler != nil {
+		opts = append(opts, func(c *AuthConfig) { c.PreviewHandler = server.previewHandler })
+	}
 	return opts
 }
 
@@ -1631,4 +1627,37 @@ func applyMiddleware(handler http.Handler, cfg *config.Config, server *Server) h
 func SetupRoutes(server *Server, cfg *config.Config) http.Handler {
 	router := NewRouter(server, cfg)
 	return router.Handler()
+}
+
+// registerProviderWebhookRoutes mounts the GitHub App and Slack ingress. These
+// events have no relay, so a node that only relays does not serve them: it would
+// file them in its own database, which no worker reads (GitHub #1566).
+func registerProviderWebhookRoutes(mux *http.ServeMux, server *Server, caps config.NodeCapabilities) {
+	if !caps.ServeAPI && (!caps.ServeWebhooks || caps.RelayMode) {
+		return
+	}
+	// GitHub App webhook — mounted only when an operator has
+	// configured a github_app block on at least one project and
+	// the service container has wired the handler via
+	// WithGitHubAppWebhookHandler. Leaving the route unmounted
+	// when unconfigured 404s deliveries, which is a clearer
+	// failure mode than a 401 from a stub handler.
+	if server.githubAppWebhook != nil {
+		mux.HandleFunc("/api/v1/github-app/webhook", server.githubAppWebhook)
+	}
+	// Slack Events API webhook — mounted only when an operator has
+	// configured a slack block on at least one project and the
+	// service container has wired the handler via
+	// WithSlackWebhookHandler. Same 404-when-unmounted posture as
+	// the GitHub App route above.
+	if server.slackWebhook != nil {
+		mux.HandleFunc("/api/v1/slack/webhook", server.slackWebhook)
+	}
+
+	// Slack interactivity (steering-button taps). Mounted only when the
+	// parser is wired, so a deployment without Slack 404s rather than
+	// exposing an endpoint that cannot verify anything.
+	if server.slackInteractions != nil {
+		mux.HandleFunc("/api/v1/slack/interactions", server.HandleSlackInteraction)
+	}
 }

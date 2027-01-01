@@ -26,6 +26,10 @@ type TraceCacheErasureStore interface {
 
 type noArtifacts struct{}
 
+func (noArtifacts) EraseDocument(context.Context, string) (datasubject.ArtifactErasureCounts, string, error) {
+	return datasubject.ArtifactErasureCounts{}, "", nil
+}
+
 func (noArtifacts) EraseArtifact(context.Context, string) (datasubject.ArtifactErasureCounts, error) {
 	return datasubject.ArtifactErasureCounts{}, nil
 }

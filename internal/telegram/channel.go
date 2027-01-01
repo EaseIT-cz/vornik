@@ -39,6 +39,23 @@ func (c *Channel) Name() string { return "telegram" }
 // (web-chat-design.md §4.2; the service's parity test checks the pairing).
 func (c *Channel) CanDeliverLater() bool { return true }
 
+// MayStillRead reports whether the person of a private chat may read a
+// project's results now; without a project, whether they may use the bot
+// (conversation.MayStillRead, GitHub #1417). A private chat's id is its
+// person's, whoever the caller names. A group has no one person to ask about.
+func (c *Channel) MayStillRead(sessionID, _, projectID string) bool {
+	chatID, err := parseTelegramSessionID(sessionID)
+	switch {
+	case err != nil:
+		return false
+	case chatID <= 0:
+		return true
+	case projectID == "":
+		return c.bot.authorize(chatID).Allowed
+	}
+	return c.bot.UserCanAccessProject(chatID, projectID)
+}
+
 // Start satisfies the conversation.Channel interface. The receiver
 // argument is unused — Bot drives dispatch via SetReceiver, not the
 // Channel. Delegates to Bot.Start so daemons that lifecycle the bot
@@ -71,16 +88,18 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 	}
 	// A message carrying interactive buttons (a steering/approval prompt)
 	// renders as an inline keyboard, never as voice — the operator taps a
-	// choice. The sent message id isn't needed downstream (the edit-to-
-	// recorded path uses the callback query's message id), so return "".
+	// choice.
 	if len(msg.Buttons) > 0 {
 		markup := inlineMarkupFromButtons(msg.Buttons)
-		if err := c.bot.sendMessageWithMarkup(ctx, chatID, msg.Text, &markup); err != nil {
+		id, err := c.bot.sendPromptGetID(ctx, chatID, msg.Text, &markup, nil)
+		if err != nil {
 			return "", err
 		}
-		return "", nil
+		c.bot.taskNotices.Sent(ctx, "telegram", msg, strconv.FormatInt(id, 10))
+		return strconv.FormatInt(id, 10), nil
 	}
-	voiceMode := c.bot.shouldReplyAsVoice(chatID)
+	// A value to copy is no use when it is read aloud, so it goes as text.
+	voiceMode := c.bot.shouldReplyAsVoice(chatID) && !credentialPlaceRE.MatchString(msg.Text)
 	c.bot.logger.Info().
 		Int64("chat_id", chatID).
 		Int("text_len", len(msg.Text)).
@@ -95,6 +114,7 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 				Int64("chat_id", chatID).
 				Str("message_id", sentID).
 				Msg("telegram channel.Send: voice reply delivered")
+			c.bot.taskNotices.Sent(ctx, "telegram", msg, sentID)
 			return sentID, nil
 		}
 		if sendErr != nil {
@@ -106,7 +126,7 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 		}
 		// Fall through to text send.
 	}
-	id, err := c.bot.sendMessageGetID(ctx, chatID, msg.Text)
+	id, err := c.bot.sendMessageGetID(ctx, chatID, c.bot.fillCredentials(ctx, chatID, msg.Text))
 	if err != nil {
 		return "", err
 	}
@@ -114,6 +134,7 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 		Int64("chat_id", chatID).
 		Int64("message_id", id).
 		Msg("telegram channel.Send: text reply delivered")
+	c.bot.taskNotices.Sent(ctx, "telegram", msg, strconv.FormatInt(id, 10))
 	return strconv.FormatInt(id, 10), nil
 }
 
@@ -230,6 +251,8 @@ type telegramStream struct {
 	buf        string
 	lastEdit   time.Time
 	terminated error
+	// growthOver: an edit in mid-answer failed, so only Close edits again (#1394).
+	growthOver bool
 	// status is the turn's progress line, shown above buf while the turn
 	// runs and removed by Close (#642). statusShown records that an edit
 	// carried one, so Close clears it even with no text.
@@ -240,8 +263,8 @@ type telegramStream struct {
 // Append appends text to the accumulated stream body. Edits the
 // upstream message at most once per minEditEvery; intermediate
 // appends are buffered and flushed on the next edit or on Close.
-// Returns a terminal error if the upstream edit fails or if the
-// stream was already closed.
+// Returns an error only once the stream was closed: a failed edit
+// leaves the text to Close (#1394).
 func (s *telegramStream) Append(text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,12 +272,12 @@ func (s *telegramStream) Append(text string) error {
 		return s.terminated
 	}
 	s.buf += text
-	return s.flushLocked()
+	s.flushLocked()
+	return nil
 }
 
 // setStatus shows the turn's progress line above the text, under the same
-// edit floor as Append. A failed edit is terminal, as for Append; the
-// receiver then falls back to one Send. Caller does not hold s.mu.
+// edit floor as Append. Caller does not hold s.mu.
 func (s *telegramStream) setStatus(status string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,20 +285,25 @@ func (s *telegramStream) setStatus(status string) {
 		return
 	}
 	s.status = status
-	_ = s.flushLocked()
+	s.flushLocked()
 }
 
 // flushLocked edits the message if the edit floor allows. Caller holds s.mu.
-func (s *telegramStream) flushLocked() error {
-	if time.Since(s.lastEdit) < s.minEditEvery {
-		return nil
+//
+// Telegram may have applied an edit whose reply was lost. Reported as an error,
+// it made the receiver send the whole answer beside the edited one, so Close's
+// repeated edit decides instead (#1394).
+func (s *telegramStream) flushLocked() {
+	if s.growthOver || time.Since(s.lastEdit) < s.minEditEvery {
+		return
 	}
-	if err := s.edit(); err != nil {
-		s.terminated = err
-		return err
+	// One that Telegram refuses is not made again: the next carries its text.
+	if err := s.edit(s.bot.editMessageText, streamEditTimeout); err != nil {
+		s.growthOver = true
+		s.bot.logger.Warn().Err(err).Int64("chat_id", s.chatID).
+			Msg("telegram: an edit in mid-answer failed; the final edit will show the whole answer")
 	}
 	s.lastEdit = time.Now()
-	return nil
 }
 
 // rendered is what an edit shows: the status above the text while the turn
@@ -292,7 +320,8 @@ func (s *telegramStream) rendered() string {
 }
 
 // Close flushes any buffered Append delta as a final edit and marks
-// the stream terminated. Returns the Telegram message_id of the
+// the stream terminated. Its error means that the answer may not have
+// arrived, and the receiver sends it whole. Returns the Telegram message_id of the
 // edited message as a decimal string, matching Channel.Send.
 // Idempotent: a second Close returns ErrStreamClosed.
 func (s *telegramStream) Close() (string, error) {
@@ -306,13 +335,15 @@ func (s *telegramStream) Close() (string, error) {
 	// (#642). With no text, a shown status is replaced by the placeholder.
 	s.status = ""
 	if s.buf != "" || s.statusShown {
-		if err := s.edit(); err != nil {
+		if err := s.edit(s.bot.editFinalText, streamEditTimeout+telegramRetryAfterCap); err != nil {
 			s.terminated = err
 			return "", err
 		}
 	}
 	// Art 50(2): the complete streamed reply, as the last edit sent it.
-	s.bot.recordAIText(context.WithoutCancel(s.ctx), editText(s.buf))
+	ctx := context.WithoutCancel(s.ctx)
+	sent, _ := editText(s.bot.fillCredentials(ctx, s.chatID, s.buf))
+	s.bot.recordAIText(ctx, sent)
 	s.terminated = ErrStreamClosed
 	return strconv.FormatInt(s.messageID, 10), nil
 }
@@ -328,10 +359,10 @@ const streamEditTimeout = 15 * time.Second
 // flush, and the notice that says the reply was cut off, were refused on the
 // expired context and the chat kept a partial preview that read like a
 // finished answer.
-func (s *telegramStream) edit() error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), streamEditTimeout)
+func (s *telegramStream) edit(send func(ctx context.Context, chatID, messageID int64, text string) error, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), limit)
 	defer cancel()
-	body := s.rendered()
+	body := s.bot.fillCredentials(ctx, s.chatID, s.rendered())
 	if body == "" {
 		body = telegramStreamPlaceholder
 	}
@@ -340,7 +371,7 @@ func (s *telegramStream) edit() error {
 	if s.status != "" {
 		s.statusShown = true
 	}
-	return s.bot.editMessageText(ctx, s.chatID, s.messageID, body)
+	return send(ctx, s.chatID, s.messageID, body)
 }
 
 // ErrStreamClosed is the terminal sentinel returned by Append and
@@ -382,6 +413,10 @@ func MessageToChannelMessage(msg *Message) conversation.ChannelMessage {
 	}
 	if msg.Username != "" {
 		cs["telegram_username"] = msg.Username
+	}
+	// Each member's words carry their name (GitHub #1751).
+	if who := groupSender(msg); who != "" {
+		cs[conversation.ChannelSpecificSender] = who
 	}
 	if msg.FileID != "" {
 		cs["telegram_file_id"] = msg.FileID
@@ -457,6 +492,7 @@ func MessageToChannelMessage(msg *Message) conversation.ChannelMessage {
 		SessionID:       strconv.FormatInt(msg.ChatID, 10),
 		SpeakerID:       speakerID,
 		Text:            msg.Text,
+		Typed:           !msg.NotOwnWords && !msg.IsVoice && msg.FileID == "" && msg.FileName == "" && msg.UserID != 0,
 		Attachments:     attachments,
 		InReplyTo:       inReplyTo,
 		ThreadID:        threadID,

@@ -1,12 +1,13 @@
 package main
 
 // #938: an agent installs Vornik from one public page. The page is generated
-// from AGENTS.md (Trust & safety plus Runbook A), so AGENTS.md stays the one
+// from AGENTS-SETUP.md (Trust & safety plus Runbook A), so AGENTS-SETUP.md stays the one
 // source; Runbook A opens with a freshness check and its A4 calls
 // setup/apply, handling every refusal the handler can give.
 // Design: installation-onboarding-guide-design.md, Amendment 2026-11-27 (#938).
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,7 +45,7 @@ func section(t *testing.T, doc, start, stop string) string {
 }
 
 func TestAgentStart_GeneratesFromAgentsMD_938(t *testing.T) {
-	agents := readRepoFile(t, "AGENTS.md")
+	agents := readRepoFile(t, "AGENTS-SETUP.md")
 	page, err := renderAgentStart(agents)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestAgentStart_GeneratesFromAgentsMD_938(t *testing.T) {
 	} {
 		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(part), "---"))
 		if !strings.Contains(page, part) {
-			t.Errorf("page does not hold this AGENTS.md section verbatim:\n%.200s", part)
+			t.Errorf("page does not hold this AGENTS-SETUP.md section verbatim:\n%.200s", part)
 		}
 	}
 	if !strings.Contains(page, "### A0.") {
@@ -80,13 +81,13 @@ func TestAgentStart_GeneratesFromAgentsMD_938(t *testing.T) {
 		t.Error("page carries more than Trust & safety and Runbook A")
 	}
 
-	// An AGENTS.md without either section is an error, never an empty page.
+	// An AGENTS-SETUP.md without either section is an error, never an empty page.
 	for _, broken := range []string{
 		strings.Replace(agents, "## Trust & safety", "## Trust", 1),
 		strings.Replace(agents, "## Runbook A", "## Runbook Z", 1),
 	} {
 		if _, err := renderAgentStart(broken); err == nil {
-			t.Error("renderAgentStart accepted an AGENTS.md missing a section")
+			t.Error("renderAgentStart accepted an AGENTS-SETUP.md missing a section")
 		}
 	}
 }
@@ -104,12 +105,12 @@ func TestAgentStart_DriftFails_938(t *testing.T) {
 			t.Fatalf("docs-gen-check's GEN_PATHS does not list %s, so a stale page passes lint", agentStartPage)
 		}
 	}
-	page, err := renderAgentStart(readRepoFile(t, "AGENTS.md"))
+	page, err := renderAgentStart(readRepoFile(t, "AGENTS-SETUP.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if committed := readRepoFile(t, agentStartPage); committed != genHeader+page {
-		t.Errorf("%s differs from what docs-gen agent-start writes for the committed AGENTS.md; run `go run ./cmd/docs-gen agent-start`", agentStartPage)
+		t.Errorf("%s differs from what docs-gen agent-start writes for the committed AGENTS-SETUP.md; run `go run ./cmd/docs-gen agent-start`", agentStartPage)
 	}
 }
 
@@ -120,7 +121,7 @@ var statusByName = map[string]string{
 }
 
 func TestAgentsMD_A4UsesSetupApply_938(t *testing.T) {
-	a4 := section(t, readRepoFile(t, "AGENTS.md"), "### A4.", "### ")
+	a4 := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "### A4.", "### ")
 	for _, want := range []string{
 		"-X POST http://localhost:8080/api/v1/setup/apply",
 		"systemctl --user restart vornik", // the fallback stays
@@ -175,7 +176,7 @@ func symmetricDiff(a, b map[string]bool) []string {
 }
 
 func TestAgentsMD_RunbookAStartsWithTheFreshnessCheck_938(t *testing.T) {
-	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	runbook := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Runbook A", "## ")
 	first := regexp.MustCompile(`(?m)^### .*$`).FindString(runbook)
 	if !strings.HasPrefix(first, "### A0.") {
 		t.Fatalf("Runbook A's first step is %q, want A0 (the freshness check)", first)
@@ -230,7 +231,7 @@ func TestH2Section_IgnoresHeadingsInsideFences_938(t *testing.T) {
 // (which exports VORNIK_API_KEY) in each block and sends the key on each
 // call.
 func TestAgentsMD_RunbookASendsTheInstallKey_938(t *testing.T) {
-	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	runbook := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Runbook A", "## ")
 	for _, line := range strings.Split(runbook, "\n") {
 		if strings.Contains(line, "curl ") && strings.Contains(line, "/api/v1/") && !strings.Contains(line, "X-API-Key") {
 			t.Errorf("an API call in Runbook A sends no key: %s", strings.TrimSpace(line))
@@ -267,7 +268,7 @@ func TestAgentsMD947_RunbookUsesTheSeededAssistant(t *testing.T) {
 	if _, err := os.Stat(filepath.Join("..", "..", "configs", "projects", seeded+".yaml")); err != nil {
 		t.Fatalf("the installer seeds no %s: %v", seeded, err)
 	}
-	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	runbook := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Runbook A", "## ")
 	_, after, found := strings.Cut(runbook, "### A3.")
 	if !found {
 		t.Fatal("no A3 in Runbook A")
@@ -293,7 +294,7 @@ func TestAgentsMD947_RunbookUsesTheSeededAssistant(t *testing.T) {
 // from `task get`, which never shows it; `task tail` prints it after
 // "--- persisted ---".
 func TestAgentsMD947_A5AsksAQuestionAndReadsTheAnswerFromTail(t *testing.T) {
-	a5 := section(t, readRepoFile(t, "AGENTS.md"), "### A5.", "---")
+	a5 := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "### A5.", "---")
 	if strings.Contains(a5, "Say hello") {
 		t.Error("A5 submits a greeting, which the assistant's router refuses with ROUTE_NO_FIT")
 	}
@@ -306,7 +307,7 @@ func TestAgentsMD947_A5AsksAQuestionAndReadsTheAnswerFromTail(t *testing.T) {
 // could never pass ("memory subsystem not wired"). A2 turns keyword-only
 // memory on.
 func TestAgentsMD940_A2TurnsOnKeywordOnlyMemory(t *testing.T) {
-	a2 := section(t, readRepoFile(t, "AGENTS.md"), "### A2.", "### ")
+	a2 := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "### A2.", "### ")
 	if !strings.Contains(a2, `memory/commit`) || !strings.Contains(a2, `{"enabled":true,"keyword_only":true}`) {
 		t.Error(`A2's memory commit does not send {"enabled":true,"keyword_only":true}`)
 	}
@@ -323,7 +324,7 @@ const connectExistingHeading = "### Connect to an existing Vornik"
 // Vornik. A0 asks first, and the connect section never touches setup or the
 // operator's key.
 func TestAgentsMD_AsksAboutAnExistingVornikBeforeInstalling_1207(t *testing.T) {
-	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	runbook := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Runbook A", "## ")
 	ask := strings.Index(runbook, "Do you already have a Vornik")
 	local := strings.Index(runbook, "localhost:8080/api/v1/setup/status")
 	if ask < 0 || local < 0 || ask > local {
@@ -339,7 +340,7 @@ func TestAgentsMD_AsksAboutAnExistingVornikBeforeInstalling_1207(t *testing.T) {
 			t.Errorf("the connect section names %q: it must not use the local install's key, setup calls or the installer against someone else's instance", forbidden)
 		}
 	}
-	page, err := renderAgentStart(readRepoFile(t, "AGENTS.md"))
+	page, err := renderAgentStart(readRepoFile(t, "AGENTS-SETUP.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +355,7 @@ func TestAgentsMD_AsksAboutAnExistingVornikBeforeInstalling_1207(t *testing.T) {
 // anyone who can sign in to the console, so it is tied to signing in, not to
 // a managed instance's owner.
 func TestAgentsMD_ConnectNamesBothWaysToAKey_1212(t *testing.T) {
-	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	runbook := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Runbook A", "## ")
 	i := strings.Index(runbook, connectExistingHeading)
 	if i < 0 {
 		t.Fatalf("Runbook A has no %q section", connectExistingHeading)
@@ -369,5 +370,68 @@ func TestAgentsMD_ConnectNamesBothWaysToAKey_1212(t *testing.T) {
 	signIn := strings.LastIndex(connect[:page], "sign in")
 	if signIn < 0 || page-signIn > 200 {
 		t.Error("the connect section names /ui/companion without tying it to signing in to the console")
+	}
+}
+
+// GitHub #1242: CLAUDE.md imports AGENTS.md, so its text is sent with every
+// request of an agent that changes the code. The runbooks were two thirds of
+// it. They stay in AGENTS-SETUP.md, and AGENTS.md says where they are.
+func TestAgentsMD1242_HoldsTheRulesAndNotTheRunbooks(t *testing.T) {
+	rules := readRepoFile(t, "AGENTS.md")
+	if strings.Contains(rules, "\n## Runbook") || !strings.Contains(rules, "(AGENTS-SETUP.md)") {
+		t.Error("AGENTS.md holds a runbook, or no longer points to AGENTS-SETUP.md")
+	}
+	const limit = 12000 // about 3k tokens; 10.2k characters when written
+	if len(rules) > limit {
+		t.Errorf("AGENTS.md is %d characters, over %d: every request pays for it. Shorten a rule or move its history to https://docs.vornik.io", len(rules), limit)
+	}
+	for n := 1; n <= 10; n++ { // code comments cite the sections by number
+		if !strings.Contains(rules, fmt.Sprintf("\n## %d. ", n)) {
+			t.Errorf("AGENTS.md has no section %d", n)
+		}
+	}
+}
+
+// #944, the acceptance run (2026-12-25): Claude Code read the page through a
+// summarising fetch, ran the installer and stopped, because its summary held
+// only A1. Both agents then met a sudo they could not answer, twice, and
+// neither had a private way to take the LLM key.
+func TestAgentStart_SaysWhereTheJobEndsAndHowToReadIt_944(t *testing.T) {
+	header, _, _ := strings.Cut(agentStartHeader, "Some steps stay with you")
+	for _, want := range []string{
+		"https://raw.githubusercontent.com/EaseIT-cz/vornik/main/" + agentStartPage,
+		"steps A0 to A5", "COMPLETED",
+	} {
+		if !strings.Contains(header, want) {
+			t.Errorf("the page's opening does not name %q", want)
+		}
+	}
+}
+
+func TestAgentsMD_TheUserTypesTheSecrets_944(t *testing.T) {
+	doc := readRepoFile(t, "AGENTS-SETUP.md")
+	a1 := section(t, doc, "### A1.", "### ")
+	packages := strings.Index(a1, "apt-get install -y podman podman-compose git curl")
+	installer := strings.Index(a1, "bash quickstart.sh")
+	if packages < 0 || installer < 0 || packages > installer {
+		t.Errorf("A1 must give the user the package command before it runs the installer (packages at %d, installer at %d)", packages, installer)
+	}
+	a2 := section(t, doc, "### A2.", "### ")
+	if strings.Contains(a2, "<KEY>") {
+		t.Error("A2 has the agent put the LLM key in a command")
+	}
+	if !strings.Contains(a2, "read -rsp") || strings.Count(a2, "${VORNIK_CHAT_API_KEY:-}") != 2 {
+		t.Error("A2 must have the user enter the key hidden, and validate and commit read it from the environment")
+	}
+}
+
+// #944: the page said the install sends nothing to us, while telemetry is on
+// by default and a run without a terminal never asks.
+func TestAgentsMD_NamesTelemetryAndItsSwitch_944(t *testing.T) {
+	trust := section(t, readRepoFile(t, "AGENTS-SETUP.md"), "## Trust & safety", "## ")
+	for _, want := range []string{"telemetry.vornik.io", "on by default", "VORNIK_TELEMETRY=off"} {
+		if !strings.Contains(trust, want) {
+			t.Errorf("Trust & safety does not name %q", want)
+		}
 	}
 }

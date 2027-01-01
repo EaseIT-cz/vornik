@@ -247,6 +247,21 @@ func TestBacklogDeposit_SecretInDetail_Rejected(t *testing.T) {
 	require.Empty(t, fx.readBacklog(t))
 }
 
+// GitHub #1433: Vornik's own key is refused like another provider's; the
+// characters the console shows of it are not a key.
+func TestBacklogDeposit_VornikKey_1433(t *testing.T) {
+	for detail, want := range map[string]string{
+		"the log holds sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU":                   "rejected",
+		"a connector's token (#1438) vo_at_Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StUv1Wx3Yz5Ab7C": "rejected",
+		"the key sk-vornik-Ab was refused":                                               "accepted",
+	} {
+		fx := newBacklogDepositFixture(t, "", nil, nil)
+		req := baseDepositReq("task-1", "a key in the log output")
+		req.Detail = detail
+		require.Equal(t, want, decodeBacklogDepositResponse(t, postBacklogDeposit(t, fx.server, req, nil)).Status, detail)
+	}
+}
+
 // --- Step 1: field validation ---------------------------------------------
 
 func TestBacklogDeposit_FieldValidation(t *testing.T) {

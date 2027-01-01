@@ -488,11 +488,33 @@ func (h *hookedStreamingChannel) StreamingSend(_ context.Context, sessionID stri
 	return st, nil
 }
 
-// TestChannelReceiver_StreamCloseError_AfterPartialDoesNotDuplicate —
-// when Close errors after text has already been streamed, the receiver
-// must not send a second full reply. Telegram users otherwise see two
-// near-identical messages for tool-use turns.
-func TestChannelReceiver_StreamCloseError_AfterPartialDoesNotDuplicate(t *testing.T) {
+// GitHub #1326 (found by review, 2026-12-24): a stream that broke after part of
+// the reply was shown stayed cut off without a word. The whole reply follows
+// once, and says why it is there.
+func TestChannelReceiver_1326_ABrokenStreamIsFollowedByTheWholeReply(t *testing.T) {
+	broken := errors.New("edit failed")
+	for name, breakIt := range map[string]func(*stubStream){
+		"an append fails": func(s *stubStream) { s.setAppendErr(broken) },
+		"the close fails": func(s *stubStream) { s.setCloseErr(broken) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ch := &stubStreamingChannel{stubChannel: stubChannel{name: "stub"}}
+			agent := &stubAgent{streamingTokens: []string{"The answer"}, streamingResult: Result{Text: "The answer is forty."}}
+			agent.onAfterTokens = func() { breakIt(ch.lastStream()) }
+			if err := (&ChannelReceiver{Channel: ch, Agent: agent}).Receive(context.Background(), conversation.ChannelMessage{SessionID: "s", Text: "q"}); err != nil {
+				t.Fatal(err)
+			}
+			sent := ch.sentCopy()
+			if len(sent) != 1 || !strings.Contains(sent[0].Text, "may be incomplete") || !strings.HasSuffix(sent[0].Text, "The answer is forty.") {
+				t.Fatalf("sent = %+v, want the whole reply once, with the reason", sent)
+			}
+		})
+	}
+}
+
+// When Close errors after text has been streamed, how much of it was shown is
+// unknown, so the reply is sent again, marked (#1326; before, nothing was).
+func TestChannelReceiver_StreamCloseError_AfterPartialSendsTheReplyMarked(t *testing.T) {
 	preStream := &stubStream{closeErr: errors.New("close failed")}
 	ch := &hookedStreamingChannel{
 		stubStreamingChannel: &stubStreamingChannel{stubChannel: stubChannel{name: "stub"}},
@@ -509,12 +531,12 @@ func TestChannelReceiver_StreamCloseError_AfterPartialDoesNotDuplicate(t *testin
 	}
 
 	sent := ch.sentCopy()
-	if len(sent) != 0 {
-		t.Errorf("fallback Send = %+v, want no duplicate after partial stream", sent)
+	if len(sent) != 1 || sent[0].Text != brokenStreamLead+"full reply" {
+		t.Errorf("fallback Send = %+v, want the reply once, marked", sent)
 	}
 }
 
-func TestChannelReceiver_StreamCloseError_AfterFinalAppendDoesNotDuplicate(t *testing.T) {
+func TestChannelReceiver_StreamCloseError_AfterFinalAppendSendsTheReplyMarked(t *testing.T) {
 	preStream := &stubStream{closeErr: errors.New("close failed")}
 	ch := &hookedStreamingChannel{
 		stubStreamingChannel: &stubStreamingChannel{stubChannel: stubChannel{name: "stub"}},
@@ -530,8 +552,8 @@ func TestChannelReceiver_StreamCloseError_AfterFinalAppendDoesNotDuplicate(t *te
 	if got := strings.Join(preStream.deltas, ""); got != "full reply" {
 		t.Errorf("streamed text = %q, want full reply", got)
 	}
-	if sent := ch.sentCopy(); len(sent) != 0 {
-		t.Errorf("fallback Send = %+v, want no duplicate after final append", sent)
+	if sent := ch.sentCopy(); len(sent) != 1 || sent[0].Text != brokenStreamLead+"full reply" {
+		t.Errorf("fallback Send = %+v, want the reply once, marked", sent)
 	}
 }
 

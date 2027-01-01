@@ -14,6 +14,9 @@ import { fileURLToPath } from "node:url";
 
 // 0.2.0: the delegate and knowledge skills follow the Codex copies' wording
 // change (GitHub #1198).
+// 0.4.6: the backlog deposit script refuses a Vornik key (GitHub #1433).
+// 0.4.5: the backlog deposit script refuses a PGP private key (GitHub #1426).
+// 0.4.4: the backlog deposit script refuses a Telegram bot token (GitHub #1404).
 // 0.4.3: the public copy of the backlog command finds docs/BACKLOG.md in your
 // repository again (GitHub #1329).
 // 0.4.2: the delegate and knowledge skills give one command that prints the
@@ -23,7 +26,8 @@ import { fileURLToPath } from "node:url";
 // 0.4.0: configure-vornik helps pick the model for every role and memory step
 // (GitHub #1192).
 // 0.3.0: the delegate skill follows the one shared text (GitHub #1213).
-const VERSION = "0.4.3";
+// 0.4.7: the backlog deposit script refuses a connector's token (GitHub #1438).
+const VERSION = "0.4.7";
 const TESTED_OPENCODE = "1.14.37";
 void VERSION; void TESTED_OPENCODE; // read by vornikctl companion doctor, not here
 

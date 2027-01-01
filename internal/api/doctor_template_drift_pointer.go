@@ -30,102 +30,115 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkDispatcherRole":        "dispatcher_role",
 	"checkRoleLibrary":           "role_library",
 	"checkRoleOutputCap":         "role_output_cap",      // names a role's model, reasoning level and maxTokens (#1074)
+	"checkRoleThinkingCap":       "role_thinking_cap",    // names a role's reasoning, reasoningBudgetTokens and maxTokens (#1259)
 	"checkMCPRoleUnreachable":    "mcp_role_unreachable", // names projects and their swarms' role tools (#1216)
+	"checkProjectToolList":       "project_tool_list",    // names projects' and roles' tool lists (#1275)
+	"checkForgeFeatures":         "forge_features",       // names projects' forge keys (#1138)
 
 	// Do not report on the content of a deployed config file (runtime state,
 	// the database, images, secrets, the host, or config.yaml itself).
-	"checkConfigTemplateDrift":     "",
-	"checkScraperUnregistered":     "", // config.yaml's mcp.servers and a running service (#1216)
-	"checkAgentImages":             "",
-	"checkAgentImageUID":           "",
-	"checkAgentLLMAPIKey":          "",
-	"checkAgentLLMTopology":        "",
-	"checkAgentDaemonReach":        "",
-	"checkAgentModelCircuits":      "",
-	"checkAPIKeyStrength":          "",
-	"checkAPISecurityPosture":      "",
-	"checkDBCredentialStrength":    "", // config.yaml / env secrets (#412)
-	"checkDBListenExposure":        "", // host sockets (#412)
-	"checkDBPoolHeadroom":          "", // server connection limits, not config content (#1042)
-	"checkCredentialReuse":         "", // config.yaml / env secrets (#412)
-	"checkAutonomyBudgetGuard":     "",
-	"checkBreachDeadlines":         "",
-	"checkBudgetUtilisation":       "",
-	"checkBuildProvenance":         "",
-	"checkConfigClassCompat":       "",
-	"checkConfigCRLF":              "",
-	"checkConfigSecretHygiene":     "",
-	"checkConfigValidation":        "",
-	"checkConnectorAuth":           "",
-	"checkMCPOAuthTokensSealed":    "",
-	"checkCostAttribution":         "",
-	"checkDatabaseSchema":          "",
-	"checkPostgresCollation":       "", // #1194: names databases and versions, no config content
-	"checkEnvFileFreshness":        "",
-	"checkEvalSuiteLint":           "",
-	"checkFallbackRungs":           "",
-	"checkGatewayHealthy":          "",
-	"checkGitConfigComposition":    "",
-	"checkImageFreshness":          "",
-	"checkLegacyImageNames":        "",
-	"checkLeaderLocksHealth":       "",
-	"checkVerificationSources":     "", // #1062: measures stored verdicts, names no config
-	"checkModelCallsLive":          "",
-	"checkHealingJudgeFamily":      "",
-	"checkModelCircuits":           "",
-	"checkModelHealth":             "",
-	"checkModelRouteCoverage":      "",
-	"checkChatModelFallback":       "",
-	"checkOrphanedWatchers":        "",
-	"checkOrphanFKRows":            "",
-	"checkOrphanWorktrees":         "",
-	"checkPreservedWork":           "",
-	"checkPodmanConfig":            "",
-	"checkPricingCoverage":         "",
-	"checkPricingDrift":            "",
-	"checkProjectConfigSkew":       "",
-	"checkProjectDependencies":     "",
-	"checkRetentionEnabled":        "",
-	"checkSyntheticVoiceReplies":   "",
-	"checkSchemaGateDrift":         "",
-	"checkScraperProfileFreshness": "",
-	"checkSecretsPermissions":      "",
-	"checkSlackSlashCommand":       "",
-	"checkStaleLeases":             "",
-	"checkStuckExecutions":         "",
-	"checkSubjectRequestDeadlines": "",
-	"checkAIOutputMarking":         "",
-	"checkTaskStateAudit":          "",
-	"checkToolAuditRedaction":      "",
-	"checkRedactionSeams":          "",
-	"checkUnclassifiedShare":       "",
-	"checkUndeclaredConfigKeys":    "",
-	"checkStartHeld":               "",
-	"checkMemoryTextDamage":        "",
-	"checkWebWritesInsecure":       "",
-	"checkSecretStoreKey":          "",
-	"checkCredentialsInEnvFiles":   "",
-	"checkApproverDevices":         "",
-	"checkAgentNamespaceBudget":    "",
-	"checkAgentRefusalBurst":       "",
-	"checkA2ACorpusWalk":           "",
-	"checkRemindersUndelivered":    "",
-	"checkRestoreReload":           "",
-	"checkMemorySensitivityCap":    "",
-	"checkAgentChangeStaysApplied": "",
-	"checkAgentModelCatalogue":     "", // config.yaml (agent_admin.models), not a deployed config file
-	"checkProvenanceClone":         "", // project memory.provenance_clone; a daemon-only clone, not a deployed config file
-	"checkStuckBrokerActions":      "",
-	"checkCompanionSubscriptions":  "", // GitHub #1115: subscription rows, never config content
-	"checkCompanionPushAbandoned":  "", // GitHub #1149: push rows and a target's host, never config content
-	"checkBrokerAuditChannel":      "", // a running broker's /health, not deployed config content
-	"checkMCPProjectConnections":   "",
-	"checkMCPCallFailures":         "", // #1010: call outcomes, not deployed config
-	"checkModelTemplateRefusals":   "", // #1014: refusals seen since start, not deployed config
-	"checkAgentReadRejudge":        "",
-	"checkAgentCGNATConnections":   "", // approved agent connections' resolved addresses, not a deployed config file
-	"checkAgentPrivateHostsUnused": "", // agent_admin.private_api_hosts against approved agent connections, not a deployed config file
-	"checkWorkspaceCanonical":      "",
+	"checkConfigTemplateDrift":      "",
+	"checkScraperToken":             "", // a running service and config.yaml's entry (#1711)
+	"checkScraperUnregistered":      "", // config.yaml's mcp.servers and a running service (#1216)
+	"checkAgentImages":              "",
+	"checkAgentImageUID":            "",
+	"checkAgentImageRelease":        "", // the installed image and the release, no config content (#1291)
+	"checkProjectFoldersShared":     "", // the cluster's nodes and config.yaml (#1543)
+	"checkAgentLLMAPIKey":           "",
+	"checkAgentLLMTopology":         "",
+	"checkAgentDaemonReach":         "",
+	"checkAgentModelCircuits":       "",
+	"checkAPIKeyStrength":           "",
+	"checkAPISecurityPosture":       "",
+	"checkDBCredentialStrength":     "", // config.yaml / env secrets (#412)
+	"checkDBListenExposure":         "", // host sockets (#412)
+	"checkDBPoolHeadroom":           "", // server connection limits, not config content (#1042)
+	"checkCredentialReuse":          "", // config.yaml / env secrets (#412)
+	"checkAutonomyBudgetGuard":      "",
+	"checkBreachDeadlines":          "",
+	"checkBudgetUtilisation":        "",
+	"checkBuildProvenance":          "",
+	"checkConfigClassCompat":        "",
+	"checkConfigCRLF":               "",
+	"checkConfigSecretHygiene":      "",
+	"checkConfigValidation":         "",
+	"checkConnectorAuth":            "",
+	"checkMCPOAuthTokensSealed":     "",
+	"checkToolCredentialNames":      "", // config.yaml's secrets.tool_credentials (#1383)
+	"checkCostAttribution":          "",
+	"checkDatabaseSchema":           "",
+	"checkPostgresCollation":        "", // #1194: names databases and versions, no config content
+	"checkEnvFileFreshness":         "",
+	"checkEvalSuiteLint":            "",
+	"checkFallbackRungs":            "",
+	"checkGatewayHealthy":           "",
+	"checkGitConfigComposition":     "",
+	"checkImageFreshness":           "",
+	"checkLegacyImageNames":         "",
+	"checkLeaderLocksHealth":        "",
+	"checkVerificationSources":      "", // #1062: measures stored verdicts, names no config
+	"checkModelCallsLive":           "",
+	"checkHealingJudgeFamily":       "",
+	"checkWriteJudge":               "",
+	"checkIndependentCheckers":      "",
+	"checkModelCircuits":            "",
+	"checkModelHealth":              "",
+	"checkModelRouteCoverage":       "",
+	"checkChatModelFallback":        "",
+	"checkOrphanedWatchers":         "",
+	"checkOrphanFKRows":             "",
+	"checkOrphanWorktrees":          "",
+	"checkPreservedWork":            "",
+	"checkPodmanConfig":             "",
+	"checkPricingCoverage":          "",
+	"checkPricingDrift":             "",
+	"checkProjectConfigSkew":        "",
+	"checkProjectDependencies":      "",
+	"checkRetentionEnabled":         "",
+	"checkSyntheticVoiceReplies":    "",
+	"checkSchemaGateDrift":          "",
+	"checkScraperProfileFreshness":  "",
+	"checkSecretsPermissions":       "",
+	"checkSlackSlashCommand":        "",
+	"checkProjectChannels":          "",
+	"checkEmailStrictAuth":          "", // #1647: names projects whose strict auth lacks trusted_auth_servers
+	"checkStaleLeases":              "",
+	"checkStuckExecutions":          "",
+	"checkSubjectRequestDeadlines":  "",
+	"checkAIOutputMarking":          "",
+	"checkTaskStateAudit":           "",
+	"checkToolAuditRedaction":       "",
+	"checkRedactionSeams":           "",
+	"checkUnclassifiedShare":        "",
+	"checkUndeclaredConfigKeys":     "",
+	"checkStartHeld":                "",
+	"checkMemoryTextDamage":         "",
+	"checkWebWritesInsecure":        "",
+	"checkSecretStoreKey":           "",
+	"checkCredentialsInEnvFiles":    "",
+	"checkApproverDevices":          "",
+	"checkAgentNamespaceBudget":     "",
+	"checkAgentRefusalBurst":        "",
+	"checkA2ACorpusWalk":            "",
+	"checkRemindersUndelivered":     "",
+	"checkChatSendersWithoutAccess": "", // counts of people, never config content
+	"checkRestoreReload":            "",
+	"checkMemorySensitivityCap":     "",
+	"checkAgentChangeStaysApplied":  "",
+	"checkAgentModelCatalogue":      "", // config.yaml (agent_admin.models), not a deployed config file
+	"checkProvenanceClone":          "", // project memory.provenance_clone; a daemon-only clone, not a deployed config file
+	"checkStuckBrokerActions":       "",
+	"checkCompanionSubscriptions":   "", // GitHub #1115: subscription rows, never config content
+	"checkCompanionPushAbandoned":   "", // GitHub #1149: push rows and a target's host, never config content
+	"checkPushCredentialNotSent":    "", // GitHub #1759: approved push targets' hosts, never a deployed config file
+	"checkBrokerAuditChannel":       "", // a running broker's /health, not deployed config content
+	"checkMCPProjectConnections":    "",
+	"checkMCPCallFailures":          "", // #1010: call outcomes, not deployed config
+	"checkModelTemplateRefusals":    "", // #1014: refusals seen since start, not deployed config
+	"checkAgentReadRejudge":         "",
+	"checkAgentCGNATConnections":    "", // approved agent connections' resolved addresses, not a deployed config file
+	"checkAgentPrivateHostsUnused":  "", // agent_admin.private_api_hosts against approved agent connections, not a deployed config file
+	"checkWorkspaceCanonical":       "",
 }
 
 // appendTemplateDriftPointer adds the pointer to every non-OK registry row,

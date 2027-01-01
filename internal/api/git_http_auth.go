@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/apikey"
+	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -88,17 +89,20 @@ type gitServiceCtxKey struct{}
 // adminCheck receives the raw (unhashed) key and reports whether it is
 // admin-class. Admin keys are not restricted to a single project so the
 // project-match gate is skipped for them.
+//
+// config is AuthMiddleware's own (serverAuthOptions). This layer judges the key
+// again, with the same decisions: a session cookie on the same request makes
+// the middleware judge the session and never look at the key (GitHub #1741).
 func gitHTTPAuth(
-	repo persistence.APIKeyRepository,
+	config AuthConfig,
 	adminCheck func(string) bool,
-	authEnabled bool,
 ) func(service gitService, next http.Handler) http.Handler {
 	return func(service gitService, next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// auth_enabled=false → skip key lookup, treat as full-access.
 			// auth-disabled == full access, so push capability is implied;
 			// no separate gitServiceReceive gate here.
-			if !authEnabled {
+			if !config.Enabled {
 				ctx := context.WithValue(r.Context(), gitKeyCtxKey{}, (*persistence.APIKey)(nil))
 				ctx = context.WithValue(ctx, gitRemoteUserCtxKey{}, "anonymous")
 				ctx = context.WithValue(ctx, gitServiceCtxKey{}, service)
@@ -115,17 +119,34 @@ func gitHTTPAuth(
 			// push attempt returns 401 + WWW-Authenticate (NOT 403). 403 is
 			// reserved for an authenticated-but-unprivileged key.
 			rawKey := extractAPIKey(r)
-			if rawKey == "" {
+			if rawKey == "" || config.APIKeyLookup == nil {
 				gitUnauthorized(w)
 				return
 			}
 
 			// Hash and look up.
 			keyHash := apikey.Hash(rawKey)
-			apiKey, err := repo.LookupActiveByHash(r.Context(), keyHash)
+			apiKey, err := config.APIKeyLookup.LookupActiveByHash(r.Context(), keyHash)
 			if err != nil || apiKey == nil {
 				// ErrAPIKeyNotFound or any other lookup failure → 401.
 				gitUnauthorized(w)
+				return
+			}
+
+			// The key's owner is enabled and still has the project.
+			if auth.AdmitKeyRow(r.Context(), apiKey, config.OwnerAccess) != nil {
+				gitUnauthorized(w)
+				return
+			}
+			// The middleware counted this request when it judged this key.
+			if judged := a2aKeyRow(r); judged == nil || judged.ID != apiKey.ID {
+				if enforceKeyRateLimit(w, config.APIKeyLimiter, config.RateLimitMetrics, apiKey) {
+					return
+				}
+			}
+			// Before the project check, so a confined key learns nothing from it.
+			if code, msg := storedKeyRefusal(apiKey, r.Method, r.URL.Path); code != "" {
+				respondError(w, http.StatusForbidden, code, msg)
 				return
 			}
 

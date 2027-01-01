@@ -71,7 +71,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Entries}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.Timestamp.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.Timestamp.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap"><span class="px-2 py-0.5 text-xs font-mono rounded-md bg-dark-700 text-gray-200">{{.Action}}</span></td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.Source}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.Principal}}</td>
@@ -87,6 +87,7 @@
                 <div class="px-5 py-12 text-center text-gray-500 text-sm">No admin audit entries match the filter.</div>
                 {{end}}
             </div>
+            {{if or .Entries .Paginator.HasPrev}}{{template "pagination" .Paginator}}{{end}}
         </div>
     </main>
 

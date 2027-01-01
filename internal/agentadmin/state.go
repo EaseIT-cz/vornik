@@ -8,6 +8,10 @@ import (
 	"vornik.io/vornik/internal/registry"
 )
 
+// SubscriptionTarget is where an event subscription sends, and the
+// credential reference ("secret://<ns>/<name>") of its bearer, or "".
+type SubscriptionTarget struct{ URL, TokenFrom string }
+
 // State is the namespace's current, approved state, read by the caller from
 // the live registry, the config tree and the approval tables. Every map is
 // keyed by full ID ("<ns>--<slug>").
@@ -54,9 +58,14 @@ type State struct {
 	// FileHashes maps a configs-relative path of this namespace's files to
 	// its current sha256 (hex). A path absent from it does not exist.
 	FileHashes map[string]string
-	// ProjectYAML captures project bytes from the same read as FileHashes.
-	// Metadata edits patch these bytes without discarding operator settings.
-	ProjectYAML map[string][]byte
+	// Sources holds the bytes of the same files, from the same read as
+	// FileHashes. Metadata edits patch a project's bytes; a render keeps the
+	// operator's switches found in them (keptLines).
+	Sources map[string][]byte
+	// SubscriptionTargets are the targets of the namespace's event
+	// subscription, live and awaiting approval: a credential one names is in
+	// use (GitHub #1154).
+	SubscriptionTargets []SubscriptionTarget
 	// Locked holds every path and entity ID a pending change holds.
 	Locked map[string]bool
 	// LockedBy names, per lock, the waiting request that holds it ("<id>

@@ -245,6 +245,11 @@ func (s *Server) backlogDepositGuardsPass(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusForbidden, "FORBIDDEN", "execution_id does not belong to task_id")
 		return false
 	}
+	// An agent's role and project must both allow the tool (GitHub #1715).
+	if reason := s.agentBuiltinRefusal(r, req.ProjectID, "backlog_deposit"); reason != "" {
+		respondError(w, http.StatusForbidden, "FORBIDDEN", reason)
+		return false
+	}
 	return true
 }
 
@@ -301,12 +306,12 @@ func (s *Server) backlogDepositResolvePath(w http.ResponseWriter, projectID stri
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "backlogFilePath invalid")
 		return "", false
 	}
-	// safepath.JoinUnder resolves symlinks in the deepest existing prefix
-	// and asserts the candidate stays inside the workspace root — the
+	// safepath.JoinProject resolves symlinks in the deepest existing prefix
+	// and asserts the candidate stays inside the project's folder — the
 	// exact defense tickBacklog uses (internal/autonomy/manager.go), so a
 	// backlogFilePath like "link" -> /etc/shadow can't be planted by an
 	// in-container agent and used to read/overwrite arbitrary host files.
-	abs, err := safepath.JoinUnder(s.config.Runtime.ProjectWorkspacePath, project.ID, rel)
+	abs, err := safepath.JoinProject(s.config.Runtime.ProjectWorkspacePath, project.ID, rel)
 	if err != nil {
 		s.recordBacklogDepositMetric(projectID, "invalid")
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "backlogFilePath escapes workspace")

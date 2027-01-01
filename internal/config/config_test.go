@@ -521,6 +521,8 @@ runtime:
   userns_mode: keep-id
   delegation_depth_limit: 7
   delegation_fanout_limit: 12
+chat:
+  prompt_cache_mode: prefix # an old name for auto (GitHub #1330); it must load
 artifacts:
   storagePath: ./artifacts
 `
@@ -557,6 +559,9 @@ artifacts:
 	}
 	if cfg.Runtime.DelegationDepthLimit != 7 || cfg.Runtime.DelegationFanOutLimit != 12 {
 		t.Fatalf("delegation guard limits did not load correctly: %+v", cfg.Runtime)
+	}
+	if cfg.Chat.PromptCacheMode != "prefix" {
+		t.Fatalf("prompt_cache_mode did not load: %q", cfg.Chat.PromptCacheMode)
 	}
 }
 

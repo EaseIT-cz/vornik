@@ -378,6 +378,7 @@ func RunIdentityAdminSuite(t *testing.T, repo persistence.IdentityRepository, se
 	t.Run("set_user_access_admin_ignores_projects", func(t *testing.T) { identitySetUserAccessAdmin(t, f) })
 	t.Run("set_user_access_validation", func(t *testing.T) { identitySetUserAccessValidation(t, f) })
 	t.Run("remove_user_access", func(t *testing.T) { identityRemoveUserAccess(t, f) })
+	t.Run("access_revoked_at_1663", func(t *testing.T) { identityAccessRevokedAt(t, f) })
 	t.Run("set_user_disabled", func(t *testing.T) { identitySetUserDisabled(t, f) })
 	t.Run("revoke_identity", func(t *testing.T) { identityRevokeIdentity(t, f) })
 	t.Run("revoke_identity_owned_by", func(t *testing.T) { identityRevokeIdentityOwnedBy(t, f) })
@@ -385,6 +386,7 @@ func RunIdentityAdminSuite(t *testing.T, repo persistence.IdentityRepository, se
 	t.Run("noop_on_absent_rows", func(t *testing.T) { identityNoops(t, f) })
 	t.Run("both_resolvers_agree", func(t *testing.T) { identityBothResolversAgree(t, f) })
 	t.Run("bind_reports_an_active_conflict", func(t *testing.T) { identityBindReportsConflict(t, f) })
+	t.Run("refresh_label_1187", func(t *testing.T) { identityRefreshLabel(t, f) })
 	t.Run("rebind_moves_an_active_binding", func(t *testing.T) { identityRebindMovesActive(t, f) })
 }
 
@@ -655,6 +657,44 @@ func identityRemoveUserAccess(t *testing.T, f *identityFixture) {
 	}
 	// No backing group at all: a no-op, not an error.
 	wantOK(t, "RemoveUserAccess(no backing group)", f.identity.RemoveUserAccess(ctx, f.user(t).ID))
+}
+
+// identityAccessRevokedAt reads the marker the way the sign-in does. GitHub
+// #1663: the marker's writes were tested with SQL of the test's own, and the
+// reader, which decides whether a sign-in gives access back, never ran.
+func identityAccessRevokedAt(t *testing.T, f *identityFixture) {
+	ctx := context.Background()
+	reader, ok := f.identity.(persistence.AccessRevocationReader)
+	if !ok {
+		t.Fatalf("%T cannot say whether access was revoked, so a sign-in would give it back", f.identity)
+	}
+	revoked := func(id string) bool {
+		t.Helper()
+		at, err := reader.AccessRevokedAt(ctx, id)
+		wantOK(t, "AccessRevokedAt", err)
+		if at != nil && time.Since(*at).Abs() > time.Hour {
+			t.Errorf("access was revoked now, the marker says %v", at)
+		}
+		return at != nil
+	}
+	u, other := f.user(t), f.user(t)
+	f.grant(t, u.ID, "user", "*")
+	if revoked(u.ID) {
+		t.Error("access that nobody revoked reads as revoked")
+	}
+	wantOK(t, "RemoveUserAccess", f.identity.RemoveUserAccess(ctx, u.ID))
+	if !revoked(u.ID) {
+		t.Error("revoked access reads as never revoked")
+	}
+	if revoked(other.ID) {
+		t.Error("another person's access reads as revoked")
+	}
+	f.grant(t, u.ID, "user", "*")
+	if revoked(u.ID) {
+		t.Error("access given again still reads as revoked")
+	}
+	_, err := reader.AccessRevokedAt(ctx, uniqueID("absent"))
+	wantErr(t, "AccessRevokedAt(unknown user)", err, persistence.ErrUserNotFound)
 }
 
 func identitySetUserDisabled(t *testing.T, f *identityFixture) {

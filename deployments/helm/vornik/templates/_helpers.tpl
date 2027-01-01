@@ -235,3 +235,88 @@ Produces no output on success — call with include only for side-effects.
 {{- end -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+The login of a node that serves the API or the console. The keys are the JSON
+list in the Secret's apiKeys; the daemon reads one entry that is a list as the
+keys in it. They are the operator's keys, so they open the admin pages too.
+*/}}
+{{- define "vornik.apiAuthConfig" -}}
+api:
+  auth_enabled: {{ .Values.api.authEnabled }}
+{{- if .Values.api.authEnabled }}
+{{- if not (or .Values.secrets.existingSecret .Values.secrets.apiKeys) }}
+{{- fail "secrets.apiKeys is required when api.authEnabled is true: a JSON list of keys in your values file, or set secrets.existingSecret" }}
+{{- end }}
+  api_keys:
+    - "${VORNIK_API_KEYS}"
+admin:
+  enabled: true
+  allowed_keys:
+    - "${VORNIK_API_KEYS}"
+{{- end }}
+{{- end -}}
+
+{{- define "vornik.apiKeysEnv" -}}
+{{- if .Values.api.authEnabled -}}
+- name: VORNIK_API_KEYS
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "vornik.secretName" . }}
+      key: apiKeys
+{{- end }}
+{{- end -}}
+
+{{- define "vornik.eulaEnv" -}}
+{{- with .Values.eula.acceptedHash -}}
+- name: VORNIK_EULA_ACCEPTED_HASH
+  value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/* The daemon's own model proxy, the one place that accepts an agent's
+per-task key. Agents reach their node at host.containers.internal. */}}
+{{- define "vornik.agentLLMEndpoint" -}}
+{{- if ne .Values.runtimeMode "privileged" -}}
+{{- fail "runtimeMode: only \"privileged\" works. With the node's Podman socket no agent could start, because the node does not see the pod's files." -}}
+{{- end -}}
+{{- .Values.agentLLM.endpoint | default "http://host.containers.internal:8080/api/v1" -}}
+{{- end -}}
+
+{{/*
+The Service behind the ingress: the daemon, or in a cluster the console nodes
+(the workers serve the console too when there are none).
+*/}}
+{{- define "vornik.ingressService" -}}
+{{- if not .Values.cluster.enabled -}}
+{{- include "vornik.fullname" . -}}
+{{- else if .Values.cluster.ui.enabled -}}
+{{- include "vornik.uiFullname" . -}}
+{{- else -}}
+{{- include "vornik.workerFullname" . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The project files. Every node reads all three folders and does not start
+without them, a webhook node too.
+*/}}
+{{- define "vornik.registryMounts" -}}
+{{- range list "projects" "swarms" "workflows" }}
+- name: {{ . }}
+  mountPath: /etc/vornik/configs/{{ . }}
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "vornik.registryVolumes" -}}
+{{- $r := .Values.registry }}
+{{- range $dir, $existing := dict "projects" $r.existingProjectsConfigMap "swarms" $r.existingSwarmsConfigMap "workflows" $r.existingWorkflowsConfigMap }}
+{{- if not (or $existing (index $r $dir)) }}
+{{- fail (printf "registry.%s is empty: the daemon does not start without projects, swarms and workflows. Give the files with --set-file as deployments/RKE2.md section 5 shows, or name ConfigMaps of your own in registry.existing*ConfigMap." $dir) }}
+{{- end }}
+- name: {{ $dir }}
+  configMap:
+    name: {{ $existing | default (printf "%s-%s" (include "vornik.fullname" $) $dir) }}
+{{- end }}
+{{- end }}

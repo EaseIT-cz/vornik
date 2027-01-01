@@ -99,7 +99,7 @@ func TestProjectSetup_SecretFixFlipsGreen(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/ui/projects/p1/setup/secrets", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
-	srv.ProjectSetupSecret(rr, req, "p1")
+	srv.ProjectSetupSecret(rr, withAuthOff(req), "p1")
 
 	require.Equal(t, http.StatusOK, rr.Code, "body=%s", rr.Body.String())
 	body := rr.Body.String()
@@ -129,7 +129,7 @@ func TestProjectSetup_SecretFix_RejectsUndeclaredName(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/ui/projects/p1/setup/secrets", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
-	srv.ProjectSetupSecret(rr, req, "p1")
+	srv.ProjectSetupSecret(rr, withAuthOff(req), "p1")
 
 	require.Equal(t, http.StatusBadRequest, rr.Code, "body=%s", rr.Body.String())
 	assert.False(t, store.Has("EVIL"), "undeclared secret must never reach the writer")
@@ -196,7 +196,7 @@ func TestProjectSetup_SecretFix_RefusesAgentProjects(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/ui/projects/hermes--finance/setup/secrets", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
-	srv.ProjectSetupSecret(rr, req, "hermes--finance")
+	srv.ProjectSetupSecret(rr, withAuthOff(req), "hermes--finance")
 
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), "approver device")

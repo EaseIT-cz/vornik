@@ -59,7 +59,7 @@ func (s *Sweeper) MemoryApprovalRequests(ctx context.Context, projectID string, 
 		return nil, errors.New("invalid memory idle retention policy")
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,source_name,LEFT(content,240),content_hash,created_at,last_used_at,expires_at
- FROM project_memory_chunks WHERE project_id=$1 AND `+idleEligibility(days)+`
+ FROM project_memory_chunks WHERE project_id=$1 AND `+idleEligibility(days)+` AND `+chunkFree+`
  AND NOT EXISTS (SELECT 1 FROM agent_approval_requests a WHERE a.kind='memory_retention' AND a.rendered::jsonb->>'project_id'=$1 AND a.rendered::jsonb->>'chunk_id'=project_memory_chunks.id AND a.created_at>$2 - INTERVAL '30 days')
  ORDER BY COALESCE(last_used_at,created_at),id LIMIT 20`, projectID, s.bindTime(now))
 	if err != nil {

@@ -197,7 +197,10 @@ var restrictionNotWithheld = map[LinkableTable]string{
 	TableArtifacts: "uploaded files are read by artifact views and re-extraction, which do not consult " +
 		"the subject index; their derived memory chunks ARE withheld when linked",
 	TableUserIdentities: "identity mappings are needed to authenticate and route the subject's own " +
-		"messages, which is processing the subject's own use requires",
+		"messages, which is processing the subject's own use requires; the name on the account behind " +
+		"them is still shown to administrators",
+	TableUsers: "the account's name tells administrators whose account it is, on the accounts page and " +
+		"on the tasks it started; those pages do not consult the subject index",
 }
 
 func restrictionNotWithheldReason(t LinkableTable) string { return restrictionNotWithheld[t] }
@@ -257,6 +260,12 @@ func BuildRestrictionReport(r Restriction, links []Link) RestrictionReport {
 		Limitations: []string{
 			"Only records the deployment has linked to you are covered. Records that mention you " +
 				"but were never identified as being about you are not restricted.",
+			"Your chats with the assistant are found by the accounts, keys and chat identities recorded for you. While the " +
+				"restriction is in force, the assistant does not use the earlier conversation when it answers you. In a group " +
+				"chat in which you wrote it does so for everybody, because the stored conversation does not say which words are yours.",
+			"The messages you write in tasks while the restriction is in force are stored and not used either: " +
+				"a task that waits for your answer does not see it. What a task already took over from an " +
+				"earlier message, in its instructions or results, is not withheld.",
 			"Memory records that also concern other people are withheld whole, including what they " +
 				"say about those people.",
 			"Restricted records remain stored and visible to the operator for administration, and are " +

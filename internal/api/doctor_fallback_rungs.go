@@ -171,7 +171,7 @@ func (h *DoctorHandlers) configuredFallbackBindings() func(role, model string) b
 		return nil
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return nil
 	}
 	set := map[string]bool{}

@@ -239,3 +239,19 @@ func TestVerifyCIAccess(t *testing.T) {
 		t.Errorf("the error must name the remedy: %v", err)
 	}
 }
+
+// GitHub #1404: GitHub answers with a redirect to a signed address. When that
+// one failed, the error named it, signature and all.
+func TestFetchCIArtifact_1404_AnErrorDoesNotNameTheSignedAddress(t *testing.T) {
+	p, done := ciTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/signed") {
+			panic(http.ErrAbortHandler)
+		}
+		http.Redirect(w, r, "/signed?sig=SECRET", http.StatusFound)
+	}))
+	defer done()
+	_, err := p.FetchCIArtifact(context.Background(), "acme/infra", 1, 100)
+	if err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("error %v, want one without the signed address", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/idfmt"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // hasAdminFlag returns the truthy value of an `IsAdmin` field on
@@ -227,7 +228,7 @@ func summariseLine(s string, maxLen int) string {
 			}
 		}
 		if len(trimmed) > maxLen {
-			return trimmed[:maxLen-1] + "…"
+			return textutil.TruncateBytes(trimmed, maxLen-1) + "…"
 		}
 		return trimmed
 	}
@@ -332,24 +333,51 @@ func renderInlineMarkdown(text string) template.HTML {
 		return ""
 	}
 	// 1. Pull out fenced code blocks so they're rendered as-is and
-	//    inline patterns don't fire inside them.
-	const placeholder = "\x00CODEBLOCK"
+	//    inline patterns don't fire inside them. Single left-to-right
+	//    pass (Issue #1637): the old regex rescanned the tail at each
+	//    fence, making rendering quadratic in message length.
+	// The placeholder base is chosen absent from the input, so a
+	// code-block body (or prose) that looks like an old
+	// "\x00CODEBLOCK%d\x00" marker cannot be confused with a real one.
+	base := ""
+	for salt := 0; ; salt++ {
+		candidate := fmt.Sprintf("\x00CODEBLOCK-%d\x00", salt)
+		if !strings.Contains(text, candidate) {
+			base = candidate
+			break
+		}
+	}
+	marker := func(i int) string { return fmt.Sprintf("%s%d\x00", base, i) }
+
 	var blocks []string
-	idx := 0
-	out := reFencedCode.ReplaceAllStringFunc(text, func(match string) string {
-		// Strip the leading ``` and trailing ``` (with optional language).
-		body := match
-		body = strings.TrimPrefix(body, "```")
-		body = strings.TrimSuffix(body, "```")
+	var outB strings.Builder
+	outB.Grow(len(text))
+	pos := 0
+	for pos < len(text) {
+		rel := strings.Index(text[pos:], "```")
+		if rel < 0 {
+			outB.WriteString(text[pos:])
+			break
+		}
+		p := pos + rel
+		end, ok := tryFencedCodeAt(text, p)
+		if !ok {
+			// Not a fence: emit through the first backtick and rescan.
+			outB.WriteString(text[pos : p+1])
+			pos = p + 1
+			continue
+		}
+		outB.WriteString(text[pos:p])
+		body := text[p+3 : end-3]
 		// Drop optional language hint on the first line.
 		if i := strings.IndexByte(body, '\n'); i >= 0 && !strings.ContainsAny(body[:i], " ") {
 			body = body[i+1:]
 		}
 		blocks = append(blocks, body)
-		marker := fmt.Sprintf("%s%d\x00", placeholder, idx)
-		idx++
-		return marker
-	})
+		outB.WriteString(marker(len(blocks) - 1))
+		pos = end
+	}
+	out := outB.String()
 
 	// 2. HTML-escape the surviving prose (now devoid of code blocks).
 	out = html.EscapeString(out)
@@ -401,20 +429,70 @@ func renderInlineMarkdown(text string) template.HTML {
 	// Newlines → <br>. Done last so it doesn't break inline tokens.
 	out = strings.ReplaceAll(out, "\n", "<br>")
 
-	// 4. Re-inject code blocks (HTML-escaped inside <pre><code>).
-	for i, body := range blocks {
-		marker := fmt.Sprintf("%s%d\x00", placeholder, i)
-		rendered := fmt.Sprintf(
+	// 4. Re-inject code blocks (HTML-escaped inside <pre><code>) in
+	//    a single left-to-right pass, instead of one whole-string
+	//    Replace per block (Issue #1637).
+	var outB2 strings.Builder
+	outB2.Grow(len(out))
+	// Scan for the next marker by index, writing prose between matches.
+	remaining := blocks
+	for len(remaining) > 0 {
+		m := marker(len(blocks) - len(remaining))
+		i := strings.Index(out, m)
+		if i < 0 {
+			// Marker was altered by an inline pass; leave the rest as-is.
+			outB2.WriteString(out)
+			out = ""
+			break
+		}
+		outB2.WriteString(out[:i])
+		out = out[i+len(m):]
+		fmt.Fprintf(&outB2,
 			`<pre class="my-1 px-2 py-1.5 rounded bg-dark-700 border border-dark-600 overflow-x-auto"><code class="font-mono text-amber-800 dark:text-amber-200 whitespace-pre">%s</code></pre>`,
-			html.EscapeString(body))
-		out = strings.Replace(out, marker, rendered, 1)
+			html.EscapeString(remaining[0]))
+		remaining = remaining[1:]
 	}
-	return template.HTML(out)
+	outB2.WriteString(out)
+	return template.HTML(outB2.String())
+}
+
+// tryFencedCodeAt reports whether a fenced code block starts at
+// text[p:p+3] (the caller has verified those bytes are "```") and,
+// if so, returns the index just past the closing fence. It mirrors
+// the two alternatives of the former reFencedCode regex:
+//
+//   - first line up to a newline, then a body up to the next ```
+//     (the non-greedy match ends at the FIRST closing fence);
+//   - no newline before the closing fence, and the body holds no
+//     backtick (```[^`]*```).
+//
+// An opening fence with no closing fence returns ok=false.
+// Scanning is forward-only, so extraction is O(n) (Issue #1637).
+func tryFencedCodeAt(text string, p int) (end int, ok bool) {
+	rest := text[p+3:]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		// First alternative: a closing fence may be anywhere after
+		// the first newline — even if a ``` sits before it (the
+		// old regex's greedy [^\n]* commits to the first newline).
+		if j := strings.Index(rest[nl:], "```"); j >= 0 {
+			return p + 3 + nl + j + 3, true
+		}
+		// First alternative failed: fall through to the second,
+		// as the old regex did.
+	}
+	// No newline: closing fence must come before any other backtick.
+	j := strings.Index(rest, "```")
+	if j < 0 {
+		return 0, false
+	}
+	if strings.IndexByte(rest[:j], '`') >= 0 {
+		return 0, false
+	}
+	return p + 3 + j + 3, true
 }
 
 // regex bank for renderInlineMarkdown. Compiled once at package load.
 var (
-	reFencedCode   = regexp.MustCompile("(?s)```[^\n]*\n.*?```|```[^`]*```")
 	reMdBold       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
 	reMdItalic     = regexp.MustCompile(`\*([^*]+)\*`)
 	reMdInlineCode = regexp.MustCompile("`([^`\n]+)`")

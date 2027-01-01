@@ -1,0 +1,10 @@
+# Off until you turn it on (GitHub #1365). See vornik-deps.service.
+[Unit]
+Description=Vornik project dependencies, 10 minutes after the last run
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

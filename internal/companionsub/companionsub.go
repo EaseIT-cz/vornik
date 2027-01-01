@@ -147,6 +147,9 @@ func (s *Service) Subscribe(ctx context.Context, key *persistence.APIKey, in Inp
 		if !agentns.ValidSecretName(c) {
 			return Result{}, refuse(CodeBadCredential, "credential %q must be A-Z, 0-9 or _ and start with a letter", c)
 		}
+		if err := companionpush.ValidateBearerURL(url); err != nil { // GitHub #1705
+			return Result{}, refuse(CodeBadURL, "%s", strings.Replace(err.Error(), "notify.url", "url", 1))
+		}
 		target.TokenFrom = "secret://" + key.AgentNamespace + "/" + c
 	}
 

@@ -250,6 +250,8 @@ func TestIsProtectedCorrection(t *testing.T) {
 	}{
 		{"operator correction", claimChunkFacts{ProducerRole: ProducerRoleOperatorCorrection}, true},
 		{"companion correction", claimChunkFacts{ProducerRole: "companion:claude-code", ArtifactID: "companioncorrection_20261021_ab"}, true},
+		{"chat correction (#1703)", claimChunkFacts{ProducerRole: "chat:telegram", ArtifactID: "chatcorrection_20261231_ab"}, true},
+		{"chat note", claimChunkFacts{ProducerRole: "chat:telegram", ArtifactID: "chatmem_20261231_ab"}, false},
 		{"companion note", claimChunkFacts{ProducerRole: "companion:claude-code", ArtifactID: "companion_20261021_ab"}, false},
 		{"agent role on a lookalike artifact", claimChunkFacts{ProducerRole: "worker", ArtifactID: "companioncorrection_20261021_ab"}, false},
 		{"unscoped chunk", claimChunkFacts{}, false},

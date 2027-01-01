@@ -7,6 +7,8 @@ import (
 
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/budget"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // isAdminClassRequest reports whether the caller holds GENERAL admin-class
@@ -224,6 +226,16 @@ func (s *Server) clampTaskBudgetForProject(projectID string, requested float64) 
 	}
 	clamped := budget.ClampTaskBudget(proj, requested)
 	return clamped, clamped < requested
+}
+
+// taskBudgetNow is the per-task budget that holds the task now: its own, or the
+// project's default.
+func (s *Server) taskBudgetNow(task *persistence.Task) float64 {
+	var project *registry.Project
+	if s.projectRegistry != nil {
+		project = s.projectRegistry.GetProject(task.ProjectID)
+	}
+	return budget.EffectiveTaskBudgetUSD(project, task.BudgetUSD)
 }
 
 // budgetFromAnswerMetadata extracts the operator-supplied new per-task budget

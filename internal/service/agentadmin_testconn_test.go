@@ -115,7 +115,7 @@ func (f *agentAdminFixture) storeCredential(name, value string) {
 	if err != nil {
 		f.t.Fatalf("slot: %+v %v", res, err)
 	}
-	if err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(value)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(value)); err != nil {
 		f.t.Fatal(err)
 	}
 	f.svc.bg.Wait()

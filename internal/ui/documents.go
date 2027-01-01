@@ -170,8 +170,8 @@ func (s *Server) ProjectDocuments(w http.ResponseWriter, r *http.Request, projec
 		TotalDocuments: total,
 		Limit:          limit,
 		LimitOptions:   PageSizeOptions,
-		Success:        r.URL.Query().Get("ok"),
-		Error:          r.URL.Query().Get("err"),
+		Success:        s.signedNoticeKind(r, "ok"),
+		Error:          s.signedNoticeKind(r, "err"),
 	}
 	s.render(w, "project_documents.html", data)
 }
@@ -263,8 +263,8 @@ func (s *Server) ProjectDocumentDetail(w http.ResponseWriter, r *http.Request, p
 		StoragePath:  doc.StoragePath,
 		BackURL:      fmt.Sprintf("/ui/projects/%s/documents", projectID),
 		ReExtractURL: fmt.Sprintf("/ui/projects/%s/documents/%s/re-extract", projectID, doc.ID),
-		Success:      r.URL.Query().Get("ok"),
-		Error:        r.URL.Query().Get("err"),
+		Success:      s.signedNoticeKind(r, "ok"),
+		Error:        s.signedNoticeKind(r, "err"),
 		CanReExtract: s.documentReExtractor != nil,
 	}
 	s.render(w, "project_document_detail.html", data)
@@ -314,10 +314,10 @@ func (s *Server) ProjectDocumentReExtract(w http.ResponseWriter, r *http.Request
 		// 303 redirect to the same detail page with the error
 		// surfaced. Operators always land somewhere they can read
 		// the message rather than getting a raw 5xx body.
-		http.Redirect(w, r, dest+"?err="+urlQueryEscape(truncateMsg(err.Error())), http.StatusSeeOther)
+		s.redirectNoticeKind(w, r, dest, "err", truncateMsg(err.Error()))
 		return
 	}
-	http.Redirect(w, r, dest+"?ok=re-extracted", http.StatusSeeOther)
+	s.redirectNoticeKind(w, r, dest, "ok", "re-extracted")
 }
 
 // DocumentReExtractor is the narrow seam between the UI and the
@@ -379,25 +379,34 @@ func truncateMsg(s string) string {
 // away. Kept local to documents.go because the rest of the UI
 // uses a different relative-time format (older code) and we don't
 // want to flicker between styles.
-func humanAgo(t time.Time) string {
+func humanAgo(t time.Time) string { return humanAgoAt(t, time.Now()) }
+
+// humanAgoAt is humanAgo for a reader who opened the page at now.
+func humanAgoAt(t, now time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	d := time.Since(t)
+	ago := func(n int, unit string) string {
+		if n != 1 {
+			unit += "s"
+		}
+		return fmt.Sprintf("%d %s ago", n, unit)
+	}
+	d := now.Sub(t)
 	switch {
 	case d < 30*time.Second:
 		return "just now"
 	case d < time.Minute:
-		return fmt.Sprintf("%d seconds ago", int(d.Seconds()))
+		return ago(int(d.Seconds()), "second")
 	case d < time.Hour:
-		return fmt.Sprintf("%d minutes ago", int(d.Minutes()))
+		return ago(int(d.Minutes()), "minute")
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d hours ago", int(d.Hours()))
+		return ago(int(d.Hours()), "hour")
 	case d < 30*24*time.Hour:
-		return fmt.Sprintf("%d days ago", int(d.Hours()/24))
+		return ago(int(d.Hours()/24), "day")
 	case d < 365*24*time.Hour:
-		return fmt.Sprintf("%d months ago", int(d.Hours()/(24*30)))
+		return ago(int(d.Hours()/(24*30)), "month")
 	default:
-		return fmt.Sprintf("%d years ago", int(d.Hours()/(24*365)))
+		return ago(int(d.Hours()/(24*365)), "year")
 	}
 }

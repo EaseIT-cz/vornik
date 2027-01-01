@@ -43,11 +43,8 @@ func (f *fakeChatAudit) List(_ context.Context, filter persistence.ChatAuditFilt
 			continue
 		}
 		out = append(out, e)
-		if filter.PageSize > 0 && len(out) >= filter.PageSize {
-			break
-		}
 	}
-	return out, nil
+	return applyFilterOffset(out, filter.Offset, filter.PageSize), nil
 }
 
 func (f *fakeChatAudit) SavePrompt(_ context.Context, body string) (string, error) {

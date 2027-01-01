@@ -88,7 +88,7 @@ func TestIntegrationHardEvict_EvictsTheChunksCachedVector(t *testing.T) {
 	}
 
 	res, err := repo.HardEvict(ctx, projectID, []string{"chunk-he-1"},
-		"GDPR forget-this", "operator-test")
+		"GDPR forget-this", "operator-test", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestIntegrationHardEvict_RecordsWhatItRemovedBeyondTheChunks(t *testing.T) 
 
 	res, err := repo.HardEvict(ctx, projectID,
 		[]string{seed[0].id, seed[1].id, "chunk-that-does-not-exist"},
-		"GDPR forget-this", "ui:operator-under-test")
+		"GDPR forget-this", "ui:operator-under-test", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestIntegrationHardEvict_RecordAndDeletionAreAtomic(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "r", "tester")
+	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "r", "tester", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestIntegrationHardEvict_RunHeaderIsInvisibleUntilTheEvictionCommits(t *tes
 		t.Fatal("precondition: no run rows for this project yet")
 	}
 
-	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "visibility check", "tester")
+	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "visibility check", "tester", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestIntegrationHardEvict_RunHeaderCannotBeOrphaned(t *testing.T) {
 		chunkID, projectID, memory.ContentHash("restrict-text")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "r", "tester")
+	res, err := repo.HardEvict(ctx, projectID, []string{chunkID}, "r", "tester", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}

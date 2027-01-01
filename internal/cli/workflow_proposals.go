@@ -111,8 +111,8 @@ any one of them accidentally touching disk.`,
 
 var workflowProposalsRejectCmd = &cobra.Command{
 	Use:   "reject <id>",
-	Short: "Reject a pending proposal",
-	Long: `Mark a pending proposal as rejected. The architect can re-propose
+	Short: "Reject a proposal that was not applied",
+	Long: `Mark a pending or an approved proposal as rejected. The architect can re-propose
 later if the underlying evidence changes — rejecting one proposal
 doesn't permanently silence the architect for that workflow.`,
 	Args: cobra.ExactArgs(1),

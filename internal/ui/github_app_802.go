@@ -247,7 +247,7 @@ func (s *Server) renderGitHubApp(w http.ResponseWriter, r *http.Request, status 
 	data.Problem = a.formProblem()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := s.templates.ExecuteTemplate(w, "github_app.html", data); err != nil {
+	if err := s.executePage(w, r, "github_app.html", data); err != nil {
 		s.logger.Error().Err(err).Msg("github app: render failed")
 	}
 }

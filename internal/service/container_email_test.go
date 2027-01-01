@@ -130,7 +130,7 @@ func TestBuildEmailChannels_PerProject(t *testing.T) {
 	t.Setenv("EMAIL_PASS_PER_B", "shhh")
 	p1 := buildEmailProject("alpha", "EMAIL_PASS_PER_A")
 	p2 := buildEmailProject("beta", "EMAIL_PASS_PER_B")
-	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, zerolog.Nop())
+	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, nil, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("buildEmailChannels: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestBuildEmailChannels_DuplicateMailboxRejected(t *testing.T) {
 	// Force the same inbound identity (host+user+mailbox) despite distinct IDs.
 	p2.Email.IMAPHost = p1.Email.IMAPHost
 	p2.Email.IMAPUsername = p1.Email.IMAPUsername
-	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, zerolog.Nop())
+	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, nil, zerolog.Nop())
 	if err == nil {
 		t.Fatal("expected error for two projects sharing one inbound mailbox")
 	}
@@ -178,7 +178,7 @@ func TestBuildEmailChannels_SameUserDifferentMailboxOK(t *testing.T) {
 	p2.Email.IMAPUsername = p1.Email.IMAPUsername
 	p1.Email.IMAPMailbox = "INBOX"
 	p2.Email.IMAPMailbox = "Vornik"
-	channels, _, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, zerolog.Nop())
+	channels, _, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, nil, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("distinct mailboxes on one login should be allowed: %v", err)
 	}
@@ -187,19 +187,18 @@ func TestBuildEmailChannels_SameUserDifferentMailboxOK(t *testing.T) {
 	}
 }
 
-func TestBuildEmailChannels_OneBrokenAbortsAll(t *testing.T) {
-	// One project misconfigured (no password env) aborts the whole
-	// build so the operator sees the misconfig at boot. We don't
-	// silently boot some channels and skip the broken one.
+func TestBuildEmailChannels_OneBrokenIsLeftOut(t *testing.T) {
+	// Until GitHub #1605 one project without its password stopped the whole
+	// daemon. Now that project is off and named, and the other one is served.
 	t.Setenv("EMAIL_PASS_PARTIAL_OK", "shhh")
 	p1 := buildEmailProject("ok", "EMAIL_PASS_PARTIAL_OK")
 	p2 := buildEmailProject("broken", "EMAIL_PASS_PARTIAL_DEFINITELY_UNSET")
-	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, zerolog.Nop())
+	channels, picked, err := buildEmailChannels([]*registry.Project{p1, p2}, nil, "", nil, nil, zerolog.Nop())
 	if err == nil {
 		t.Fatal("expected error from misconfigured project")
 	}
-	if channels != nil || picked != nil {
-		t.Errorf("misconfig must abort entire build; got channels=%v picked=%v", channels, picked)
+	if len(channels) != 1 || len(picked) != 1 || picked[0].ID != "ok" || !strings.Contains(err.Error(), "broken") || strings.Contains(err.Error(), `"ok"`) {
+		t.Errorf("channels=%v picked=%v err=%v; want the healthy project served and the broken one named", channels, picked, err)
 	}
 }
 
@@ -212,7 +211,7 @@ func TestBuildEmailChannels_AttachmentDirIsPerProject(t *testing.T) {
 	p1 := buildEmailProject("alpha", "EMAIL_PASS_DIR_A")
 	p2 := buildEmailProject("beta", "EMAIL_PASS_DIR_B")
 	channels, picked, err := buildEmailChannels(
-		[]*registry.Project{p1, p2}, nil, "/var/lib/vornik/email", nil,
+		[]*registry.Project{p1, p2}, nil, "/var/lib/vornik/email", nil, nil,
 		zerolog.Nop(),
 	)
 	if err != nil {

@@ -2,7 +2,7 @@
 workflowId: "github-app-review"
 displayName: "GitHub App PR Review"
 description: "The review an App-backed project runs (GitHub #801). The diff is masked, and the mask proven, before any model reads it. Two hunters, a triager and an adjudicator see only the masked diff. Findings off an added line are dropped. The review posts as a comment with a neutral check run."
-version: "1.1.0"
+version: "1.1.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 maxStepVisits: 4
@@ -141,7 +141,7 @@ steps:
 terminals:
   complete:
     status: "COMPLETED"
-    message: "Change-request review posted, with a check run."
+    message: "The review finished. Its result says whether a review or a comment was posted."
   nothing_to_review:
     status: "COMPLETED"
     message: "No new commits since the last review; no reviewer was run."

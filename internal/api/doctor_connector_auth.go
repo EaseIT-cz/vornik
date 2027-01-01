@@ -76,10 +76,21 @@ func (h *DoctorHandlers) checkConnectorAuth(ctx context.Context) DoctorCheck {
 
 	grants, err := h.queryConnectorGrants(ctx)
 	if err != nil {
+		if isMissingRelation(err) {
+			if h.mcpNoGrant != nil {
+				if items := connectorNoGrantItems(h.mcpNoGrant(), nil); len(items) > 0 {
+					return DoctorCheck{Name: name, Status: "WARNING", Message: "connector grant table absent; servers withheld for want of a grant", Items: items}
+				}
+			}
+			return DoctorCheck{Name: name, Status: "SKIPPED", Message: "connector grant table absent; skipping"}
+		}
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("grant query failed: %v", err)}
 	}
 	failures, err := h.queryRecentConnectorAuthFailures(ctx)
 	if err != nil {
+		if isMissingRelation(err) {
+			return DoctorCheck{Name: name, Status: "SKIPPED", Message: "auth-failure table absent; skipping"}
+		}
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("auth-failure query failed: %v", err)}
 	}
 
@@ -249,9 +260,7 @@ func (h *DoctorHandlers) queryConnectorGrants(ctx context.Context) ([]connectorG
 		SELECT project_id, server_name, needs_reconnect, expires_at, (refresh_token <> '')
 		  FROM mcp_oauth_tokens`)
 	if err != nil {
-		// The table is created by migration; a deployment mid-upgrade (or a
-		// test harness with a partial schema) is a skip, not a failure.
-		return nil, nil //nolint:nilerr // absent table = nothing to check
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -288,7 +297,7 @@ func (h *DoctorHandlers) queryRecentConnectorAuthFailures(ctx context.Context) (
 		   AND created_at >= $1
 		 GROUP BY project_id, tool_name`, since)
 	if err != nil {
-		return nil, nil //nolint:nilerr // pre-migration column absent = nothing to check
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 

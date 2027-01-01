@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/subjectstore"
 )
 
 // TaskMessageRepository is the Postgres backing for the task_messages
@@ -87,18 +89,24 @@ func (r *TaskMessageRepository) Insert(ctx context.Context, msg *persistence.Tas
 // DBTX (real *sql.Tx or the bare DB pool when caller already holds
 // a transaction).
 func (r *TaskMessageRepository) insertWithExec(ctx context.Context, exec DBTX, msg *persistence.TaskMessage) error {
-	if _, err := exec.ExecContext(ctx, `
+	var restricted bool // any person, see subjectstore.LinkWritten
+	if err := exec.QueryRowContext(ctx, `
 		INSERT INTO task_messages (
 			id, task_id, execution_id, parent_id,
 			author_kind, author_id, message_kind, content,
 			metadata, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`,
+		RETURNING `+subjectstore.AnyRestrictionSQL,
 		msg.ID, msg.TaskID, msg.ExecutionID, msg.ParentID,
 		msg.AuthorKind, msg.AuthorID, msg.MessageKind, msg.Content,
 		jsonOrNull(msg.Metadata), msg.CreatedAt,
-	); err != nil {
+	).Scan(&restricted); err != nil {
 		return mapDBError(err)
+	}
+	if restricted {
+		if err := subjectstore.LinkWritten(ctx, exec, SubjectStoreDialect(), datasubject.TableTaskMessages, msg.ID); err != nil {
+			return err
+		}
 	}
 
 	// Bump the task's denormalised counter + open-checkpoint

@@ -96,8 +96,8 @@ type workflowProposalListResponse struct {
 // routes through requireAdminGate (auth off → admitted; admin key →
 // admitted; session-admin → admitted; otherwise 401/403/404). Callers
 // that need the operator identity for decided_by/applied_by/reverted_by
-// stamping read APIKeyFromContext directly (empty under auth-off, which
-// is acceptable for a single-operator deployment with no key identity).
+// stamping use RequestPrincipal (empty under auth-off, which is acceptable
+// for a single-operator deployment with no key identity).
 func (s *Server) adminWorkflowProposalsAuthorised(w http.ResponseWriter, r *http.Request) bool {
 	if !s.adminConfig.Enabled {
 		http.NotFound(w, r)
@@ -251,13 +251,9 @@ func (s *Server) adminWorkflowProposalsDecide(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// The deciding operator's identity: the admin API key
-	// fingerprint OR (when admin-keyed-by-name is wired) the
-	// operator name behind the key. For Slice 3 we use the key
-	// directly — it's already a stable per-operator identifier
-	// in the admin allowlist, and the decision audit lives in
-	// admin_audit so we don't lose the speaker.
-	decidedBy := APIKeyFromContext(r.Context())
+	// Who decided: the key's id or fingerprint, or the signed-in user. Until
+	// GitHub #1431 the key itself was stored here.
+	decidedBy := RequestPrincipal(r.Context())
 
 	err := s.workflowProposals.Decide(r.Context(), id,
 		persistence.WorkflowProposalStatus(body.Status),
@@ -282,9 +278,8 @@ func (s *Server) adminWorkflowProposalsDecide(w http.ResponseWriter, r *http.Req
 
 	// Consumer B — on a rejection, record the declined proposal back to
 	// the instinct layer as an 'architect-reject' contradiction so the
-	// architect learns to stop re-proposing it. Gated at wiring time
-	// (instinct.enabled && instinct.consumers.architect_priors): when
-	// the gate is off the recorder is nil and this is a no-op. Strictly
+	// architect learns to stop re-proposing it. The daemon wires no
+	// recorder today (#1472), so this is a no-op. Strictly
 	// best-effort — the operator's rejection already succeeded, so a
 	// write-back failure is logged and swallowed, never surfaced.
 	if got.Status == persistence.WorkflowProposalStatusRejected && s.proposalRejectionRecorder != nil {
@@ -310,7 +305,7 @@ func (s *Server) adminWorkflowProposalsApply(w http.ResponseWriter, r *http.Requ
 			"workflow apply path not wired on this deployment")
 		return
 	}
-	appliedBy := APIKeyFromContext(r.Context())
+	appliedBy := RequestPrincipal(r.Context())
 	got, err := s.workflowApplier.Apply(r.Context(), id, appliedBy)
 	if err != nil {
 		s.mapApplyError(w, err)
@@ -328,7 +323,7 @@ func (s *Server) adminWorkflowProposalsRollback(w http.ResponseWriter, r *http.R
 			"workflow rollback not wired on this deployment")
 		return
 	}
-	revertedBy := APIKeyFromContext(r.Context())
+	revertedBy := RequestPrincipal(r.Context())
 	got, err := s.workflowRollbacker.Rollback(r.Context(), id, revertedBy)
 	if err != nil {
 		s.mapRollbackError(w, err)
@@ -386,14 +381,21 @@ func (s *Server) mapRollbackError(w http.ResponseWriter, err error) {
 	}
 }
 
-// respondWorkflowWriteRefusal answers the two refusals an apply or rollback
+// respondWorkflowWriteRefusal answers the refusals an apply or rollback
 // makes before writing anything (GitHub #462): another config write holds the
-// lock, or this daemon is not the config writer. workflowapply does not import
+// lock, this daemon is not the config writer, or the file changed since the
+// apply (rollback, #1491). workflowapply does not import
 // this package, so its error values are matched with errors.Is.
 func respondWorkflowWriteRefusal(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, workflowapply.ErrConfigBusy):
 		respondError(w, http.StatusConflict, "APPLY_IN_PROGRESS", err.Error())
+	case errors.Is(err, workflowapply.ErrChangedSinceApply):
+		respondError(w, http.StatusConflict, "CHANGED_SINCE_APPLY", err.Error())
+	case errors.Is(err, workflowapply.ErrWorkflowChanged):
+		respondError(w, http.StatusConflict, "WORKFLOW_CHANGED", err.Error())
+	case errors.Is(err, workflowapply.ErrProposalUnusable):
+		respondError(w, http.StatusConflict, "PROPOSAL_UNUSABLE", err.Error())
 	case errors.Is(err, workflowapply.ErrWriterFenced):
 		respondError(w, http.StatusConflict, "WRITER_FENCED", err.Error())
 	default:

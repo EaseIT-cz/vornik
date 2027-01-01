@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // claudeContentBlock is the local alias for an Anthropic content block.
@@ -85,7 +87,7 @@ func imageURLToAnthropicSource(url string) (map[string]any, error) {
 	}
 	preview := url
 	if len(preview) > 32 {
-		preview = preview[:32] + "..."
+		preview = textutil.TruncateBytes(preview, 32) + "..."
 	}
 	return nil, fmt.Errorf("image url must be data: or http(s):// (got %q)", preview)
 }
@@ -100,7 +102,60 @@ func (c *ClaudeSubscriptionClient) buildRequestBody(messages []Message, tools []
 	return c.buildRequestBodyCtx(context.Background(), messages, tools, acct, sessionID)
 }
 
-// buildRequestBodyCtx converts our OpenAI-Chat-Completions shape
+// buildRequestBodyCtx is the subscription's request: the shared body with the
+// Claude Code identity prompt and the account blob its edge checks for.
+//
+// acct + sessionID feed the metadata.user_id field the CLI also sends.
+// Skipping this field triggers the abuse-filter 429s that look like
+// rate-limit_error but return no reset headers — the server uses the
+// stringified blob to bucket OAuth traffic against the subscription.
+func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, messages []Message, tools []Tool, acct claudeAccountInfo, sessionID string) ([]byte, error) {
+	// metadata.user_id matches the CLI's JSON-stringified
+	// {device_id, account_uuid, session_id} blob exactly. Field
+	// order matches the CLI output — Go map iteration is random,
+	// so we build via json.Marshal of an anonymous struct to pin
+	// it. (Server doesn't care about order today, but matching
+	// avoids a free regression if a future anti-abuse revision
+	// starts caring.)
+	userIDBlob, err := json.Marshal(struct {
+		DeviceID    string `json:"device_id"`
+		AccountUUID string `json:"account_uuid"`
+		SessionID   string `json:"session_id"`
+	}{
+		DeviceID:    acct.UserID,
+		AccountUUID: acct.AccountUUID,
+		SessionID:   sessionID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal metadata.user_id: %w", err)
+	}
+	return claudeRequest{
+		model:            c.model,
+		maxTokens:        c.maxTokens,
+		defaultMaxTokens: claudeDefaultMaxTokens,
+		thinkingBudget:   c.thinkingBudget,
+		identity:         claudeIdentitySystemPrompt,
+		userID:           string(userIDBlob),
+	}.body(ctx, messages, tools)
+}
+
+// claudeRequest is what differs between the two native Messages API clients:
+// the subscription and the API key (GitHub #1237).
+type claudeRequest struct {
+	model            string
+	maxTokens        int    // the route's cap; 0 = none
+	defaultMaxTokens int    // sent when nothing sets a cap; the API requires one
+	thinkingBudget   int    // the route's extended-thinking budget
+	identity         string // first system block; "" = none
+	userID           string // metadata.user_id; "" = no metadata
+	// apiKeyShape sends a reasoning level as output_config.effort instead of a
+	// thinking budget, and offers the answer tool instead of forcing it.
+	// Current models answer 400 to the other two (llm-caching-design.md,
+	// Phase I).
+	apiKeyShape bool
+}
+
+// body converts our OpenAI-Chat-Completions shape
 // into an Anthropic Messages API request body. Key shape differences
 // from the Chat Completions / Responses format this package also
 // speaks:
@@ -121,30 +176,78 @@ func (c *ClaudeSubscriptionClient) buildRequestBody(messages []Message, tools []
 // emitting one message per role boundary, merging content blocks
 // from sequential entries of the same role.
 //
-// acct + sessionID feed the metadata.user_id field the CLI also sends.
-// Skipping this field triggers the abuse-filter 429s that look like
-// rate-limit_error but return no reset headers — the server uses the
-// stringified blob to bucket OAuth traffic against the subscription.
-//
 // Item 7 of https://docs.vornik.io: when ctx
 // carries a json_schema response_format directive, register a
 // synthetic emit_result tool whose input_schema IS the role's JSON
-// Schema and force tool_choice to that tool. Anthropic's Messages
-// API has no native response_format field; tool-use forcing is the
-// strongest portable structured-output guarantee on this provider
-// because Anthropic validates tool_use.input against the declared
-// input_schema before returning the call. The response unwrap
+// Schema and, on the subscription, force tool_choice to that tool where
+// the API takes that: current models refuse a forced tool, and every model
+// does beside a thinking budget (GitHub #1263). There, and with an API key,
+// the tool is only offered; output_config.format refuses schemas a role may declare
+// (llm-caching-design.md, Phase I). The response unwrap
 // (callers reading Message.Content) is handled by the SSE parser,
 // which surfaces the synthetic tool's input as text when finish
 // reason is "tool_use" on the emit_result tool — see
 // claude_subscription_sse.go for the unwrap rule.
-func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, messages []Message, tools []Tool, acct claudeAccountInfo, sessionID string) ([]byte, error) {
-	type contentBlock = claudeContentBlock
-	type msg struct {
-		Role    string         `json:"role"`
-		Content []contentBlock `json:"content"`
+func (r claudeRequest) body(ctx context.Context, messages []Message, tools []Tool) ([]byte, error) {
+	body := map[string]any{
+		"model":  r.model,
+		"stream": true,
+	}
+	r.setLimits(ctx, body)
+	if r.userID != "" {
+		body["metadata"] = map[string]any{"user_id": r.userID}
 	}
 
+	systemParts, out, err := claudeMessages(messages)
+	if err != nil {
+		return nil, err
+	}
+	if r.apiKeyShape && len(tools) == 0 && syntheticEmitResultName(ctx) == "" {
+		claudeToolBlocksAsText(out)
+	}
+	if sysBlocks := r.systemBlocks(ctx, messages, systemParts); len(sysBlocks) > 0 {
+		body["system"] = sysBlocks
+	}
+	// The marks that move with the conversation (GitHub #1234). An answer
+	// with a schema (json_schema, below) ends the step: nothing reads its write.
+	if shouldCacheConversation(CacheStrategyFromContext(ctx), len(tools) > 0) && syntheticEmitResultName(ctx) == "" {
+		roles := make([]string, len(out))
+		for i := range out {
+			roles[i] = out[i].Role
+		}
+		for _, i := range cacheMarkPositions(roles) {
+			out[i].Content[len(out[i].Content)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+	}
+	body["messages"] = out
+
+	converted, emitResultName := claudeTools(ctx, tools)
+	if len(converted) > 0 {
+		body["tools"] = converted
+	}
+	thinking, _ := body["thinking"].(map[string]any)
+	_, budget := thinking["budget_tokens"]
+	if emitResultName != "" && len(tools) == 0 && !r.apiKeyShape && !budget && claudeTakesForcedTool(r.model) {
+		// Not with the caller's own tools: a forced reply starts with this
+		// tool's call, so the model could never use them. Vornik's agent
+		// never sends both; an outside client can.
+		body["tool_choice"] = map[string]any{
+			"type": "tool",
+			"name": emitResultName,
+		}
+	}
+
+	return json.Marshal(body)
+}
+
+// claudeMessage is one entry of the Messages API's messages[].
+type claudeMessage struct {
+	Role    string               `json:"role"`
+	Content []claudeContentBlock `json:"content"`
+}
+
+// setLimits writes max_tokens and the reasoning control.
+func (r claudeRequest) setLimits(ctx context.Context, body map[string]any) {
 	// The role's per-request cap, clamped to the route cap (GitHub #100,
 	// 09-agent-runtime-contract.md §8.4). With extended thinking the API
 	// requires max_tokens > budget_tokens, so a request value that would not
@@ -155,58 +258,71 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 	// kept below max_tokens, so the max_tokens fallback above is for the
 	// route budget only.
 	level := ReasoningEffortFromContext(ctx)
-	maxTokens := EffectiveMaxTokens(ctx, c.maxTokens)
-	if level == "" && c.thinkingBudget > 0 && maxTokens <= c.thinkingBudget {
-		maxTokens = c.maxTokens
+	maxTokens := EffectiveMaxTokens(ctx, r.maxTokens)
+	budget, effort, adaptive := r.thinkingBudget, "", false
+	if budget > 0 && !claudeTakesBudget(r.model) {
+		// A model after 4.6 answers 400 to the route's budget (GitHub #1488).
+		// The budget is not turned into a level; a model that thinks only when
+		// asked is asked. A level, below, decides anew.
+		budget, adaptive = 0, hasAnyPrefix(r.model, claudeThinksWhenAsked)
+	}
+	capTokens := ReasoningBudgetFromContext(ctx)
+	if level == "" && budget > 0 && capTokens > 0 {
+		budget = capClaudeBudget(budget, capTokens) // GitHub #1259
+	}
+	if level == "" && budget > 0 && maxTokens <= budget {
+		routeMax := r.maxTokens
+		if routeMax <= 0 {
+			routeMax = r.defaultMaxTokens
+		}
+		if routeMax <= budget {
+			// The route's own two settings do not fit (found reviewing #1488):
+			// a 400, or with interleaved thinking no room for the answer. Half
+			// of max_tokens, as for a level; no thinking under 1024.
+			budget = capClaudeBudget(routeMax/2, 0)
+		}
+		if maxTokens <= budget {
+			maxTokens = routeMax
+		}
 	}
 	if maxTokens <= 0 {
-		maxTokens = claudeDefaultMaxTokens
+		maxTokens = r.defaultMaxTokens
 	}
-	budget := c.thinkingBudget
-	if level != "" {
-		budget = claudeBudgetForLevel(level, maxTokens)
+	switch {
+	case level == "":
+	case !r.apiKeyShape && claudeTakesBudget(r.model):
+		budget = claudeBudgetForLevel(level, maxTokens, capTokens)
+	default:
+		// The API key's requests, and the subscription's to a current model,
+		// which answers 400 to a budget (GitHub #1259). An effort alone does
+		// not make every model think.
+		budget, effort = 0, claudeEffort(r.model, level)
+		adaptive = level != ReasoningEffortOff && hasAnyPrefix(r.model, claudeThinksWhenAsked)
 	}
 
-	body := map[string]any{
-		"model":      c.model,
-		"stream":     true,
-		"max_tokens": maxTokens,
-	}
+	body["max_tokens"] = maxTokens
 	if budget > 0 {
 		body["thinking"] = map[string]any{
 			"type":          "enabled",
 			"budget_tokens": budget,
 		}
+	} else if adaptive {
+		body["thinking"] = map[string]any{"type": "adaptive"}
 	}
 
-	// metadata.user_id matches the CLI's JSON-stringified
-	// {device_id, account_uuid, session_id} blob exactly. Field
-	// order matches the CLI output — Go map iteration is random,
-	// so we build via json.Marshal of an anonymous struct to pin
-	// it. (Server doesn't care about order today, but matching
-	// avoids a free regression if a future anti-abuse revision
-	// starts caring.)
-	userIDBlob, err := json.Marshal(struct {
-		DeviceID    string `json:"device_id"`
-		AccountUUID string `json:"account_uuid"`
-		SessionID   string `json:"session_id"`
-	}{
-		DeviceID:    acct.UserID,
-		AccountUUID: acct.AccountUUID,
-		SessionID:   sessionID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal metadata.user_id: %w", err)
+	if effort != "" {
+		body["output_config"] = map[string]any{"effort": effort}
 	}
-	body["metadata"] = map[string]any{"user_id": string(userIDBlob)}
+}
 
-	var systemParts []string
-	var out []msg
+// claudeMessages converts the conversation: the system texts apart, the rest
+// as alternating user and assistant messages.
+func claudeMessages(messages []Message) (systemParts []string, out []claudeMessage, err error) {
 	// appendRole merges content into the tail message when its role
 	// matches, preserving Anthropic's alternation invariant when the
 	// caller hands us e.g. two assistant-tagged entries in a row
 	// (assistant text followed by a tool call is our most common case).
-	appendRole := func(role string, blocks []contentBlock) {
+	appendRole := func(role string, blocks []claudeContentBlock) {
 		if len(blocks) == 0 {
 			return
 		}
@@ -214,69 +330,35 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 			out[n-1].Content = append(out[n-1].Content, blocks...)
 			return
 		}
-		out = append(out, msg{Role: role, Content: blocks})
+		out = append(out, claudeMessage{Role: role, Content: blocks})
 	}
 
 	for _, m := range messages {
 		switch m.Role {
 		case "system":
-			// System messages must be text-only — Anthropic doesn't
-			// accept images in the system field. Reject loudly rather
-			// than silently dropping image input from a misrouted
-			// message; the caller should put images on user turns.
-			if len(m.Blocks) > 0 {
-				for _, b := range m.Blocks {
-					if b.Type == "image_url" {
-						return nil, fmt.Errorf("claude subscription: image blocks are not allowed in system messages")
-					}
-				}
-				if t := m.EffectiveText(); t != "" {
-					systemParts = append(systemParts, t)
-				}
-			} else if m.Content != "" {
-				systemParts = append(systemParts, m.Content)
+			text, err := claudeSystemText(m)
+			if err != nil {
+				return nil, nil, err
+			}
+			if text != "" {
+				systemParts = append(systemParts, text)
 			}
 		case "user":
 			if len(m.Blocks) > 0 {
 				blocks, err := convertOpenAIBlocksToAnthropic(m.Blocks)
 				if err != nil {
-					return nil, fmt.Errorf("claude subscription: user message: %w", err)
+					return nil, nil, fmt.Errorf("claude: user message: %w", err)
 				}
 				if len(blocks) > 0 {
 					appendRole("user", blocks)
 				}
 			} else if m.Content != "" {
-				appendRole("user", []contentBlock{{"type": "text", "text": m.Content}})
+				appendRole("user", []claudeContentBlock{{"type": "text", "text": m.Content}})
 			}
 		case "assistant":
-			var blocks []contentBlock
-			if len(m.Blocks) > 0 {
-				converted, err := convertOpenAIBlocksToAnthropic(m.Blocks)
-				if err != nil {
-					return nil, fmt.Errorf("claude subscription: assistant message: %w", err)
-				}
-				blocks = append(blocks, converted...)
-			} else if m.Content != "" {
-				blocks = append(blocks, contentBlock{"type": "text", "text": m.Content})
-			}
-			for _, tc := range m.ToolCalls {
-				// Arguments arrive as a JSON-encoded string; Anthropic
-				// wants the parsed object under `input`. A blank or
-				// "null" string means no-arg tool — pass `{}`.
-				var input any
-				argStr := tc.Function.Arguments
-				if argStr == "" || argStr == "null" {
-					input = map[string]any{}
-				} else if err := json.Unmarshal([]byte(argStr), &input); err != nil {
-					return nil, fmt.Errorf("tool_call %q: arguments are not valid JSON: %w",
-						tc.Function.Name, err)
-				}
-				blocks = append(blocks, contentBlock{
-					"type":  "tool_use",
-					"id":    tc.ID,
-					"name":  tc.Function.Name,
-					"input": input,
-				})
+			blocks, err := claudeAssistantBlocks(m)
+			if err != nil {
+				return nil, nil, err
 			}
 			appendRole("assistant", blocks)
 		case "tool":
@@ -285,17 +367,73 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 			// we pass string through verbatim (the tool layer already
 			// formatted it). tool_use_id links back to the assistant's
 			// tool_use id — both sides must agree or the server errors.
-			appendRole("user", []contentBlock{{
+			appendRole("user", []claudeContentBlock{{
 				"type":        "tool_result",
 				"tool_use_id": m.ToolCallID,
 				"content":     m.Content,
 			}})
 		default:
-			return nil, fmt.Errorf("claude subscription: unsupported message role %q", m.Role)
+			return nil, nil, fmt.Errorf("claude: unsupported message role %q", m.Role)
 		}
 	}
+	return systemParts, out, nil
+}
 
-	// system is sent as an array of text blocks, with the Claude Code
+// claudeSystemText returns a system message's text.
+func claudeSystemText(m Message) (string, error) {
+	// System messages must be text-only — Anthropic doesn't
+	// accept images in the system field. Reject loudly rather
+	// than silently dropping image input from a misrouted
+	// message; the caller should put images on user turns.
+	if len(m.Blocks) == 0 {
+		return m.Content, nil
+	}
+	for _, b := range m.Blocks {
+		if b.Type == "image_url" {
+			return "", fmt.Errorf("claude: image blocks are not allowed in system messages")
+		}
+	}
+	return m.EffectiveText(), nil
+}
+
+// claudeAssistantBlocks converts an assistant turn: its text, then its tool
+// calls.
+func claudeAssistantBlocks(m Message) ([]claudeContentBlock, error) {
+	var blocks []claudeContentBlock
+	if len(m.Blocks) > 0 {
+		converted, err := convertOpenAIBlocksToAnthropic(m.Blocks)
+		if err != nil {
+			return nil, fmt.Errorf("claude: assistant message: %w", err)
+		}
+		blocks = append(blocks, converted...)
+	} else if m.Content != "" {
+		blocks = append(blocks, claudeContentBlock{"type": "text", "text": m.Content})
+	}
+	for _, tc := range m.ToolCalls {
+		// Arguments arrive as a JSON-encoded string; Anthropic
+		// wants the parsed object under `input`. A blank or
+		// "null" string means no-arg tool — pass `{}`.
+		var input any
+		argStr := tc.Function.Arguments
+		if argStr == "" || argStr == "null" {
+			input = map[string]any{}
+		} else if err := json.Unmarshal([]byte(argStr), &input); err != nil {
+			return nil, fmt.Errorf("tool_call %q: arguments are not valid JSON: %w",
+				tc.Function.Name, err)
+		}
+		blocks = append(blocks, claudeContentBlock{
+			"type":  "tool_use",
+			"id":    tc.ID,
+			"name":  tc.Function.Name,
+			"input": input,
+		})
+	}
+	return blocks, nil
+}
+
+// systemBlocks builds the system field, with the cache mark when asked.
+func (r claudeRequest) systemBlocks(ctx context.Context, messages []Message, systemParts []string) []map[string]any {
+	// On the subscription, system is an array of text blocks with the Claude Code
 	// identity string as the mandatory first block. The abuse filter
 	// at Anthropic's edge checks this prefix when the token is an
 	// OAuth bearer (sk-ant-oat*) — omitting it produces the terse
@@ -304,8 +442,10 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 	// engineering of claude-cli 2.1.114 and corroborated by three
 	// independent cloaking-proxy projects (Claude-Cloak,
 	// claude-code-proxy, openclaw-billing-proxy).
-	sysBlocks := []map[string]any{
-		{"type": "text", "text": claudeIdentitySystemPrompt},
+	// An API key needs no identity string and sends none.
+	var sysBlocks []map[string]any
+	if r.identity != "" {
+		sysBlocks = append(sysBlocks, map[string]any{"type": "text", "text": r.identity})
 	}
 	for _, p := range systemParts {
 		sysBlocks = append(sysBlocks, map[string]any{"type": "text", "text": p})
@@ -323,29 +463,28 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 	if strategy := CacheStrategyFromContext(ctx); shouldCacheSystemFromInput(messages, strategy) && len(sysBlocks) > 0 {
 		sysBlocks[len(sysBlocks)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
-	body["system"] = sysBlocks
-	body["messages"] = out
+	return sysBlocks
+}
 
+// claudeTools converts the caller's tools and, when the request carries an
+// answer schema, appends the synthetic answer tool and returns its name.
+func claudeTools(ctx context.Context, tools []Tool) (convertedTools []map[string]any, emitResultName string) {
 	// Item 7 of https://docs.vornik.io —
 	// json_schema enforcement via synthetic emit_result tool.
 	// When ctx carries a typed response_format with a schema body,
 	// append a synthetic tool whose input_schema IS the role's
-	// schema and force tool_choice to that tool. Anthropic
+	// schema; body forces it where the model allows that. Anthropic
 	// validates tool_use.input against the declared input_schema
 	// before returning the call to the client, so a malformed
 	// response shape literally cannot reach us. The synthetic
-	// tool is appended (not replaced) so any caller-supplied tools
-	// (file_read / file_write / run_shell / memory_search) remain
-	// available to the model on intermediate turns; the forcing
-	// only constrains the FINAL turn that produces the result
-	// JSON.
+	// tool is appended to the caller's tools, which the model can
+	// use only when this one is not forced (see body).
 	//
 	// Pre-fix this entire branch was missing: every Anthropic
 	// call with a role outputSchema went out as free-form text
 	// with no provider-side enforcement and the post-validator
 	// caught shape violations only after the model had already
 	// emitted prose.
-	var emitResultName string
 	rfStruct := ResponseFormatStructFromContext(ctx)
 	if rfStruct != nil && rfStruct.Type == "json_schema" && rfStruct.JSONSchema != nil && len(rfStruct.JSONSchema.Schema) > 0 {
 		emitResultName = strings.TrimSpace(rfStruct.JSONSchema.Name)
@@ -357,7 +496,7 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 	// Anthropic's tool shape drops the Chat Completions `function`
 	// wrapper. name/description/parameters become top-level on the
 	// tool object, with `parameters` renamed to `input_schema`.
-	convertedTools := make([]map[string]any, 0, len(tools)+1)
+	convertedTools = make([]map[string]any, 0, len(tools)+1)
 	for _, t := range tools {
 		params := t.Function.Parameters
 		if len(params) == 0 {
@@ -379,22 +518,8 @@ func (c *ClaudeSubscriptionClient) buildRequestBodyCtx(ctx context.Context, mess
 			"description":  desc,
 			"input_schema": json.RawMessage(rfStruct.JSONSchema.Schema),
 		})
-		// Force tool_choice to the synthetic tool. The model MUST
-		// call emit_result on its final turn; intermediate tool
-		// calls (file_read etc.) are still permitted because
-		// tool_choice=specific tool doesn't preclude the model
-		// from calling other tools on preceding turns — it just
-		// pins where the model lands on the answer-producing turn.
-		body["tool_choice"] = map[string]any{
-			"type": "tool",
-			"name": emitResultName,
-		}
 	}
-	if len(convertedTools) > 0 {
-		body["tools"] = convertedTools
-	}
-
-	return json.Marshal(body)
+	return convertedTools, emitResultName
 }
 
 // syntheticEmitResultName returns the tool name buildRequestBodyCtx
@@ -416,64 +541,75 @@ func syntheticEmitResultName(ctx context.Context) string {
 	return name
 }
 
-// unwrapEmitResultToolCall rewrites the response in-place when the
-// model emitted exactly one tool_call matching the registered
-// synthetic emit_result tool. The tool's arguments — already
-// validated by Anthropic against the declared input_schema — become
-// the visible Message.Content, ToolCalls is cleared, and
-// FinishReason flips from "tool_calls" to "stop". The agent
-// harness then reads Content as a plain JSON reply and the
-// downstream gates (validateRequiredOutputKeys, plausibility) run
-// on it unchanged.
+// unwrapAnswerCall makes the call of the answer tool (name) the plain answer:
+// its arguments become Message.Content, the calls go, and the finish reason is
+// "stop". The agent has no such tool and would answer "unknown tool" in a loop.
+// Shared by the Claude clients and Bedrock.
 //
-// Mutates the response only when the unwrap is unambiguous: the
-// response must have a single Choice whose Message has a single
-// ToolCall named `name`. Multi-tool-call responses (the model
-// called file_read mid-turn before emitting the final tool_call)
-// are NOT unwrapped — the agent harness's tool dispatch loop runs
-// next iteration and the emit_result call lands on a subsequent
-// turn after the file_read result. The unwrap path then fires on
-// that later turn.
-//
-// Returns true when an unwrap happened (for test assertions and
-// debug logging). No-op when name is "", out is nil, or the
-// response doesn't match the unwrap-eligible shape.
-func unwrapEmitResultToolCall(out *ChatResponse, name string) bool {
-	if out == nil || name == "" {
-		return false
-	}
-	if len(out.Choices) != 1 {
+// Text beside the call is dropped: a model that was not forced may write a
+// remark first. Of several answer calls the last with valid JSON counts; the
+// last may be cut off at max_tokens. A reply that also calls another tool is
+// left as it is, because that tool has to run first. A cut-off answer keeps
+// the finish reason "length", for the agent's output-cap check; {} at the cap is
+// one, cut before its first argument. Reports whether it changed out.
+func unwrapAnswerCall(out *ChatResponse, name string) bool {
+	if out == nil || name == "" || len(out.Choices) != 1 || len(out.Choices[0].Message.ToolCalls) == 0 {
 		return false
 	}
 	choice := &out.Choices[0]
-	if len(choice.Message.ToolCalls) != 1 {
-		return false
+	capped := choice.FinishReason == "length"
+	whole := func(args string) bool {
+		var obj map[string]any
+		if capped && json.Unmarshal([]byte(args), &obj) == nil && len(obj) == 0 {
+			return false
+		}
+		return json.Valid([]byte(args))
 	}
-	tc := choice.Message.ToolCalls[0]
-	if tc.Function.Name != name {
-		return false
+	answer := ""
+	for _, tc := range choice.Message.ToolCalls {
+		if tc.Function.Name != name {
+			return false
+		}
+		args := tc.Function.Arguments
+		if strings.TrimSpace(args) == "" {
+			args = "{}"
+		}
+		if answer == "" || whole(args) {
+			answer = args
+		}
 	}
-	// Arguments arrive as a JSON-encoded string (the Function.Arguments
-	// contract). Surface them verbatim as the assistant content so
-	// the agent harness's jq-based result.json extractor parses the
-	// reply as-is.
-	args := tc.Function.Arguments
-	if strings.TrimSpace(args) == "" {
-		args = "{}"
-	}
-	// Preserve any text the model emitted alongside the tool call
-	// (rare with tool_choice=specific tool, but Anthropic's spec
-	// allows the model to emit a text block before its tool_use).
-	// Concatenating keeps that text reachable to the caller; the
-	// jq parser tolerates a JSON object preceded by free-form text
-	// only loosely, so we put the JSON first and the text after as
-	// a fallback comment-style suffix that doesn't break parsing.
-	if choice.Message.Content != "" {
-		choice.Message.Content = args + "\n\n" + choice.Message.Content
-	} else {
-		choice.Message.Content = args
-	}
+	choice.Message.Content = answer
 	choice.Message.ToolCalls = nil
-	choice.FinishReason = "stop"
+	if !capped || whole(answer) {
+		choice.FinishReason = "stop"
+	}
 	return true
+}
+
+// claudeStreamText drops the text callback for a request with an answer schema.
+// The reply may be a remark and then the answer tool's call, and only the call
+// is the answer: a remark already streamed cannot be taken back.
+func claudeStreamText(ctx context.Context, onText StreamCallback) StreamCallback {
+	if syntheticEmitResultName(ctx) != "" {
+		return nil
+	}
+	return onText
+}
+
+// claudeToolBlocksAsText rewrites tool blocks as text, in place, for a request
+// that offers no tools: the closing turn of a step has them in its history.
+// Bedrock's Claude refuses that request (flattenToolBlocks, incident
+// 2026-08-16); Anthropic's documentation does not say whether its own API does.
+func claudeToolBlocksAsText(msgs []claudeMessage) {
+	for _, m := range msgs {
+		for i, b := range m.Content {
+			switch b["type"] {
+			case "tool_use":
+				args, _ := json.Marshal(b["input"])
+				m.Content[i] = claudeContentBlock{"type": "text", "text": fmt.Sprintf("[tool call: %v %s]", b["name"], args)}
+			case "tool_result":
+				m.Content[i] = claudeContentBlock{"type": "text", "text": fmt.Sprintf("[tool result: %v]", b["content"])}
+			}
+		}
+	}
 }

@@ -66,7 +66,7 @@ func (r *ApproverDeviceRepository) GetPushSubscription(ctx context.Context, devi
 // DeletePushSubscription implements persistence.ApproverPushRepository.
 func (r *ApproverDeviceRepository) DeletePushSubscription(ctx context.Context, deviceID string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM approver_push_subscriptions WHERE device_id = ?`, deviceID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // ListActivePushSubscriptions implements persistence.ApproverPushRepository.

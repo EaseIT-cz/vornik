@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ type swarmRoleCard struct {
 	Index    int
 	Name     string
 	Sections []schemaSectionView
+	// WasName is the hidden input that carries Was, the name the item has in
+	// the file: a rename keeps the item's settings that have no field.
+	WasName, Was string
 }
 
 // HasErr reports whether a row of the section carries an error, so a
@@ -89,6 +93,7 @@ func (c swarmRoleCard) HasErr() bool {
 
 // SwarmSchemaConfigData backs the schema-driven swarm editor template.
 type SwarmSchemaConfigData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	Title       string
 	CurrentPage string
 	SwarmID     string
@@ -175,7 +180,7 @@ func (s *Server) SwarmSchemaConfigSave(w http.ResponseWriter, r *http.Request, s
 	// takes the config lock, so no model call runs under it.
 	// Parsing here consumes the body, so a bad form is reported here, with
 	// the skeleton's own wording.
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		s.renderSwarmSchemaError(w, &data, http.StatusBadRequest, "Failed to parse form: "+err.Error(), nil, nil)
 		return
 	}
@@ -189,6 +194,7 @@ func (s *Server) SwarmSchemaConfigSave(w http.ResponseWriter, r *http.Request, s
 		schema:    assetschema.SwarmSchema(),
 		collPath:  "roles",
 		assetPath: data.SwarmPath,
+		version:   &data.BaseVersion,
 		assetNoun: "swarm",
 		split:     registry.SplitSwarmContent,
 		join:      registry.JoinSwarmContent,
@@ -224,7 +230,7 @@ func (s *Server) SwarmSchemaConfigSave(w http.ResponseWriter, r *http.Request, s
 			}
 			// Re-render from the freshly-reloaded swarm.
 			if sw := s.projectReg.GetSwarm(swarmID); sw != nil {
-				s.populateSwarmSchemaData(&data, sw)
+				s.populateSwarmSchemaData(&data, swarmOnDisk(data.SwarmPath, sw))
 			}
 			s.render(w, "swarm_schema_config.html", data)
 		},
@@ -292,12 +298,30 @@ func (s *Server) swarmSchemaConfigData(swarmID string) SwarmSchemaConfigData {
 		return data
 	}
 	data.SwarmPath = swarmPath
+	data.BaseVersion = fileVersion(swarmPath)
 	if _, err := os.Stat(data.SwarmPath); err != nil {
 		data.Error = "Swarm file not found: " + err.Error()
 		return data
 	}
-	s.populateSwarmSchemaData(&data, sw)
+	s.populateSwarmSchemaData(&data, swarmOnDisk(swarmPath, sw))
 	return data
+}
+
+// swarmOnDisk is the swarm as its file states it. The loaded one also carries
+// what the loader derives (a role's requiredOutputKeys from its outputSchema,
+// count, runtimePolicy): posted back, a save would write that into the file,
+// and the loader refuses the first (GitHub #1497). A file that does not parse
+// gives the loaded swarm; the save then reports the fault.
+func swarmOnDisk(path string, loaded *registry.Swarm) *registry.Swarm {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return loaded
+	}
+	sw, err := registry.ParseSwarmMarkdown(raw, filepath.Base(path))
+	if err != nil {
+		return loaded
+	}
+	return sw
 }
 
 // populateSwarmSchemaData fills the render model from a parsed *Swarm.
@@ -305,12 +329,9 @@ func (s *Server) populateSwarmSchemaData(data *SwarmSchemaConfigData, sw *regist
 	schema := assetschema.SwarmSchema()
 	coll, _ := schema.CollectionByPath("roles")
 
-	values := map[string]string{
-		"swarmId":     sw.ID,
-		"displayName": sw.DisplayName,
-		"leadRole":    sw.LeadRole,
-		"rolePrelude": sw.RolePrelude,
-	}
+	// Every field of the schema: one left out here would be shown as unset,
+	// and the next save would remove it from the file (GitHub #1432).
+	values := structToValues(schema, sw)
 	cards := make([]swarmRoleCard, 0, len(sw.Roles))
 	for i, role := range sw.Roles {
 		prefix := fmt.Sprintf("roles[%d]", i)
@@ -321,6 +342,8 @@ func (s *Server) populateSwarmSchemaData(data *SwarmSchemaConfigData, sw *regist
 			Index:    i,
 			Name:     role.Name,
 			Sections: buildSchemaSections(coll.ItemSchema, prefix, values, nil),
+			WasName:  prefix + "." + wasField,
+			Was:      role.Name,
 		})
 	}
 	data.TopSections = buildSchemaSections(schema, "", values, nil)
@@ -390,16 +413,23 @@ func cardsFromValues(coll assetschema.Collection, values, errs map[string]string
 			Index:    i,
 			Name:     values[p+"."+coll.IDField],
 			Sections: buildSchemaSections(coll.ItemSchema, p, values, errs),
+			WasName:  p + "." + wasField,
+			Was:      values[p+"."+wasField],
 		})
 	}
 	return cards
 }
+
+// wasField is the name, inside a card, of the hidden input for Was. No setting
+// can have it.
+const wasField = "__was"
 
 // boundRoleItem is one bound role card: its submitted index, identity
 // value, and type-checked field values.
 type boundRoleItem struct {
 	Index  int
 	ID     string
+	Was    string // its name in the file, "" for a new item
 	Values []assetschema.FieldValue
 }
 
@@ -429,7 +459,7 @@ func bindCollectionItems(coll assetschema.Collection, r *http.Request) (items []
 			}
 			continue
 		}
-		items = append(items, boundRoleItem{Index: idx, ID: id, Values: vals})
+		items = append(items, boundRoleItem{Index: idx, ID: id, Was: get(wasField), Values: vals})
 	}
 	return items, errs
 }
@@ -467,7 +497,7 @@ func roleReconcile(coll assetschema.Collection, items []boundRoleItem) ([]collec
 	reconcile := make([]collectionItem, 0, len(items))
 	prompts := make(map[string]string, len(items))
 	for _, it := range items {
-		reconcile = append(reconcile, collectionItem{ID: it.ID, Patches: schemaPatches(coll.ItemSchema, it.Values)})
+		reconcile = append(reconcile, collectionItem{ID: it.ID, Was: it.Was, Patches: schemaPatches(coll.ItemSchema, it.Values)})
 		for _, fv := range it.Values {
 			if f, ok := coll.ItemSchema.FieldByPath(fv.Path); ok && f.IsBody() {
 				s, _ := fv.Value.(string)

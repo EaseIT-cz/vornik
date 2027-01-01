@@ -24,6 +24,7 @@
 *.deb
 # Generated FULL_ARCH goreleaser config (scripts/package-enterprise.sh)
 /.goreleaser.enterprise.full.*.yaml
+/.goreleaser.enterprise.version.*.yaml
 
 # Test binary, built with `go test -c`
 *.test

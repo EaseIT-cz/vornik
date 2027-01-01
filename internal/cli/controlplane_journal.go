@@ -55,7 +55,7 @@ var cpJournalKeep, cpJournalRestore bool
 func init() {
 	cpJournalResolveCmd.Flags().BoolVar(&cpJournalKeep, "keep", false, "Accept the files as they are (no file is written)")
 	cpJournalResolveCmd.Flags().BoolVar(&cpJournalRestore, "restore", false, "Write the prior content back (overwrites a hand edit)")
-	cpJournalResolveCmd.Flags().StringVar(&cpActor, "author", "", "Who resolves it, recorded on the row and in the audit (defaults to $USER)")
+	cpJournalResolveCmd.Flags().StringVar(&cpActor, "author", "", "A name kept in the audit beside who signed in, who is the one recorded on the row (defaults to $USER)")
 	cpJournalCmd.AddCommand(cpJournalListCmd, cpJournalResolveCmd)
 	controlPlaneCmd.AddCommand(cpJournalCmd)
 }

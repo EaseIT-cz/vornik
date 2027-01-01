@@ -234,3 +234,46 @@ func TestMigrate_RebuildsAgentApprovalRequestsForWithdrawal(t *testing.T) {
 		t.Fatalf("the pre-upgrade row after withdrawal = %+v, %v", r, gerr)
 	}
 }
+
+// GitHub #1155: an existing database learns the broker_schedule kind through
+// the table rebuild, and a request waiting before the upgrade survives.
+func TestMigrate_RebuildsAgentApprovalRequestsForBrokerSchedules(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "existing.db")
+	db, err := Connect(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if err = db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id, kind string) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO agent_approval_requests (id,kind,sentence,rendered,rendered_sha256,status,created_at,expires_at)
+			VALUES (?,?,'s','{}','h','pending','2026-10-01T00:00:00Z','2099-10-02T00:00:00Z')`, id, kind)
+		return err
+	}
+	for _, stmt := range []string{`DROP TABLE agent_approval_requests`, strings.Replace(agentApprovalRequestsTableSQL, ",'broker_schedule'", "", 1)} {
+		if _, err = db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = insert("apr_old1155", "widening_change"); err != nil {
+		t.Fatal(err)
+	}
+	if insert("apr_new1155", "broker_schedule") == nil {
+		t.Fatal("precondition: the old CHECK must refuse broker_schedule")
+	}
+	if err = db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = insert("apr_new1155", "broker_schedule"); err != nil {
+		t.Fatalf("broker_schedule refused after the rebuild: %v", err)
+	}
+	var n int
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_approval_requests WHERE id = 'apr_old1155'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the waiting request was lost: %d %v", n, err)
+	}
+}

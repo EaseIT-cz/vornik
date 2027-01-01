@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"vornik.io/vornik/internal/conversation"
@@ -131,8 +132,17 @@ func newSlackReloadFixtureWith(t *testing.T, channelAllowlist, senderAllowlist [
 	if f.ch == nil {
 		t.Fatal("boot built no Slack channel from the project's slack block")
 	}
+	// As in a running daemon, somebody receives what the channel admits: without a
+	// receiver an event is refused (GitHub #1590).
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = f.ch.Start(ctx, ignoresMessages{}) }()
 	return f
 }
+
+type ignoresMessages struct{}
+
+func (ignoresMessages) Receive(context.Context, conversation.ChannelMessage) error { return nil }
 
 // signedSlackEvent POSTs a signed message event to the channel's webhook
 // handler, as Slack would deliver it.
@@ -145,11 +155,15 @@ func (f *slackReloadFixture) signedSlackEvent(channel, user, ts string) {
 	mac := hmac.New(sha256.New, []byte(f.signingSecret))
 	_, _ = mac.Write([]byte("v0:" + tsStr + ":"))
 	_, _ = mac.Write([]byte(body))
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/slack/webhook", strings.NewReader(body))
-	req.Header.Set("X-Slack-Request-Timestamp", tsStr)
-	req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
-	req.Header.Set("Content-Type", "application/json")
-	f.ch.HandleWebhook(httptest.NewRecorder(), req)
+	require.Eventually(f.t, func() bool {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/slack/webhook", strings.NewReader(body))
+		req.Header.Set("X-Slack-Request-Timestamp", tsStr)
+		req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.ch.HandleWebhook(rec, req)
+		return rec.Code == http.StatusOK
+	}, 10*time.Second, time.Millisecond, "the channel has no receiver")
 }
 
 // sessionAppears polls ListSessions until a session under the given channel

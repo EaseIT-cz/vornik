@@ -67,18 +67,14 @@ func ProbeToken(ctx context.Context, httpClient *http.Client, token string) (use
 	}
 
 	url := APIBaseURL + "/bot" + token + "/getMe"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := newRequest(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("telegram: build getMe request: %w", err)
 	}
 
-	resp, err := httpClient.Do(req)
+	resp, err := doRequest(httpClient, req)
 	if err != nil {
-		// http.Client wraps the full request URL (which embeds the token)
-		// into *url.Error on transport failure. Re-wrap with a token-free
-		// message rather than propagate err verbatim — the request path
-		// alone is enough context, the token never should be.
-		return "", fmt.Errorf("telegram: getMe request failed: %s", classifyTransportErr(err))
+		return "", fmt.Errorf("telegram: getMe request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -96,16 +92,4 @@ func ProbeToken(ctx context.Context, httpClient *http.Client, token string) (use
 		return "", errors.New("telegram: getMe succeeded but the response has no username")
 	}
 	return parsed.Result.Username, nil
-}
-
-// classifyTransportErr strips anything that looks like a URL (and
-// therefore might carry the token) out of a transport error, keeping only
-// the underlying cause (dial refused, timeout, etc.).
-func classifyTransportErr(err error) string {
-	msg := err.Error()
-	// net/url wraps as `Get "https://...": <cause>` — keep only <cause>.
-	if idx := strings.LastIndex(msg, `": `); idx != -1 {
-		return msg[idx+3:]
-	}
-	return msg
 }

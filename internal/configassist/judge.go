@@ -25,15 +25,18 @@ type JudgeInput struct {
 // JudgeVerdict is the judge's answer with the NOT JUDGED state made
 // explicit: Judged=false is never a pass (design §7.1).
 type JudgeVerdict struct {
-	Judged      bool     `json:"judged"`
-	Decision    string   `json:"decision"` // pass | fail | abstain
-	Confidence  float64  `json:"confidence"`
-	Summary     string   `json:"summary"`
-	QuotedLines []string `json:"quoted_lines,omitempty"`
-	Reason      string   `json:"reason,omitempty"` // why NOT JUDGED / abstain
-	Model       string   `json:"model,omitempty"`
-	PromptTok   int      `json:"prompt_tokens,omitempty"`
-	CompleteTok int      `json:"completion_tokens,omitempty"`
+	Judged                         bool     `json:"judged"`
+	Decision                       string   `json:"decision"` // pass | fail | abstain
+	Confidence                     float64  `json:"confidence"`
+	Summary                        string   `json:"summary"`
+	QuotedLines                    []string `json:"quoted_lines,omitempty"`
+	Reason                         string   `json:"reason,omitempty"` // why NOT JUDGED / abstain
+	Model                          string   `json:"model,omitempty"`
+	PromptTok                      int      `json:"prompt_tokens,omitempty"`
+	CompleteTok                    int      `json:"completion_tokens,omitempty"`
+	cacheCreationTok, cacheReadTok int      // for the ledger only
+	providerCost                   *float64 // for the ledger only; nil when the provider sent none
+	recipient                      string   // for the ledger only (GitHub #819)
 }
 
 // Pass reports a judged pass — the only state that may unlock auto-apply.
@@ -67,7 +70,8 @@ func RunJudge(ctx context.Context, provider chat.Provider, in JudgeInput) JudgeV
 	if err != nil {
 		return JudgeVerdict{Judged: false, Decision: llmjudge.DecisionAbstain, Reason: "judge unavailable: " + err.Error()}
 	}
-	v := JudgeVerdict{Judged: true, Model: resp.Model, PromptTok: resp.Usage.PromptTokens, CompleteTok: resp.Usage.CompletionTokens}
+	v := JudgeVerdict{Judged: true, Model: resp.Model, PromptTok: resp.Usage.PromptTokens, CompleteTok: resp.Usage.CompletionTokens,
+		cacheCreationTok: resp.Usage.CacheCreationTokens, cacheReadTok: resp.Usage.CacheReadTokens, providerCost: resp.Usage.ProviderCostUSD, recipient: resp.Recipient}
 	if len(resp.Choices) == 0 {
 		v.Decision, v.Reason = llmjudge.DecisionAbstain, llmjudge.AbstainSummary("empty judge response")
 		return v

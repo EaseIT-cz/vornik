@@ -349,6 +349,9 @@ type ConfigReloader struct {
 	// in-process caches too. nil = single-process behaviour
 	// (only the receiving instance reloads).
 	postReloadHook func()
+	// fromPeer is set while a cycle runs that another node's broadcast asked
+	// for. Guarded by reloadMu.
+	fromPeer bool
 	// postReloadHooks are additional hooks (AddPostReloadHook) fired after
 	// postReloadHook, each isolated in its own recover. Added 2026-09-13 so
 	// a second subsystem (the config-assistant's consult toggle audit) can
@@ -400,7 +403,7 @@ func (r *ConfigReloader) SetMetrics(m *Metrics) {
 }
 
 // SetPostReloadHook installs a hook invoked exactly once after
-// every successful Reload(). Multi-instance deployments use this
+// every successful Reload(), but not after a ReloadFromPeer(). Multi-instance deployments use this
 // to fire a postgres NOTIFY so peer replicas refresh their
 // in-process caches; single-process deployments leave it nil.
 //
@@ -470,7 +473,9 @@ func (r *ConfigReloader) handleWatchedChange(changed []string) {
 		r.logger.Warn().Dur("bound", bound).
 			Msg("config reload deferred (slow or busy reloader — e.g. an offline MCP server); it applies when the reloader frees, and the scan loop stays live")
 	case ReloadBlocked:
-		r.logger.Info().Err(err).
+		// Warn: nobody asked for this reload, so the log is where the operator
+		// learns that an edit, perhaps a restriction, is not in force (#1373).
+		r.logger.Warn().Err(err).
 			Msg("config reload activation blocked (e.g. in-flight tasks); retry loop will re-attempt")
 	case ReloadFailed:
 		r.logger.Error().Err(err).Msg("config reload failed")
@@ -509,6 +514,17 @@ func (r *ConfigReloader) Reload() error {
 	// One reload cycle at a time — see the reloadMu field doc.
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
+	return r.runCycle()
+}
+
+// ReloadFromPeer is Reload for a change that another node broadcast. It does
+// not broadcast again: two nodes answered each other's reload with a reload,
+// without end (GitHub #1539).
+func (r *ConfigReloader) ReloadFromPeer() error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	r.fromPeer = true
+	defer func() { r.fromPeer = false }()
 	return r.runCycle()
 }
 
@@ -615,7 +631,7 @@ func (r *ConfigReloader) finishReloadSuccess(start time.Time) {
 	// may emit its own log line (e.g. "config reload broadcast
 	// to peers"). Best-effort: a panicking hook would otherwise
 	// poison the return path, so isolate it in a recover.
-	if hook != nil {
+	if hook != nil && !r.fromPeer {
 		extra = append([]func(){hook}, extra...)
 	}
 	for _, h := range extra {

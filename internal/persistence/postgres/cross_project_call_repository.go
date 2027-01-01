@@ -348,8 +348,13 @@ func (r *CrossProjectCallRepository) List(ctx context.Context, filter persistenc
 		args = append(args, filter.CreatedSince)
 		paramN++
 	}
-	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", paramN)
+	q += fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", paramN)
 	args = append(args, limit)
+	paramN++
+	if filter.Offset > 0 {
+		q += fmt.Sprintf(" OFFSET $%d", paramN)
+		args = append(args, filter.Offset)
+	}
 
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {

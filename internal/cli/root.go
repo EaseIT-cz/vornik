@@ -56,6 +56,9 @@ var rootCmd = &cobra.Command{
 // Execute runs the root command.
 func Execute() error {
 	quietExitsEverywhere(rootCmd)
+	// main prints the error; cobra printed it too, so each failure was read
+	// twice (GitHub #1541).
+	rootCmd.SilenceErrors = true
 	return rootCmd.Execute()
 }
 

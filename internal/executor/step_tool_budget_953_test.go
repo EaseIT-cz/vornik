@@ -16,8 +16,6 @@ import (
 func TestStepToolBudget953(t *testing.T) {
 	off := enabledBudgetCfg()
 	off.Enabled = false
-	warm := roleWithBudget("30")
-	warm.RuntimePolicy = "warm"
 	for _, c := range []struct {
 		name       string
 		stepCap    int
@@ -41,9 +39,6 @@ func TestStepToolBudget953(t *testing.T) {
 			}
 		})
 	}
-	if _, inject := stepToolBudget(12, warm, "", false, off); inject {
-		t.Error("a warm role's running container cannot take a per-step budget; nothing may be injected")
-	}
 }
 
 // The autonomy ceiling applies before the step cap (review 5fa7 F4): a step
@@ -57,14 +52,5 @@ func TestStepToolBudget953_AutonomyCeilingFirst(t *testing.T) {
 	}
 	if eff, _ := stepToolBudget(5, roleWithBudget("30"), toolbudget.TierOpenEnded, true, cfg); eff != 5 {
 		t.Errorf("a cap of 5 under the autonomy ceiling gave %d", eff)
-	}
-}
-
-// Review c776 F7: a warm role gets nothing with tool_budget on, too.
-func TestStepToolBudget953_WarmRoleWithToolBudgetOn(t *testing.T) {
-	warm := roleWithBudget("30")
-	warm.RuntimePolicy = "warm"
-	if _, inject := stepToolBudget(12, warm, toolbudget.TierComplex, false, enabledBudgetCfg()); inject {
-		t.Error("a warm role was given a budget with tool_budget on")
 	}
 }

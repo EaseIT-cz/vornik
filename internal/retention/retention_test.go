@@ -12,7 +12,11 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/rs/zerolog"
+
 	"github.com/stretchr/testify/assert"
+	"vornik.io/vornik/internal/persistence"
+
+	"vornik.io/vornik/internal/artifacts"
 )
 
 func TestResolve_PerProjectWinsOverDefaults(t *testing.T) {
@@ -277,28 +281,6 @@ func TestPruneOlderThanMemoryPolicyEvaluations(t *testing.T) {
 	}
 }
 
-func TestPathWithinRoot(t *testing.T) {
-	cases := []struct {
-		name string
-		path string
-		root string
-		want bool
-	}{
-		{"simple within", "/var/artifacts/project-a/file.md", "/var/artifacts", true},
-		{"nested within", "/var/artifacts/p/exec_xyz/a.md", "/var/artifacts", true},
-		{"outside root", "/etc/passwd", "/var/artifacts", false},
-		{"sibling path", "/var/other/file.md", "/var/artifacts", false},
-		{"empty root disables check", "/var/artifacts/x", "", false},
-		{"equal to root (no file)", "/var/artifacts", "/var/artifacts", false},
-		{"traversal neutralised", "/var/artifacts/../etc/passwd", "/var/artifacts", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, pathWithinRoot(tc.path, tc.root))
-		})
-	}
-}
-
 func TestNilSweeperSafe(t *testing.T) {
 	var s *Sweeper
 	_, err := s.Sweep(context.TODO(), Policy{ProjectID: "p"})
@@ -357,6 +339,15 @@ func TestPruneOlderThanRejectsUnexpectedIdentifiers(t *testing.T) {
 	}
 }
 
+func localStore(t *testing.T, root string) *artifacts.Store {
+	t.Helper()
+	s, err := artifacts.New(artifacts.WithBasePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestPruneArtifactsPreviewCountsRowsAndExistingFiles(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -378,16 +369,20 @@ func TestPruneArtifactsPreviewCountsRowsAndExistingFiles(t *testing.T) {
 	}
 
 	threshold := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, storage_path FROM artifacts WHERE project_id = $1 AND created_at < $2")).
-		WithArgs("proj-a", threshold).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "storage_path"}).
-			AddRow("art-1", existing).
-			AddRow("art-2", filepath.Join(root, "missing.txt")).
-			AddRow("art-3", outside).
-			AddRow("art-4", ""))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, project_id, storage_path FROM artifacts")).
+		WithArgs("proj-a", threshold, threshold, threshold).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "storage_path"}).
+			AddRow("art-1", "proj-a", existing).
+			AddRow("art-2", "proj-a", filepath.Join(root, "missing.txt")).
+			AddRow("art-3", "proj-a", outside).
+			AddRow("art-4", "proj-a", ""))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, storage_path FROM artifacts WHERE storage_path IN")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "storage_path"}).AddRow("art-1", existing))
 
-	s := New(db, zerolog.Nop())
-	files, rows, err := s.pruneArtifacts(context.Background(), "proj-a", threshold, root, true)
+	s := New(db, zerolog.Nop(), WithFiles(localStore(t, root)))
+	var c Counts
+	err = s.pruneArtifacts(context.Background(), "proj-a", artifactsDue{threshold, threshold, threshold}, true, &c)
+	files, rows := c.ArtifactFiles, c.Artifacts
 	if err != nil {
 		t.Fatalf("pruneArtifacts preview error = %v", err)
 	}
@@ -419,14 +414,18 @@ func TestPruneArtifactsDeleteRemovesFilesAndRows(t *testing.T) {
 	}
 
 	threshold := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, storage_path FROM artifacts WHERE project_id = $1 AND created_at < $2")).
-		WithArgs("proj-a", threshold).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, project_id, storage_path FROM artifacts")).
+		WithArgs("proj-a", threshold, threshold, threshold).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "storage_path"}).AddRow("art-1", "proj-a", existing))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, storage_path FROM artifacts WHERE storage_path IN")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "storage_path"}).AddRow("art-1", existing))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM artifacts WHERE id = ANY($1)")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	s := New(db, zerolog.Nop())
-	files, rows, err := s.pruneArtifacts(context.Background(), "proj-a", threshold, root, false)
+	s := New(db, zerolog.Nop(), WithFiles(localStore(t, root)))
+	var c Counts
+	err = s.pruneArtifacts(context.Background(), "proj-a", artifactsDue{threshold, threshold, threshold}, false, &c)
+	files, rows := c.ArtifactFiles, c.Artifacts
 	if err != nil {
 		t.Fatalf("pruneArtifacts delete error = %v", err)
 	}
@@ -579,6 +578,22 @@ func TestPruneOlderThan_RejectsForbiddenColumn(t *testing.T) {
 	}
 }
 
+// expectRunRowCounts — step 5a (GitHub #1450): rows of gone runs, then the
+// outcome rows that still hold words.
+func expectRunRowCounts(mock sqlmock.Sqlmock) {
+	for _, tb := range persistence.RunTablesFor(true) {
+		mock.ExpectQuery("SELECT COUNT.*FROM " + tb.Name + " WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	}
+	mock.ExpectQuery("SELECT COUNT.*FROM execution_step_outcomes WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+}
+
+// expectNoRestriction: without a restriction in force the kept rows cost one
+// query, whatever the number of steps (GitHub #1474).
+func expectNoRestriction(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery("SELECT EXISTS .*FROM data_subject_restrictions WHERE lifted_at IS NULL").
+		WillReturnRows(sqlmock.NewRows([]string{"any"}).AddRow(false))
+}
+
 func TestSweep_OptInFieldsOffSkipsExtraQueries(t *testing.T) {
 	// Default (TaskMessagesDays == 0, MemoryChunksDays == 0) must
 	// NOT issue queries against task_messages or
@@ -595,10 +610,12 @@ func TestSweep_OptInFieldsOffSkipsExtraQueries(t *testing.T) {
 	mock.ExpectQuery("SELECT COUNT.*FROM agent_admin_refusals").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_retrieval_audit").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0)) // #549
 	mock.ExpectQuery("SELECT COUNT.*FROM autonomy_evaluations").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))   // #870
-	mock.ExpectQuery("SELECT id, storage_path FROM artifacts").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "storage_path"}))
+	mock.ExpectQuery("SELECT COUNT.*FROM intent_verdicts").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))        // #1454
+	mock.ExpectQuery("SELECT id, project_id, storage_path FROM artifacts").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "storage_path"}))
 	mock.ExpectQuery("SELECT COUNT.*FROM tasks").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM executions").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	expectRunRowCounts(mock)
 	// 5b — step_prompts nothing references any more, always on (by reference, no horizon).
 	mock.ExpectQuery("SELECT COUNT.*FROM step_prompts WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	// 5c/5d — the chat trail: a horizon on the turns, then the prompt bodies
@@ -626,6 +643,7 @@ func TestSweep_OptInFieldsOffSkipsExtraQueries(t *testing.T) {
 	// issued whatever the opt-in fields say, which is what "always-on" means.
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_eviction_audit").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_eviction_runs").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	expectNoRestriction(mock)
 
 	s := New(db, zerolog.Nop())
 	p := Resolve("p", Policy{}, Policy{
@@ -652,10 +670,12 @@ func TestSweep_OptInFieldsOnIssuesExtraQueries(t *testing.T) {
 	mock.ExpectQuery("SELECT COUNT.*FROM agent_admin_refusals").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_retrieval_audit").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0)) // #549
 	mock.ExpectQuery("SELECT COUNT.*FROM autonomy_evaluations").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))   // #870
-	mock.ExpectQuery("SELECT id, storage_path FROM artifacts").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "storage_path"}))
+	mock.ExpectQuery("SELECT COUNT.*FROM intent_verdicts").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))        // #1454
+	mock.ExpectQuery("SELECT id, project_id, storage_path FROM artifacts").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "storage_path"}))
 	mock.ExpectQuery("SELECT COUNT.*FROM tasks").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM executions").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	expectRunRowCounts(mock)
 	// 5b — step_prompts nothing references any more, always on (by reference, no horizon).
 	mock.ExpectQuery("SELECT COUNT.*FROM step_prompts WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	// 5c/5d — the chat trail: a horizon on the turns, then the prompt bodies
@@ -687,6 +707,7 @@ func TestSweep_OptInFieldsOnIssuesExtraQueries(t *testing.T) {
 	// issued whatever the opt-in fields say, which is what "always-on" means.
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_eviction_audit").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectQuery("SELECT COUNT.*FROM memory_eviction_runs").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	expectNoRestriction(mock)
 
 	s := New(db, zerolog.Nop())
 	p := Resolve("p",
@@ -1596,17 +1617,19 @@ func TestPruneOlderThan_EvictionTablesUseEvictedAt(t *testing.T) {
 // TestPruneUnreferencedStepPrompts — step-prompt persistence design §6. A
 // content-addressed part lives exactly as long as an execution_step_outcomes
 // row references it through ANY of the three hash columns; the prune removes
-// the rest, and the preview counts exactly what the delete would remove.
+// the rest, a portion at a time.
 func TestPruneUnreferencedStepPrompts(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	if err != nil {
 		t.Fatalf("sqlmock.New: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	s := New(db, zerolog.Nop())
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-persistence.StepPromptGrace)
+	s := New(db, zerolog.Nop(), WithClock(func() time.Time { return now }))
 
 	// Preview: a COUNT over the same reference check, no DELETE.
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM step_prompts WHERE\s+NOT EXISTS .*prompt_system_hash.*NOT EXISTS .*prompt_user_hash.*NOT EXISTS .*prompt_tools_hash.*NOT EXISTS .*input_hash.*NOT EXISTS .*result_hash`).
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM step_prompts WHERE created_at < \$1 AND NOT EXISTS .*prompt_system_hash.*NOT EXISTS .*prompt_user_hash.*NOT EXISTS .*prompt_tools_hash.*NOT EXISTS .*input_hash.*NOT EXISTS .*result_hash`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 	n, err := s.pruneUnreferencedStepPrompts(context.Background(), true)
 	if err != nil || n != 3 {
@@ -1614,8 +1637,11 @@ func TestPruneUnreferencedStepPrompts(t *testing.T) {
 	}
 
 	// Apply: the DELETE with the identical five-column reference check.
-	mock.ExpectExec(`DELETE FROM step_prompts WHERE\s+NOT EXISTS .*prompt_system_hash.*NOT EXISTS .*prompt_user_hash.*NOT EXISTS .*prompt_tools_hash.*NOT EXISTS .*input_hash.*NOT EXISTS .*result_hash`).
+	mock.ExpectQuery(`SELECT MAX\(k\) FROM \(SELECT hash AS k FROM step_prompts WHERE created_at < \$1 AND NOT EXISTS .* AND hash > \$2`).WithArgs(cutoff, "").
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow("h3"))
+	mock.ExpectExec(`DELETE FROM step_prompts WHERE created_at < \$1 AND NOT EXISTS .*prompt_system_hash.*NOT EXISTS .*prompt_user_hash.*NOT EXISTS .*prompt_tools_hash.*NOT EXISTS .*input_hash.*NOT EXISTS .*result_hash.* AND hash > \$2 AND hash <= \$3`).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectQuery(`SELECT MAX\(k\)`).WithArgs(cutoff, "h3").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	n, err = s.pruneUnreferencedStepPrompts(context.Background(), false)
 	if err != nil || n != 3 {
 		t.Fatalf("apply = %d, %v; want 3 rows removed", n, err)
@@ -1701,8 +1727,8 @@ func TestPruneOrphanedLLMCallFailures996(t *testing.T) {
 // StepPromptHashes without the prune learning it.
 func TestStepPromptsPredicateNamesEveryColumn(t *testing.T) {
 	for _, col := range []string{"prompt_system_hash", "prompt_user_hash", "prompt_tools_hash", "input_hash", "result_hash"} {
-		if !strings.Contains(stepPromptsUnreferencedWhere, "o."+col+" = step_prompts.hash") {
-			t.Errorf("stepPromptsUnreferencedWhere does not probe %s", col)
+		if !strings.Contains(persistence.StepPromptUnnamed(""), "o."+col+" = step_prompts.hash") {
+			t.Errorf("StepPromptUnnamed does not probe %s", col)
 		}
 	}
 }

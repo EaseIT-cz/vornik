@@ -1,16 +1,12 @@
 package cli
 
 import (
-	"context"
 	"fmt"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -69,15 +65,15 @@ func init() {
 }
 
 func runMemoryBackfillMentions(_ *cobra.Command, _ []string) error {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	ctx, stop := untilStopped()
+	defer stop()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -121,7 +117,9 @@ func runMemoryBackfillMentions(_ *cobra.Command, _ []string) error {
 	// looking at why an entity's provenance changed should find the run that
 	// changed it.
 	audit := postgres.NewAdminAuditRepository(db)
-	if err := audit.Insert(ctx, &persistence.AdminAuditEntry{
+	recCtx, cancel := recordContext(ctx)
+	defer cancel()
+	if err := audit.Insert(recCtx, &persistence.AdminAuditEntry{
 		Principal: cliPrincipal(),
 		Source:    "cli",
 		Action:    "memory.backfill-entity-mentions",

@@ -484,8 +484,8 @@ func recallRoutingSearchOptions(opts api.RecallOptions) memory.SearchOptions {
 // verified chunk. Backs the companion `memory_correct` MCP tool. The
 // Corrector is built per-call from the adapter's repo + searcher (the
 // same wiring container_*.go uses for the dispatcher/UI surfaces) so
-// the adapter doesn't need to carry an extra field. RefuteByClaim and
-// InsertCorrection both pin the project-scope guard internally.
+// the adapter doesn't need to carry an extra field. The refute pins the
+// project-scope guard internally.
 func (a *memoryCompanionAdapter) Correct(ctx context.Context, in api.CorrectInput) (api.CorrectResult, error) {
 	if a == nil || a.repo == nil || a.s == nil {
 		return api.CorrectResult{}, nil
@@ -579,9 +579,7 @@ func (a *memoryCompanionAdapter) Correct(ctx context.Context, in api.CorrectInpu
 
 // storeCompanionCorrection stores a companion memory_correct correction as
 // a companion deposit (GitHub #436 part 2): through the pipeline remember()
-// uses (secret scan, damage floor, gates, the companion authority cap),
-// never through Corrector.InsertCorrection, which stored it verified, 0.95,
-// never expiring and unscanned. Its daemon-minted correction artifact keeps
+// uses (secret scan, damage floor, gates, the companion authority cap). Its daemon-minted correction artifact keeps
 // it out of reach of a later claim refute. It reports whether the
 // correction was admitted with a readable chunk id.
 func (a *memoryCompanionAdapter) storeCompanionCorrection(ctx context.Context, in api.CorrectInput, out *api.CorrectResult) (bool, error) {
@@ -1147,12 +1145,12 @@ func newMemoryEvictorAdapter(c *memory.Corrector, repo *memory.Repository) ui.Me
 }
 
 func (a *memoryEvictorAdapter) HardEvict(
-	ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string,
+	ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string, restrictedToo bool,
 ) (ui.MemoryEvictionResult, error) {
 	if a == nil || a.c == nil {
 		return ui.MemoryEvictionResult{}, nil
 	}
-	res, err := a.c.HardEvict(ctx, projectID, chunkIDs, reason, evictedBy)
+	res, err := a.c.HardEvict(ctx, projectID, chunkIDs, reason, evictedBy, restrictedToo)
 	if err != nil {
 		return ui.MemoryEvictionResult{}, err
 	}

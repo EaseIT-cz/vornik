@@ -88,7 +88,7 @@ func TestJournalTail_CapsCollectedLines(t *testing.T) {
 	journalRun = func(context.Context, int) ([]byte, error) {
 		var b strings.Builder
 		for i := 0; i < 200; i++ {
-			b.WriteString(`{"level":"error","msg":"boom ` + strings.Repeat("x", 400) + `"}` + "\n")
+			b.WriteString(`{"level":"error","msg":"boom ` + strings.Repeat("x", 2*maxJournalLineBytes) + `"}` + "\n")
 		}
 		return []byte(b.String()), nil
 	}
@@ -99,7 +99,7 @@ func TestJournalTail_CapsCollectedLines(t *testing.T) {
 		t.Errorf("collected %d lines, cap is %d", len(c.Items), maxCheckItems)
 	}
 	for _, it := range c.Items {
-		if len(it) > maxCheckItemBytes+len("…") {
+		if len(it) > maxJournalLineBytes+len("…") {
 			t.Errorf("line not truncated at collection: %d bytes", len(it))
 		}
 	}

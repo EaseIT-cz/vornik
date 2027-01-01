@@ -64,7 +64,7 @@ func TestWorkflowDelete_OrphanSucceeds(t *testing.T) {
 	server.WorkflowDelete(rec, req, "orphan-wf")
 
 	require.Equal(t, http.StatusSeeOther, rec.Code)
-	assert.Contains(t, rec.Header().Get("Location"), "/ui/workflows?deleted=orphan-wf")
+	assert.Contains(t, rec.Header().Get("Location"), "/ui/workflows?notice=workflow-deleted")
 	assert.NoFileExists(t, wfPath)
 	assert.Equal(t, 1, reloader.calls)
 	assert.Nil(t, server.projectReg.GetWorkflow("orphan-wf"))
@@ -86,7 +86,7 @@ func TestWorkflowDelete_ReferencedRefuses(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rec.Code)
 	body := rec.Body.String()
 	assert.Contains(t, body, "p1", "error must name the referring project")
-	assert.Contains(t, body, "still referenced")
+	assert.Contains(t, body, "still used by")
 	assert.FileExists(t, wfPath, "workflow file must NOT be removed when referenced")
 }
 

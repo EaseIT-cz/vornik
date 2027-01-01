@@ -15,6 +15,7 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/dispatcher"
+	"vornik.io/vornik/internal/webchat"
 )
 
 // stubChatDispatcher implements dispatcher.Doer for the chat
@@ -361,4 +362,10 @@ func dispatcherResultWith(msgs []chat.Message) dispatcher.Result {
 // shape the webchat SessionStore.Append reads at test time.
 func channelMsg(sessionID string) conversation.ChannelMessage {
 	return conversation.ChannelMessage{SessionID: sessionID, Source: "ui-test"}
+}
+
+// chatHistoryKey is the key of a chat in p1 without a signed-in person: an API
+// key's, or one of an installation without sign-in.
+func chatHistoryKey(cookie string, operatorView bool) string {
+	return webchat.HistoryKey(operatorView, "", "p1", cookie)
 }

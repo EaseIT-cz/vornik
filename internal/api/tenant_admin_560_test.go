@@ -46,13 +46,16 @@ var allSurfaces = []Surface{
 	SurfaceConfigShow, SurfaceInstinctRetireGlobal, SurfaceMemoryFirewall, SurfaceOperatorAccounts,
 	SurfaceOperatorLinks, SurfaceOperatorProposals, SurfaceOperators, SurfaceSkillSetGlobal,
 	SurfaceOperatorCredentials, SurfaceConfigJournal, SurfaceInflight, SurfaceAgentGrant,
-	SurfaceProjectKeys, SurfaceSetupApply, SurfaceAccountTransitions, SurfaceMCPToolGrant,
+	SurfaceProjectKeys, SurfaceSetupApply, SurfaceSetupHealth, SurfaceSetupConnectApps, SurfaceAccountTransitions, SurfaceMCPToolGrant,
 	SurfaceOperatorConsoleRead,
 	SurfaceModelProvider,
 	SurfaceApproverNotices,
 	SurfaceGitHubApp,
 	SurfaceProjectTemplates, SurfaceProjectFromTemplate, // GitHub #815; not granted
 	SurfaceMCPServers, SurfaceMemoryCacheStats, SurfaceMemoryBackfillTitles, SurfaceProjectDoctor, // GitHub #816; not granted
+	SurfaceMissions,                              // GitHub #1230; not granted
+	SurfaceClusterStatus,                         // GitHub #1549; not granted
+	SurfaceProjectLifecycle, SurfaceProjectBrief, // GitHub #1437
 }
 
 var grantedSurfaces = map[Surface]bool{
@@ -64,11 +67,14 @@ var grantedSurfaces = map[Surface]bool{
 	SurfaceModelProvider:       true, // GitHub #794
 	SurfaceApproverNotices:     true, // GitHub #806
 	SurfaceGitHubApp:           true, // GitHub #802
+	SurfaceProjectLifecycle:    true, // GitHub #1437
+	SurfaceProjectBrief:        true, // GitHub #1437
 }
 
-// B3: exactly eight surfaces are granted (the fifth, operator_credentials,
+// B3: exactly these surfaces are granted (the fifth, operator_credentials,
 // GitHub #623; the sixth, project_keys, GitHub #754; the seventh,
-// mcp_tool_grant, GitHub #780; the eighth, operator_console_read, #787).
+// mcp_tool_grant, GitHub #780; the eighth, operator_console_read, #787;
+// the last two, project_lifecycle and project_brief, #1437).
 func TestTenantAdmin560_Allowlist(t *testing.T) {
 	n := 0
 	for _, s := range allSurfaces {
@@ -79,8 +85,8 @@ func TestTenantAdmin560_Allowlist(t *testing.T) {
 			n++
 		}
 	}
-	if n != 11 || len(tenantAdminSurfaces) != 11 {
-		t.Fatalf("granted %d surfaces (map holds %d), want 11", n, len(tenantAdminSurfaces))
+	if n != 13 || len(tenantAdminSurfaces) != 13 {
+		t.Fatalf("granted %d surfaces (map holds %d), want 13", n, len(tenantAdminSurfaces))
 	}
 	if TenantAdminMay(Surface("unlisted")) {
 		t.Fatal("an unlisted surface was granted")
@@ -162,9 +168,9 @@ func TestTenantAdmin560_MCPOAuthAndAdminOnlySurfaces(t *testing.T) {
 	}
 }
 
-// B5 completeness: the surfaces passed to the three surface-taking gates
+// B5 completeness: the surfaces passed to the surface-taking gates
 // (operatorOnly's first argument, requireOperatorScopeFor's and
-// OperatorSurfaceAccessFor's third) are exactly the declared Surface
+// OperatorSurfaceAccessFor's third, and their thin forms below) are exactly the declared Surface
 // constants, each used at least once.
 func TestTenantAdmin560_SurfaceCompleteness(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -214,8 +220,10 @@ func TestTenantAdmin560_SurfaceCompleteness(t *testing.T) {
 				switch name {
 				case "operatorOnly":
 					idx = 0
-				case "requireOperatorScopeFor", "OperatorSurfaceAccessFor":
+				case "requireOperatorScopeFor", "OperatorSurfaceAccessFor", "requireOwnerSurface":
 					idx = 2
+				case "operatorSurfaceAccess", "mayUseOwnerSurface":
+					idx = 1
 				}
 				if idx < 0 || len(x.Args) <= idx {
 					return true
@@ -296,6 +304,7 @@ func TestTenantAdmin560_Matrix(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "owner-cookie"})
+		req.Header.Set("X-Vornik-CSRF", authsession.CSRFToken("owner-cookie"))
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

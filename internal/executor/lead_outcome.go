@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/taskanswer"
 )
 
 // LeadOutcomeKind is one of the four shapes the lead can emit at
@@ -70,6 +72,11 @@ const (
 	// CheckpointActionSkip skips the failed step — the existing
 	// prompt-hint behaviour, no new seam.
 	CheckpointActionSkip CheckpointOptionActionType = "skip"
+	// CheckpointActionAbort ends the task when a person chooses the option
+	// (§9.1, GitHub #1409). Only markAbortOption sets it, on a recovery hop:
+	// one that a lead emits is demoted like any unknown type. The answer path
+	// (taskanswer.Aborts) acts on it, not the executor.
+	CheckpointActionAbort CheckpointOptionActionType = taskanswer.AbortAction
 )
 
 // CheckpointOptionAction is the OPTIONAL structured action attached to
@@ -279,6 +286,25 @@ func normalizeCheckpointOptionActions(o *LeadOutcome) {
 	for i := range o.Checkpoint.Options {
 		if a := o.Checkpoint.Options[i].Action; a != nil && !a.valid() {
 			o.Checkpoint.Options[i].Action = nil
+		}
+	}
+}
+
+// markAbortOption marks the option that a recovery question must have, "abort
+// with explanation", so that the answer to it ends the task. The id the prompt
+// asks for is enough: the label may be in the person's language. An option that
+// reroutes or changes the model keeps its action.
+func markAbortOption(o *LeadOutcome) {
+	if o == nil || o.Checkpoint == nil {
+		return
+	}
+	for i := range o.Checkpoint.Options {
+		opt := &o.Checkpoint.Options[i]
+		if opt.Action != nil && (opt.Action.Type == CheckpointActionRerouteWorkflow || opt.Action.Type == CheckpointActionModelFallback) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(opt.ID), taskanswer.AbortAction) || taskanswer.IsAbortLabel(opt.Label) {
+			opt.Action = &CheckpointOptionAction{Type: CheckpointActionAbort}
 		}
 	}
 }

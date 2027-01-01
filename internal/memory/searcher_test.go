@@ -289,97 +289,6 @@ func TestSearch_RerankSkippedOnSingleResult(t *testing.T) {
 	}
 }
 
-func TestSearch_MMRApplied(t *testing.T) {
-	r, mock, cleanup := newRepo(t)
-	defer cleanup()
-	s := NewSearcher(Config{}, r, nil)
-	s.SetMMRLambda(0.5)
-
-	// Three near-duplicate top results — MMR should reorder.
-	rows := sqlmock.NewRows([]string{"id", "project_id", "task_id", "source_name", "content", "score"}).
-		AddRow("a", "p", "t", "s", "deploy script for cluster", 0.9).
-		AddRow("b", "p", "t", "s", "deploy script for cluster copy", 0.8).
-		AddRow("c", "p", "t", "s", "deploy script for cluster again", 0.7).
-		AddRow("d", "p", "t", "s", "incident response runbook unrelated", 0.6)
-	mock.ExpectQuery("ts_rank").WillReturnRows(rows)
-
-	out, err := s.Search(context.Background(), "p", "q", 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out) != 4 {
-		t.Fatalf("lost results: %+v", out)
-	}
-	// d should be promoted past at least one of b/c.
-	posD, posB, posC := indexOf(out, "d"), indexOf(out, "b"), indexOf(out, "c")
-	if posD >= posB && posD >= posC {
-		t.Fatalf("MMR didn't diversify: %+v", out)
-	}
-}
-
-func TestSearch_MMRSkippedBelowThreshold(t *testing.T) {
-	r, mock, cleanup := newRepo(t)
-	defer cleanup()
-	s := NewSearcher(Config{}, r, nil)
-	s.SetMMRLambda(0.5)
-	// 2 results → applyMMR pass-through; we just verify no error.
-	mock.ExpectQuery("ts_rank").
-		WillReturnRows(makeRR([]string{"a", "b"}, []float64{0.9, 0.5}))
-	out, err := s.Search(context.Background(), "p", "q", 5)
-	if err != nil || len(out) != 2 {
-		t.Fatalf("got %v %v", out, err)
-	}
-}
-
-type stubExpander struct {
-	terms []string
-	gotQ  string
-}
-
-func (s *stubExpander) Expand(_ context.Context, _, q string) []string {
-	s.gotQ = q
-	return s.terms
-}
-
-func TestSearch_QueryExpanderWidensKeywordSide(t *testing.T) {
-	r, mock, cleanup := newRepo(t)
-	defer cleanup()
-	s := NewSearcher(Config{}, r, nil)
-	exp := &stubExpander{terms: []string{"kubernetes", "container"}}
-	s.SetQueryExpander(exp)
-
-	// Searcher should call the keyword SQL with the widened query string.
-	mock.ExpectQuery("ts_rank").
-		WithArgs("p", "deploy kubernetes container", 10, "deploy OR kubernetes OR container").
-		WillReturnRows(makeRR([]string{"c1"}, []float64{0.5}))
-
-	if _, err := s.Search(context.Background(), "p", "deploy", 10); err != nil {
-		t.Fatal(err)
-	}
-	if exp.gotQ != "deploy" {
-		t.Fatalf("expander should see ORIGINAL query, got %q", exp.gotQ)
-	}
-}
-
-func TestSearch_QueryExpanderEmptyExpansionIsNoOp(t *testing.T) {
-	r, mock, cleanup := newRepo(t)
-	defer cleanup()
-	s := NewSearcher(Config{}, r, nil)
-	s.SetQueryExpander(&stubExpander{terms: nil})
-
-	mock.ExpectQuery("ts_rank").
-		WithArgs("p", "deploy", 10, "deploy").
-		WillReturnRows(makeRR([]string{}, []float64{}))
-	if _, err := s.Search(context.Background(), "p", "deploy", 10); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSetQueryExpander_NilSafe(t *testing.T) {
-	var nilS *Searcher
-	nilS.SetQueryExpander(&stubExpander{})
-}
-
 func TestSearch_RepoErrorPropagatesNoAudit(t *testing.T) {
 	r, mock, cleanup := newRepo(t)
 	defer cleanup()
@@ -443,6 +352,7 @@ func TestSearcher_LegacyPathNeverReturnsSupersededRow(t *testing.T) {
 		defer cleanup()
 		mock.ExpectQuery("SELECT EXISTS.*pg_extension").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		expectHybridSettings(mock)
 		mock.ExpectQuery(bothCTEs).WillReturnRows(makeRR([]string{"c1"}, []float64{0.5}))
 		if got, err := r.HybridSearch(context.Background(), "p", vec, "q", 5); err != nil || len(got) != 1 {
 			t.Fatalf("HybridSearch: %v %v", got, err)
@@ -456,6 +366,7 @@ func TestSearcher_LegacyPathNeverReturnsSupersededRow(t *testing.T) {
 		defer cleanup()
 		mock.ExpectQuery("SELECT EXISTS.*pg_extension").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		expectHybridSettings(mock)
 		mock.ExpectQuery(bothCTEs).WillReturnRows(makeRR([]string{"c1"}, []float64{0.5}))
 		got, err := r.hybridSearchTemporal(context.Background(), "p", vec, "q", 5, time.Now().AddDate(0, -1, 0), time.Time{}, ScopeFilter{RepoScope: "", Strict: false})
 		if err != nil || len(got) != 1 {
@@ -497,4 +408,37 @@ func TestRepository_KeywordSearchExcludesRefuted(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// lateAudit is a caller whose time ends while the record is written.
+type lateAudit struct {
+	recordingAudit
+	end context.CancelFunc
+}
+
+func (a *lateAudit) Record(ctx context.Context, row *persistence.MemoryRetrievalAudit) error {
+	a.end()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.recordingAudit.Record(ctx, row)
+}
+
+// Production, 2026-12-25: 31 searches returned notes and left no record of it,
+// because the search had used the caller's whole deadline.
+func TestSearch_TheAuditOutlivesTheCaller(t *testing.T) {
+	r, mock, cleanup := newRepo(t)
+	defer cleanup()
+	s := NewSearcher(Config{}, r, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	audit := &lateAudit{end: cancel}
+	s.SetAuditRepo(audit)
+	mock.ExpectQuery("ts_rank").WillReturnRows(makeRR([]string{"c1"}, []float64{0.5}))
+	if got, err := s.Search(ctx, "p", "q", 10); err != nil || len(got) != 1 {
+		t.Fatalf("got %v %v", got, err)
+	}
+	if audit.recorded != 1 {
+		t.Fatal("the search left no record")
+	}
 }

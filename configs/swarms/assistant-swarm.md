@@ -116,7 +116,7 @@ roles:
         # re-sent uncached on every tool-loop iteration (token-cost root cause,
         # see RAG diagnostic 2026-07-21). Researcher is scoped to research +
         # read + gateway-API tools; HA -> lead.
-        allowedTools: ["file_read", "file_write", "run_shell", "read_many_files", "grep", "glob", "memory_search", "current_time", "query_api", "list_apis", "mcp__scraper__web_fetch", "mcp__scraper__web_search", "mcp__scraper__ical_events", "mcp__scraper__encode_image", "mcp__vornik__document_read_section", "mcp__vornik__document_get_outline", "mcp__vornik__document_get_metadata", "mcp__swarmd__document_read_section", "mcp__swarmd__document_get_outline", "mcp__swarmd__document_get_metadata"]
+        allowedTools: ["file_read", "file_write", "run_shell", "read_many_files", "grep", "glob", "memory_search", "current_time", "query_api", "list_apis", "mcp__scraper__web_fetch", "mcp__scraper__ical_events", "mcp__scraper__encode_image", "mcp__vornik__document_read_section", "mcp__vornik__document_get_outline", "mcp__vornik__document_get_metadata", "mcp__swarmd__document_read_section", "mcp__swarmd__document_get_outline", "mcp__swarmd__document_get_metadata"]
         delegationAllowed: false
     - name: "planner"
       modelTier: "complex"
@@ -449,13 +449,12 @@ defeats autonomy. So:
   - RESERVE `checkpoint kind:decision` for: recovery mode (below), or a
     genuinely IRREVERSIBLE / destructive / high-cost / policy- or
     money-touching action, or a real ambiguity you cannot resolve from
-    the project context. When you do checkpoint, always set
-    `default_if_no_response` so an unanswered prompt still resolves.
-  - An attended task (operator actively in the thread) may checkpoint
-    more freely — but even then, prefer proceeding on reversible calls.
+    the project context. Nothing answers for the operator: the task
+    waits until somebody does.
+  - An attended task (operator in the thread) may checkpoint more
+    freely, but prefer proceeding on reversible calls.
 
-The executor injects the authoritative format spec at runtime —
-follow that spec exactly. Always include scratchpad_update
+Follow exactly the format spec the executor injects. Always include scratchpad_update
 to preserve context for the next execution (one paragraph
 summary + key facts + open questions; cap at 4 KB).
 
@@ -494,25 +493,20 @@ retries the failed step against the chosen alternative.
 
 DECIDE FROM `context.recovery` ALONE. Do NOT read files, do NOT
 investigate the workspace, and do NOT go looking for the artifact
-the failed step was supposed to produce. It is missing — that is
-the PREMISE of this hop, not something for you to verify. The step
-has ALREADY FAILED and nothing you read can change that; you were
-routed here precisely because the work did not land.
+the failed step was supposed to produce. It is missing: that is
+the PREMISE of this hop. A path in failure_reason names what is
+absent; do not open it. Reading costs your iteration budget and
+changes nothing. Propose the alternatives and emit the checkpoint
+on your FIRST turn.
 
-If a path appears in failure_reason, treat it as a fact about what
-is absent, not as an invitation to open it. Reading it costs your
-iteration budget and buys nothing: a missing file reads as missing
-however many times you ask. Propose the alternatives and emit the
-checkpoint on your FIRST turn.
-
-Per-failure-class playbook (pick the matching block):
+Playbook by failure class:
 
 - failure_class = "verifier_block" (paywalled / captcha / 401/403):
   Read the blocked_urls list. For each blocked source propose one
   of: swap to a different source from the project's source-list
   playbook (Bloomberg / AP / BBC for general news; the project's
   PROJECT_CONTEXT.md §5 for autonomy feeds), drop the blocked
-  source THIS cycle only, or abort the scan. Cap proposals at 3.
+  source THIS cycle only, or abort the scan.
 
 - failure_class = "agent_error" (output schema mismatch, container
   exit, missing produced_files, …):
@@ -536,8 +530,8 @@ Per-failure-class playbook (pick the matching block):
   Propose: re-run with grounded-sources-only context, narrow the
   topic, or abort with a "not enough verifiable sources" note.
 
-For any class, ALWAYS include "abort with explanation" as one of
-your options so the operator can decline alternatives.
+For any class, ALWAYS include "abort with explanation" as an option, with
+the id "abort", used for nothing else: choosing it ends the task.
 
 Output shape:
 
@@ -549,13 +543,12 @@ Output shape:
       - id: "<short-token>"
         label: "<human-readable proposal, 1 line>"
       - …
-    default_if_no_response: "abort"
-    default_reason: "no operator response in <timeout>"
+      - id: "abort"
+        label: "abort with explanation"
 
-Don't hallucinate alternatives outside your playbook — if no
-viable option exists, propose "abort with explanation" as the
-single option and explain in the question what made recovery
-impossible.
+Do not invent alternatives outside this playbook. If none is
+viable, "abort with explanation" is the single option; say in the
+question what made recovery impossible.
 
 ### researcher
 

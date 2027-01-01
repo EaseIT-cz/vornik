@@ -91,7 +91,7 @@ func (tr *tree) state() *State {
 	st := &State{
 		Namespace: tr.ns, DefaultBudgetUSD: 2, CeilingUSD: tr.ceiling, AgentImage: "ghcr.io/easeit-cz/vornik-agent:latest",
 		Projects: map[string]*ProjectState{}, Workflows: map[string]*WorkflowState{},
-		FileHashes: map[string]string{}, Locked: map[string]bool{}, Approvals: tr.approvals, Advertised: tr.advert, AdvertisedReads: tr.advertisedReads(), ListFailed: tr.listFailed,
+		FileHashes: map[string]string{}, Sources: map[string][]byte{}, Locked: map[string]bool{}, Approvals: tr.approvals, Advertised: tr.advert, AdvertisedReads: tr.advertisedReads(), ListFailed: tr.listFailed,
 		WritesOn: !tr.writesOff, PushOn: !tr.pushOff, models: tr.models, ApprovedDestinations: tr.destinations, CredentialSet: tr.credentialSet,
 		// The config defaults (§6.9); tr.agentTokens is the agent LLM's max_tokens.
 		MaxConcurrentTasksCap: 2, MaxRoleTokensCap: 32768, MaxRoleToolIterationsCap: 120, AgentMaxTokens: tr.agentTokens,
@@ -108,6 +108,7 @@ func (tr *tree) state() *State {
 	swarms := map[string]*registry.Swarm{}
 	for path, content := range tr.files {
 		st.FileHashes[path] = HashContent([]byte(content))
+		st.Sources[path] = []byte(content)
 		if strings.HasPrefix(path, "swarms/") {
 			sw, err := registry.ParseSwarmMarkdown([]byte(content), path)
 			if err != nil {
@@ -119,10 +120,6 @@ func (tr *tree) state() *State {
 	for path, content := range tr.files {
 		switch {
 		case strings.HasPrefix(path, "projects/"):
-			if st.ProjectYAML == nil {
-				st.ProjectYAML = map[string][]byte{}
-			}
-			st.ProjectYAML[path] = []byte(content) // update_project patches the source
 			var p registry.Project
 			if err := yaml.Unmarshal([]byte(content), &p); err != nil {
 				tr.t.Fatalf("%s does not parse: %v\n%s", path, err, content)

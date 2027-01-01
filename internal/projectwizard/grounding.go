@@ -121,13 +121,13 @@ func buildAddonVocabularySection() string {
 	b.WriteString("- `rag_source`: {`source`: string (a doc URL/repo/description to track), " +
 		"`cadence`: string (a Go duration like \"24h\")}\n")
 	b.WriteString("- `chat_tools`: {`allowed_tools`: array of strings " +
-		"(added to the project's PROJECT-level tool allowlist, not a role's)}\n")
+		"(added to the project's tool list, when the project has one; a role still needs the tool on its own list)}\n")
 	b.WriteString("- `role_prompt_append`: {`role`: string (must be an existing swarm role, e.g. \"lead\" for custom-base), " +
 		"`text`: string (appended to that role's system prompt)}\n")
 	b.WriteString("- `secret_requirement`: {`name`: string (env var name), `label`: string (optional human label)}\n\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("- `schedule` and `rag_source` are mutually exclusive on one project; the engine errors if both are set.\n")
-	b.WriteString("- `chat_tools` grants tools at the project scope, not a single role.\n")
+	b.WriteString("- `chat_tools` lets the project's roles keep a tool; it gives no role a tool. Never present it as giving or taking away a tool.\n")
 	b.WriteString("- If no base template matches the project intent, use `custom-base` (role: \"lead\").\n")
 	return b.String()
 }

@@ -21,15 +21,16 @@
 #   # Podman compose path (default — worker DNS = vornik-worker):
 #   bash deployments/podman/gen-cluster-certs.sh
 #
-#   # Helm install: pass the Kubernetes Service DNS for the worker tier.
-#   # The service is named <release>-vornik-worker by the chart helpers.
-#   VORNIK_WORKER_DNS="vornik-vornik-worker" bash deployments/podman/gen-cluster-certs.sh
+#   # Helm install: pass the name of the worker Service. For the release name
+#   # "vornik" it is vornik-worker, the default; for a release name without
+#   # "vornik" in it, <release>-vornik-worker.
+#   VORNIK_WORKER_DNS="prod-vornik-worker" bash deployments/podman/gen-cluster-certs.sh
 #
 #   # Or using the flag form (both env and flag work; flag takes precedence):
-#   bash deployments/podman/gen-cluster-certs.sh --worker-dns vornik-vornik-worker
+#   bash deployments/podman/gen-cluster-certs.sh --worker-dns prod-vornik-worker
 #
-#   # Multiple names (covers both compose and helm in one cert):
-#   VORNIK_WORKER_DNS="vornik-worker,vornik-vornik-worker" ./gen-cluster-certs.sh
+#   # Several names in one certificate:
+#   VORNIK_WORKER_DNS="vornik-worker,prod-vornik-worker" bash deployments/podman/gen-cluster-certs.sh
 #
 # The generated server cert SAN always includes:
 #   - every name listed in VORNIK_WORKER_DNS (comma-separated)

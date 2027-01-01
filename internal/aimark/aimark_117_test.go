@@ -226,3 +226,19 @@ func TestMarker_NewForHashMatchesNew(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1381: a text is searched for marks, whoever signed them; what only
+// has the name of one is none.
+func TestSpans_FindsWholeMarksOnly(t *testing.T) {
+	compact, _, err := testSigner(t, 1).Sign(ForContent([]byte("hello"), "github", "2027.1.0", time.Unix(0, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := "vornik-ai-mark: " + compact
+	other := "vornik-ai-mark: " + b64.EncodeToString([]byte(`{"v":1,"note":"hidden"}`)) + "." + strings.Repeat("A", 86)
+	text := "before " + carried + " between " + other + " after " + carried[:len(carried)-1]
+	spans := Spans([]byte(text))
+	if len(spans) != 1 || text[spans[0][0]:spans[0][1]] != carried {
+		t.Errorf("found %v in %q", spans, text)
+	}
+}

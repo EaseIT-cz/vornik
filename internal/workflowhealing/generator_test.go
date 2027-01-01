@@ -26,6 +26,7 @@ func TestFailuresByStep_CountsTerminalNonOKExcludingAuditCompanions(t *testing.T
 		{StepID: "impl", Outcome: string(stepoutcome.PendingValidation)},  // not terminal
 		{StepID: "impl", Outcome: string(stepoutcome.Superseded)},         // audit companion
 		{StepID: "impl", Outcome: string(stepoutcome.VerifierWarn)},       // advisory companion
+		{StepID: "impl", Outcome: string(stepoutcome.Orphaned)},           // never learned (GitHub #1274)
 		{StepID: "review", Outcome: string(stepoutcome.Failed)},           // failure
 		nil,
 	}

@@ -3,6 +3,7 @@ package s3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"testing"
@@ -15,9 +16,9 @@ func seedList(t *testing.T, prefix string, keys map[string]string) (*Backend, *s
 	t.Helper()
 	stub := newStub()
 	for k, v := range keys {
-		stub.objects[k] = []byte(v)
+		stub.Objects[k] = []byte(v)
 	}
-	b := newWithClient(Options{Region: "r", Bucket: "b", Prefix: prefix}, stub)
+	b := NewWithClient(Options{Region: "r", Bucket: "b", Prefix: prefix}, stub)
 	return b, stub
 }
 
@@ -78,8 +79,8 @@ func TestBackend_List_PrefixFilter(t *testing.T) {
 	}
 	// The Backend should have sent prefix=p1 to S3, not the empty
 	// prefix.
-	if aws.ToString(stub.lastList.Prefix) != "p1" {
-		t.Fatalf("List prefix sent = %q, want p1", aws.ToString(stub.lastList.Prefix))
+	if aws.ToString(stub.LastList.Prefix) != "p1" {
+		t.Fatalf("List prefix sent = %q, want p1", aws.ToString(stub.LastList.Prefix))
 	}
 }
 
@@ -97,8 +98,8 @@ func TestBackend_List_BucketPrefixComposed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if aws.ToString(stub.lastList.Prefix) != "vornik/prod/p1" {
-		t.Fatalf("composed prefix = %q want vornik/prod/p1", aws.ToString(stub.lastList.Prefix))
+	if aws.ToString(stub.LastList.Prefix) != "vornik/prod/p1" {
+		t.Fatalf("composed prefix = %q want vornik/prod/p1", aws.ToString(stub.LastList.Prefix))
 	}
 	// stripPrefix should remove the backend's prefix.
 	if len(got) != 1 || got[0] != "p1/a" {
@@ -110,10 +111,10 @@ func TestBackend_List_MultiPagePagination(t *testing.T) {
 	t.Parallel()
 	keys := map[string]string{}
 	for i := 0; i < 7; i++ {
-		keys[fmtSprintf("p/k%d", i)] = "x"
+		keys[fmt.Sprintf("p/k%d", i)] = "x"
 	}
 	b, stub := seedList(t, "", keys)
-	stub.pageSize = 3 // force 3 pages: 3,3,1
+	stub.PageSize = 3 // force 3 pages: 3,3,1
 
 	var got []string
 	if err := b.List(context.Background(), "", func(o artifacts.ObjectInfo) error {
@@ -125,8 +126,8 @@ func TestBackend_List_MultiPagePagination(t *testing.T) {
 	if len(got) != 7 {
 		t.Fatalf("got %d items, want 7", len(got))
 	}
-	if stub.listCalls != 3 {
-		t.Fatalf("expected 3 ListObjectsV2 calls, got %d", stub.listCalls)
+	if stub.ListCalls != 3 {
+		t.Fatalf("expected 3 ListObjectsV2 calls, got %d", stub.ListCalls)
 	}
 }
 
@@ -151,10 +152,10 @@ func TestBackend_List_WalkerEOFStopsCleanly(t *testing.T) {
 	t.Parallel()
 	keys := map[string]string{}
 	for i := 0; i < 5; i++ {
-		keys[fmtSprintf("k%d", i)] = "v"
+		keys[fmt.Sprintf("k%d", i)] = "v"
 	}
 	b, stub := seedList(t, "", keys)
-	stub.pageSize = 2
+	stub.PageSize = 2
 	count := 0
 	err := b.List(context.Background(), "", func(o artifacts.ObjectInfo) error {
 		count++
@@ -174,7 +175,7 @@ func TestBackend_List_WalkerEOFStopsCleanly(t *testing.T) {
 func TestBackend_List_PropagatesAPIError(t *testing.T) {
 	t.Parallel()
 	b, stub := seedList(t, "", nil)
-	stub.listErr = errors.New("network")
+	stub.ListErr = errors.New("network")
 	err := b.List(context.Background(), "", func(artifacts.ObjectInfo) error { return nil })
 	if err == nil {
 		t.Fatal("expected error")
@@ -215,5 +216,17 @@ func TestBackend_List_SizeAndETagPropagated(t *testing.T) {
 	}
 	if info.ETag != "abc" {
 		t.Fatalf("etag = %q", info.ETag)
+	}
+}
+
+// GitHub #1559: the credential of the documented AWS policy may list only
+// "<prefix>/*", so the daemon's check at its start was refused.
+func TestReachable1559_AsksInsideThePrefix(t *testing.T) {
+	t.Parallel()
+	for prefix, want := range map[string]string{"": "", "prod": "prod/", "/vornik/prod/": "vornik/prod/"} {
+		b, stub := seedList(t, prefix, nil)
+		if err := b.Reachable(context.Background()); err != nil || aws.ToString(stub.LastList.Prefix) != want {
+			t.Errorf("prefix %q: asked for %q, %v; want %q", prefix, aws.ToString(stub.LastList.Prefix), err, want)
+		}
 	}
 }

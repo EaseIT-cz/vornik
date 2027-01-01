@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/subjectstore"
 )
 
 // maxChatAuditPrealloc caps the pre-allocated capacity of a chat-audit
@@ -56,20 +58,44 @@ func (r *ChatAuditRepository) Insert(ctx context.Context, entry *persistence.Cha
 	if toolCallsJSON == "" {
 		toolCallsJSON = "[]"
 	}
-	_, err := r.db.ExecContext(ctx, `
+	// The turn and its links for a restricted writer are one transaction
+	// (GitHub #1484). Inside a caller's transaction, that one owns commit.
+	tx, ok, err := persistence.BeginTx(ctx, r.db, nil)
+	if err != nil {
+		return mapDBError(err)
+	}
+	exec := r.db
+	if ok {
+		defer func() { _ = tx.Rollback() }()
+		exec = tx
+	}
+	var restricted bool // any person, see subjectstore.LinkWritten
+	err = exec.QueryRowContext(ctx, `
 		INSERT INTO chat_audit_log (
 			id, ts, chat_id, user_id, project_id, role_used, model,
 			system_prompt_hash, user_message, tool_calls_json,
 			response, iterations, duration_ms, cost_usd,
 			hallucination_signals_json, recipient
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		RETURNING `+subjectstore.AnyRestrictionSQL,
 		entry.ID, ts, entry.ChatID, entry.UserID, entry.ProjectID,
 		entry.RoleUsed, entry.Model, entry.SystemPromptHash,
 		entry.UserMessage, toolCallsJSON, entry.Response,
 		entry.Iterations, entry.DurationMs, entry.CostUSD,
 		entry.HallucinationSignalsJSON, entry.Recipient,
-	)
-	return mapDBError(err)
+	).Scan(&restricted)
+	if err != nil {
+		return mapDBError(err)
+	}
+	if restricted {
+		if err := subjectstore.LinkWritten(ctx, exec, SubjectStoreDialect(), datasubject.TableChatAuditLog, entry.ID); err != nil {
+			return err
+		}
+	}
+	if !ok {
+		return nil
+	}
+	return mapDBError(tx.Commit())
 }
 
 // GetByID fetches one row by PK. Returns persistence.ErrNotFound when absent.
@@ -156,7 +182,7 @@ func (r *ChatAuditRepository) List(ctx context.Context, filter persistence.ChatA
 		args = append(args, filter.Until)
 		pos++
 	}
-	fmt.Fprintf(&b, " ORDER BY ts DESC LIMIT $%d OFFSET $%d", pos, pos+1)
+	fmt.Fprintf(&b, " ORDER BY ts DESC, id DESC LIMIT $%d OFFSET $%d", pos, pos+1)
 	args = append(args, filter.PageSize, filter.Offset)
 
 	rows, err := r.db.QueryContext(ctx, b.String(), args...)
@@ -185,19 +211,16 @@ func (r *ChatAuditRepository) List(ctx context.Context, filter persistence.ChatA
 }
 
 // SavePrompt stores a system prompt body under the digest of the bytes it is
-// storing, and returns that digest. ON CONFLICT DO NOTHING is the
-// idempotent-by-hash contract — the digest IS the identity.
+// storing, and returns that digest. A second save of the same bytes renews an old
+// created_at (persistence.StepPromptGrace) and changes nothing else.
 func (r *ChatAuditRepository) SavePrompt(ctx context.Context, body string) (string, error) {
 	if body == "" {
 		return "", fmt.Errorf("chat_audit: empty prompt body")
 	}
 	hash := persistence.HashChatSystemPrompt(body)
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO chat_system_prompts (hash, body, created_at)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (hash) DO NOTHING`,
-		hash, body, time.Now().UTC(),
-	)
+	now := time.Now().UTC() // the sweeper's clock, not the database's
+	_, err := r.db.ExecContext(ctx, persistence.SaveTextSQL("chat_system_prompts", "body"),
+		hash, body, now, now.Add(-persistence.StepPromptRenewAfter))
 	if err != nil {
 		// The hash goes back WITH the error. The caller records it on the
 		// audit row either way, so a turn whose body write failed still

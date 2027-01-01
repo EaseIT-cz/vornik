@@ -63,6 +63,13 @@ func newEmailAutoExtractor(
 // best-effort memory ingest. Returns nil when the MIME has no
 // matching extractor (channel treats this as a no-op).
 func (e *emailAutoExtractor) AutoExtract(ctx context.Context, in email.AutoExtractRequest) (*email.AttachmentExtraction, error) {
+	return e.extract(ctx, in, false)
+}
+
+// extract is AutoExtract; force runs the extractor also when a good extraction
+// of the file is stored. The runner then replaces that row in place, and a
+// failed run leaves it as it was.
+func (e *emailAutoExtractor) extract(ctx context.Context, in email.AutoExtractRequest, force bool) (*email.AttachmentExtraction, error) {
 	if e == nil || e.registry == nil || e.runner == nil || e.repo == nil {
 		return nil, errors.New("email auto-extractor: not configured")
 	}
@@ -90,7 +97,7 @@ func (e *emailAutoExtractor) AutoExtract(ctx context.Context, in email.AutoExtra
 	// the same source artifact returns the existing row instead of
 	// duplicating work — important when an operator forwards the
 	// same book twice.
-	if cached, err := e.repo.GetByArtifact(ctx, in.ArtifactID); err == nil && cached != nil {
+	if cached, err := e.repo.GetByArtifact(ctx, in.ArtifactID); !force && err == nil && cached != nil {
 		if cached.ExtractorName == ext.Name() && cached.ExtractorVersion == ext.Version() &&
 			cached.Status == persistence.ExtractedDocumentStatusOK {
 			return summarizeCached(cached), nil

@@ -190,3 +190,6 @@ func TestHungExecution_FailedFreedStoppedOnce(t *testing.T) {
 		t.Fatalf("the row's writer owns it; got %s", got.Status)
 	}
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*wedgedExecutor) ClaimEndNotice(string) func(string) { return nil }

@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/datasubject"
+	"vornik.io/vornik/internal/graphsweep"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/untrusted"
 )
 
 // Repository persists the GDPR data-subject axis and the rights ledger, and
@@ -21,6 +23,8 @@ import (
 type Repository struct {
 	db *sql.DB
 	d  Dialect
+	// tx, when set, is what q reads through (see within).
+	tx persistence.DBTX
 	// now is the clock every timestamp the repository writes comes from. The
 	// statements bind it rather than calling NOW(): SQLite has no NOW(), and a
 	// column default would store a different text form there.
@@ -32,6 +36,22 @@ type Repository struct {
 // New constructs the repository over db with the driver's dialect.
 func New(db *sql.DB, d Dialect) *Repository {
 	return &Repository{db: db, d: d, now: func() time.Time { return time.Now().UTC() }}
+}
+
+// within returns a copy whose reads that go through q run in tx.
+func (r *Repository) within(tx persistence.DBTX) *Repository {
+	c := *r
+	c.tx = tx
+	return &c
+}
+
+// q is the handle for the reads that also run inside a transaction: the
+// links, the identifiers and who the person is as an author (GitHub #1464).
+func (r *Repository) q() persistence.DBTX {
+	if r.tx != nil {
+		return r.tx
+	}
+	return r.db
 }
 
 func (r *Repository) clock() any {
@@ -123,7 +143,7 @@ func (r *Repository) DeleteSubject(ctx context.Context, id string) error {
 			return r.d.mapErr(err)
 		}
 	}
-	return r.d.mapErr(tx.Commit())
+	return r.flushed(ctx, r.d.mapErr(tx.Commit()))
 }
 
 // ReassignLinks moves every link from one subject to another, returning how
@@ -242,13 +262,16 @@ func (r *Repository) AddIdentifier(ctx context.Context, subjectID string, id dat
 			 VALUES ($1, $2, $3, $4, $5, $6)
 			 ON CONFLICT (subject_id, kind, value) DO NOTHING`,
 			subjectID, id.Kind, id.Value, string(id.Source), string(id.Confidence), r.clock())
-		return r.d.mapErr(err)
+		if err != nil {
+			return r.d.mapErr(err)
+		}
+		return r.coverNewIdentity(ctx, tx, subjectID)
 	})
 }
 
 // ListIdentifiers returns a subject's identifiers.
 func (r *Repository) ListIdentifiers(ctx context.Context, subjectID string) ([]datasubject.Identifier, error) {
-	rows, err := r.db.QueryContext(ctx,
+	rows, err := r.q().QueryContext(ctx,
 		`SELECT kind, value, source, confidence FROM data_subject_identifiers
 		  WHERE subject_id = $1 ORDER BY kind, value`, subjectID)
 	if err != nil {
@@ -308,7 +331,10 @@ func (r *Repository) AddLink(ctx context.Context, subjectID string, l datasubjec
 			       exclusivity = EXCLUDED.exclusivity`,
 			subjectID, string(l.Table), l.RowID, project,
 			string(l.Source), string(l.Confidence), string(l.Exclusivity), r.clock())
-		return r.d.mapErr(err)
+		if err != nil || !namesAccount(l.Table) {
+			return r.d.mapErr(err)
+		}
+		return r.coverNewIdentity(ctx, tx, subjectID)
 	})
 }
 
@@ -324,27 +350,33 @@ func (r *Repository) AddLinkIfAbsent(ctx context.Context, subjectID string, l da
 	if err := l.Validate(); err != nil {
 		return false, err
 	}
+	var inserted bool
+	err := r.withSubject(ctx, subjectID, func(tx *sql.Tx) (err error) {
+		if inserted, err = r.insertLinkIfAbsent(ctx, tx, subjectID, l); err != nil || !namesAccount(l.Table) {
+			return err
+		}
+		return r.coverNewIdentity(ctx, tx, subjectID)
+	})
+	return inserted, err
+}
+
+func (r *Repository) insertLinkIfAbsent(ctx context.Context, tx persistence.DBTX, subjectID string, l datasubject.Link) (bool, error) {
 	var project any
 	if l.ProjectID != "" {
 		project = l.ProjectID
 	}
-	var inserted bool
-	err := r.withSubject(ctx, subjectID, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO data_subject_links
-			   (subject_id, table_name, row_id, project_id, source, confidence, exclusivity, created_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			 ON CONFLICT (subject_id, table_name, row_id) DO NOTHING`,
-			subjectID, string(l.Table), l.RowID, project,
-			string(l.Source), string(l.Confidence), string(l.Exclusivity), r.clock())
-		if err != nil {
-			return r.d.mapErr(err)
-		}
-		n, err := res.RowsAffected()
-		inserted = n == 1
-		return r.d.mapErr(err)
-	})
-	return inserted, err
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO data_subject_links
+		   (subject_id, table_name, row_id, project_id, source, confidence, exclusivity, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		 ON CONFLICT (subject_id, table_name, row_id) DO NOTHING`,
+		subjectID, string(l.Table), l.RowID, project,
+		string(l.Source), string(l.Confidence), string(l.Exclusivity), r.clock())
+	if err != nil {
+		return false, r.d.mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, r.d.mapErr(err)
 }
 
 // DeleteOperatorLink removes this subject's link to one row when, and only
@@ -361,12 +393,12 @@ func (r *Repository) DeleteOperatorLink(ctx context.Context, subjectID, table, r
 		return false, r.d.mapErr(err)
 	}
 	n, err := res.RowsAffected()
-	return n == 1, r.d.mapErr(err)
+	return n == 1, r.flushed(ctx, r.d.mapErr(err))
 }
 
 // ListLinks returns a subject's links.
 func (r *Repository) ListLinks(ctx context.Context, subjectID string) ([]datasubject.Link, error) {
-	rows, err := r.db.QueryContext(ctx,
+	rows, err := r.q().QueryContext(ctx,
 		`SELECT table_name, row_id, COALESCE(project_id, ''), source, confidence, exclusivity,
 		        created_at
 		   FROM data_subject_links WHERE subject_id = $1 ORDER BY table_name, row_id`, subjectID)
@@ -442,7 +474,7 @@ func (r *Repository) SaveRequest(ctx context.Context, req datasubject.Request) e
 		r.d.bindTimeOrNull(req.VerifiedAt), req.Extended, nullIfEmpty(req.ExtendedReason),
 		nullIfEmpty(req.ReportHash), nullIfEmpty(req.RefusedReason), r.clock(),
 		r.d.bindTimeOrNull(req.ExtensionNotifiedAt))
-	return r.d.mapErr(err)
+	return r.flushed(ctx, r.d.mapErr(err))
 }
 
 // ListLiveRequests returns requests still awaiting a response, oldest first —
@@ -615,8 +647,13 @@ var collectorSpecs = map[datasubject.LinkableTable]collectorSpec{
 		originCols: []string{"created_at"}, origin: operatorProfileOrigin,
 	},
 	datasubject.TableUserIdentities: {
-		idCol: "id", contentCols: []string{"channel", "external_id", "display"},
+		idCol: "id", contentCols: []string{"channel", "external_id", "display", "email"},
 		originCols: []string{"created_at", "channel"}, origin: userIdentityOrigin,
+	},
+	// The account behind the sign-ins (account_name.go). Never deleted.
+	datasubject.TableUsers: {
+		idCol: "id", contentCols: []string{"display_name"},
+		originCols: []string{"created_at"}, origin: accountOrigin,
 	},
 }
 
@@ -649,7 +686,16 @@ func (r *Repository) Provenance(ctx context.Context, subjectID string) ([]datasu
 // task and artifact ids in a shared row's origin; the subject's export
 // (operatorView false) drops them there (§4.23 item 2).
 func (r *Repository) collect(ctx context.Context, subjectID string, links []datasubject.Link, operatorView bool) ([]datasubject.Item, error) {
+	links, err := r.withAccounts(ctx, subjectID, links)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := r.ListIdentifiers(ctx, subjectID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]datasubject.Item, 0, len(links))
+	var scope *datasubject.PersonScope // read once, for the first conversation
 	for _, l := range links {
 		spec, ok := collectorSpecs[l.Table]
 		if !ok {
@@ -683,9 +729,33 @@ func (r *Repository) collect(ctx context.Context, subjectID string, links []data
 			ov[c] = vals[len(spec.contentCols)+i]
 		}
 		parts := contentParts(spec, vals[:len(spec.contentCols)])
+		var signIns []string
+		if l.Table == datasubject.TableUsers {
+			if strings.Join(parts, "") == datasubject.ErasedAccountName {
+				continue // already without a name: nothing about the person is left here
+			}
+			if signIns, err = r.accountSignIns(ctx, r.db, l.RowID); err != nil {
+				return nil, err
+			}
+		}
+		var owner datasubject.ChatOwner
+		if l.Table == datasubject.TableChannelSessions {
+			if scope == nil {
+				scope = &datasubject.PersonScope{}
+				if err := r.scopeIdentities(ctx, subjectID, links, scope); err != nil {
+					return nil, err
+				}
+			}
+			if owner, err = r.sessionOwner(ctx, sessionKind, sessionIDOf(l.RowID), *scope, ids); err != nil {
+				return nil, err
+			}
+		}
 		excl, err := r.rowExclusivity(ctx, subjectID, l, sessionKind)
 		if err != nil {
 			return nil, err
+		}
+		if datasubject.ChannelSessionSingleSpeaker(sessionKind) && owner.Ownership != datasubject.ChatOwnedBySubject {
+			excl = datasubject.SharedRow // Art 15(4): not shown as the subject's own words
 		}
 
 		out = append(out, datasubject.Item{
@@ -695,18 +765,20 @@ func (r *Repository) collect(ctx context.Context, subjectID string, links []data
 			Context:  fmt.Sprintf("%s record %s", l.Table, l.RowID),
 			Origin:   spec.origin(ov, operatorView || !excl.TreatAsShared()),
 			LinkedOn: l.CreatedAt,
+			SignIns:  signIns, ChatOwner: owner,
 			// Only data the subject themselves supplied is portable under
 			// Art 20; a derived summary is not, however much it is about them.
-			ProvidedBySubject: l.Table == datasubject.TableChatAuditLog ||
+			ProvidedBySubject: owner.Ownership != datasubject.ChatOwnedByOther && (l.Table == datasubject.TableChatAuditLog ||
 				l.Table == datasubject.TableTaskMessages ||
-				l.Table == datasubject.TableChannelSessions,
+				l.Table == datasubject.TableChannelSessions),
 		})
 	}
 	return out, nil
 }
 
 // contentParts is the row's non-empty content columns, with the JSON
-// columns' empty defaults dropped and their credentials redacted.
+// columns' empty defaults dropped, their credentials redacted, and a third
+// person's message that a chat turn quotes withheld.
 func contentParts(spec collectorSpec, vals []any) []string {
 	parts := make([]string, 0, len(vals))
 	for i, v := range vals {
@@ -723,6 +795,9 @@ func contentParts(spec collectorSpec, vals []any) []string {
 			// the last point to keep a credential out (export_redact.go).
 			s = redactExportJSON(col, s)
 		}
+		if col == "user_message" {
+			s = untrusted.WithholdQuoted(s)
+		}
 		parts = append(parts, s)
 	}
 	return parts
@@ -734,6 +809,12 @@ func (r *Repository) rowExclusivity(ctx context.Context, subjectID string, l dat
 	others, err := r.CountOtherSubjectsOnRow(ctx, subjectID, string(l.Table), l.RowID)
 	if err != nil {
 		return "", err
+	}
+	if others == 0 && l.Table == datasubject.TableUsers {
+		// Someone else's sign-in on the account makes its name theirs too.
+		if others, err = r.countOtherSubjectsOnAccount(ctx, subjectID, l.RowID); err != nil {
+			return "", err
+		}
 	}
 	if others > 0 {
 		return datasubject.SharedRow, nil
@@ -848,6 +929,30 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
+// rowEffect says how an erasure treats a linkable table.
+type rowEffect struct {
+	refused bool   // DeleteRow refuses it: something outside the row must go first
+	why     string // what hangs on the row, or why nothing does
+}
+
+// deleteRowEffects names every linkable table with what hangs on a row of it
+// (GitHub #1435). A table with a file or derived rows behind it is refused by
+// DeleteRow, or deleteRow takes them along in its transaction.
+var deleteRowEffects = map[datasubject.LinkableTable]rowEffect{
+	datasubject.TableArtifacts:          {true, "the stored file, extracted documents with their folders, memory chunks: erasure.EraseIncludingArtifact"},
+	datasubject.TableExtractedDocuments: {true, "a folder with the text and video frames, memory chunks: erasure.EraseDocument"},
+	datasubject.TableChannelSessions:    {true, "the live copy in the daemon, Telegram's named saves: the fenced session store"},
+	datasubject.TableUsers:              {true, "tasks and audit rows name the account: the name is replaced, the row stays"},
+	datasubject.TableProjectMemoryChunks: {false, "in the same transaction: search vectors, quarantined copies, graph entities and edges; " +
+		"by foreign key: entity_mentions, memory_embed_queue, memory_embed_dlq"},
+	datasubject.TableUserIdentities:    {false, "in the same transaction: the account's name when no sign-in is left"},
+	datasubject.TableKnowledgeEntities: {false, "by foreign key: knowledge_edges, entity_mentions; its vector is in the row"},
+	datasubject.TableTaskMessages: {false, "nothing: the text is in the row. A message that others answer is kept by the foreign key " +
+		"of task_messages.parent_id, and reported as failed; tasks.open_checkpoint_id is set to null"},
+	datasubject.TableChatAuditLog:    {false, "nothing: the text is in the row. A task started from the turn is masked by the transcript store"},
+	datasubject.TableOperatorProfile: {false, "nothing: the notes are in the row"},
+}
+
 // DeleteRow removes one row of a linkable table, together with every
 // data_subject_link pointing at it, as part of an Art 17 erasure.
 //
@@ -870,13 +975,93 @@ func nullIfEmpty(s string) any {
 // keeping it would retain a record of the person's presence after erasing the
 // thing it referred to. The durable record of what was erased lives in
 // data_subject_requests, which is declared retained under Art 17(3)(b).
+//
+// EXTRACTED DOCUMENTS ARE REFUSED for the same reason (GitHub #1435): their text
+// is in a folder that only the row names.
+//
+// deleteRowEffects lists what hangs on each table; a law test reads it.
 func (r *Repository) DeleteRow(ctx context.Context, table datasubject.LinkableTable, rowID string) error {
-	if table == datasubject.TableArtifacts {
-		return fmt.Errorf("subjectstore: refusing to delete %s/%s as a plain row — "+
-			"artifacts must go through the erasure cascade (internal/erasure), which also removes the "+
+	_, err := r.DeleteRowDerived(ctx, table, rowID)
+	return err
+}
+
+// DeleteRowDerived is DeleteRow, and says what a memory chunk took along.
+func (r *Repository) DeleteRowDerived(ctx context.Context, table datasubject.LinkableTable, rowID string) (datasubject.ArtifactErasureCounts, error) {
+	if table == datasubject.TableArtifacts || table == datasubject.TableExtractedDocuments {
+		return datasubject.ArtifactErasureCounts{}, fmt.Errorf("subjectstore: refusing to delete %s/%s as a plain row — "+
+			"it must go through the erasure cascade (internal/erasure), which also removes the "+
 			"extraction rows, the derived memory chunks, and the on-disk storage directory",
 			table, rowID)
 	}
+	return r.deleteRow(ctx, table, rowID)
+}
+
+// DeleteExtractedDocument is the last step of the cascade of an extracted
+// document: its folder and its chunks are gone.
+func (r *Repository) DeleteExtractedDocument(ctx context.Context, id string) error {
+	_, err := r.deleteRow(ctx, datasubject.TableExtractedDocuments, id)
+	return err
+}
+
+func (r *Repository) deleteRow(ctx context.Context, table datasubject.LinkableTable, rowID string) (gone datasubject.ArtifactErasureCounts, err error) {
+	if err := refuseRowDelete(table, rowID); err != nil {
+		return gone, err
+	}
+	spec, ok := collectorSpecs[table]
+	if !ok {
+		return gone, fmt.Errorf("subjectstore: no spec for linkable table %q — refusing to build a DELETE for it", table)
+	}
+	if strings.TrimSpace(rowID) == "" {
+		return gone, fmt.Errorf("subjectstore: row id is required to delete from %s", table)
+	}
+	if r == nil || r.db == nil {
+		return gone, fmt.Errorf("subjectstore: DeleteRow requires a database handle")
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return gone, fmt.Errorf("subjectstore: begin erasure tx for %s/%s: %w", table, rowID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cacheKeys, err := r.chunkCacheKeys(ctx, tx, table, rowID)
+	if err != nil {
+		return gone, err
+	}
+	var accountID string
+	if table == datasubject.TableUserIdentities {
+		if accountID, err = r.lockAccountOfSignIn(ctx, tx, rowID); err != nil {
+			return gone, err
+		}
+	}
+	if gone, err = r.deleteRowAndGraph(ctx, tx, table, spec.idCol, rowID); err != nil {
+		return gone, err
+	}
+	if accountID != "" {
+		// In this transaction: the link that leads to the account goes with the
+		// row, so a later run could not find the name (GitHub #1346).
+		if _, err := r.anonymiseAccount(ctx, tx, accountID); err != nil && !errors.Is(err, persistence.ErrNotFound) {
+			return gone, err
+		}
+	}
+	if err := evictCachedVectors(ctx, tx, table, rowID, cacheKeys); err != nil {
+		return gone, err
+	}
+	// Every subject's link to this row, not just the requester's: the row is gone,
+	// so any remaining link would point at nothing.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM data_subject_links WHERE table_name = $1 AND row_id = $2`,
+		string(table), rowID); err != nil {
+		return gone, fmt.Errorf("subjectstore: delete links for %s/%s: %w", table, rowID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return gone, fmt.Errorf("subjectstore: commit erasure of %s/%s: %w", table, rowID, err)
+	}
+	return gone, nil
+}
+
+// refuseRowDelete refuses the tables whose row is never deleted as a plain row.
+func refuseRowDelete(table datasubject.LinkableTable, rowID string) error {
 	if table == datasubject.TableChannelSessions {
 		// Defence in depth (design 2026-07-29-art17-redact-and-reembed §15.10 item
 		// 5): the running daemon holds the session in memory and saves it again on
@@ -886,77 +1071,73 @@ func (r *Repository) DeleteRow(ctx context.Context, table datasubject.LinkableTa
 		return fmt.Errorf("subjectstore: refusing to delete %s/%s as a plain row — a channel session is "+
 			"live conversation state the daemon would save again", table, rowID)
 	}
-	spec, ok := collectorSpecs[table]
-	if !ok {
-		return fmt.Errorf("subjectstore: no spec for linkable table %q — refusing to build a DELETE for it", table)
+	if table == datasubject.TableUsers {
+		// The account row stays: tasks, groups and audit rows name it by id.
+		return fmt.Errorf("subjectstore: refusing to delete %s/%s as a plain row — an erasure replaces the "+
+			"account's name (AnonymiseAccount)", table, rowID)
 	}
-	if strings.TrimSpace(rowID) == "" {
-		return fmt.Errorf("subjectstore: row id is required to delete from %s", table)
-	}
-	if r == nil || r.db == nil {
-		return fmt.Errorf("subjectstore: DeleteRow requires a database handle")
-	}
+	return nil
+}
 
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("subjectstore: begin erasure tx for %s/%s: %w", table, rowID, err)
+// chunkCacheKeys reads the embedding_cache keys of a memory chunk; any other
+// table has none.
+//
+// Slice 5c §4.4 retro-fit. A deleted memory chunk leaves its embedding_cache
+// row behind, keyed by the hash of the text we were asked to erase. That vector
+// is data DERIVED from the subject's personal data — the same reasoning that
+// makes the artifact cascade delete derived chunks — and nothing else evicts it:
+// the retention sweeper prunes by last_hit_at age and only when
+// retention.embedding_cache_days is set, which is time-based cold-entry pruning,
+// not compliance with an erasure request.
+//
+// Read the hash BEFORE the delete and evict in the SAME transaction, so there is
+// no window in which the chunk is gone but its vector is not, and no separate
+// call that can fail on its own and leave the pair inconsistent.
+//
+// This was a gap in code already shipped by 5b, not only in 5c.
+// The cache key is the hash of the CONTEXTUALISED embed input (source/section
+// prefix + content), NOT content_hash — see memory.EmbedInputHash. Evicting by
+// content_hash alone deleted nothing: measured on the live deployment, 0 of 500
+// sampled chunks had a cache row under their content_hash and 500 of 500 had one
+// under the embed-input hash. Both are evicted here because they coincide when the
+// prefix is empty, and evicting an absent key is free.
+//
+// A driver with no embedding cache (SQLite: no embedder runs there) has no
+// vector to evict, so the read is skipped rather than failing on a missing
+// table (design §4.19.3).
+func (r *Repository) chunkCacheKeys(ctx context.Context, tx *sql.Tx, table datasubject.LinkableTable, rowID string) ([]string, error) {
+	if table != datasubject.TableProjectMemoryChunks || r.d.EmbedCacheKey == nil {
+		return nil, nil
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	// Slice 5c §4.4 retro-fit. A deleted memory chunk leaves its embedding_cache
-	// row behind, keyed by the hash of the text we were asked to erase. That vector
-	// is data DERIVED from the subject's personal data — the same reasoning that
-	// makes the artifact cascade delete derived chunks — and nothing else evicts it:
-	// the retention sweeper prunes by last_hit_at age and only when
-	// retention.embedding_cache_days is set, which is time-based cold-entry pruning,
-	// not compliance with an erasure request.
-	//
-	// Read the hash BEFORE the delete and evict in the SAME transaction, so there is
-	// no window in which the chunk is gone but its vector is not, and no separate
-	// call that can fail on its own and leave the pair inconsistent.
-	//
-	// This was a gap in code already shipped by 5b, not only in 5c.
-	// The cache key is the hash of the CONTEXTUALISED embed input (source/section
-	// prefix + content), NOT content_hash — see memory.EmbedInputHash. Evicting by
-	// content_hash alone deleted nothing: measured on the live deployment, 0 of 500
-	// sampled chunks had a cache row under their content_hash and 500 of 500 had one
-	// under the embed-input hash. Both are evicted here because they coincide when the
-	// prefix is empty, and evicting an absent key is free.
-	//
-	// A driver with no embedding cache (SQLite: no embedder runs there) has no
-	// vector to evict, so the read is skipped rather than failing on a missing
-	// table (design §4.19.3).
 	var cacheKeys []string
-	if table == datasubject.TableProjectMemoryChunks && r.d.EmbedCacheKey != nil {
-		var recordedKey sql.NullString
-		var sourceName, content, contentHash string
-		switch err := tx.QueryRowContext(ctx,
-			`SELECT embed_input_hash, source_name, content, content_hash
-			   FROM project_memory_chunks WHERE id = $1`, rowID,
-		).Scan(&recordedKey, &sourceName, &content, &contentHash); {
-		case err == nil:
-			// Recorded key first (migration 150) — it survives a change to the
-			// contextualisation prefix, which a recomputed key does not. NULL means the
-			// row predates the column, and recomputing is correct for those.
-			for _, k := range []string{recordedKey.String, r.d.EmbedCacheKey(sourceName, content), contentHash} {
-				if k == "" {
-					continue
-				}
-				if !slices.Contains(cacheKeys, k) {
-					cacheKeys = append(cacheKeys, k)
-				}
+	var recordedKey sql.NullString
+	var sourceName, content, contentHash string
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT embed_input_hash, source_name, content, content_hash
+		   FROM project_memory_chunks WHERE id = $1`, rowID,
+	).Scan(&recordedKey, &sourceName, &content, &contentHash); {
+	case err == nil:
+		// Recorded key first (migration 150) — it survives a change to the
+		// contextualisation prefix, which a recomputed key does not. NULL means the
+		// row predates the column, and recomputing is correct for those.
+		for _, k := range []string{recordedKey.String, r.d.EmbedCacheKey(sourceName, content), contentHash} {
+			if k == "" {
+				continue
 			}
-		case errors.Is(err, sql.ErrNoRows):
-			// Already gone: erasure paths retry, so this is the expected second run.
-		default:
-			return fmt.Errorf("subjectstore: read cache keys before erasing %s/%s: %w", table, rowID, err)
+			if !slices.Contains(cacheKeys, k) {
+				cacheKeys = append(cacheKeys, k)
+			}
 		}
+	case errors.Is(err, sql.ErrNoRows):
+		// Already gone: erasure paths retry, so this is the expected second run.
+	default:
+		return nil, fmt.Errorf("subjectstore: read cache keys before erasing %s/%s: %w", table, rowID, err)
 	}
+	return cacheKeys, nil
+}
 
-	if _, err := tx.ExecContext(ctx,
-		fmt.Sprintf(`DELETE FROM %s WHERE %s = $1`, table, spec.idCol), rowID); err != nil {
-		return fmt.Errorf("subjectstore: delete %s/%s: %w", table, rowID, err)
-	}
+// evictCachedVectors deletes the cached vectors of an erased chunk.
+func evictCachedVectors(ctx context.Context, tx *sql.Tx, table datasubject.LinkableTable, rowID string, cacheKeys []string) error {
 	for _, key := range cacheKeys {
 		// EVERY model's vector for this key, not just the current one: the operator
 		// may have re-embedded under several models over the deployment's life, and
@@ -971,17 +1152,37 @@ func (r *Repository) DeleteRow(ctx context.Context, table datasubject.LinkableTa
 			return fmt.Errorf("subjectstore: evict embedding cache for %s/%s: %w", table, rowID, err)
 		}
 	}
-	// Every subject's link to this row, not just the requester's: the row is gone,
-	// so any remaining link would point at nothing.
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM data_subject_links WHERE table_name = $1 AND row_id = $2`,
-		string(table), rowID); err != nil {
-		return fmt.Errorf("subjectstore: delete links for %s/%s: %w", table, rowID, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("subjectstore: commit erasure of %s/%s: %w", table, rowID, err)
-	}
 	return nil
+}
+
+// deleteRowAndGraph deletes the row itself.
+//
+// What memory built from a chunk goes with it, in this transaction, as in the
+// artifact cascade (GDPR design §4.14; GitHub #1435). PostgreSQL only: SQLite
+// has no memory graph, and no verb there erases.
+func (r *Repository) deleteRowAndGraph(ctx context.Context, tx *sql.Tx, table datasubject.LinkableTable, idCol, rowID string) (gone datasubject.ArtifactErasureCounts, err error) {
+	graph := table == datasubject.TableProjectMemoryChunks && r.d.Name == "postgres"
+	var entities []string
+	if graph {
+		if entities, err = graphsweep.CaptureEntities(ctx, tx, []string{rowID}); err != nil {
+			return gone, fmt.Errorf("subjectstore: %w", err)
+		}
+		if gone.QuarantinedCopiesDeleted, err = graphsweep.DeleteQuarantinedForChunks(ctx, tx, []string{rowID}); err != nil {
+			return gone, fmt.Errorf("subjectstore: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM %s WHERE %s = $1`, table, idCol), rowID); err != nil {
+		return gone, fmt.Errorf("subjectstore: delete %s/%s: %w", table, rowID, err)
+	}
+	if graph {
+		swept, err := graphsweep.Sweep(ctx, tx, []string{rowID}, entities)
+		if err != nil {
+			return gone, fmt.Errorf("subjectstore: %w", err)
+		}
+		gone.GraphEntitiesDeleted, gone.GraphEdgesDeleted = swept.Entities, swept.Edges
+	}
+	return gone, nil
 }
 
 // SaveRequestReport stores the rights-request report and its hash together.
@@ -1014,7 +1215,7 @@ func (r *Repository) SaveRequestReport(ctx context.Context, requestID, reportJSO
 		`UPDATE data_subject_requests
 		    SET report_json = $2, report_hash = $3, updated_at = $4
 		  WHERE id = $1`, requestID, reportJSON, hash, r.clock())
-	return r.d.mapErr(err)
+	return r.flushed(ctx, r.d.mapErr(err))
 }
 
 // linkTime reads data_subject_links.created_at as the driver scanned it: a

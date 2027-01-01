@@ -120,7 +120,7 @@ func renderEnablePlan(plan enablePlanDTO) string {
 			fmt.Fprintf(&sb, "  %-50s  %v  →  %v\n", ch.Key, ch.From, ch.To)
 		}
 	}
-	if plan.Apply == "restart_required" {
+	if plan.Apply == "restart-required" {
 		sb.WriteString("\nRun with --apply to write changes to config.yaml.\n")
 		sb.WriteString("A daemon restart will be required to activate the feature (config.yaml is not hot-reloaded).\n")
 	} else {

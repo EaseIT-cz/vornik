@@ -9,6 +9,7 @@
 package aimark
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -294,6 +296,29 @@ func (m *Marker) LedgerErrors() int64 { return m.ledgerErrors.Load() }
 // design §14.8 C, commit 3).
 func HiddenComment(compact string) string {
 	return "\n\n<!-- vornik-ai-mark: " + compact + " -->"
+}
+
+// inText is a mark as its carriers write it: the name, the payload, and a
+// signature of 64 bytes.
+var inText = regexp.MustCompile(`vornik-ai-mark: ([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{86}`)
+
+// Spans are the places in text that hold a mark, as [start, end). It reads the
+// payload and does not check the signature: it says that these bytes have the
+// form of a public mark, not that this installation made it.
+func Spans(text []byte) (out [][2]int) {
+	for _, at := range inText.FindAllSubmatchIndex(text, -1) {
+		payload, err := b64.DecodeString(string(text[at[2]:at[3]]))
+		if err != nil {
+			continue
+		}
+		var m Mark
+		dec := json.NewDecoder(bytes.NewReader(payload))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&m) == nil && m.V == 1 && m.Src == DigitalSourceType && validSHA256Hex(m.SHA256) {
+			out = append(out, [2]int{at[0], at[1]})
+		}
+	}
+	return out
 }
 
 // EncodeKey is a public key as published (base64url, no padding), the

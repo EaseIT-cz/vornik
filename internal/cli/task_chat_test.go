@@ -18,7 +18,7 @@ import (
 
 func resetTaskChatFlags() {
 	taskChatProject = "snake"
-	taskChatContent, taskChatCheckpointID, taskChatChoice = "", "", ""
+	taskChatContent, taskChatCheckpointID, taskChatChoice, taskChatBudgetUSD = "", "", "", 0
 	taskChatNewBrief, taskChatReason, taskChatAuthor = "", "", ""
 	taskChatJSON = false
 }
@@ -203,7 +203,8 @@ func TestRunTaskMessages_TableAndEmptyAndError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runTaskMessages: %v", err)
 	}
-	if !strings.Contains(out, "operator") || !strings.Contains(out, "hi") {
+	if !strings.Contains(out, "operator") || !strings.Contains(out, "hi") ||
+		!strings.Contains(out, "m1") || !strings.Contains(out, "2026-06-18T10:00:00Z") {
 		t.Errorf("messages table missing content:\n%s", out)
 	}
 

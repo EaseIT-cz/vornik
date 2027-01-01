@@ -20,16 +20,6 @@ func TestMemoryDoubles_MissContract(t *testing.T) {
 			return (&fakeArtifactRepo{}).Get(ctx, "artifact-absent")
 		})
 	})
-	t.Run("KnowledgeEdgeRepository.Get", func(t *testing.T) {
-		repotest.AssertMiss(t, "KnowledgeEdgeRepository.Get", func() (*persistence.KnowledgeEdge, error) {
-			return (&fakeEdgeRepo{}).Get(ctx, "edge-absent")
-		})
-	})
-	t.Run("KnowledgeEntityRepository.GetByCanonical", func(t *testing.T) {
-		repotest.AssertMiss(t, "KnowledgeEntityRepository.GetByCanonical", func() (*persistence.KnowledgeEntity, error) {
-			return (&fakeEntityRepo{}).GetByCanonical(ctx, "p1", "PERSON", "absent")
-		})
-	})
 	t.Run("CorpusEpochRepository.GetEpoch", func(t *testing.T) {
 		repotest.AssertMiss(t, "CorpusEpochRepository.GetEpoch", func() (*persistence.CorpusEpoch, error) {
 			return (&fakeEpochs{}).GetEpoch(ctx, "project-absent")

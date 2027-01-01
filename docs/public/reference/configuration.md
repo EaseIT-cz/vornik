@@ -165,8 +165,9 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `runtime.userns_mode` | string | — | Podman user-namespace mode for agent containers, used as given with no fallback. Empty tries the default mode, then keep-id, then host (only when allow_host_userns is on). | `VORNIK_RUNTIME_USERNS_MODE` |
 | `runtime.allow_host_userns` | bool | `false` | Lets an agent container fall back to the host's user namespace (--userns=host) when the more isolated modes fail. This weakens isolation. Default false. | — |
 | `runtime.run_as_user` | string | — | Override the container user (uid, uid:gid, or user:group). Use to force non-root on root-default images. | `VORNIK_RUNTIME_RUN_AS_USER` |
-| `runtime.default_network` | string | — | Default network policy for agent roles: host, none, or daemon-only (zero egress; requires server.unix_socket). | — |
+| `runtime.default_network` | string | — | Network for agent roles that set none of their own: daemon-only (no internet; requires server.unix_socket), egress (internet access from the container's own network), none, or host (shares the host's network with the agents; avoid it). Empty means the same as egress. | — |
 | `runtime.image_timeout` | string | — | Bound on a podman run or pull of the agent image, which may download it (a Go duration). Empty = 15m. Raise it on a slow registry link. | — |
+| `runtime.agent_image_update` | string | — | What the daemon does at start when the agent image is not the one of its release: auto (default) downloads the release's image, checks its signature and switches to it; off only reports it. Applies to packaged installs | — |
 | `runtime.agent_memory_limit` | string | — | Per-agent-container memory cap (e.g. 2GiB); a bounded container gets no swap. Absent derives from host memory and concurrency; "none" disables the limit. | — |
 | `runtime.agent_read_only_root` | bool | — | Run agent containers with a read-only root filesystem (writable /tmp, /var/tmp and home on disk-backed volumes). Default off; always on in managed hosting. | — |
 | `runtime.agent_pids_limit` | int | — | Agent container PID limit. 0 (default) leaves podman's own default; managed hosting uses 2048. | — |
@@ -179,7 +180,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `runtime.agent_llm.tool_result_max_bytes` | int | — | Max bytes of a tool result fed back to the model (0 = agent default 256 KiB). | — |
 | `runtime.agent_llm.model_limits[].max_tokens` | int | per entry | Output-token cap per call for this model. 0 sends no cap, so the provider's default applies. | — |
 | `runtime.agent_llm.model_limits[].context_size` | int | per entry | This model's context window, in tokens. 0 uses the provider's default. | — |
-| `runtime.agent_llm.model_limits[].reasoning` | string | per entry | Default reasoning level on this model, for agent roles and the daemon's own chat calls: off, low, medium or high (empty = the model's own default). | — |
+| `runtime.agent_llm.model_limits[].reasoning` | string | per entry | Default reasoning level on this model, for agent roles and the daemon's own chat calls: off, low, medium, high, xhigh or max (empty = the model's own default). A model may treat neighbouring levels as the same. none means off; any other value is ignored, with a warning at start. | — |
+| `runtime.agent_llm.model_limits[].reasoning_budget_tokens` | int | per entry | Default cap on this model's thinking, in tokens, for agent roles and the daemon's own chat calls. Set reasoning with it, and keep it below the reply limit (max_tokens). Sent to OpenAI-compatible servers (llama.cpp reads it) and applied to Claude subscription models that take a thinking budget; other providers have no such setting. 0 sends no cap. | — |
 | `runtime.agent_llm.model_limits[].reasoning_template_variable` | string | per entry | Chat-template variable that switches this model's reasoning on a llama.cpp-style server (e.g. enable_thinking); empty = reasoning_effort only, until a refusal names one (learned until restart). | — |
 | `runtime.agent_llm.model_limits[].sampling` | struct | — | Sampling settings sent on every OpenAI-compatible request to this model unless the request sets the field: temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repetition_penalty. Other providers ignore them. | — |
 | `runtime.agent_llm.model_limits[].sampling.temperature` | float | per entry | 0 to 2. | — |
@@ -197,13 +199,14 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `runtime.agent_llm.roles[].fallback` | string | per entry | Fallback model id; empty for none. | — |
 | `runtime.agent_llm.health.enabled` | bool | — | Activate the model-health circuit breaker (default on; false disables). | — |
 | `runtime.agent_llm.health.window` | string | — | Rolling failure window, e.g. 60s (default 60s). | — |
-| `runtime.agent_llm.health.min_samples` | int | — | Minimum in-window failures before the breaker can trip (default 5). | — |
+| `runtime.agent_llm.health.min_samples` | int | — | Minimum in-window failures before the breaker can trip (default 5 for chat.health, 3 for runtime.agent_llm.health). | — |
 | `runtime.agent_llm.health.failure_rate` | float | — | Failure fraction at/above which the breaker trips (default 0.5). | — |
-| `runtime.agent_llm.health.open_cooldown` | string | — | How long the circuit stays open before a half-open probe, e.g. 30s (default 30s). | — |
-| `runtime.warm_pool.enabled` | bool | `false` | Reuse warm containers for faster task start. | — |
-| `runtime.warm_pool.idle_timeout` | string | — | How long an idle warm container is kept. | — |
-| `runtime.warm_pool.max_per_role` | int | — | Max warm containers per project and role. | — |
+| `runtime.agent_llm.health.open_cooldown` | string | — | How long the circuit stays open before a half-open probe, e.g. 30s (default 30s). After a provider usage limit it stays open longer: until the reset time the provider gave, at most 1h, or 5m when it gave none. | — |
+| `runtime.warm_pool.enabled` | bool | `false` | No effect since 2027.1.0: every step gets its own container. | — |
+| `runtime.warm_pool.idle_timeout` | string | — | No effect since 2027.1.0. | — |
+| `runtime.warm_pool.max_per_role` | int | — | No effect since 2027.1.0. | — |
 | `runtime.project_workspace_path` | string | — | Base directory for per-project persistent workspaces. | — |
+| `runtime.project_workspace_shared` | bool | `false` | Say true when every worker node of a cluster mounts the same project_workspace_path. It changes nothing but the doctor's warning about project folders that are not shared. | — |
 | `runtime.dependency_cache_path` | string | — | Directory for installed project dependency trees (empty: a deps/ sibling of project_workspace_path). | — |
 | `runtime.delegation_depth_limit` | int | — | Max nesting depth for delegation chains (0 = default). | — |
 | `runtime.delegation_fanout_limit` | int | — | Max child tasks one parent may spawn in a batch (0 = default). | — |
@@ -219,8 +222,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `scheduler.speed_aware_timeouts.min_factor` | float | `0.5` | Floor, so fast hardware cannot starve a step of startup time. | — |
 | `scheduler.speed_aware_timeouts.max_factor` | float | `8` | Ceiling. Deliberately below what the slowest hardware demands: hitting it is reported, because the honest answer there is that the hardware cannot run the workload at this shape. | — |
 | `scheduler.speed_aware_timeouts.observed_tokens_per_sec` | float | — | This host's measured decode rate (see: vornikctl profile). Zero disables scaling. | — |
-| `scheduler.speed_aware_timeouts.min_samples` | int | `30` | Steps required before a fitted profile is trusted at all. | — |
-| `scheduler.speed_aware_timeouts.window` | string | `24h` | Rolling window the profile is fitted over. | — |
+| `scheduler.speed_aware_timeouts.min_samples` | int | `30` | Has no effect today: observed_tokens_per_sec is declared, not fitted. | — |
+| `scheduler.speed_aware_timeouts.window` | string | `24h` | Has no effect today: observed_tokens_per_sec is declared, not fitted. | — |
 | `scheduler.default_step_timeout` | string | — | Ceiling for a step whose workflow declares no timeout. Empty = 30m. | — |
 | `scheduler.execution_timeout` | string | — | Ceiling for a whole execution whose workflow declares no maxWallClock (a workflow's own value always wins). Empty = no ceiling. | — |
 
@@ -251,7 +254,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
 | `secrets.enabled` | bool | `true` | Turn detection on. | — |
-| `secrets.patterns.custom[].name` | string | per entry | The pattern's name, unique across the built-in and custom patterns; a clash stops the daemon at start. | — |
+| `secrets.patterns.custom[].name` | string | per entry | The pattern's name, used in the redaction marker. It is added to the built-in patterns; with the name of a built-in one, both run. | — |
 | `secrets.patterns.custom[].regex` | string | per entry | Regular expression a secret matches. | — |
 | `secrets.patterns.custom[].description` | string | per entry | What this pattern matches, for people reading findings and the pattern list. | — |
 | `secrets.patterns.disable` | list | — | Names of built-in patterns to turn off. | — |
@@ -276,7 +279,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `retention.enabled` | bool | `false` | Turn the background sweeper on. | — |
 | `retention.interval` | string | — | How often the sweeper runs. | — |
 | `retention.task_llm_usage_days` | int | — | Days to keep per-task LLM usage rows. | — |
-| `retention.tool_audit_days` | int | — | Days to keep tool-call audit rows, memory recall audit rows and autonomy evaluation rows; clamped up to tool_audit_floor_days. | — |
+| `retention.tool_audit_days` | int | — | Days to keep tool-call audit rows, safety checks of tool calls, memory recall audit rows and autonomy evaluation rows; clamped up to tool_audit_floor_days. | — |
 | `retention.tool_audit_floor_days` | int | — | Minimum days to keep tool-call audit rows (0 = 180, six months). | — |
 | `retention.tool_audit_floor_override` | bool | `false` | Allow tool_audit_floor_days below six months (logs a warning). | — |
 | `retention.tool_audit_floor_override_basis` | string | — | Why six months does not apply (a law requiring less, or not a high-risk deployment); required for the override. | — |
@@ -314,7 +317,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
-| `workspace_ingest.enabled` | bool | `false` | Turn on automatic ingestion of Workspace documents. Off by default; ingest-on-request works regardless. | — |
+| `workspace_ingest.enabled` | bool | `false` | Not built yet: these rules are checked when the configuration loads, and nothing reads them. It will turn on automatic ingestion of Workspace documents. Ingesting a document you name works without it. | — |
 | `workspace_ingest.sources` | list | — | Explicit source rules. No rules means nothing is ingested automatically. | — |
 | `workspace_ingest.sources[].kind` | string | per entry | Source type: folder, shared_drive, or label. A free-text query is deliberately not permitted. | — |
 | `workspace_ingest.sources[].id` | string | per entry | The folder ID, shared-drive ID, or label ID this rule covers. | — |
@@ -343,7 +346,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
 | `logging.level` | string | `info` | Log level (e.g. info, debug). | `VORNIK_LOG_LEVEL` |
-| `logging.format` | string | `json` | Log format (e.g. json, text). | — |
+| `logging.format` | string | `json` | Has no effect today: the daemon always writes JSON lines. | — |
 | `logging.forward.enabled` | bool | `false` | Enable centralised log forwarding to remote sinks. | — |
 | `logging.forward.scopes` | list | — | Allowlist of log categories to forward. Empty ships all scopes. | — |
 | `logging.forward.queue_size` | int | — | Bounded forward queue size; overflow is dropped + counted. | — |
@@ -365,8 +368,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 |---|---|---|---|---|
 | `api.auth_enabled` | bool | `true` | Require a valid API key on every request. Turn this on for any network-reachable deployment. | — |
 | `api.auth_dry_run` | bool | `false` | Evaluate and log auth verdicts without enforcing. Cannot be set together with auth_enabled: true. | — |
-| `api.api_keys` | list | — | Static bearer keys. Prefer per-project DB-backed keys via vornikctl key. | — |
-| `api.external_api_billing_project_id` | string | — | Project that cost rows from the OpenAI- and Ollama-compatible proxy endpoints are charged to when the caller sends no project header. Empty: they are recorded under "_external", visible on the spend dashboard but in no project's totals. | — |
+| `api.api_keys` | list | — | Static bearer keys. An entry that is a JSON list (from one environment variable, say) stands for the keys in it. Prefer per-project DB-backed keys via vornikctl key. | — |
+| `api.external_api_billing_project_id` | string | — | Project that cost rows from the OpenAI- and Ollama-compatible proxy endpoints are charged to when the caller sends no project header and is not limited to one project. Empty: they are recorded under "_external", visible on the spend dashboard but in no project's totals. | — |
 | `api.single_tenant_operator_id` | string | — | Operator identity recorded on requests when API authentication is off. Empty means "local:dev". Ignored when authentication is on: the API key's own principal is used. | — |
 | `api.rate_limit.per_ip.rps` | int | — | Per-IP sustained request rate (unauthenticated backstop). | — |
 | `api.rate_limit.per_ip.burst` | int | — | Per-IP burst capacity. | — |
@@ -410,8 +413,13 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.router.claude_subscription.auth_path` | string | — | The daemon's own copy of the login credentials. Empty uses ~/.claude/.credentials.json. With a separate copy the daemon and an interactive login do not spend each other's single-use refresh tokens, but a new interactive login no longer reaches the daemon. | — |
 | `chat.router.claude_subscription.model` | string | — | Default model ID for this sub-provider. A role that names its own model overrides it per call. | — |
 | `chat.router.claude_subscription.max_tokens` | int | — | Output-token cap per call. 0 means 8192. | — |
-| `chat.router.claude_subscription.thinking_budget` | int | — | Anthropic extended-thinking budget_tokens; 0 disables (router subprovider). | — |
+| `chat.router.claude_subscription.thinking_budget` | int | — | Anthropic extended-thinking budget_tokens, sent on calls that carry no reasoning level; 0 sends none. A budget that is not below max_tokens is lowered to half of max_tokens, or not sent when that is under 1024. Claude 4.7 and later take no budget and are sent none: set a reasoning level on the role or in runtime.agent_llm.model_limits instead. | — |
 | `chat.router.claude_subscription.user_agent` | string | — | User-Agent header sent with each call. Empty uses the built-in value. | — |
+| `chat.router.anthropic.enabled` | bool | `false` | Enable Claude with an Anthropic API key, on Anthropic's native API, where prompt caching works. | — |
+| `chat.router.anthropic.api_key` | string | — | Anthropic API key. Required when this sub-provider is enabled; write it as ${ANTHROPIC_API_KEY} and keep the value in the secrets directory. | — |
+| `chat.router.anthropic.endpoint` | string | — | Base URL of the Messages API. Empty uses https://api.anthropic.com; set it only for a proxy. | — |
+| `chat.router.anthropic.model` | string | — | Default Claude model, e.g. claude-opus-5-6. A role that names its own model overrides it per call. | — |
+| `chat.router.anthropic.max_tokens` | int | — | Output-token cap per call. 0 inherits chat.max_tokens; if both are 0, 16000. The model's thinking counts toward it. | — |
 | `chat.router.codex_cli.enabled` | bool | `false` | Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false. | — |
 | `chat.router.codex_cli.binary` | string | — | Absolute path of the CLI binary. Empty finds it on PATH; a systemd user service has a minimal PATH, so an absolute path is safer. | — |
 | `chat.router.codex_cli.model` | string | — | Model passed to the CLI as --model. Empty lets the CLI choose its default; codex-cli signed in with an account needs it empty. | — |
@@ -419,12 +427,18 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.router.codex_subscription.enabled` | bool | `false` | Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false. | — |
 | `chat.router.codex_subscription.auth_path` | string | — | The daemon's own copy of the Codex login; empty = ~/.codex/auth.json. With a separate copy, codex login does not reach the daemon: after logging in, copy ~/.codex/auth.json to this path (mode 0600); the daemon picks it up within a minute. | — |
 | `chat.router.codex_subscription.model` | string | — | Model ID sent with each call. Empty means gpt-6-luna. | — |
-| `chat.router.codex_subscription.effort_level` | string | — | Codex reasoning effort: low\|medium\|high (empty = omit). | — |
+| `chat.router.codex_subscription.effort_level` | string | — | Codex reasoning effort: low\|medium\|high\|xhigh\|max (empty = omit). A level the model refuses is sent one lower. | — |
 | `chat.router.http.enabled` | bool | `false` | Enable the OpenAI-compatible sub-provider. | — |
 | `chat.router.http.endpoint` | string | — | Endpoint URL for the HTTP sub-provider. | — |
 | `chat.router.http.api_key` | string | — | API key for the HTTP sub-provider. | — |
 | `chat.router.http.model` | string | — | Default model for the HTTP sub-provider. | — |
 | `chat.router.http.max_tokens` | int | — | Output-token cap for each call to this sub-provider. 0 inherits chat.max_tokens; if both are 0 the upstream picks its own default, which may leave little room for input on long-context models. | — |
+| `chat.router.endpoints[].endpoint` | string | per entry | Base URL of an OpenAI-compatible server, for example http://gpu-box:8080/v1. Required. A listed endpoint is on; route models to it with kind http:<name>. Read at start. | — |
+| `chat.router.endpoints[].api_key` | string | per entry | This server's own API key. Empty sends no Authorization header; no other provider's key is ever used. | — |
+| `chat.router.endpoints[].model` | string | per entry | Model for a call that names none, when this endpoint is chat.router.default and chat.model is empty. | — |
+| `chat.router.endpoints[].max_tokens` | int | per entry | Output-token cap for each call to this endpoint. 0 inherits chat.max_tokens. | — |
+| `chat.router.endpoints[].queue_depth` | int | per entry | Maximum calls this endpoint runs at once, over all its routes; further calls wait. Set it to the server's slot count. 0: no limit. | — |
+| `chat.router.endpoints[].queue_timeout_ms` | int | per entry | How long, in milliseconds, a call may wait for this endpoint's queue before it fails with a route-overflow error. 0 waits as long as the caller does. | — |
 | `chat.router.vertex.enabled` | bool | `false` | Enable Google Vertex AI (Gemini). | — |
 | `chat.router.vertex.api_key` | string | — | Vertex API key. | — |
 | `chat.router.vertex.project_id` | string | — | GCP project that owns the Vertex endpoint. | — |
@@ -450,16 +464,17 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.router.bedrock.model` | string | — | Bedrock default model. | — |
 | `chat.router.bedrock.allow_global_inference_profiles` | bool | `false` | Use a global inference profile for a model no regional profile holds. A global profile sends prompts to any AWS region, outside this region's data residency. Default off. | — |
 | `chat.router.bedrock.max_tokens` | int | — | Output-token cap for each call to this sub-provider. 0 inherits chat.max_tokens; if both are 0 the model's own maximum applies, which can leave little room for input on long-context models. | — |
-| `chat.router.routes[].prefix` | string | per entry | Model-name prefix that selects this route. | — |
-| `chat.router.routes[].suffix` | string | per entry | Model-name suffix that selects this route (takes precedence over prefix). | — |
-| `chat.router.routes[].kind` | string | per entry | Target sub-provider for matching models. | — |
+| `chat.router.routes[].prefix` | string | per entry | Model-name prefix that selects this route. The first matching prefix in the list wins, not the longest, so put longer prefixes first. A route with a matching suffix wins over every prefix. | — |
+| `chat.router.routes[].suffix` | string | per entry | Model-name suffix that selects this route. It wins over every prefix, whatever the order. With the openrouter provider enabled, a built-in route sends every model ending in :free there, so <prefix>/model:free does not reach the prefix's server. | — |
+| `chat.router.routes[].kind` | string | per entry | Target sub-provider for matching models: http, vertex, openrouter, ollama_cloud, bedrock, claude-subscription, anthropic, codex-subscription, claude-cli, codex-cli, or http:<name> of chat.router.endpoints. An unknown kind is refused. A known one that is not enabled is dropped at start with a warning, and its models go to router.default. | — |
+| `chat.router.routes[].strip_prefix` | bool | per entry | Send the model name without this route's prefix. Only for a route to a named endpoint (kind http:<name>). Settings and fallbacks keep the full name. | — |
 | `chat.router.routes[].queue_depth` | int | per entry | Maximum calls this route runs at once; further calls wait in a queue. 0: no limit, every call runs at once. | — |
 | `chat.router.routes[].queue_timeout_ms` | int | per entry | How long, in milliseconds, a queued call may wait before the router gives up with a route-overflow error. 0 waits indefinitely; a small multiple of the upstream call's own timeout is a sensible value. | — |
 | `chat.router.health.enabled` | bool | — | Activate the model-health circuit breaker (default on; false disables). | — |
 | `chat.router.health.window` | string | — | Rolling failure window, e.g. 60s (default 60s). | — |
-| `chat.router.health.min_samples` | int | — | Minimum in-window failures before the breaker can trip (default 5). | — |
+| `chat.router.health.min_samples` | int | — | Minimum in-window failures before the breaker can trip (default 5 for chat.health, 3 for runtime.agent_llm.health). | — |
 | `chat.router.health.failure_rate` | float | — | Failure fraction at/above which the breaker trips (default 0.5). | — |
-| `chat.router.health.open_cooldown` | string | — | How long the circuit stays open before a half-open probe, e.g. 30s (default 30s). | — |
+| `chat.router.health.open_cooldown` | string | — | How long the circuit stays open before a half-open probe, e.g. 30s (default 30s). After a provider usage limit it stays open longer: until the reset time the provider gave, at most 1h, or 5m when it gave none. | — |
 | `chat.endpoint` | string | — | OpenAI-compatible base URL (single-provider mode). | — |
 | `chat.api_key` | string | — | API key for the endpoint. Prefer an environment variable. | — |
 | `chat.model` | string | — | Default model identifier when a request does not pin one. | — |
@@ -479,7 +494,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.max_concurrent_requests` | int | `1` | Max in-flight chat backend calls; excess queues. | — |
 | `chat.context_size` | int | — | Context-window tokens. | — |
 | `chat.max_tokens` | int | — | Max output tokens per call. | — |
-| `chat.prompt_cache_mode` | string | — | Provider-native prompt caching: off, auto (recommended), or prefix. | — |
+| `chat.prompt_cache_mode` | string | — | Provider-native prompt caching: off or auto (recommended). The old value prefix means auto. | — |
 
 ## autonomy
 
@@ -490,7 +505,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `autonomy.circuit_breaker.threshold` | int | — | Failure count that trips the breaker. | — |
 | `autonomy.circuit_breaker.window` | string | — | Rolling window the count is measured over. | — |
 | `autonomy.circuit_breaker.skip_classes` | list | — | Task failure classes that do not count towards the circuit breaker. Empty uses CANCELLED, BUDGET_BLOCKED, RATE_LIMITED and PROMPT_TOKEN_BUDGET: failures that say nothing about a project's health. | — |
-| `autonomy.approval_timeout_hours` | int | `96` | Cancel tasks awaiting approval after this many hours (0 = never; default 96). | — |
+| `autonomy.approval_timeout_hours` | int | `96` | Cancel tasks awaiting approval before they run after this many hours (0 = never; default 96). An approval step inside a workflow has no limit. | — |
 
 ## telegram
 
@@ -516,11 +531,13 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `memory.enabled` | bool | `false` | Activate the memory subsystem. | — |
 | `memory.embedding_provider` | string | — | Embedding transport: empty or openai for an OpenAI-compatible /v1/embeddings endpoint, or bedrock for native AWS Bedrock InvokeModel embeddings. | — |
 | `memory.public_source_prefixes` | list | `[docs/public/]` | Source-path prefixes whose provenance-verified chunks count as public for a role capped by memorySearch.maxSensitivity. Each is path segments ending in /. Unset means [docs/public/]; [] derives nothing, so only operator-set public chunks reach a public cap. | — |
+| `memory.search_candidates_per_arm` | int | — | How many notes each of the two searches behind a recall (by meaning, by words) may contribute, 20 to 200 (0 = default 20). At 20 a search returns at most 40 notes; 50 or more lets a limit of 50 return 50, when the project has that many matches. Above 20 a widened round of memory.sufficiency or memory.retrieval_routing also sends the reranker a longer list. It can change which notes are returned and their order, and a search reads more rows. | — |
+| `memory.recall_hint_without_reranker` | bool | `false` | Let a delegation return a memory hint from a search by meaning and words that no reranker scored: the note must rank high in both and share the words of the prompt. Off (the default), such a search gives no hint. In a test with 16 unrelated prompts it gave a false hint for 3, with each of two embedding models. Recall results do not change. | — |
 | `memory.sufficiency.enabled` | bool | `false` | Widen-and-retry recall when too few high-relevance hits (requires the reranker). | — |
 | `memory.sufficiency.min_high_rel` | int | — | Hits at/above score_floor that count as 'enough' (0 = default 3). | — |
 | `memory.sufficiency.score_floor` | float | — | Absolute reranker relevance floor in [0,1] (0 = default 0.6). | — |
 | `memory.sufficiency.max_rounds` | int | — | Hard cap on retrieval rounds (<=1 = single shot; 0 = default 3). | — |
-| `memory.reranker.enabled` | bool | `false` | LLM-rerank context-assembly recall (the pre-delegation hint) and activate scored-sufficiency. Adds one LLM call (seconds) to that path only; the interactive memory_search tool and companion recall stay fast RRF. | — |
+| `memory.reranker.enabled` | bool | `false` | Let a model re-order recalled notes by relevance: for the hint shown before a delegation, which a search by meaning gives only with this on or with memory.recall_hint_without_reranker, and for a companion recall that asks with sufficient: true. Adds one model call, seconds, to those two; every other search is unchanged. | — |
 | `memory.reranker.model` | string | — | Reranker model id; small OSS recommended. Empty = chat router default (often overkill). | — |
 | `memory.reranker.max_candidates` | int | — | Top-K results scored per recall (0 = default 20). | — |
 | `memory.reranker.timeout_seconds` | int | — | Per-recall rerank timeout in seconds (0 = default 15). | — |
@@ -540,7 +557,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `memory.retrieval_routing.enabled` | bool | — | Master switch for confidence-based retrieval routing (default true; set false to disable the feature entirely). | — |
 | `memory.min_refute_score` | float | — | Minimum hybrid-search (RRF) score a chunk must reach before memory_correct's claim search will refute it (0 = default 0.05). Guards against refuting an unrelated chunk on a weak claim match. | — |
 | `memory.embedding_model` | string | — | Embedding model name. Required when enabled. | — |
-| `memory.embedding_dimension` | int | — | Vector dimension produced by the model. | — |
+| `memory.embedding_dimension` | int | — | Vector dimension produced by the model. It must equal the one the database stores (1024 as shipped); unset uses that. With another value memory searches by keyword only. | — |
+| `memory.embedding_shorten` | bool | `false` | Ask the embedding model for vectors of memory.embedding_dimension, for a model whose own vectors are wider and that is documented to shorten them (qwen3-embedding, text-embedding-3). An option for a database that stores fewer numbers than the model returns; false (the default) uses the model's full vectors, which must then fit. Setup sets it. Search can be less exact than with full vectors. Not used with embedding_provider bedrock. | — |
 | `memory.embedding_endpoint` | string | — | Override endpoint for embedding requests: the provider's OpenAI-compatible base ending in /v1, the form chat.endpoint takes (Vornik appends /embeddings). A base without /v1 still works (Vornik appends /v1/embeddings). | — |
 | `memory.embedding_api_key` | string | — | Override API key for embedding requests. | — |
 | `memory.bedrock.region` | string | — | AWS region for native Bedrock embeddings when memory.embedding_provider=bedrock. | — |
@@ -614,7 +632,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `instinct.floor_min_clean_support` | int | — | Corroborations, with no contradiction, an instinct needs before its confidence is raised to floor_confidence. 0 in either floor setting turns the floor off. | — |
 | `instinct.floor_confidence` | float | — | Confidence an instinct with floor_min_clean_support corroborations and no contradiction is raised to at least, before decay; mixed evidence is never raised. Both floor settings must be above 0 to take effect; keep this below active_confidence so the floor never activates an instinct by itself. | — |
 | `instinct.consumers.failure_playbooks` | bool | `false` | Surface recovery instincts on failed-task views. | — |
-| `instinct.consumers.architect_priors` | bool | `false` | Feed workflow instincts to the architect as priors. | — |
+| `instinct.consumers.architect_priors` | bool | `false` | Has no effect today: nothing feeds workflow instincts to the architect. | — |
 | `instinct.consumers.memory_hygiene` | bool | `false` | Feed retrieval instincts to memory sweepers. | — |
 | `instinct.consumers.application_feedback` | bool | `false` | Lets the results of applying instincts feed back into their confidence: an instinct that did not help loses confidence, and a distilled instinct needs successful applications before it graduates. Default false: applications are recorded but do not change scores. | — |
 | `instinct.consumers.tool_budget` | bool | `false` | Let learned budget instincts fill an absent complexity tier (default off). | — |
@@ -650,6 +668,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `mcp.servers[].url` | string | per entry | Endpoint URL (sse transport). | — |
 | `mcp.servers[].allowed_tools` | list | per entry | Restrict which advertised tools appear. | — |
 | `mcp.servers[].require_declared_tools` | bool | per entry | Refuse to register this server if it advertises a mutating (write/delete) tool that allowed_tools does not name. Use for third-party servers whose tool set can change under you — a later release adding a destructive tool then fails loudly instead of silently widening what agents can reach. Default false: existing expose-all servers with legitimately mutating tools keep working. | — |
+| `mcp.servers[].guarded_writes` | bool | per entry | States that this server approves or limits each write itself, such as a broker with order limits. With taint_lineage enforce, its writes are then not refused after the task read outside text. Vornik cannot check the statement. | — |
 | `mcp.servers[].timeout_seconds` | int | per entry | Per-request HTTP timeout in seconds (0 = 30s default). | — |
 | `mcp.servers[].auth` | struct | — | How Vornik authenticates to this server: mode none\|oauth\|static\|env, with secret:// references for every credential. | — |
 | `mcp.servers[].auth.mode` | string | per entry | How the daemon authenticates to this server: none (default), oauth, static (a fixed header) or env (secrets in a stdio subprocess's environment). | — |
@@ -709,7 +728,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `voice.stt.model` | string | — | Absolute path to the STT ggml model file; its directory is mounted read-only into the sandbox. | — |
 | `voice.stt.binary_path` | string | — | Ignored since 2026.9.7 (whisper-cli runs in the agent image); startup warns when set. | — |
 | `voice.stt.ffmpeg_path` | string | — | Ignored since 2026.9.7 (ffmpeg runs in the agent image); startup warns when set. | — |
-| `voice.stt.language_hint` | string | — | Language hint for speech recognition, as a BCP-47 tag such as "en". Empty: the language is detected. | — |
+| `voice.stt.language_hint` | string | — | Language hint for speech recognition, as a BCP-47 tag such as "en". Empty: English. The language is not detected. | — |
 | `voice.stt.threads` | int | — | Threads used for speech recognition. 0 uses the library's default. | — |
 | `voice.tts.provider` | string | — | Text-to-speech provider (piper). | — |
 | `voice.tts.voice` | string | — | Absolute path to the TTS voice model (.onnx, with its .onnx.json beside it); the directory is mounted read-only into the sandbox. | — |
@@ -796,7 +815,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
-| `blackbox.replay_safe_tools` | list | — | Tools allowed to run for real during a counterfactual replay: read-only or idempotent ones. Every other tool returns a "skipped" result, so a replay cannot change anything. Unset uses the built-in list; an empty list stubs every tool. Names may be bare or fully qualified. | — |
+| `blackbox.replay_safe_tools` | list | — | MCP tools allowed to run for real during a counterfactual replay (Enterprise): read-only or idempotent ones. Every other MCP tool returns a "skipped" result. A list written here replaces the built-in one; unset uses the built-in list; an empty list stubs every tool. Names may be bare or fully qualified. A configuration reload applies it. | — |
 | `blackbox.chronic_failure` | struct | — | The opt-in chronic_failure trigger: fires on a lasting absolute execution failure rate, which the spike rule cannot see. | — |
 | `blackbox.chronic_failure.enabled` | bool | `false` | Evaluate the chronic_failure trigger. Default false. | — |
 | `blackbox.chronic_failure.threshold` | float | — | Absolute execution failure rate, over the 7-day baseline plus the last 24 hours and over the last 24 hours alone, at or above which it fires (0 = 0.30). | — |
@@ -811,7 +830,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `bench.learning` | struct | — | The learning study's bench-only switches. Refused on any daemon that is not a bench instance; not reloadable. | — |
 | `bench.learning.trigger` | struct | — | The bench trigger: an absolute failure-rate trigger evaluated during the warm-up pass, for the blackbox arms. | — |
 | `bench.learning.trigger.enabled` | bool | `false` | Evaluate the bench trigger. | — |
-| `bench.learning.trigger.every` | int | — | Evaluate after every N completed tasks (0 = 5). | — |
+| `bench.learning.trigger.every` | int | — | Has no effect today. | — |
 | `bench.learning.trigger.min_samples` | int | — | Runs a workflow needs before it is evaluated (0 = 5). | — |
 | `bench.learning.trigger.threshold` | float | — | Failure rate at or above which a trigger is written (0 = 0.3). | — |
 | `bench.learning.instinct_every` | int | — | Drive the instinct worker every N completed warm-up tasks through the bench route, instead of every instinct.cadence_seconds (0 = the clock). | — |
@@ -889,10 +908,10 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
 | `identity` | struct | — | CE identity core: user accounts, channel→account linking, key→account ownership. | — |
-| `identity.enabled` | bool | `false` | Turn the CE identity core on: channel senders resolve to accounts, link-code redemption is served in chat, key ownership is honoured. | — |
-| `identity.channel_compat` | string | — | Unlinked chat senders: strict (refuse; default) or legacy (explicit allowlist entries keep ordinary-chat permissions during migration). | — |
-| `identity.link_code_ttl` | string | `10m` | Lifetime of an account-link code (duration string; default 10m). | — |
-| `identity.link_code_rate_per_hour` | int | `10` | Per-account issuance and per-sender redemption cap for link codes, per hour (default 10). | — |
+| `identity.enabled` | bool | `false` | Has no effect today: accounts, link codes in chat and key ownership always work, whatever is set here. | — |
+| `identity.channel_compat` | string | — | Chat senders on Telegram and Slack without a linked account, or whose account lacks access. legacy (the default when unset): the channel's own allowlist still admits them, for ordinary chat. strict: refused, also while the account store does not answer. Applied by a reload. | — |
+| `identity.link_code_ttl` | string | `10m` | Lifetime of an account-link code: a duration from 1m to 1h (default 10m); a value outside is not refused, the nearest of the two is used and the daemon says so. Applied by a reload, to codes issued after it. | — |
+| `identity.link_code_rate_per_hour` | int | `10` | Has no effect today. Redeeming a code is limited to 10 attempts in 10 minutes for each sender; issuing has no limit of its own. | — |
 
 ## config_assistant
 
@@ -906,7 +925,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `config_assistant.disabled_classes` | list | — | Blast-radius classes (A, B1, B2, C, D, E) refused outright (kill switch level 3). | — |
 | `config_assistant.max_output_bytes` | int | `262144` | Cap on the bytes the assistant may write into its overlay per request; exceeding it refuses the request (default 262144). | — |
 | `config_assistant.max_tool_turns` | int | `40` | Per-request cap on tool-call turns in the editing loop (default 40). | — |
-| `config_assistant.reasoning` | string | — | Reasoning level asked of the assistant model on every call: off, low, medium or high (empty = the model's default). Lower it when assistant replies are cut off at the output-token limit. | — |
+| `config_assistant.reasoning` | string | — | Reasoning level asked of the assistant model on every call: off, low, medium, high, xhigh or max (empty = the model's default). Lower it when assistant replies are cut off at the output-token limit. | — |
 | `config_assistant.request_timeout` | string | `5m` | Per-request deadline as a duration string (default 5m). A healing candidate generation may take this plus 2m. | — |
 | `config_assistant.max_concurrent_per_project` | int | `1` | Concurrent assistant requests admitted per project (default 1). | — |
 | `config_assistant.class_e_daily_cap` | int | `5` | Class-E (authority) proposals allowed per credential per UTC day; refused loudly past it (default 5). | — |
@@ -918,7 +937,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `config_assistant.consult.max_question_bytes` | int | `8192` | Cap on the sanitized question sent to the peer (default 8192). | — |
 | `config_assistant.consult.max_answer_bytes` | int | `32768` | Cap on the accepted peer answer (default 32768). | — |
 | `config_assistant.consult.timeout` | string | `2m` | Per-consult deadline as a duration string (default 2m). | — |
-| `config_assistant.chat_entrypoint` | bool | `false` | Open the chat-channel entrypoint (classes A and B2 only). Requires identity.enabled. | — |
+| `config_assistant.chat_entrypoint` | bool | `false` | Open the chat-channel entrypoint (classes A and B2 only). The sender needs a linked account. | — |
 | `config_assistant.agent_entrypoint` | bool | `false` | Let agents PROPOSE config changes (classes A and B2 only, never auto-applied, always human-reviewed). The most exposed entrypoint: an agent prompt carries third-party text. Off by default. | — |
 
 ## scraper
@@ -956,7 +975,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
-| `agent_admin.enabled` | bool | — | Offer the agent admin verbs to agent admin keys on the companion endpoint. On by default: nothing is reachable without an agent admin key, which only an operator mints (vornikctl agent connect) and only after an approver device is paired (vornikctl pair-device). Set false to turn the verbs off. | — |
+| `agent_admin.enabled` | bool | — | Offer the agent admin verbs to agent admin keys on the companion endpoint. On by default: nothing is reachable without an agent admin key, which only an operator mints (vornikctl agent connect) and only after an approver device is paired (vornikctl pair-device). Set false to turn the verbs off, and with them every schedule: the agents' own, and those a broker key proposed. | — |
 | `agent_admin.default_project_budget_usd` | float | — | Monthly budget of a project an agent creates (default 2). Raising a project's budget needs approval on an approver device. | — |
 | `agent_admin.namespace_budget_usd` | float | — | Ceiling on the sum of an agent's project budgets until a device approves more (default 10). | — |
 | `agent_admin.agent_image` | string | — | Runtime image of the roles an agent defines (default the standard agent image). | — |
@@ -970,6 +989,9 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `agent_admin.max_concurrent_tasks` | int | — | Highest maxConcurrentTasks update_project may set on an agent project (default 2, below the scheduler's default cap of 4, so one project cannot take every slot). scheduler.max_concurrent_tasks still caps all projects together. Raising a project's value needs approval on an approver device. | — |
 | `agent_admin.max_role_tokens` | int | — | Highest max_tokens define_swarm may set on an agent role (default 32768). A value above the role's current one needs approval on an approver device. | — |
 | `agent_admin.max_role_tool_iterations` | int | — | Highest max_tool_iterations define_swarm may set on an agent role (default 120). It caps the role's base budget; with tool_budget.enabled the executor may scale that base by up to tool_budget.max_factor. A value above the role's current one (30 when unset) needs approval on an approver device. | — |
+| `agent_admin.previews_enabled` | bool | — | Offer Preview on the phone page of a workflow that waits for approval: one run on the user's data that files and sends nothing, and of which only a record without content stays. On by default; only a person with an approver device can start one, and it needs api.auth_enabled. Set false to remove it. | — |
+| `agent_admin.preview_usd` | float | — | Most a preview may spend on model calls, in USD (default 0.50, at most 5). Checked before each call, so one call can pass it. A model without a price counts as 0; a preview also stops after 10 minutes. | — |
+| `agent_admin.previews_per_day` | int | — | Previews an agent's namespace may have in any 24 hours, counted when they start (default 5). | — |
 
 ## github_app_registration
 
@@ -1021,5 +1043,13 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
-| `taint_lineage.enforcement_mode` | string | — | Daemon-default taint-lineage enforcement for autonomous writes: off (record only, never park/refuse), advisory (default; record + flag, never park/refuse), enforce (park tainted forge writes for operator review, synchronously refuse tainted query_api writes). Per-project overridable. Audit is always recorded regardless. Never LLM-settable. | `VORNIK_TAINT_LINEAGE_MODE` |
+| `taint_lineage.enforcement_mode` | string | — | Daemon-default taint-lineage enforcement for autonomous writes: off (record only, never park/refuse), advisory (default; record + flag, never park/refuse), enforce (park the opening of a change request for operator review; refuse query_api writes and connected tools that may change something, except on a server declared guarded_writes; comments and reviews are not held), judge (hold what enforce holds, and let the model in judge_model decide first; what it cannot decide is held as in enforce). Per-project overridable. Audit is always recorded regardless. Never LLM-settable. | `VORNIK_TAINT_LINEAGE_MODE` |
+| `taint_lineage.judge_model` | string | — | The model that decides held writes in mode judge. It must be of another model family than the models that do the work, else every held write waits as in enforce. It receives the goal, the action and the outside text the task has read, so a remote model sends them to its provider. No default: the daemon does not start in mode judge without one. Per-project overridable. Never LLM-settable. | — |
+| `taint_lineage.include_subtasks` | bool | `false` | In mode enforce or judge, also hold a task's write when only a task below it read the outside text: a delegated or routed child, or a task it called in another project. advisory marks such a write and holds nothing. Default false: outside missions such a write goes ahead unheld. Recommended for new installations that use enforce or judge. A project can switch it on for itself, not off. Restart to apply. Never LLM-settable. | — |
+
+## missions
+
+| Key | Type | Default | Description | Environment override |
+|---|---|---|---|---|
+| `missions.enabled` | bool | `false` | Run missions: long work with a goal that continues over many turns and restarts, started and steered with vornikctl mission. Default false. Restart to apply. | — |
 

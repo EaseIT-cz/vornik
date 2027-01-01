@@ -159,6 +159,23 @@ func TestMountsServesATreeInstalledForThisImage(t *testing.T) {
 	}
 }
 
+// Design §8.13: the id the image had at the install travels with a pip mount,
+// so the daemon can tell a rebuilt image. A Go tree carries none.
+func TestMounts_CarriesTheInstallImageIDForPip(t *testing.T) {
+	store := NewStore(t.TempDir())
+	body, err := EncodeMarker(MarkerMeta{Images: []string{"img:1"}, ImageIDs: map[string]string{"img:1": "sha256:aaa"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, store.Path("k1"), map[string]string{CompletionMarker: string(body)})
+	for eco, want := range map[Ecosystem]string{EcosystemPip: "sha256:aaa", EcosystemGo: ""} {
+		mounts, err := NewResolver(store, "").Mounts("proj", []Plan{{Entry: Entry{Ecosystem: eco}, Key: "k1", Materialised: true}}, "img:1")
+		if err != nil || len(mounts) != 1 || mounts[0].ImageID != want {
+			t.Errorf("%s: %+v %v, want image id %q", eco, mounts, err, want)
+		}
+	}
+}
+
 func TestMountsRefusesAnUninstalledTreeNamingTheVerb(t *testing.T) {
 	r := NewResolver(NewStore(t.TempDir()), "linux-amd64")
 	_, err := r.Mounts("proj", []Plan{{Entry: Entry{Ecosystem: EcosystemPip, Lockfile: "requirements.lock"}, Key: "k1"}}, "img:1")
@@ -176,9 +193,9 @@ func TestMountsRefusesATreeInstalledForOtherImages(t *testing.T) {
 	}
 }
 
-func TestMountsRefusesAnEcosystemSliceOneDoesNotMaterialise(t *testing.T) {
+func TestMountsRefusesAnEcosystemNotProvisioned(t *testing.T) {
 	_, err := NewResolver(NewStore(t.TempDir()), "linux-amd64").Mounts("proj", []Plan{{Entry: Entry{Ecosystem: EcosystemNPM}, Key: "k1"}}, "img:1")
-	if err == nil || !strings.Contains(err.Error(), "slice 1 provisions pip only") {
+	if err == nil || !strings.Contains(err.Error(), "not yet materialisable") {
 		t.Fatalf("Mounts() = %v, want a not-yet-materialisable refusal", err)
 	}
 }

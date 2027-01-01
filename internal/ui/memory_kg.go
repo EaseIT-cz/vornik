@@ -12,6 +12,7 @@ import (
 
 	"vornik.io/vornik/internal/memory/graph"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // KnowledgeGraphReader is the narrow READ surface the UI uses to
@@ -263,7 +264,7 @@ func (s *Server) MemoryEntityDetail(w http.ResponseWriter, r *http.Request, proj
 		for _, c := range chunks {
 			preview := c.Content
 			if len(preview) > 240 {
-				preview = preview[:237] + "..."
+				preview = textutil.TruncateBytes(preview, 237) + "..."
 			}
 			data.Chunks = append(data.Chunks, kgChunkRow{
 				ChunkID: c.ChunkID, SourceName: c.SourceName, Preview: preview,

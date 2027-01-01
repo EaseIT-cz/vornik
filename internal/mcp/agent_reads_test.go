@@ -126,3 +126,45 @@ func TestAgentReadGate_DuplicateNameIsMutatingIfEitherIs(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1230: a mission's turn runs with nobody watching, so a tool's name is
+// no proof that it reads. Only the server's own readOnlyHint counts, or the
+// operator's declaration, and neither against a sign that the tool changes
+// something.
+func TestManagerDeclaredRead1230(t *testing.T) {
+	read := &ToolAnnotations{ReadOnlyHint: boolPtr(true)}
+	path := json.RawMessage(`{"type":"object","properties":{"localPath":{"type":"string"}}}`)
+	m := rejudgeManager(t, "p1", "mail", nil,
+		Tool{Name: "fetch", Annotations: read}, Tool{Name: "search_messages"},
+		Tool{Name: "mark_as_read"}, Tool{Name: "execute_query"}, Tool{Name: "delete_search_index"}, Tool{Name: "send_and_check"}, Tool{Name: "update_list"},
+		Tool{Name: "both", Annotations: &ToolAnnotations{ReadOnlyHint: boolPtr(true), DestructiveHint: boolPtr(true)}},
+		Tool{Name: "denies", Annotations: &ToolAnnotations{ReadOnlyHint: boolPtr(false)}},
+		Tool{Name: "saves", Annotations: read, InputSchema: path},
+		Tool{Name: "twice", Annotations: read}, Tool{Name: "twice"})
+	none := func(string, string) bool { return false }
+	all := func(server, _ string) bool { return server == "mail" }
+	for tool, want := range map[string][2]bool{ // without and with the operator's declaration
+		"mcp__mail__fetch":               {true, true},
+		"mcp__mail__search_messages":     {false, true},
+		"mcp__mail__mark_as_read":        {false, true},
+		"mcp__mail__execute_query":       {false, true},
+		"mcp__mail__delete_search_index": {false, true},
+		"mcp__mail__send_and_check":      {false, true},
+		"mcp__mail__update_list":         {false, true},
+		"mcp__mail__twice":               {false, true},
+		"mcp__mail__both":                {false, false},
+		"mcp__mail__denies":              {false, false},
+		"mcp__mail__saves":               {false, false},
+		"mcp__mail__not_listed":          {false, false},
+		"mcp__other__fetch":              {false, false},
+		"fetch":                          {false, false},
+		"":                               {false, false},
+	} {
+		if got := m.DeclaredRead("p1", tool, none); got != want[0] {
+			t.Errorf("%q undeclared: %v, want %v", tool, got, want[0])
+		}
+		if got := m.DeclaredRead("p1", tool, all); got != want[1] {
+			t.Errorf("%q declared by the operator: %v, want %v", tool, got, want[1])
+		}
+	}
+}

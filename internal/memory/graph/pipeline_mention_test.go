@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -46,6 +49,7 @@ func TestPipeline_recordsAMentionWhenTheExtractorReturnsNoOffsets(t *testing.T) 
 	resolveReply := `[{"candidate_id":"cand-0","decision":"new","reason":"empty catalog"}]`
 
 	p, _, _, mentRepo := newPipeline(t, extractReply, resolveReply, `[]`, `[]`)
+	p.Metrics = NewMetrics(prometheus.NewRegistry())
 	m, err := p.RunChunk(context.Background(), chunk)
 	if err != nil {
 		t.Fatalf("RunChunk: %v", err)
@@ -74,6 +78,10 @@ func TestPipeline_recordsAMentionWhenTheExtractorReturnsNoOffsets(t *testing.T) 
 	if m.MentionsWithoutSpan != 1 {
 		t.Errorf("MentionsWithoutSpan = %d, want 1 — a deployment whose extractor "+
 			"stops returning offsets should be able to see that", m.MentionsWithoutSpan)
+	}
+	// GitHub #1499 (found at review): the count was kept and shown nowhere.
+	if n := testutil.ToFloat64(p.Metrics.MentionsWithoutSpanTotal); n != 1 {
+		t.Errorf("/metrics shows %v mentions without a place in the text, want 1", n)
 	}
 }
 

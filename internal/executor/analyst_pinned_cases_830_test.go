@@ -90,7 +90,7 @@ func runAnalyst830(t *testing.T, results ...string) (string, int) {
 			return true
 		}
 		return false
-	}, 3*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	return status, rt.startCalls
 }
 

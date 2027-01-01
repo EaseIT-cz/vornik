@@ -25,13 +25,23 @@ var errImageAbsent = errors.New("image not present in local storage")
 // provenance block in each Containerfile.
 const revisionLabel = "org.opencontainers.image.revision"
 
+// versionLabel is the OCI label naming the release an image was built for. The
+// Community workflow sets it to the release tag, or to "main-<commit>" for a
+// development build.
+const versionLabel = "org.opencontainers.image.version"
+
 // realImageRevision reads an image's build revision from its labels.
+func realImageRevision(ctx context.Context, image string) (string, bool, error) {
+	return realImageLabel(ctx, image, revisionLabel)
+}
+
+// realImageLabel reads one label of an image, reporting whether it is set.
 //
 // A label read, not a container run: checkAgentImageUID has to `podman run`
 // because the agent's baked uid comes from `USER vornik:vornik`, a name, and
 // is therefore not in the metadata. A label is metadata, so this costs one
 // inspect — which matters for a check that runs on every doctor invocation.
-func realImageRevision(ctx context.Context, image string) (string, bool, error) {
+func realImageLabel(ctx context.Context, image, label string) (string, bool, error) {
 	podmanPath, err := exec.LookPath("podman")
 	if err != nil {
 		return "", false, err
@@ -46,18 +56,18 @@ func realImageRevision(ctx context.Context, image string) (string, bool, error) 
 	inspectCtx, cancelInspect := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelInspect()
 	out, err := exec.CommandContext(inspectCtx, podmanPath, "image", "inspect", image,
-		"--format", fmt.Sprintf("{{index .Labels %q}}", revisionLabel)).Output()
+		"--format", fmt.Sprintf("{{index .Labels %q}}", label)).Output()
 	if err != nil {
 		return "", false, err
 	}
 
-	rev := strings.TrimSpace(string(out))
+	value := strings.TrimSpace(string(out))
 	// podman renders a missing label as the empty string or "<no value>"
 	// depending on version; both mean the image predates labelling.
-	if rev == "" || rev == "<no value>" {
+	if value == "" || value == "<no value>" {
 		return "", false, nil
 	}
-	return rev, true, nil
+	return value, true, nil
 }
 
 // checkImageFreshness reports whether the images this deployment uses were
@@ -146,8 +156,7 @@ func (h *Checker) checkImageFreshness(ctx context.Context) Check {
 		return Check{
 			Name:   name,
 			Status: "WARNING",
-			Message: "image record is unreadable, so the provenance check is DISABLED — " +
-				"falling back to comparing image labels against the daemon revision. " +
+			Message: "image record is unreadable, so the provenance check is DISABLED: no image was compared with this release. " +
 				"Reinstall the package to restore it.",
 			Items: []string{err.Error()},
 		}
@@ -266,20 +275,50 @@ func (h *Checker) compareToRecord(
 		return "", false
 	case readErr != nil:
 		return fmt.Sprintf("%s: provenance unreadable (%v)", img.Tag, readErr), false
-	case !labelled:
-		return fmt.Sprintf(
-			"%s: carries no build-revision label, so it cannot be placed", img.Tag), false
-	case !revisionsMatch(rev, declared.SourceCommit):
-		return fmt.Sprintf(
-			"%s: built from %s but this release declares %s",
-			img.Tag, shortRev(rev), shortRev(declared.SourceCommit)), false
-	default:
+	case labelled && revisionsMatch(rev, declared.SourceCommit):
 		// Same commit. A digest difference here is a LEGITIMATE local
 		// rebuild of the declared source — container builds are not
 		// bit-reproducible, and warning on it would punish an operator
 		// for doing exactly the right thing (design §5.2.1).
 		return "", true
+	case rec.Release != "" && declared.IsRegistryPinned():
+		return compareToRelease(ctx, img.Tag, rec.Release)
+	case !labelled:
+		return fmt.Sprintf(
+			"%s: carries no build-revision label, so it cannot be placed", img.Tag), false
+	default:
+		return fmt.Sprintf(
+			"%s: built from %s but this release declares %s",
+			img.Tag, shortRev(rev), shortRev(declared.SourceCommit)), false
 	}
+}
+
+// compareToRelease judges a published image by the release it says it was
+// built for (GitHub #1246). The package cannot name the image's digest, which
+// does not exist yet when the package is built, and the image's commit is a
+// Community one that never equals the record's.
+//
+// Equality, never a prefix: "2026.12.7-dirty" is another build. The label is a
+// claim by whoever built the image: this tells a current image from an outdated
+// one, not an authentic one from a forged one. The release's signed digests do
+// that.
+func compareToRelease(ctx context.Context, tag, release string) (line string, matched bool) {
+	version, labelled, err := realImageLabel(ctx, tag, versionLabel)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%s: provenance unreadable (%v)", tag, err), false
+	case version == release:
+		return "", true
+	}
+	found := "the image is build " + version
+	if !labelled {
+		found = "the image names no version"
+	}
+	published := imagemanifest.ReleaseTag(tag, release)
+	return fmt.Sprintf("%s: %s but this release is %s. "+
+		"Fix: podman pull %s && podman tag %s %s. "+
+		"If your uid is not the published image's (uid 1000), rebuild with `make build-agent` instead.",
+		tag, found, release, published, published, tag), false
 }
 
 // obtainProvenanceSummary reports how this host obtained its images, or "" when

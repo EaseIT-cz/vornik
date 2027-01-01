@@ -172,7 +172,13 @@ func (e *Executor) childOutputText(ctx context.Context, child *persistence.Task,
 	if src == "" {
 		return ""
 	}
-	f, err := os.Open(src)
+	path, done, err := e.localStoredFile(ctx, child.ProjectID, src)
+	if err != nil {
+		e.logger.Warn().Err(err).Str("task_id", child.ID).Msg("decide: a candidate's file could not be read")
+		return ""
+	}
+	defer done()
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
@@ -227,12 +233,12 @@ func mustDuration(s string) time.Duration {
 // recordDecideOutcome counts a decide step's result and its candidates from
 // the decision.json it harvested (design §2.3). Best-effort: no record, no
 // count.
-func (e *Executor) recordDecideOutcome(task *persistence.Task, plan *executionPlan) {
+func (e *Executor) recordDecideOutcome(ctx context.Context, task *persistence.Task, plan *executionPlan) {
 	for _, out := range plan.stepOutputArtifacts {
 		if OriginalArtifactName(out["name"]) != "decision.json" {
 			continue
 		}
-		raw, err := os.ReadFile(out["sourcePath"])
+		raw, err := e.readStoredFile(ctx, task.ProjectID, out["sourcePath"])
 		if err != nil {
 			return
 		}

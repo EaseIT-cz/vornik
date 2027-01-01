@@ -65,11 +65,8 @@ func (f *fakeRetrievalAudit) List(_ context.Context, filter persistence.MemoryRe
 			continue
 		}
 		out = append(out, e)
-		if filter.PageSize > 0 && len(out) >= filter.PageSize {
-			break
-		}
 	}
-	return out, nil
+	return applyFilterOffset(out, filter.Offset, filter.PageSize), nil
 }
 
 type fakeIngestAudit struct {
@@ -111,11 +108,8 @@ func (f *fakeIngestAudit) List(_ context.Context, filter persistence.MemoryInges
 			continue
 		}
 		out = append(out, e)
-		if filter.PageSize > 0 && len(out) >= filter.PageSize {
-			break
-		}
 	}
-	return out, nil
+	return applyFilterOffset(out, filter.Offset, filter.PageSize), nil
 }
 
 // TestAdminMemoryAudit_NoReposRendersEmptyState — the page must

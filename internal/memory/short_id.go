@@ -16,7 +16,7 @@ const shortIDLen = 12
 //   - a content-hash id (12 or more lowercase hex characters, memory.chunkID):
 //     its first 12 characters, the short id users have always seen;
 //   - any other id, such as a correction chunk's
-//     chunk_YYYYMMDDhhmmss_<16 hex> (GenerateChunkID), whose prefix is the
+//     chunk_YYYYMMDDhhmmss_<16 hex> (written before GitHub #1703), whose prefix is the
 //     same for every row written in one month: the first 12 hex characters
 //     of its sha256.
 //

@@ -16,6 +16,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -118,8 +119,8 @@ terminal) — the daemon returns a 409 in that case.`,
 		Long: `Flip a paused dispatcher_reminders row back to status=pending,
 recomputing fire_at from the row's cron expression relative to now.
 
-Only recurring reminders (cron_expr set) can be resumed; one-shot
-reminders have no schedule to re-derive fire_at from.`,
+A one-shot reminder keeps its own time. It cannot be resumed after that
+time has passed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runRemindersResume,
 	}
@@ -132,9 +133,9 @@ reminders have no schedule to re-derive fire_at from.`,
 cleanup of stale rows — e.g. reminders that survived a project
 deletion (B-12), recurring rules gone awry, test data lingering.
 
-The row is gone after this — no recovery, no audit trail of the
-content (only an admin_audit_log entry naming the deletion). Use
-'cancel' instead if you want the row preserved.
+The row is gone after this and cannot be restored; the audit log keeps
+a copy of what it said. Use 'cancel' instead if you want the row
+preserved.
 
 Returns 404 if the id doesn't exist; idempotent for scripts that
 need to ignore "already gone".`,
@@ -184,6 +185,13 @@ Examples:
 By default the CLI prints the parsed reminder, asks for y/N confirmation,
 then commits. Pass --yes to skip the prompt (scripted use).
 
+The limits are the same as in chat: 50 pending reminders per operator, at
+most 365 days ahead for a one-shot reminder, at most 2000 characters.
+
+With an API key that is limited to projects, --project is required, and the
+operator and the chat must be known together in that project: the operator
+has chatted with Vornik there. An administrator's key has no such limit.
+
 This command always creates a text-kind reminder (static content,
 delivered verbatim). For a task-kind "scheduled update" — one that
 runs a task on a cadence and delivers its outcome — ask the bot in
@@ -194,7 +202,7 @@ chat instead (set_reminder with kind="task").`,
 )
 
 func init() {
-	remindersListCmd.Flags().StringVar(&remindersListStatus, "status", "", "Filter by status (pending|firing|fired|cancelled|expired)")
+	remindersListCmd.Flags().StringVar(&remindersListStatus, "status", "", "Filter by status (pending|paused|firing|awaiting_task|fired|cancelled|expired)")
 	remindersListCmd.Flags().StringVar(&remindersListOperator, "operator", "", "Filter by operator id (e.g. 'telegram:42')")
 	remindersListCmd.Flags().StringVar(&remindersListProject, "project", "", "Filter by project id")
 	remindersListCmd.Flags().IntVarP(&remindersListLimit, "limit", "n", 50, "Maximum rows to return (1-500)")
@@ -208,7 +216,7 @@ func init() {
 	remindersScheduleCmd.Flags().StringVar(&remindersScheduleOperator, "operator", "", "Operator id (e.g. telegram:42) — required")
 	remindersScheduleCmd.Flags().StringVar(&remindersScheduleChannel, "channel", "", "Delivery channel kind (telegram|slack|email|webchat|github) — required")
 	remindersScheduleCmd.Flags().StringVar(&remindersScheduleChannelRef, "channel-ref", "", "Channel-specific delivery ref (chat_id, thread, message-id) — required")
-	remindersScheduleCmd.Flags().StringVar(&remindersScheduleProject, "project", "", "Project id (optional)")
+	remindersScheduleCmd.Flags().StringVar(&remindersScheduleProject, "project", "", "Project id (required for a key limited to projects)")
 	remindersScheduleCmd.Flags().StringVar(&remindersScheduleTimezone, "timezone", "", "Operator timezone (IANA, e.g. Europe/Prague). Defaults to UTC.")
 	remindersScheduleCmd.Flags().BoolVar(&remindersScheduleYes, "yes", false, "Skip the y/N confirmation prompt")
 	remindersScheduleCmd.Flags().BoolVar(&remindersScheduleJSON, "json", false, "Output JSON instead of human-readable")
@@ -292,18 +300,19 @@ func runRemindersList(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(out.Entries), remindersListLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "ID\tSTATUS\tKIND\tFIRE AT\tOPERATOR\tPROJECT\tCONTENT"); err != nil {
 		return err
 	}
 	for _, e := range out.Entries {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			truncate(e.ID, 28),
+			e.ID,
 			e.Status,
 			e.Kind,
 			truncate(e.FireAt, 25),
-			truncate(e.OperatorID, 18),
-			truncate(e.ProjectID, 14),
+			e.OperatorID,
+			e.ProjectID,
 			truncate(e.Content, 50),
 		); err != nil {
 			return err
@@ -331,7 +340,7 @@ func runRemindersShow(_ *cobra.Command, args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(e)
 	}
-	printReminderRow(e)
+	printReminderRow(os.Stdout, e)
 	return nil
 }
 
@@ -366,17 +375,11 @@ func runRemindersDelete(_ *cobra.Command, args []string) error {
 	}
 
 	if !remindersDeleteYes {
-		fmt.Println("About to physically delete this reminder (cannot be undone):")
-		fmt.Println()
-		printReminderRow(e)
-		fmt.Println()
-		fmt.Print("Delete? [y/N]: ")
-		var answer string
-		_, _ = fmt.Scanln(&answer)
-		if !strings.EqualFold(strings.TrimSpace(answer), "y") &&
-			!strings.EqualFold(strings.TrimSpace(answer), "yes") {
-			fmt.Println("aborted")
-			return nil
+		_, _ = fmt.Fprint(os.Stderr, "About to physically delete this reminder (cannot be undone):\n\n")
+		printReminderRow(os.Stderr, e)
+		_, _ = fmt.Fprintln(os.Stderr)
+		if err := confirmYes("Delete?"); err != nil {
+			return err
 		}
 	}
 
@@ -415,7 +418,11 @@ func runRemindersCancel(_ *cobra.Command, args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(e)
 	}
-	fmt.Printf("Cancelled %s. New status: %s\n", e.ID, e.Status)
+	if e.Status != "cancelled" {
+		fmt.Printf("Nothing to cancel: %s is already %s.\n", e.ID, e.Status)
+		return nil
+	}
+	fmt.Printf("Cancelled %s.\n", e.ID)
 	return nil
 }
 
@@ -465,39 +472,39 @@ func runRemindersResume(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-func printReminderRow(e reminderEntry) {
-	fmt.Printf("ID:           %s\n", e.ID)
-	fmt.Printf("Status:       %s\n", e.Status)
-	fmt.Printf("Kind:         %s\n", e.Kind)
-	fmt.Printf("Fire at:      %s\n", e.FireAt)
+func printReminderRow(w io.Writer, e reminderEntry) {
+	_, _ = fmt.Fprintf(w, "ID:           %s\n", e.ID)
+	_, _ = fmt.Fprintf(w, "Status:       %s\n", e.Status)
+	_, _ = fmt.Fprintf(w, "Kind:         %s\n", e.Kind)
+	_, _ = fmt.Fprintf(w, "Fire at:      %s\n", e.FireAt)
 	if e.CronExpr != "" {
-		fmt.Printf("Cron:         %s\n", e.CronExpr)
+		_, _ = fmt.Fprintf(w, "Cron:         %s\n", e.CronExpr)
 		if e.RecurrenceUntil != "" {
-			fmt.Printf("Until:        %s\n", e.RecurrenceUntil)
+			_, _ = fmt.Fprintf(w, "Until:        %s\n", e.RecurrenceUntil)
 		} else {
-			fmt.Printf("Until:        (unbounded)\n")
+			_, _ = fmt.Fprintf(w, "Until:        (unbounded)\n")
 		}
 	}
-	fmt.Printf("Operator:     %s\n", e.OperatorID)
-	fmt.Printf("Channel:      %s (ref=%s)\n", e.Channel, e.ChannelRef)
+	_, _ = fmt.Fprintf(w, "Operator:     %s\n", e.OperatorID)
+	_, _ = fmt.Fprintf(w, "Channel:      %s (ref=%s)\n", e.Channel, e.ChannelRef)
 	if e.ProjectID != "" {
-		fmt.Printf("Project:      %s\n", e.ProjectID)
+		_, _ = fmt.Fprintf(w, "Project:      %s\n", e.ProjectID)
 	}
-	fmt.Printf("Created:      %s (via %s)\n", e.CreatedAt, e.CreatedVia)
+	_, _ = fmt.Fprintf(w, "Created:      %s (via %s)\n", e.CreatedAt, e.CreatedVia)
 	if e.FiredAt != "" {
-		fmt.Printf("Fired:        %s\n", e.FiredAt)
+		_, _ = fmt.Fprintf(w, "Fired:        %s\n", e.FiredAt)
 	}
 	if e.CancelledAt != "" {
-		fmt.Printf("Cancelled:    %s\n", e.CancelledAt)
+		_, _ = fmt.Fprintf(w, "Cancelled:    %s\n", e.CancelledAt)
 	}
 	if e.ErrorCount > 0 {
-		fmt.Printf("Errors:       %d\n", e.ErrorCount)
+		_, _ = fmt.Fprintf(w, "Errors:       %d\n", e.ErrorCount)
 	}
 	if e.LastError != "" {
-		fmt.Printf("Last error:   %s\n", e.LastError)
+		_, _ = fmt.Fprintf(w, "Last error:   %s\n", e.LastError)
 	}
-	fmt.Println("---")
-	fmt.Println(e.Content)
+	_, _ = fmt.Fprintln(w, "---")
+	_, _ = fmt.Fprintln(w, e.Content)
 }
 
 // fromTextRequest mirrors api.FromTextRequest for the CLI's
@@ -555,33 +562,29 @@ func runRemindersSchedule(_ *cobra.Command, args []string) error {
 
 	if !remindersScheduleYes {
 		// Show the parsed intent + prompt for confirmation. The
-		// human-readable form lands on stdout so the operator
-		// can spot misinterpretation before commit.
-		fmt.Println("Parsed reminder:")
+		// human-readable form lands on stderr, beside the question,
+		// so the operator can spot a misinterpretation before commit
+		// and --json stays JSON.
+		_, _ = fmt.Fprintln(os.Stderr, "Parsed reminder:")
 		kind := dryResp.Intent.Kind
 		if kind == "" {
 			kind = "one_shot"
 		}
-		fmt.Printf("  Kind:       %s\n", kind)
-		fmt.Printf("  Fire at:    %s\n", dryResp.Intent.FireAt)
+		_, _ = fmt.Fprintf(os.Stderr, "  Kind:       %s\n", kind)
+		_, _ = fmt.Fprintf(os.Stderr, "  Fire at:    %s\n", dryResp.Intent.FireAt)
 		if dryResp.Intent.CronExpr != "" {
-			fmt.Printf("  Cron:       %s\n", dryResp.Intent.CronExpr)
+			_, _ = fmt.Fprintf(os.Stderr, "  Cron:       %s\n", dryResp.Intent.CronExpr)
 		}
 		if dryResp.Intent.RecurrenceUntil != "" {
-			fmt.Printf("  Until:      %s\n", dryResp.Intent.RecurrenceUntil)
+			_, _ = fmt.Fprintf(os.Stderr, "  Until:      %s\n", dryResp.Intent.RecurrenceUntil)
 		}
-		fmt.Printf("  Content:    %s\n", dryResp.Intent.Content)
-		fmt.Printf("  Confidence: %.2f\n", dryResp.Intent.Confidence)
+		_, _ = fmt.Fprintf(os.Stderr, "  Content:    %s\n", dryResp.Intent.Content)
+		_, _ = fmt.Fprintf(os.Stderr, "  Confidence: %.2f\n", dryResp.Intent.Confidence)
 		if dryResp.Intent.Reasoning != "" {
-			fmt.Printf("  Reasoning:  %s\n", dryResp.Intent.Reasoning)
+			_, _ = fmt.Fprintf(os.Stderr, "  Reasoning:  %s\n", dryResp.Intent.Reasoning)
 		}
-		fmt.Print("Commit? [y/N] ")
-		var answer string
-		_, _ = fmt.Scanln(&answer)
-		answer = strings.ToLower(strings.TrimSpace(answer))
-		if answer != "y" && answer != "yes" {
-			fmt.Println("Aborted.")
-			return nil
+		if err := confirmYes("Commit?"); err != nil {
+			return err
 		}
 		req.DryRun = false
 		dryResp, err = postSchedule(req)
@@ -613,11 +616,7 @@ func runRemindersSchedule(_ *cobra.Command, args []string) error {
 
 func postSchedule(req fromTextRequest) (*fromTextResponse, error) {
 	client := ClientFromEnv()
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("reminders schedule: marshal failed: %w", err)
-	}
-	resp, err := client.Post("/api/v1/reminders/from-text", body)
+	resp, err := client.Post("/api/v1/reminders/from-text", req)
 	if err != nil {
 		return nil, fmt.Errorf("reminders schedule: request failed: %w", err)
 	}

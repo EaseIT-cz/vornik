@@ -66,6 +66,11 @@ func (s *RemindersSubsystem) Start(ctx context.Context) error {
 		if c.taskCreator != nil {
 			s.runner.SetCreator(&containerTaskCreator{creator: c.taskCreator})
 		}
+		// A reminder whose task ended without a notice is released by the
+		// heartbeat, through the same notifier (GitHub #1258).
+		if n := c.reminderCompletionNotifier(); n != nil {
+			s.runner.SetReleaser(n)
+		}
 	}
 	go s.runner.Run(ctx)
 	s.logger.Info().Msg("reminders heartbeat started")

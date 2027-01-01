@@ -3,9 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"text/tabwriter"
 	"time"
 
@@ -14,7 +18,6 @@ import (
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/retention"
-	"vornik.io/vornik/internal/storage"
 )
 
 // resolveConfigsDir picks the registry config dir using the same
@@ -90,13 +93,17 @@ deleting anything. Add --apply to actually delete.
 
 Windows default to:
   task_llm_usage  = 90 days
-  tool_audit_log  = 30 days
+  tool_audit_log  = 180 days
   terminal tasks  = 60 days
   terminal execs  = 60 days
   artifacts       = 60 days  (DB + file on disk)
 
-Minimum floor is 1 day regardless of config. project_memory_chunks is
-NEVER pruned.
+Minimum floor is 1 day regardless of config, and 180 days for
+tool_audit_log (retention.tool_audit_floor_days).
+
+Memory (project_memory_chunks) has no window by default. A memory class with a
+period of its own expires by that period; memory_chunks_days, when set, also
+deletes what is older.
 
 Examples:
   vornikctl retention                          # preview all projects
@@ -113,16 +120,33 @@ func init() {
 	rootCmd.AddCommand(retentionCmd)
 }
 
+// retentionTimeout is two minutes for a preview. Applying deletes files one by
+// one, on S3 with a request for each, so it gets an hour.
+func retentionTimeout() time.Duration {
+	if retentionApply {
+		return time.Hour
+	}
+	return 2 * time.Minute
+}
+
+// filesCell shows a count, or that the file storage could not be read.
+func filesCell(n int, notCounted bool) string {
+	if notCounted {
+		return "not counted"
+	}
+	return strconv.Itoa(n)
+}
+
 func runRetention(cmd *cobra.Command, args []string) error {
-	cfg, configPath, err := config.Load()
+	cfg, configPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), retentionTimeout())
 	defer cancel()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -138,8 +162,12 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	if configsDir == "" {
 		return fmt.Errorf("could not locate configs/ directory (set VORNIK_CONFIGS_DIR or run from repo root)")
 	}
-	if err := reg.Load(configsDir); err != nil {
+	warnings, err := reg.LoadUsable(configsDir)
+	if err != nil {
 		return fmt.Errorf("load registry from %s: %w", configsDir, err)
+	}
+	if len(warnings) > 0 { // GitHub #1551: the daemon's own sweep goes on too
+		fmt.Fprintf(os.Stderr, "warning: the configuration has faults; a project that is left out for one is not swept here:\n%v\n", errors.Join(warnings...))
 	}
 
 	toolAuditFloor, floorWarning := retention.ResolveToolAuditFloor(cfg.Retention.ToolAuditFloorDays, cfg.Retention.ToolAuditFloorOverride, cfg.Retention.ToolAuditFloorOverrideBasis)
@@ -152,7 +180,11 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	sweeper := retention.New(db, zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Logger())
+	files, err := openArtifactFiles(ctx, cfg, reg.EmailAttachmentDirs)
+	if err != nil {
+		return err
+	}
+	sweeper := retention.New(db, zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Logger(), retention.WithFiles(files))
 
 	projects := reg.ListProjects()
 	if retentionProject != "" {
@@ -173,25 +205,33 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	}
 
 	type projectCounts struct {
-		Project               string `json:"project"`
-		LLMUsage              int    `json:"llm_usage"`
-		ToolAudit             int    `json:"tool_audit"`
-		AgentAdminRefusals    int    `json:"agent_admin_refusals"`
-		RecallAudit           int    `json:"memory_retrieval_audit"`
-		AutonomyEvaluations   int    `json:"autonomy_evaluations"` // GitHub #870
-		Tasks                 int    `json:"tasks"`
-		Executions            int    `json:"executions"`
-		Artifacts             int    `json:"artifacts"`
-		ArtifactFiles         int    `json:"artifact_files"`
-		TaskMessages          int    `json:"task_messages"`
-		MemoryChunks          int    `json:"memory_chunks"`
-		MemoryIngestAudit     int    `json:"memory_ingest_audit"`
-		MemoryPolicyEvalAllow int    `json:"memory_policy_eval_allow"`
-		MemoryPolicyEvalBlock int    `json:"memory_policy_eval_block"`
+		Project             string `json:"project"`
+		LLMUsage            int    `json:"llm_usage"`
+		ToolAudit           int    `json:"tool_audit"`
+		AgentAdminRefusals  int    `json:"agent_admin_refusals"`
+		RecallAudit         int    `json:"memory_retrieval_audit"`
+		AutonomyEvaluations int    `json:"autonomy_evaluations"` // GitHub #870
+		ToolChecks          int    `json:"intent_verdicts"`      // GitHub #1454
+		Tasks               int    `json:"tasks"`
+		Executions          int    `json:"executions"`
+		Artifacts           int    `json:"artifacts"`
+		ArtifactFiles       int    `json:"artifact_files"`
+		// Failed: the file could not be removed, and the row stayed. Not
+		// counted: a preview whose file storage did not answer.
+		ArtifactFilesFailed    int  `json:"artifact_files_failed"`
+		ArtifactFilesUncounted bool `json:"artifact_files_not_counted,omitempty"`
+		TaskMessages           int  `json:"task_messages"`
+		MemoryChunks           int  `json:"memory_chunks"`
+		MemoryIngestAudit      int  `json:"memory_ingest_audit"`
+		MemoryPolicyEvalAllow  int  `json:"memory_policy_eval_allow"`
+		MemoryPolicyEvalBlock  int  `json:"memory_policy_eval_block"`
 		// ChatAuditLog is genuinely per project (the prune is project-scoped).
 		// step_prompts and chat_system_prompts are NOT — see globalCounts.
-		ChatAuditLog int    `json:"chat_audit_log"`
-		Error        string `json:"error,omitempty"`
+		ChatAuditLog int `json:"chat_audit_log"`
+		// Restricted counts, by table, rows past their window that stay because
+		// a person's restriction covers them (GitHub #1474).
+		Restricted map[string]int `json:"kept_restricted,omitempty"`
+		Error      string         `json:"error,omitempty"`
 	}
 	// The content-addressed prompt stores are pruned BY REFERENCE, not by
 	// project: a body is shared across projects when its bytes are, so the
@@ -204,7 +244,8 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	// preview every pass measures the same untouched set, so they are all the
 	// same number; under --apply the first pass deletes them and the rest
 	// legitimately find nothing, so the sum is what was actually removed.
-	var globalStepPrompts, globalChatPrompts, globalLLMExchanges, globalLLMCallFailures int
+	var globalStepPrompts, globalChatPrompts, globalLLMExchanges, globalLLMCallFailures, globalOutcomes int
+	globalRunRows := map[string]int{}
 	rows := make([]projectCounts, 0, len(projects))
 	for _, p := range projects {
 		policy := retentionProjectPolicy(p, defaults)
@@ -219,27 +260,35 @@ func runRetention(cmd *cobra.Command, args []string) error {
 			counts, sErr = sweeper.Preview(ctx, policy)
 		}
 		row := projectCounts{
-			Project:               p.ID,
-			LLMUsage:              counts.TaskLLMUsage,
-			ToolAudit:             counts.ToolAudit,
-			AgentAdminRefusals:    counts.AgentAdminRefusals,
-			RecallAudit:           counts.MemoryRetrievalAudit,
-			AutonomyEvaluations:   counts.AutonomyEvaluations,
-			Tasks:                 counts.Tasks,
-			Executions:            counts.Executions,
-			Artifacts:             counts.Artifacts,
-			ArtifactFiles:         counts.ArtifactFiles,
-			TaskMessages:          counts.TaskMessages,
-			MemoryChunks:          counts.MemoryChunks,
-			MemoryIngestAudit:     counts.MemoryIngestAudit,
-			MemoryPolicyEvalAllow: counts.MemoryPolicyEvalAllow,
-			MemoryPolicyEvalBlock: counts.MemoryPolicyEvalBlock,
-			ChatAuditLog:          counts.ChatAuditLog,
+			Project:                p.ID,
+			LLMUsage:               counts.TaskLLMUsage,
+			ToolAudit:              counts.ToolAudit,
+			AgentAdminRefusals:     counts.AgentAdminRefusals,
+			RecallAudit:            counts.MemoryRetrievalAudit,
+			AutonomyEvaluations:    counts.AutonomyEvaluations,
+			ToolChecks:             counts.IntentVerdicts,
+			Tasks:                  counts.Tasks,
+			Executions:             counts.Executions,
+			Artifacts:              counts.Artifacts,
+			ArtifactFiles:          counts.ArtifactFiles,
+			ArtifactFilesFailed:    counts.ArtifactFilesFailed,
+			ArtifactFilesUncounted: counts.ArtifactFilesUncounted,
+			TaskMessages:           counts.TaskMessages,
+			MemoryChunks:           counts.MemoryChunks,
+			MemoryIngestAudit:      counts.MemoryIngestAudit,
+			MemoryPolicyEvalAllow:  counts.MemoryPolicyEvalAllow,
+			MemoryPolicyEvalBlock:  counts.MemoryPolicyEvalBlock,
+			ChatAuditLog:           counts.ChatAuditLog,
+			Restricted:             counts.Restricted,
 		}
 		globalStepPrompts = accumulateGlobal(globalStepPrompts, counts.StepPrompts, retentionApply)
 		globalChatPrompts = accumulateGlobal(globalChatPrompts, counts.ChatSystemPrompts, retentionApply)
 		globalLLMExchanges = accumulateGlobal(globalLLMExchanges, counts.LLMExchanges, retentionApply)
 		globalLLMCallFailures = accumulateGlobal(globalLLMCallFailures, counts.LLMCallFailures, retentionApply)
+		globalOutcomes = accumulateGlobal(globalOutcomes, counts.StepOutcomesEmptied, retentionApply)
+		for table, n := range counts.RunRows {
+			globalRunRows[table] = accumulateGlobal(globalRunRows[table], n, retentionApply)
+		}
 		if sErr != nil {
 			row.Error = sErr.Error()
 			if !retentionJSON {
@@ -247,6 +296,11 @@ func runRetention(cmd *cobra.Command, args []string) error {
 			}
 		}
 		rows = append(rows, row)
+	}
+	if retentionApply {
+		if err := backend.Flush(ctx); err != nil {
+			return fmt.Errorf("the rows are deleted, but a power loss now could bring them back: %w", err)
+		}
 	}
 
 	if retentionJSON {
@@ -263,6 +317,9 @@ func runRetention(cmd *cobra.Command, args []string) error {
 				ChatSystemPrompts: globalChatPrompts,
 				LLMExchanges:      globalLLMExchanges,
 				LLMCallFailures:   globalLLMCallFailures,
+
+				StepOutcomesEmptied: globalOutcomes,
+				RunRows:             globalRunRows,
 			},
 			Projects: rows,
 		}
@@ -272,19 +329,19 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	}
 
 	if retentionApply {
-		fmt.Println("applying retention — rows will be deleted and artifact files unlinked.")
+		fmt.Println("applying retention — rows will be deleted, with their artifact files.")
 	} else {
 		fmt.Println("preview only — no changes. use --apply to actually prune.")
 	}
 	fmt.Println()
 	tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "project\tllm_usage\taudit\trefusals\trecall_audit\tautonomy_evals\ttasks\texecutions\tartifacts\tfiles\ttask_msgs\tmem_chunks\tingest_audit\tfw_eval_allow\tfw_eval_block\tchat_audit"); err != nil {
+	if _, err := fmt.Fprintln(tw, "project\tllm_usage\taudit\trefusals\trecall_audit\tautonomy_evals\ttool_checks\ttasks\texecutions\tartifacts\tfiles\tfiles_failed\ttask_msgs\tmem_chunks\tingest_audit\tfw_eval_allow\tfw_eval_block\tchat_audit"); err != nil {
 		return fmt.Errorf("write header: %w", err)
 	}
 	for _, row := range rows {
-		if _, err := fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
-			row.Project, row.LLMUsage, row.ToolAudit, row.AgentAdminRefusals, row.RecallAudit, row.AutonomyEvaluations, row.Tasks,
-			row.Executions, row.Artifacts, row.ArtifactFiles,
+		if _, err := fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+			row.Project, row.LLMUsage, row.ToolAudit, row.AgentAdminRefusals, row.RecallAudit, row.AutonomyEvaluations, row.ToolChecks, row.Tasks,
+			row.Executions, row.Artifacts, filesCell(row.ArtifactFiles, row.ArtifactFilesUncounted), row.ArtifactFilesFailed,
 			row.TaskMessages, row.MemoryChunks, row.MemoryIngestAudit,
 			row.MemoryPolicyEvalAllow, row.MemoryPolicyEvalBlock,
 			row.ChatAuditLog); err != nil {
@@ -294,12 +351,28 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
+	for _, row := range rows {
+		if len(row.Restricted) == 0 {
+			continue
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "\n%s: kept past their window, because a person's restriction (GDPR Art 18) covers them:\n ", row.Project)
+		for _, table := range slices.Sorted(maps.Keys(row.Restricted)) {
+			_, _ = fmt.Fprintf(os.Stdout, "  %s %d", table, row.Restricted[table])
+		}
+		_, _ = fmt.Fprintln(os.Stdout)
+	}
 	// Printed once, and said to be global, because it is: these bodies are
 	// shared across projects and pruned by reference.
 	_, _ = fmt.Fprintf(os.Stdout,
 		"\ncontent-addressed prompt bodies nothing references (GLOBAL, not per project):\n"+
 			"  step_prompts %d  •  chat_system_prompts %d  •  llm_exchanges (execution gone) %d  •  llm_call_failures (execution gone) %d\n",
 		globalStepPrompts, globalChatPrompts, globalLLMExchanges, globalLLMCallFailures)
+	_, _ = fmt.Fprintf(os.Stdout, "\nrows whose run or task is gone (GLOBAL, not per project):\n"+
+		"  execution_step_outcomes emptied of texts, figures kept %d", globalOutcomes)
+	for _, table := range slices.Sorted(maps.Keys(globalRunRows)) {
+		_, _ = fmt.Fprintf(os.Stdout, "  •  %s %d", table, globalRunRows[table])
+	}
+	_, _ = fmt.Fprintln(os.Stdout)
 	return nil
 }
 
@@ -327,13 +400,17 @@ type globalCounts struct {
 	ChatSystemPrompts int `json:"chat_system_prompts"`
 	LLMExchanges      int `json:"llm_exchanges"`
 	LLMCallFailures   int `json:"llm_call_failures"`
+	// StepOutcomesEmptied and RunRows: rows whose run or task is gone (GitHub
+	// #1450). An outcome row loses its texts and stays; the others are deleted.
+	StepOutcomesEmptied int            `json:"step_outcomes_emptied"`
+	RunRows             map[string]int `json:"run_rows"`
 }
 
 // retentionDefaults is the daemon-wide default policy `vornikctl retention`
 // sweeps with: the shared builder the daemon uses too (#334 audit
 // 2026-10-14; the hand-written copy here had lost MemoryEvictionAuditDays).
 func retentionDefaults(cfg *config.Config, toolAuditFloor int) retention.Policy {
-	return retention.DefaultsFromConfig(cfg.Retention, toolAuditFloor, cfg.Storage.ArtifactsPath)
+	return retention.DefaultsFromConfig(cfg.Retention, toolAuditFloor)
 }
 
 // retentionProjectPolicy resolves one project's policy over defaults.

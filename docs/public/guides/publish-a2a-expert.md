@@ -49,6 +49,13 @@ the project's memory directly, and it cannot manage keys. Each task the key subm
 
 Concurrent submits can pass the daily quota by up to 10.
 
+A key reads the state, the answer and the push address of its own tasks only,
+so give each partner a key of its own. To replace a key, use
+`vornikctl key rotate <key-id> --project my-expert`: the partner's tasks move to
+the new key. After a revoke and a new `key create`, the new key gets 404 for
+the old key's tasks. A task that no key started (from the console or a schedule,
+for example) is open to every key of its workflow that knows its id.
+
 ## 3. Send only the answer: `a2a.answer`
 
 Without an `answer` block, a caller receives every output artifact of the

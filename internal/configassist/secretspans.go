@@ -85,11 +85,48 @@ func secretSpans(data []byte) ([]secretSpan, bool) {
 	return out, true
 }
 
+// isWholeEnvReference reports whether the whole value is a single
+// environment reference — `$NAME` or `${NAME}` with an identifier-like
+// name — of the kind internal/config's os.Expand resolves to a variable.
+// Anything that merely starts with `$`, or embeds a reference in a longer
+// string, is a literal value, not a reference. The check fails closed:
+// an exotic shape os.Expand would also resolve (a digit-led name, a bare
+// `$-`) is treated as a literal and redacted, which is safe when wrong.
+// GitHub #1649.
+func isWholeEnvReference(value string) bool {
+	if !strings.HasPrefix(value, "$") {
+		return false
+	}
+	rest := value[1:]
+	name := rest
+	if !strings.HasPrefix(rest, "{") && rest != strings.ToUpper(rest) {
+		return false // `$ecretWord` is a password; an unbraced variable is written in capitals
+	}
+	if strings.HasPrefix(rest, "{") {
+		if !strings.HasSuffix(rest, "}") || len(rest) < 3 {
+			return false
+		}
+		name = rest[1 : len(rest)-1]
+	}
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '_':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // isSecretBearing is the single rule for "this field holds a secret",
 // asked of a DECODED key and value.
 func isSecretBearing(inNamedSecrets bool, key, value string) bool {
 	v := strings.TrimSpace(value)
-	if v == "" || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$") {
+	if v == "" || isWholeEnvReference(v) {
 		return false // env reference: a NAME, editable, never a value
 	}
 	if inNamedSecrets && strings.EqualFold(key, "value") {
@@ -270,7 +307,7 @@ func hasLiteralScalar(n *yaml.Node) bool {
 	switch n.Kind {
 	case yaml.ScalarNode:
 		iv := strings.TrimSpace(n.Value)
-		return iv != "" && !strings.HasPrefix(iv, "$") && !strings.Contains(iv, placeholderPrefix)
+		return iv != "" && !isWholeEnvReference(iv) && !strings.Contains(iv, placeholderPrefix)
 	case yaml.SequenceNode:
 		for _, c := range n.Content {
 			if hasLiteralScalar(c) {

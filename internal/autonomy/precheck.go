@@ -18,9 +18,15 @@ import (
 // gate: whether to skip the tick + a human-readable reason
 // for the autonomy_evaluations row. Empty Skip indicates the
 // gate passed; the caller proceeds to the LLM call.
+//
+// Dependency names the service the gate probed, and is empty when it probed
+// none. With Skip it means the service did not answer; without Skip, that it
+// did. A gate sets it only inside the window where the work would run, so an
+// off-hours skip never counts as an outage (GitHub #1166, outage.go).
 type PreCheckResult struct {
-	Skip   bool
-	Reason string
+	Skip       bool
+	Reason     string
+	Dependency string
 }
 
 // runPreCheck dispatches on the project's configured
@@ -39,7 +45,7 @@ func (m *Manager) runPreCheck(ctx context.Context, project *registry.Project) Pr
 	case "":
 		return PreCheckResult{}
 	case "trading-rth":
-		return checkTradingRTH(ctx, project)
+		return checkTradingRTH(ctx, project, m.clock())
 	default:
 		// Unknown pre-check name — log via the manager's
 		// logger and pass through. Refusing the tick on a
@@ -67,7 +73,7 @@ func (m *Manager) runPreCheck(ctx context.Context, project *registry.Project) Pr
 // then holiday, then broker. Each gate emits its own reason
 // so the operator UI distinguishes "market closed" from
 // "broker offline" without parsing a generic skip message.
-func checkTradingRTH(ctx context.Context, project *registry.Project) PreCheckResult {
+func checkTradingRTH(ctx context.Context, project *registry.Project, at time.Time) PreCheckResult {
 	tz, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		// Fallback: refuse the tick. A misconfigured
@@ -78,7 +84,7 @@ func checkTradingRTH(ctx context.Context, project *registry.Project) PreCheckRes
 			Reason: fmt.Sprintf("trading-rth: cannot load America/New_York timezone: %v", err),
 		}
 	}
-	now := time.Now().In(tz)
+	now := at.In(tz)
 	weekday := now.Weekday()
 	if weekday == time.Saturday || weekday == time.Sunday {
 		return PreCheckResult{
@@ -148,11 +154,12 @@ func checkTradingRTH(ctx context.Context, project *registry.Project) PreCheckRes
 	}
 	if !brokerReachable(ctx, brokerURL) {
 		return PreCheckResult{
-			Skip:   true,
-			Reason: "trading-rth: broker MCP not reachable on " + brokerURL + " — skip until next tick",
+			Skip:       true,
+			Reason:     "trading-rth: broker MCP not reachable on " + brokerURL + " — skip until next tick",
+			Dependency: "broker",
 		}
 	}
-	return PreCheckResult{}
+	return PreCheckResult{Dependency: "broker"}
 }
 
 // brokerReachable does a 2s GET against /caps and inspects both

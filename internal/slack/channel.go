@@ -87,7 +87,12 @@ func (c *Channel) ResolveSpeaker(_ context.Context, channelSpeakerID string) (co
 // meant an unconfigured installation silently let any member of the workspace
 // drive the dispatcher. Set AllowUnlistedSenders to opt back in deliberately.
 func (c *Channel) anyInstallationAllowsSpeaker(userID string) bool {
-	return c.authorizeSpeaker(userID).Allowed
+	for _, inst := range c.installations {
+		if _, err := c.resolveSpeakerForInstallation(inst, userID); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // SetIdentityShim wires the Phase-4 compatibility shim
@@ -112,28 +117,27 @@ const slackAllowlistConfigKey = "slack.sender_allowlist"
 func (c *Channel) legacySenderAccess(userID string) chatauth.Legacy {
 	l := chatauth.Legacy{ConfigKey: slackAllowlistConfigKey}
 	for _, inst := range c.installations {
-		if legacyAllowsSender(inst, userID) {
-			l.Allowed = true
-			return l
+		if one := c.legacyForInstallation(inst, userID); one.Allowed {
+			l.Allowed, l.Projects = true, append(l.Projects, one.Projects...)
 		}
 	}
 	return l
 }
 
 // legacyForInstallation is legacySenderAccess narrowed to ONE installation,
-// for the per-installation gate. Both build the same struct through the same
-// rule so the two gates cannot disagree about what the allowlist said.
+// for the per-installation gate, and the one place that says what the list is
+// worth, so the two gates cannot disagree.
 //
-// Slack sets no Legacy.Projects today — neither gate ever did, which is why
-// F2 found them agreeing by coincidence rather than by construction. This is
-// the construction: if Slack gains per-sender project scope (Telegram has it),
-// it is added HERE and reaches both gates. That is a property of the shape,
-// not a feature that exists.
+// A Slack allowlist names people, not projects, so it is worth the
+// installation's one project and no other (GitHub #1417). If Slack gains
+// per-sender project scope (Telegram has it), it is added HERE and reaches both
+// gates.
 func (c *Channel) legacyForInstallation(inst *installation, userID string) chatauth.Legacy {
-	return chatauth.Legacy{
-		ConfigKey: slackAllowlistConfigKey,
-		Allowed:   legacyAllowsSender(inst, userID),
+	l := chatauth.Legacy{ConfigKey: slackAllowlistConfigKey, Allowed: legacyAllowsSender(inst, userID)}
+	if l.Allowed {
+		l.Projects = []string{inst.projectID}
 	}
+	return l
 }
 
 // legacyAllowsSender is the 2026-08-05 rule itself, for one installation: an
@@ -144,25 +148,12 @@ func legacyAllowsSender(inst *installation, userID string) bool {
 	return inst.allowlists.Load().allowsSender(userID)
 }
 
-// authorize is the ONE OR-matrix call site for this channel. Both gates go
-// through it. The per-installation gate used to re-inline the matrix with a
-// locally built Legacy (review-20260914-3c36 F2): the two agreed only because
-// both happened to omit the same field.
+// authorizeCtx asks who the person is, whatever the app's project: for the
+// administrator checks and the configuration assistant. The gate of an app is
+// authorizeProject.
 //
-// BOUNDED by authorizeBudget (GitHub #142 #11, outcome-quality LLD §S6), as the
-// configuration-assistant entrypoint already was: on context.Background() a
-// resolver that hangs held the speaker check, and the turn behind it, with no
-// bound. A resolver cut off by the budget reads as unavailable to the shim.
-func (c *Channel) authorize(userID string, legacy chatauth.Legacy) chatauth.Decision {
-	ctx, cancel := context.WithTimeout(context.Background(), authorizeBudget)
-	defer cancel()
-	return c.authorizeCtx(ctx, userID, legacy)
-}
-
-// authorizeCtx is authorize with a caller-supplied deadline.
-//
-// It exists for the configuration assistant's chat entrypoint, which must
-// answer Slack inside three seconds (§6.3.3). The unavailable-resolver refusal
+// The caller gives the deadline: the configuration assistant's chat entrypoint
+// must answer Slack inside three seconds (§6.3.3). The unavailable-resolver refusal
 // handles a resolver that FAILS; it does nothing for one that HANGS, and a
 // partitioned database hangs where a stopped one fails fast — so the outage
 // net had its hole exactly where outages actually live
@@ -234,6 +225,30 @@ func (c *Channel) soleParticipant(sessionID string) (string, bool) {
 	return "", false
 }
 
+// PrivateSession reports whether only one person reads the session: a direct
+// message. A task's captured credential goes nowhere else (GitHub #518, #1383).
+func (c *Channel) PrivateSession(sessionID string) bool { return isDirectMessageSession(sessionID) }
+
+// MayStillRead reports whether the person of a direct message may read a
+// project's results now; without a project, whether they may use the app. A
+// notice and a reminder ask it when they are sent (conversation.MayStillRead,
+// GitHub #1406, #1417). A channel has no one person to ask about.
+func (c *Channel) MayStillRead(sessionID, person, projectID string) bool {
+	if !c.PrivateSession(sessionID) {
+		return true
+	}
+	user, ok := strings.CutPrefix(person, "slack:")
+	teamID, _, known := SessionTeamChannel(sessionID)
+	inst := c.installationsByID[teamID]
+	if !ok || !known || inst == nil || strings.TrimSpace(user) == "" {
+		return false
+	}
+	if projectID == "" {
+		projectID = inst.projectID
+	}
+	return c.authorizeProject(inst, user, projectID).Reaches(projectID)
+}
+
 // isDirectMessageSession reports whether a session id "<team>/<channel>#..."
 // names a DM channel (Slack's "D..." channel id convention).
 func isDirectMessageSession(sessionID string) bool {
@@ -249,10 +264,28 @@ func isDirectMessageSession(sessionID string) bool {
 	return strings.HasPrefix(container[slash+1:], "D")
 }
 
-// authorizeSpeaker runs the OR-matrix for one Slack user id, channel-wide.
-func (c *Channel) authorizeSpeaker(userID string) chatauth.Decision {
-	return c.authorize(userID, c.legacySenderAccess(userID))
+// authorizeProject is the ONE gate of an app: may this person use the project
+// here? A linked account must have it (GitHub #1414); the app's own allowlist
+// admits to the app as before, and is worth the app's project, inst.projectID.
+// So who asks for another project, as a task's result can, needs Reaches and
+// not only Allowed. Bounded, so that a resolver that hangs reads as unavailable
+// (GitHub #142 #11).
+func (c *Channel) authorizeProject(inst *installation, userID, projectID string) chatauth.Decision {
+	legacy := c.legacyForInstallation(inst, userID)
+	if c.identityShim == nil {
+		return chatauth.Decision{Allowed: legacy.Allowed, Projects: legacy.Projects}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), authorizeBudget)
+	defer cancel()
+	return c.identityShim.AuthorizeFor(ctx, "slack", userID, projectID, legacy)
 }
+
+// NoProjectText answers a person whose account cannot use this app's project.
+const NoProjectText = "This app belongs to a project that your Vornik account has no access to. The administrator of this Vornik can give you access."
+
+// errNoAccess refuses a person whose account is known but does not reach the
+// app's project.
+var errNoAccess = fmt.Errorf("%w: the account has no access to this app's project", conversation.ErrSpeakerUnknown)
 
 // resolveSpeakerForInstallation enforces the per-installation
 // SenderAllowlist gate. Used by the dispatch path after the inbound
@@ -261,11 +294,11 @@ func (c *Channel) resolveSpeakerForInstallation(inst *installation, userID strin
 	if strings.TrimSpace(userID) == "" {
 		return conversation.Speaker{}, conversation.ErrSpeakerUnknown
 	}
-	// The SAME rule function and the SAME OR-matrix call as the channel-wide
-	// path, narrowed to this installation. Two gates for one question is how
-	// they drift, and this one is a security boundary: a linked identity
-	// refused here would be authorized channel-wide and rejected at dispatch.
-	if !c.authorize(userID, c.legacyForInstallation(inst, userID)).Allowed {
+	switch d := c.authorizeProject(inst, userID, inst.projectID); {
+	case d.Allowed:
+	case d.NoAccess:
+		return conversation.Speaker{}, errNoAccess
+	default:
 		return conversation.Speaker{}, conversation.ErrSpeakerUnknown
 	}
 	return conversation.Speaker{
@@ -408,6 +441,10 @@ type eventInner struct {
 	// handles plain user messages so any non-empty subtype gets
 	// silently dropped.
 	Subtype string `json:"subtype,omitempty"`
+	// Attachments and Files are only looked at for being there: a message
+	// shared from another chat arrives as an attachment.
+	Attachments []json.RawMessage `json:"attachments,omitempty"`
+	Files       []json.RawMessage `json:"files,omitempty"`
 	// File carries the inline file payload when Slack delivers a
 	// file_shared event. Older payload shapes ship file_id on the
 	// top-level event; newer shapes embed the full file metadata.
@@ -422,6 +459,23 @@ type eventInner struct {
 	UserID    string `json:"user_id,omitempty"`
 	ChannelID string `json:"channel_id,omitempty"`
 	EventTs   string `json:"event_ts,omitempty"`
+}
+
+// attemptNeverArrived reports whether Slack's reason for a retry says that no
+// daemon took the earlier attempt: it did not connect, or the answer was not a
+// 200. A timeout, or a reason we do not know, leaves that open.
+func attemptNeverArrived(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case "connection_failed", "ssl_error", "too_many_redirects", "http_error":
+		return true
+	}
+	return false
+}
+
+func (c *Channel) hasReceiver() bool {
+	c.recvMu.RLock()
+	defer c.recvMu.RUnlock()
+	return c.recv != nil
 }
 
 // acceptDelivery atomically claims an upstream delivery ID for the replay
@@ -495,10 +549,12 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorised", http.StatusUnauthorized)
 		return
 	}
-	// Slack marks retry attempts explicitly. Drop them even when a load
-	// balancer sends the retry to another daemon whose in-memory event_id
-	// cache has never seen the original delivery.
-	if retryNum := strings.TrimSpace(r.Header.Get("X-Slack-Retry-Num")); retryNum != "" {
+	// A retry whose earlier attempt may have arrived is dropped, also when a
+	// load balancer sends it to another daemon, whose in-memory event_id cache
+	// has never seen the original delivery. One that reached nobody is the only
+	// copy of the event (GitHub #1590).
+	if retryNum := strings.TrimSpace(r.Header.Get("X-Slack-Retry-Num")); retryNum != "" &&
+		!attemptNeverArrived(r.Header.Get("X-Slack-Retry-Reason")) {
 		c.logger.Info().
 			Str("retry_num", retryNum).
 			Str("retry_reason", r.Header.Get("X-Slack-Retry-Reason")).
@@ -561,6 +617,14 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	if payload.Event.Type != "app_home_opened" && !c.hasReceiver() {
+		// The daemon listens before its receivers are bound, and a 200 here
+		// would lose the event. Slack sends it again (GitHub #1590).
+		c.logger.Warn().Str("team_id", teamID).Str("event_id", payload.EventID).
+			Msg("slack: event refused until the receiver is bound; Slack sends it again")
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+		return
+	}
 	if !c.acceptDelivery("event:"+payload.EventID, now) {
 		c.logger.Info().
 			Str("team_id", teamID).
@@ -610,7 +674,7 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			defer c.inFlight.Done()
 			defer cancel()
-			fn(dispatchCtx)
+			c.guarded(func() { fn(dispatchCtx) })
 		}()
 	}
 
@@ -707,7 +771,10 @@ func (c *Channel) handleSlashCommandWebhook(w http.ResponseWriter, r *http.Reque
 	if c.tryAccountLinkCode(r.Context(), w, userID, text) {
 		return
 	}
-	if !c.slashCommandActorAllowed(inst, channelID, userID) {
+	if err := c.slashCommandRefusal(inst, channelID, userID); errors.Is(err, errNoAccess) {
+		ephemeral(w, NoProjectText)
+		return
+	} else if err != nil {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -733,17 +800,19 @@ func (c *Channel) handleSlashCommandWebhook(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	triggerID := strings.TrimSpace(form.Get("trigger_id"))
-	if !c.acceptDelivery("slash:"+triggerID, now) {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
 	c.recvMu.RLock()
 	recvAny := c.recv
 	c.recvMu.RUnlock()
 	recv, ok := recvAny.(conversation.Receiver)
 	if !ok || recv == nil {
 		c.logger.Warn().Str("trigger_id", triggerID).Msg("slack: slash command received but no Receiver bound")
+		// Slack does not repeat a slash command, so the person has to.
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Vornik is starting. Send the command again in a minute."))
+		return
+	}
+	if !c.acceptDelivery("slash:"+triggerID, now) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -754,6 +823,7 @@ func (c *Channel) handleSlashCommandWebhook(w http.ResponseWriter, r *http.Reque
 		SessionID: sessionID,
 		SpeakerID: userID,
 		Text:      text,
+		Typed:     true,
 		ThreadID:  "slash:" + userID,
 		Timestamp: now,
 		ChannelSpecific: map[string]string{
@@ -772,25 +842,34 @@ func (c *Channel) handleSlashCommandWebhook(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusOK)
 	go func() {
 		defer cancel()
-		c.beginProgressSignal(dispatchCtx, sessionID)
-		c.receive(dispatchCtx, recv, msg, "slash command")
+		c.guarded(func() {
+			c.beginProgressSignal(dispatchCtx, sessionID)
+			c.receive(dispatchCtx, recv, msg, "slash command")
+		})
 	}()
 }
 
-// slashCommandActorAllowed gates a /vornik invocation on the same two allowlists as an
+// guarded logs a panic in fn instead of ending the daemon (GitHub #1635).
+func (c *Channel) guarded(fn func()) {
+	if err := conversation.Guarded(func() error { fn(); return nil }); err != nil {
+		c.logger.Error().Err(err).Msg("slack: a program fault ended the handling of an event")
+	}
+}
+
+// slashCommandRefusal gates a /vornik invocation on the same two allowlists as an
 // inbound message, DMs included — the slash payload carries no channel_type, so the
 // `D…` id prefix is the only marker available. See channelAllowed for why a channel
 // allowlist cannot be applied to a DM at all.
-func (c *Channel) slashCommandActorAllowed(inst *installation, channelID, userID string) bool {
+func (c *Channel) slashCommandRefusal(inst *installation, channelID, userID string) error {
 	if !channelAllowed(inst, "", channelID) {
 		c.logger.Warn().
 			Str("channel", channelID).
 			Str("project_id", inst.projectID).
 			Msg("slack: slash command channel not on installation allowlist; dropping")
-		return false
+		return conversation.ErrSpeakerUnknown
 	}
 	_, err := c.resolveSpeakerForInstallation(inst, userID)
-	return err == nil
+	return err
 }
 
 // handleMessageEvent is the shared inbound translation path for the
@@ -823,10 +902,14 @@ func (c *Channel) handleMessageEvent(ctx context.Context, p eventPayload, inst *
 	}
 	if _, err := c.resolveSpeakerForInstallation(inst, ev.User); err != nil {
 		c.logger.Warn().
+			Err(err).
 			Str("team_id", p.TeamID).
 			Str("user", ev.User).
 			Str("project_id", inst.projectID).
-			Msg("slack: sender not on installation allowlist; dropping (no LLM spend)")
+			Msg("slack: sender not admitted by this app; dropping (no LLM spend)")
+		if errors.Is(err, errNoAccess) && strings.HasPrefix(ev.Channel, "D") {
+			c.tellNoAccess(ctx, c.buildMessageChannelMessage(p, inst).SessionID)
+		}
 		return
 	}
 	// requireMention is true on message.channels / message.groups — every message in a
@@ -987,6 +1070,8 @@ func (c *Channel) buildMessageChannelMessage(p eventPayload, inst *installation)
 		"event_id":   p.EventID,
 		"event_type": ev.Type,
 		"project_id": inst.projectID,
+
+		conversation.ChannelSpecificBotUserID: p.botUserID(),
 	}
 	if ev.ThreadTs != "" && ev.ThreadTs != ev.Ts {
 		cs["in_reply_to_ts"] = ev.Ts
@@ -1011,6 +1096,7 @@ func (c *Channel) buildMessageChannelMessage(p eventPayload, inst *installation)
 		SessionID:       sessionID,
 		SpeakerID:       ev.User,
 		Text:            text,
+		Typed:           typedHere(ev),
 		InReplyTo:       "",          // Slack uses thread_ts as the threading primitive — captured in ChannelSpecific
 		ThreadID:        ev.ThreadTs, // empty at channel level; ThreadID names a thread, and there isn't one
 		Timestamp:       ts,
@@ -1125,7 +1211,8 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 	// arrives first, and a placeholder left behind it would never be collected.
 	defer c.clearProgressSignal(ctx, msg.SessionID)
 
-	if c.shouldReplyAsVoice(msg.SessionID) {
+	// A message with buttons is never spoken: the person has to tap one.
+	if len(msg.Buttons) == 0 && msg.ChannelSpecific[conversation.ChannelSpecificTextOnly] == "" && c.shouldReplyAsVoice(msg.SessionID) {
 		sentID, used, err := c.sendVoiceForSession(ctx, msg)
 		if used {
 			conversation.MarkReplied(ctx)
@@ -1140,6 +1227,9 @@ func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (st
 	id, err := c.sendChatPostMessage(ctx, msg)
 	if err == nil {
 		conversation.MarkReplied(ctx) // #914: the turn has an answer
+		if c.sent != nil {
+			c.sent(ctx, msg, id)
+		}
 	}
 	return id, err
 }

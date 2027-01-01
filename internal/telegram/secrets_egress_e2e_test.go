@@ -91,6 +91,8 @@ var secretFixtures = []struct {
 	// docs placeholder). A realistic key with no allowlisted token
 	// must redact. See TestChatReplyEgress_AWSDocsPlaceholderAllowlisted.
 	{"aws_access_key", "AKIA2E0A8F3B9C1D7K4Q", "[REDACTED:aws_access_key]"},
+	{"telegram_bot_token", "123456789:AAFakeTokenForTestsOnly_0123456-abc", "[REDACTED:telegram_bot_token]"}, // #1404
+	{"vornik_api_key", "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU", "[REDACTED:vornik_api_key]"},        // #1433
 	{"github_pat", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "[REDACTED:github_pat]"},
 }
 
@@ -151,6 +153,8 @@ func TestChatReplyEgress_MultipleSecretsOneMessage(t *testing.T) {
 	b, ct := realDetectorBot(t)
 	msg := "dump: openai=sk-proj1234567890abcdefghijklmnopqrstuv " +
 		"aws=AKIA2E0A8F3B9C1D7K4Q " +
+		"tg=123456789:AAFakeTokenForTestsOnly_0123456-abc " +
+		"vornik=sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU " +
 		"gh=ghp_abcdefghijklmnopqrstuvwxyz0123456789 done"
 
 	require.NoError(t, b.sendMessageWithMarkup(context.Background(), 1, msg, nil))

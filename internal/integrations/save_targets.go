@@ -3,6 +3,8 @@ package integrations
 import (
 	"fmt"
 	"path/filepath"
+
+	"vornik.io/vornik/internal/registry"
 )
 
 // SaveTarget describes where one IntegrationKind's fields are written on
@@ -62,7 +64,11 @@ func daemonConfigFile(configDir, _ string) (string, error) {
 // projectID (path separators, "..") must never let a project-scope save
 // escape configDir.
 func projectConfigFile(configDir, projectID string) (string, error) {
-	return safeProjectPath(configDir, projectID, "projects", projectID+".yaml")
+	path, err := safeProjectPath(configDir, projectID, "projects", projectID+".yaml")
+	if err != nil {
+		return "", err
+	}
+	return path, registry.CheckProjectFile(configDir, projectID)
 }
 
 // daemonPlaceholder is the SecretValue for daemon-scope kinds: an

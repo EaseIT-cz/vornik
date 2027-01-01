@@ -602,6 +602,51 @@ func (m *Manager) awaitDial(ctx context.Context, dial func() error) error {
 	}
 }
 
+// DeclaredRead reports whether a tool, by its mcp__server__tool name, may run
+// where nobody watches (GitHub #1230, a mission's turn). Its server lists it
+// with readOnlyHint true, or the operator declares it a read. A name proves
+// nothing. A destructiveHint, a readOnlyHint of false and a path on this host
+// refuse the tool whatever else is said; so does one bad listing of two.
+func (m *Manager) DeclaredRead(projectID, qualifiedName string, operatorDeclares func(server, tool string) bool) bool {
+	server, tool, ok := parseQualifiedName(qualifiedName)
+	if !ok {
+		return false
+	}
+	client := m.resolveClient(projectID, server)
+	if client == nil {
+		return false
+	}
+	listed := false
+	for _, t := range client.Tools() {
+		if t.Name != tool {
+			continue
+		}
+		listed = true
+		hint := t.Annotations != nil && t.Annotations.ReadOnlyHint != nil
+		if (hint || len(hostPathProperties(t.InputSchema)) > 0) && t.IsMutating() {
+			return false
+		}
+		if t.Annotations != nil && t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint {
+			return false
+		}
+		if !hint && !operatorDeclares(server, tool) {
+			return false
+		}
+	}
+	return listed
+}
+
+// WriteGuard says whether a tool, by its mcp__server__tool name, may change
+// something, and whether its server guards its own writes (GitHub #1289).
+func (m *Manager) WriteGuard(projectID, qualifiedName string) (mayWrite, guarded bool) {
+	server, tool, ok := parseQualifiedName(qualifiedName)
+	if !ok {
+		return true, false
+	}
+	client := m.resolveClient(projectID, server)
+	return m.toolMayMutate(projectID, server, tool), client != nil && client.config.GuardedWrites
+}
+
 // toolMayMutate reports whether a tool on this server can change state, from
 // the server's advertised descriptor (annotations, then the name heuristic;
 // Tool.IsMutating). A tool the catalog does not list is judged by its name

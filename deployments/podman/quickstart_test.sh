@@ -97,6 +97,37 @@ rm -f "$STUB/apt-get" "$STUB/zypper" "$STUB/pacman"
 # No manager ⇒ install_sys returns 1 (caller falls back / prints guidance).
 if isolated install_sys pkg-a >/dev/null 2>&1; then bad "install_sys should fail with no manager"; else ok "install_sys returns 1 with no manager"; fi
 
+# --- sudo that cannot ask (#944) -----------------------------------------
+# Found by the agent acceptance run (2026-12-25, Ubuntu 26.04): a coding agent's
+# shell has no terminal, so sudo could not ask for a password. The installer
+# stopped twice, and the second time it hid sudo's message and advised a pip
+# that Ubuntu does not ship.
+echo "--- sudo that cannot ask ---"
+make_stub id 'echo 1000'
+make_stub apt-get 'echo "apt-get $*"'
+make_stub sudo '[ "$1" = -n ] && exit 1
+exec "$@"'
+QUICKSTART_TTY="$TMP/no-such-tty"
+rc=0; OUT=$(isolated require_sudo_can_ask podman podman-compose 2>&1) || rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$OUT" | grep -q "sudo apt-get update && sudo apt-get install -y podman podman-compose"; then
+  ok "no terminal and a password: stops with the one command to run"
+else
+  bad "no terminal and a password: rc=$rc out=$OUT"
+fi
+: > "$TMP/tty"
+QUICKSTART_TTY="$TMP/tty"
+if isolated require_sudo_can_ask podman >/dev/null 2>&1; then ok "a terminal: sudo may ask, go on"; else bad "refused although a terminal exists"; fi
+QUICKSTART_TTY="$TMP/no-such-tty"
+make_stub sudo '[ "$1" = -n ] && shift
+exec "$@"'
+make_stub true 'exit 0'
+if isolated require_sudo_can_ask podman >/dev/null 2>&1; then ok "passwordless sudo: go on"; else bad "refused although sudo needs no password"; fi
+make_stub sudo 'exit 1'
+make_stub brew 'exit 0'
+if isolated require_sudo_can_ask podman >/dev/null 2>&1; then ok "brew needs no sudo: go on"; else bad "refused although brew needs no sudo"; fi
+unset QUICKSTART_TTY
+rm -f "$STUB/brew" "$STUB/apt-get" "$STUB/sudo" "$STUB/id" "$STUB/true"
+
 # --- ensure_compose ------------------------------------------------------
 echo "--- ensure_compose ---"
 
@@ -151,6 +182,21 @@ else
   bad "invalid environment value did not fail closed"
 fi
 
+# --- make_data_dir (GitHub #1563) ----------------------------------------
+echo "--- make_data_dir ---"
+(umask 022; make_data_dir "$TMP/share/vornik")
+case "$(ls -ld "$TMP/share/vornik")" in
+  drwxr-x---*) ok "a new data folder is closed to other accounts" ;;
+  *) bad "a new data folder: $(ls -ld "$TMP/share/vornik")" ;;
+esac
+chmod 0755 "$TMP/share/vornik"
+make_data_dir "$TMP/share/vornik"
+case "$(ls -ld "$TMP/share/vornik")" in
+  drwxr-xr-x*) ok "an existing data folder keeps its mode" ;;
+  *) bad "an existing data folder was changed: $(ls -ld "$TMP/share/vornik")" ;;
+esac
+grep -q '^make_data_dir "\$DATA_DIR"' "$SCRIPT_DIR/quickstart.sh" && ok "the installer uses it" || bad "the installer does not use make_data_dir"
+
 # --- require_safe_checkout_dir ------------------------------------------
 echo "--- require_safe_checkout_dir ---"
 if isolated require_safe_checkout_dir "$HOME/vornik"; then
@@ -192,6 +238,14 @@ for leak in 'eyJhbGci.eyJzdWIi.SflKxwRJ' 'sk-ABCDEFGHIJKLMNOPQR' 'AKIAIOSFODNN7E
     *"$leak"*) bad "scrubber LEAKED '$leak': $SCRUBBED" ;;
     *) ok "scrubber stripped '$leak'" ;;
   esac
+done
+
+# GitHub #1433: only the part before the dot went, and the random part stayed.
+for key in "sk-vornik-0123456789ab.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" "sk-swarmd-ops-Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" "vo_rt_Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU"; do # vo_: #1438
+  out="$(printf 'refused %s here' "$key" | vornik_scrub)"
+  [ "$out" = "refused <redacted-key> here" ] && ok "scrubber stripped ${key%%[-.]Ab3*} whole" || bad "scrubber left part of a Vornik key: $out"
+  out="$(printf '%s' "{\"e\":\"key:\\n$key\\nend\"}" | vornik_scrub)" # JSON text: the n of \n touches the key
+  case "$out" in *Qr9StU*) bad "scrubber left a Vornik key in JSON text: $out" ;; *) ok "scrubber stripped it in JSON text" ;; esac
 done
 
 echo "--- scrubber strips identifiers (paths/email/IP), not just secrets ---"
@@ -401,6 +455,28 @@ K3="$TMP/kcfg3"; mkdir -p "$K3"; printf 'VORNIK_API_KEY=\n' > "$K3/vornik.env"
 OUT="$(ensure_api_key "$TMP/kcfg4" 2>&1)"
 case "$OUT" in *"$(sed -n 's/^VORNIK_API_KEY=//p' "$TMP/kcfg4/secrets/api.env")"*) bad "ensure_api_key printed the key";; *) ok "key is never printed";; esac
 
+echo "--- ensure_scraper_token (#1711) ---"
+# The scraper answered any local caller: nothing shipped could set its token.
+S="$TMP/scfg"; mkdir -p "$S/configs/projects"; printf 'server:\n  port: 8080\n# name: scraper\n' > "$S/config.yaml"; printf 'POSTGRES_PORT=5432\n' > "$S/deps.env"
+OUT="$(ensure_scraper_token "$S" "$S/deps.env" 8787 2>&1)" && ok "a new install gets a scraper token" || bad "no token on a new install: $OUT"
+st1="$(env_get "$S/deps.env" SCRAPER_AUTH_TOKEN)"
+[ "${#st1}" -eq 64 ] && [ "$st1" = "$(env_get "$S/secrets/scraper.env" SCRAPER_AUTH_TOKEN)" ] && ok "the container and the daemon get one value" || bad "the two copies differ or are empty"
+[ "$(env_get "$S/deps.env" POSTGRES_PORT)" = 5432 ] && ok "the deps .env keeps its other lines" || bad "the deps .env lost a line"
+for f in "$S/deps.env" "$S/secrets/scraper.env"; do
+  mode="$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")"; [ "$mode" = 600 ] && ok "$(basename "$f") is 0600" || bad "$(basename "$f") mode $mode, want 600"
+done
+case "$OUT" in *"$st1"*) bad "the scraper token was printed";; *) ok "the scraper token is never printed";; esac
+rm -f "$S/secrets/scraper.env"; ensure_scraper_token "$S" "$S/deps.env" 8787 >/dev/null 2>&1
+[ "$(env_get "$S/secrets/scraper.env" SCRAPER_AUTH_TOKEN)" = "$st1" ] && ok "a token that is set is kept" || bad "the token was rotated or the daemon's copy is missing"
+# An existing scraper entry may send no token: it must keep working.
+for form in '    - name: scraper' '    - name: "scraper"  # ours' '  servers: [{name: scraper, transport: sse}]'; do
+  E="$TMP/scfg-e"; rm -rf "$E"; mkdir -p "$E"; printf 'mcp:\n%s\n' "$form" > "$E/config.yaml"; : > "$E/deps.env"
+  if ensure_scraper_token "$E" "$E/deps.env" 8787 >/dev/null 2>&1 || [ -s "$E/deps.env" ] || [ -e "$E/secrets/scraper.env" ]; then bad "a token was set beside the existing entry: $form"; else ok "an existing entry is left without a token: $form"; fi
+done
+E="$TMP/scfg-p"; mkdir -p "$E/configs/projects"; printf 'server: {}\n' > "$E/config.yaml"; : > "$E/deps.env"
+printf 'mcp:\n  servers:\n    - name: web\n      url: http://127.0.0.1:8787/sse\n' > "$E/configs/projects/p.yaml"
+if ensure_scraper_token "$E" "$E/deps.env" 8787 >/dev/null 2>&1; then bad "a project's own scraper entry was ignored"; else ok "a project's own scraper entry is respected"; fi
+
 echo "--- fresh_db_install ---"
 # Randomise the DB password only when nothing could already hold the old one:
 # Postgres fixes it when the volume is initialised.
@@ -433,6 +509,16 @@ new_cfg() {
 with_podman() { _b="$1"; shift; make_stub podman "$_b"; ( PATH="$STUB:$PATH"; "$@" ); _rc=$?; rm -f "$STUB/podman"; return $_rc; }
 NOVOL='echo other-volume; exit 0'
 VOL='echo vornik-postgres-data; exit 0'
+
+# GitHub #1690, found at production on 2026-12-30: with POSTGRES_PORT=15432 the
+# service waited for the database on 5432; VORNIK_HTTP_PORT moved nothing.
+P1="$TMP/ports.env"; cp "$SCRIPT_DIR/vornik.env.example" "$P1"; stamp_host_values "$P1" 1007:1007 15432 18080
+[ "$(envval "$P1" VORNIK_DATABASE_PORT) $(envval "$P1" VORNIK_DB_WAIT_PORT) $(envval "$P1" VORNIK_SERVER_ADDRESS) $(envval "$P1" AGENT_LLM_ENDPOINT)" = "15432 15432 0.0.0.0:18080 http://host.containers.internal:18080/api/v1" ] && ok "other ports reach every setting that names one" || bad "a setting kept a default port"
+P2="$TMP/ports2.env"; cp "$SCRIPT_DIR/vornik.env.example" "$P2"; stamp_host_values "$P2" 1000:1000 5432 8080
+cmp -s "$P2" "$SCRIPT_DIR/vornik.env.example" && ok "the default ports change nothing" || bad "the default ports changed the file"
+
+# By hand, the key alone connected no model: chat.enabled was named nowhere (#1690).
+grep -q '^  enabled: false$' "$SCRIPT_DIR/config/vornik.host.yaml" && grep -q 'config.yaml   # chat: enabled: true' "$SCRIPT_DIR/quickstart.sh" && ok "the manual way names the switch that turns the model on" || bad "the manual way leaves the model off"
 
 new_cfg s1; new_cfg s2
 O1="$(with_podman "$NOVOL" seed_db_password "$TMP/s1" "$TMP/s1/deps.env" "$EX" 2>&1)"

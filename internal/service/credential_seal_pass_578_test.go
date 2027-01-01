@@ -27,7 +27,7 @@ func TestCredentialSealPass578_SealsRowsAndScrubsTheAudit(t *testing.T) {
 	creds := sqlite.NewTaskCredentialRepository(db.DB)
 	audit := sqlite.NewToolAuditRepository(db.DB)
 
-	tool := "mcp__pagedrop__pagedrop_publish"
+	tool := "mcp__pages__pages_publish"
 	old := &persistence.TaskCredential{TaskID: "t1", ExecutionID: "e1", Tool: tool, Label: "viewing password", Value: "hunter2-xY9pQ", ArtifactURL: "https://v/p/1"}
 	if err := creds.Upsert(ctx, old); err != nil {
 		t.Fatal(err)

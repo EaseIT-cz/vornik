@@ -40,6 +40,46 @@ func RunMCPOAuthTokenSuite(t *testing.T, repo persistence.MCPOAuthTokenRepositor
 	runMCPOAuthRefreshLockSerialises(t, repo)
 	runMCPOAuthInvalidateStaleRedirectURIs(t, repo)
 	runMCPOAuthListAllAndReplaceTokens(t, repo)
+	t.Run("TokenEndpoint_1709", func(t *testing.T) { runMCPOAuthTokenEndpoint(t, repo) })
+}
+
+// GitHub #1709: the token endpoint of a sign-in is stored with the grant, a
+// refresh records it on a grant that has none, and a new sign-in replaces it.
+func runMCPOAuthTokenEndpoint(t *testing.T, repo persistence.MCPOAuthTokenRepository) {
+	ctx := context.Background()
+	project := uniqueID("endpoint")
+	want := func(step, endpoint string) {
+		t.Helper()
+		got, err := repo.Get(ctx, project, "srv", "")
+		if err != nil || got.TokenEndpoint != endpoint {
+			t.Fatalf("%s: endpoint = %+v, %v; want %q", step, got, err, endpoint)
+		}
+	}
+	tok := mcpToken(project, "srv")
+	if err := repo.Upsert(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	want("a grant from before the column", "")
+
+	next := mcpToken(project, "srv")
+	next.RefreshToken, next.TokenEndpoint = "rt-2", "https://a.example/token"
+	if won, err := repo.SwapRefreshToken(ctx, "rt-stale", next); err != nil || won {
+		t.Fatalf("a lost swap: %v %v", won, err)
+	}
+	want("after a lost swap", "")
+	if won, err := repo.SwapRefreshToken(ctx, "rt-1", next); err != nil || !won {
+		t.Fatalf("swap: %v %v", won, err)
+	}
+	want("after a refresh", "https://a.example/token")
+
+	tok.TokenEndpoint = "https://b.example/token"
+	if err := repo.Upsert(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	want("after a new sign-in", "https://b.example/token")
+	if all, err := repo.ListForProject(ctx, project); err != nil || len(all) != 1 || all[0].TokenEndpoint != "https://b.example/token" {
+		t.Fatalf("ListForProject: %+v %v", all, err)
+	}
 }
 
 // GitHub #571 A3: the one-time seal pass lists every row and replaces a row's

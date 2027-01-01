@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -174,7 +175,8 @@ func (c *Container) initRegistry() error {
 	}
 
 	c.Registry = reg
-	c.warnOutputContracts() // #1123
+	c.warnOutputContracts()  // #1123
+	c.warnProjectToolLists() // #1275
 	taskRepo := c.repos.Tasks
 	execRepo := c.repos.Executions
 	// Watch the registry dir AND config.yaml itself, so an edit to either
@@ -249,8 +251,9 @@ func (c *Container) initRegistry() error {
 			return err
 		}
 		c.reportReloadQuarantine(reloader)
-		c.warnOutputContracts() // #1123
-		c.warnUnroutedModels()  // #881 C4
+		c.warnOutputContracts()  // #1123
+		c.warnProjectToolLists() // #1275
+		c.warnUnroutedModels()   // #881 C4
 		// Re-wire autonomy manager so new/changed projects get loops. Not
 		// before work has started: Reload starts loops, and a held start's
 		// release reloads before startWork (GitHub #586, §13.11.3).
@@ -315,11 +318,7 @@ func (c *Container) initRegistry() error {
 	// parsed config in c.configSnapshot before checkRestartOnlyDrift runs
 	// (config/watcher.go runCycle), so the snapshot IS the on-disk view.
 	reloader.SetRestartOnlyProbe(func() map[string]string {
-		cfg := c.Config
-		if s := c.configSnapshot.Load(); s != nil && s.Config != nil {
-			cfg = s.Config
-		}
-		m := config.RestartOnlySnapshotOf(cfg)
+		m := config.RestartOnlySnapshotOf(c.liveConfig())
 		for k, v := range c.projectChannelRestartSnapshot() {
 			m[k] = v
 		}
@@ -420,6 +419,33 @@ func (c *Container) logOAuthMemberWarnings(cfg *config.Config) {
 	}
 }
 
+// logIdentityWarnings logs, at the start and on a reload, each value of the
+// identity block that is not applied as written (GitHub #1472).
+func (c *Container) logIdentityWarnings(cfg *config.Config) {
+	for _, w := range cfg.Identity.Warnings() {
+		c.Logger.Warn().Msg(w)
+	}
+}
+
+// liveConfig is the configuration that the last reload parsed. c.Config is the
+// one of the start and is never swapped. For a value that is asked for at each
+// use, so that a reload applies it.
+func (c *Container) liveConfig() *config.Config {
+	if s := c.configSnapshot.Load(); s != nil && s.Config != nil {
+		return s.Config
+	}
+	return c.Config
+}
+
+// applyReplaySafeTools hands blackbox.replay_safe_tools to the replay gate. The
+// split of the editions (2026-06-25) dropped this call, and until #1472 the
+// built-in list was in force whatever the operator wrote.
+func (c *Container) applyReplaySafeTools() {
+	if c.providers.ReplaySafety != nil {
+		c.providers.ReplaySafety.SetTools(c.liveConfig().Blackbox.ReplaySafeTools)
+	}
+}
+
 func (c *Container) applyHotConfig() {
 	staged := c.stagedConfig
 	prov := c.stagedProvenance
@@ -435,6 +461,9 @@ func (c *Container) applyHotConfig() {
 	// companion.oauth is read live, so a reload that adds a member entry
 	// granting nothing is named now, not at the next start (#1150 C2b-F10).
 	c.logOAuthMemberWarnings(staged)
+	c.logIdentityWarnings(staged)
+	c.applyReplaySafeTools()
+	c.checkConfigAssistant()
 	// control_plane.self_heal_enabled hot-applies (actionable-proposals §7):
 	// the tune/self-heal workers read the live value per tick, so flipping
 	// the flag + reload hands the failed-rate signal over/back without a
@@ -615,9 +644,67 @@ func (c *Container) validateRegistryActivation(taskRepo persistence.TaskReposito
 		return nil
 	}
 
-	return &config.ActivationBlockedError{
-		Reason: fmt.Sprintf("staged config conflicts with in-flight work: %s", strings.Join(conflicts, "; ")),
+	return &config.ActivationBlockedError{Reason: blockedReloadReason(diff, conflicts)}
+}
+
+// conflictsWith names what the staged set changes under work that uses this
+// project and workflow; empty when that work may go on beside the change.
+func conflictsWith(diff registry.ConfigDiff, projectID, workflowID string) []string {
+	var out []string
+	if len(diff.ProjectSettingsTasksRead[projectID]) > 0 {
+		out = append(out, changedProject(diff, projectID))
 	}
+	if slices.Contains(diff.DeletedProjects, projectID) {
+		out = append(out, "deleted project "+projectID)
+	}
+	if slices.Contains(diff.StructurallyChangedWorkflows, workflowID) {
+		out = append(out, "changed workflow "+workflowID)
+	}
+	if slices.Contains(diff.DeletedWorkflows, workflowID) {
+		out = append(out, "deleted workflow "+workflowID)
+	}
+	return out
+}
+
+// changedProject names a changed project with those changed settings that a
+// running task may read.
+func changedProject(diff registry.ConfigDiff, id string) string {
+	name := "changed project " + id
+	if settings := diff.ProjectSettingsTasksRead[id]; len(settings) > 0 {
+		name += " (" + strings.Join(settings, ", ") + ")"
+	}
+	return name
+}
+
+// blockedReloadReason tells the operator which work holds the reload, on which
+// settings, that the previous settings still apply, and what else waits with it
+// (GitHub #1373). It holds names only, never a value.
+func blockedReloadReason(diff registry.ConfigDiff, conflicts []string) string {
+	reason := "staged config conflicts with in-flight work: " + strings.Join(conflicts, "; ") +
+		". Nothing from this reload is in force until that work ends; the previous settings still apply, also where the change restricts something."
+	var waiting []string
+	for _, g := range []struct {
+		what string
+		ids  []string
+	}{
+		{"new project", diff.AddedProjects}, {"changed project", diff.ChangedProjects}, {"deleted project", diff.DeletedProjects},
+		{"new swarm", diff.AddedSwarms}, {"changed swarm", diff.ChangedSwarms}, {"deleted swarm", diff.DeletedSwarms},
+		{"new workflow", diff.AddedWorkflows}, {"changed workflow", diff.ChangedWorkflows}, {"deleted workflow", diff.DeletedWorkflows},
+	} {
+		for _, id := range g.ids {
+			name := g.what + " " + id
+			if g.what == "changed project" {
+				name = changedProject(diff, id)
+			}
+			if !slices.ContainsFunc(conflicts, func(c string) bool { return strings.HasSuffix(c, " references "+name) }) {
+				waiting = append(waiting, name)
+			}
+		}
+	}
+	if len(waiting) > 0 {
+		reason += " Also waiting: " + strings.Join(waiting, "; ") + ". To load these now, take back the change that conflicts."
+	}
+	return reason
 }
 
 func collectTaskConflicts(ctx context.Context, repo persistence.TaskRepository, diff registry.ConfigDiff) ([]string, error) {
@@ -627,15 +714,12 @@ func collectTaskConflicts(ctx context.Context, repo persistence.TaskRepository, 
 		persistence.TaskStatusWaitingForChildren,
 	}
 
-	projectChanges := toSet(append(append([]string{}, diff.ChangedProjects...), diff.DeletedProjects...))
-	workflowChanges := toSet(append(append([]string{}, diff.StructurallyChangedWorkflows...), diff.DeletedWorkflows...))
-
 	seen := make(map[string]struct{})
 	var conflicts []string
 
 	for _, status := range statuses {
 		status := status
-		tasks, err := repo.List(ctx, persistence.TaskFilter{Status: &status, PageSize: 1000})
+		tasks, err := repo.List(ctx, persistence.TaskFilter{Status: &status}) // no page size: every run counts (GitHub #1499)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list in-flight tasks: %w", err)
 		}
@@ -643,20 +727,15 @@ func collectTaskConflicts(ctx context.Context, repo persistence.TaskRepository, 
 			if task == nil {
 				continue
 			}
-			if _, ok := projectChanges[task.ProjectID]; ok {
-				msg := fmt.Sprintf("task %s references changed project %s", task.ID, task.ProjectID)
+			workflowID := ""
+			if task.WorkflowID != nil {
+				workflowID = *task.WorkflowID
+			}
+			for _, what := range conflictsWith(diff, task.ProjectID, workflowID) {
+				msg := fmt.Sprintf("task %s references %s", task.ID, what)
 				if _, exists := seen[msg]; !exists {
 					seen[msg] = struct{}{}
 					conflicts = append(conflicts, msg)
-				}
-			}
-			if task.WorkflowID != nil {
-				if _, ok := workflowChanges[*task.WorkflowID]; ok {
-					msg := fmt.Sprintf("task %s references changed workflow %s", task.ID, *task.WorkflowID)
-					if _, exists := seen[msg]; !exists {
-						seen[msg] = struct{}{}
-						conflicts = append(conflicts, msg)
-					}
 				}
 			}
 		}
@@ -672,9 +751,6 @@ func collectExecutionConflicts(ctx context.Context, execRepo persistence.Executi
 		persistence.ExecutionStatusPaused,
 	}
 
-	projectChanges := toSet(append(append([]string{}, diff.ChangedProjects...), diff.DeletedProjects...))
-	workflowChanges := toSet(append(append([]string{}, diff.StructurallyChangedWorkflows...), diff.DeletedWorkflows...))
-
 	seen := make(map[string]struct{})
 	var conflicts []string
 
@@ -688,7 +764,7 @@ func collectExecutionConflicts(ctx context.Context, execRepo persistence.Executi
 			return false
 		}
 		if status, ok := taskStatusCache[taskID]; ok {
-			return isTerminalTaskStatus(status)
+			return status.IsTerminal()
 		}
 		task, err := taskRepo.Get(ctx, taskID)
 		if err != nil || task == nil {
@@ -699,12 +775,12 @@ func collectExecutionConflicts(ctx context.Context, execRepo persistence.Executi
 			return false
 		}
 		taskStatusCache[taskID] = task.Status
-		return isTerminalTaskStatus(task.Status)
+		return task.Status.IsTerminal()
 	}
 
 	for _, status := range statuses {
 		status := status
-		executions, err := execRepo.List(ctx, persistence.ExecutionFilter{Status: &status, PageSize: 1000})
+		executions, err := execRepo.List(ctx, persistence.ExecutionFilter{Status: &status}) // no page size: every run counts (GitHub #1499)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list in-flight executions: %w", err)
 		}
@@ -725,15 +801,8 @@ func collectExecutionConflicts(ctx context.Context, execRepo persistence.Executi
 			if status == persistence.ExecutionStatusPaused && taskTerminalForExec(exec.TaskID) {
 				continue
 			}
-			if _, ok := projectChanges[exec.ProjectID]; ok {
-				msg := fmt.Sprintf("execution %s references changed project %s", exec.ID, exec.ProjectID)
-				if _, exists := seen[msg]; !exists {
-					seen[msg] = struct{}{}
-					conflicts = append(conflicts, msg)
-				}
-			}
-			if _, ok := workflowChanges[exec.WorkflowID]; ok {
-				msg := fmt.Sprintf("execution %s references changed workflow %s", exec.ID, exec.WorkflowID)
+			for _, what := range conflictsWith(diff, exec.ProjectID, exec.WorkflowID) {
+				msg := fmt.Sprintf("execution %s references %s", exec.ID, what)
 				if _, exists := seen[msg]; !exists {
 					seen[msg] = struct{}{}
 					conflicts = append(conflicts, msg)
@@ -743,28 +812,6 @@ func collectExecutionConflicts(ctx context.Context, execRepo persistence.Executi
 	}
 
 	return conflicts, nil
-}
-
-// isTerminalTaskStatus mirrors the terminal-state predicate the
-// task state machine uses internally. Centralised here so the
-// orphan-skip rule stays in sync with what the rest of the daemon
-// considers "done".
-func isTerminalTaskStatus(s persistence.TaskStatus) bool {
-	switch s {
-	case persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled:
-		return true
-	}
-	return false
-}
-
-func toSet(ids []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	return set
 }
 
 type registryProjectIDsAdapter struct {
@@ -860,15 +907,36 @@ func (c *Container) warnUnroutedModels() {
 	}
 }
 
+// warnProjectToolLists logs, at Warn, each project whose
+// permissions.allowedTools takes tools from its roles (GitHub #1275), at start
+// and after each reload, and each list that names no known tool
+// (GitHub #1497). The doctor's project_tool_list reports the same lines.
+func (c *Container) warnProjectToolLists() {
+	if c.Registry == nil {
+		return
+	}
+	lines, _ := registry.ProjectToolListLosses(c.Registry)
+	for _, l := range lines {
+		c.Logger.Warn().Str("check", "project_tool_list").
+			Msg("a project's permissions.allowedTools takes tools from its roles, and calls to them are refused: " + l)
+	}
+	unknown, _ := registry.UnknownToolNames(c.Registry)
+	for _, l := range unknown {
+		c.Logger.Warn().Str("check", "project_tool_list").
+			Msg("an allowedTools list names something that is no built-in tool, which grants nothing unless a connected server has a tool of that name: " + l)
+	}
+}
+
 // warnOutputContracts logs, at Warn, each workflow step whose
-// require_output_glob its role can never meet (GitHub #1123), at start and
+// require_output_glob its role can never meet (GitHub #1123), and each role
+// asked for delegatedTasks that may not delegate (GitHub #1428), at start and
 // after each reload. The registry has no logger, so it returns the findings;
 // the doctor's workflow_swarm_compat check reports the same lines.
 func (c *Container) warnOutputContracts() {
 	if c.Registry == nil {
 		return
 	}
-	for _, v := range registry.OutputContractViolations(c.Registry) {
+	for _, v := range append(registry.OutputContractViolations(c.Registry), registry.DeniedDelegations(c.Registry)...) {
 		c.Logger.Warn().Str("check", "workflow_swarm_compat").Msg(v)
 	}
 }

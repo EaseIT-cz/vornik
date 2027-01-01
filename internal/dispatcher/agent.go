@@ -59,18 +59,14 @@ type Request struct {
 	// channel that produced this turn (e.g. "telegram", "email",
 	// "slack"). Empty when the turn was synthesised internally
 	// (autonomy loops, retry-from-step, post-mortem builders).
-	// The create_task tool reads this to register a follow-up
-	// with the right per-channel registrar so the auto-resume on
-	// task completion lands on the originating channel — Telegram
-	// chats resume via the Bot, email threads via the email
-	// channel, etc.
+	// Tools read it from the context (originatingChannelFromContext).
 	OriginatingChannel string
 
 	// OriginatingSessionID is the channel-specific session identifier
 	// (Telegram chat ID stringified, email thread root Message-ID,
 	// etc.) for the conversation that produced this turn. Pairs
-	// with OriginatingChannel for the per-channel follow-up
-	// registration. Empty when the turn was synthesised internally.
+	// with OriginatingChannel. Empty when the turn was synthesised
+	// internally.
 	OriginatingSessionID string
 
 	// OperatorID is the stable per-operator identifier for the
@@ -85,6 +81,10 @@ type Request struct {
 	// reads tone / verbosity / notes the operator has built up
 	// across projects and channels. See appendOperatorProfileBlock.
 	OperatorID string
+
+	// Unattended, when set, runs a mission's turn instead of a chat turn
+	// (GitHub #1230). Nil keeps every chat surface as it is.
+	Unattended *UnattendedTurn
 
 	// Messages is the full conversation history including the current user message.
 	// The dispatcher prepends the system prompt internally on each LLM call.
@@ -102,13 +102,10 @@ type Request struct {
 	LeadSystemPrompt string
 
 	// AllowedProjects scopes which project IDs the dispatcher's tools
-	// may route to. Empty or nil means "no restriction" — every tool
-	// call that accepts project_id sees every project. Non-empty acts
-	// as a whitelist: a tool argument like project_id="assistant" is
-	// rejected if "assistant" isn't in this list. Contains "*" for
-	// unrestricted wildcard users. Same shape as the API's
-	// projectIDKey context value, so downstream auth reasoning is
-	// consistent across surfaces.
+	// may route to: a tool argument like project_id="assistant" is
+	// rejected if "assistant" isn't in this list. "*" is every project.
+	// Empty or nil is none (GitHub #1412). The API's projectIDKey context
+	// value differs: there a missing list is every project.
 	AllowedProjects []string
 
 	// FileSender delivers output files back to the caller (optional).
@@ -164,6 +161,10 @@ type Request struct {
 	// speaker, e.g. `user:<id>` for a speaker linked to an admin account in
 	// a direct conversation. Empty records no principal.
 	TaskPrincipal string
+	// AuditUser is the account or key behind the turn ("user:<id>",
+	// "api_key:<id>"), for the audit row's user_id, on a channel whose speaker
+	// id names a browser and nobody (web chat, GitHub #1398). Empty: OperatorID.
+	AuditUser string
 }
 
 // Result is returned by Process after the tool-calling loop completes.
@@ -171,9 +172,15 @@ type Result struct {
 	// Text is the final assistant response.
 	Text string
 
-	// NewProject is non-empty when switch_project was invoked during processing.
-	// The caller should update the session's active project accordingly.
+	// NewProject is the project that switch_project chose in this turn, and
+	// empty when the tool did not run. A store that keeps conversations by
+	// project starts the next turn there, unless a person chose since the turn
+	// began. The turn itself belongs to Began (GitHub #1473).
 	NewProject string
+
+	// Began is where the turn began. The ChannelReceiver fills it in from the
+	// Session before it stores the turn.
+	Began TurnStart
 
 	// Messages contains the full updated conversation history (without system prompt).
 	// The caller should replace the session's conversation state with this slice.
@@ -194,6 +201,15 @@ type Result struct {
 
 	// Err is non-nil when the dispatcher encountered a fatal error.
 	Err error
+}
+
+// TurnStart is the conversation in which a turn began.
+type TurnStart struct {
+	// Project is the project of the conversation, empty for none.
+	Project string
+	// Choice is the store's own count of the times that a project was chosen
+	// for the session. A higher count at the end of the turn is a newer choice.
+	Choice uint64
 }
 
 // ModelFallback names the unavailable chat model and the twin that answered.
@@ -227,6 +243,7 @@ type Agent struct {
 	// error text on a turn that is not an operator-view turn
 	// (WithErrorTextScrubber; #480). Nil withholds every line.
 	errorScrub      report.LineScrubber
+	credentialNote  func(ctx context.Context, chatID int64, taskID string) string // WithCredentialNote
 	auditRepo       AuditRepository
 	memory          MemorySearcher
 	graphSearcher   GraphSearcher
@@ -418,15 +435,13 @@ type Agent struct {
 	composer        ComposerBridge
 	composerEnabled bool
 
-	// scraperWriteClient + webWriteRepo + webWrites + webApprovalHook back
+	// scraperWriteClient + webWriteRepo + webWrites back
 	// the web_submit tool (supervised web write actions LLD). All nil-safe:
 	// without the scraper client and the store the tool is a nil-wiring HARD
-	// gate ("not configured"). webWrites is the daemon tri-state toggle;
-	// webApprovalHook is the Task-10 resume-routing seam.
+	// gate ("not configured"). webWrites is the daemon tri-state toggle.
 	scraperWriteClient ScraperWriteClient
 	webWriteRepo       persistence.WebWriteRepo
 	webWrites          config.WebDaemonConfig
-	webApprovalHook    WebWriteApprovalHook
 	webPendingNotify   WebWritePendingNotifier
 	// webWriteTokenStore is the operator-chat-driven approval-token delivery
 	// channel: the inbox approve handler Puts the minted token, web_submit
@@ -449,33 +464,6 @@ func (a *Agent) SetEmailSender(es EmailSender) {
 	if a.toolExecutor != nil {
 		a.toolExecutor.emailSender = es
 	}
-}
-
-// SetChannelFollowupRegistrar wires (or replaces) the per-channel
-// follow-up registrar for the named channel. Same late-binding
-// pattern as SetEmailSender — channels are constructed after the
-// dispatcher agent, so we can't pass them via WithChannelFollowupRegistrar
-// at construction time.
-//
-// Pass nil registrar to unwire the channel (turns off auto-resume
-// for that channel; tasks created from its sessions complete
-// silently). The create_task tool consults this map via
-// Request.OriginatingChannel.
-func (a *Agent) SetChannelFollowupRegistrar(channelName string, registrar ChannelFollowupRegistrar) {
-	if a == nil || channelName == "" {
-		return
-	}
-	if a.toolExecutor == nil {
-		return
-	}
-	if a.toolExecutor.channelFollowupRegistrars == nil {
-		a.toolExecutor.channelFollowupRegistrars = map[string]ChannelFollowupRegistrar{}
-	}
-	if registrar == nil {
-		delete(a.toolExecutor.channelFollowupRegistrars, channelName)
-		return
-	}
-	a.toolExecutor.channelFollowupRegistrars[channelName] = registrar
 }
 
 // SetComposerBridge wires (or replaces) the automation-composer
@@ -625,6 +613,7 @@ func NewAgent(
 		attachmentAutoExtractTimeout: 60 * time.Second,
 		watchFunc:                    a.watchFunc,
 		errorScrub:                   a.errorScrub,
+		credentialNote:               a.credentialNote,
 		mcpManager:                   a.mcpManager,
 		auditRepo:                    a.auditRepo,
 		memory:                       a.memory,
@@ -652,7 +641,6 @@ func NewAgent(
 		scraperWriteClient:    a.scraperWriteClient,
 		webWriteRepo:          a.webWriteRepo,
 		webWrites:             a.webWrites,
-		webApprovalHook:       a.webApprovalHook,
 		webPendingNotify:      a.webPendingNotify,
 		webWriteTokenStore:    a.webWriteTokenStore,
 		logger:                a.logger,

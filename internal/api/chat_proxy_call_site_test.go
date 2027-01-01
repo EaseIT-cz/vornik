@@ -40,20 +40,23 @@ func (p *ctxUsageProvider) SetMetrics(*chat.Metrics) {}
 func TestChatProxy_CallSiteAndBillingComeFromOneTest(t *testing.T) {
 	cases := []struct {
 		name      string
+		agent     bool
 		task, exe string
 		wantSite  string
 		wantBills bool
 	}{
-		{"task id only", "task_1", "", "agent.step", false},
-		{"execution id only", "", "exec_1", "agent.step", false},
-		{"both", "task_1", "exec_1", "agent.step", false},
-		{"neither", "", "", "chat.external", true},
+		{"task id only", true, "task_1", "", "agent.step", false},
+		{"execution id only", true, "", "exec_1", "agent.step", false},
+		{"both", true, "task_1", "exec_1", "agent.step", false},
+		{"neither", true, "", "", "chat.external", true},
+		{"both, but not an agent's key (#1701)", false, "task_1", "exec_1", "chat.external", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			repo := &recordingUsageRepo{}
 			prov := &ctxUsageProvider{stubChatProviderWithUsage: stubChatProviderWithUsage{model: "m", respModel: "m", promptToks: 10, completToks: 5}}
 			s := NewServer(WithChatProvider(prov), WithLLMUsageRepository(repo))
+			s.projectRegistry = registryOfModel1756("p1", "m")
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 			if c.task != "" {
 				req.Header.Set("X-Vornik-Task-ID", c.task)
@@ -61,10 +64,14 @@ func TestChatProxy_CallSiteAndBillingComeFromOneTest(t *testing.T) {
 			if c.exe != "" {
 				req.Header.Set("X-Vornik-Execution-ID", c.exe)
 			}
+			req = asModelCaller(req)
+			if c.agent {
+				req = asAgent(req)
+			}
 			if got := isInternalAgentRequest(req); got == c.wantBills {
 				t.Fatalf("isInternalAgentRequest = %v for %s", got, c.name)
 			}
-			s.ChatCompletions(httptest.NewRecorder(), req)
+			s.ChatCompletions(httptest.NewRecorder(), asModelCaller(req))
 			if prov.lastCtx == nil {
 				t.Fatal("the provider was not called")
 			}

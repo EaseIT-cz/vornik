@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -46,8 +47,8 @@ func grantProvider(t *testing.T, store *fakeGrantStore, ceiling []string) (*Tool
 	p := &ToolGrantProvider{
 		Grants:     store,
 		Executions: &fakeExecLookup{exec: &persistence.Execution{ID: "exec1", CurrentStepID: &step}},
-		Ceiling: func(context.Context, string) (string, []string) {
-			return "researcher", ceiling
+		Ceiling: func(context.Context, string) (string, agenttools.Allowlist) {
+			return "researcher", agenttools.Allowlist{Role: ceiling}
 		},
 	}
 	ctx := context.WithValue(context.Background(), mcp.TaskIDHeaderKey{}, "task1")

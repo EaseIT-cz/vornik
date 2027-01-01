@@ -92,7 +92,7 @@ func Ptr(scope string) *string {
 
 // NormalizeRemote turns a git remote URL into the host/path scope token, with
 // the same rules as the companion plugin's normalize_remote: strip ".git",
-// the scheme, and a leading "user@", then "host:path" becomes "host/path".
+// the scheme, and a leading "user@" or "user:password@", then "host:path" becomes "host/path".
 //
 // It lives here, beside the rest of the scope rules, because two callers need
 // the plugin's exact rule: the legacy-document verb (internal/cli), which
@@ -102,7 +102,17 @@ func Ptr(scope string) *string {
 func NormalizeRemote(url string) string {
 	url = strings.TrimSuffix(url, ".git")
 	for _, pre := range []string{"https://", "http://", "ssh://"} {
-		url = strings.TrimPrefix(url, pre)
+		rest, found := strings.CutPrefix(url, pre)
+		if !found {
+			continue
+		}
+		// user:password@ before the host: the password must not become a part
+		// of a scope or a message (2026-12-24).
+		host, path, slash := strings.Cut(rest, "/")
+		url = host[strings.LastIndex(host, "@")+1:]
+		if slash {
+			url += "/" + path
+		}
 	}
 	if at := strings.Index(url, "@"); at > 0 {
 		sep := -1

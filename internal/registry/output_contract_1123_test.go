@@ -109,3 +109,21 @@ func TestOutputContractViolations1123(t *testing.T) {
 		t.Errorf("not a candidate: reported %q", got)
 	}
 }
+
+// GitHub #1275: a project's own list can take the writing tool from a role that
+// has it, with or without a list of its own. The step is then named too.
+func TestOutputContractCountsTheProjectToolList_1275(t *testing.T) {
+	for _, roleTools := range []string{"", "file_read, file_write"} {
+		r := contractTree1123(t, roleTools, true)
+		if got := OutputContractViolations(r); len(got) != 0 {
+			t.Fatalf("role %q, no project list: %v", roleTools, got)
+		}
+		for _, p := range r.ListProjects() {
+			p.Permissions.AllowedTools = []string{"file_read"}
+		}
+		got := OutputContractViolations(r)
+		if len(got) == 0 || !strings.Contains(got[0], "permissions.allowedTools") {
+			t.Fatalf("role %q, a project list without file_write: %v", roleTools, got)
+		}
+	}
+}

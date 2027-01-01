@@ -17,11 +17,17 @@ type fakeChatMemoryWriter struct {
 	result      memory.ChatMemoryIngestResult
 	ingestErr   error
 	ingestCalls int
+	corrections []string // project + "|" + text of each IngestChatCorrection
 	deleted     []string // artifact ids passed to DeleteChatMemory
 }
 
 func (f *fakeChatMemoryWriter) IngestChatMemory(_ context.Context, _, _, _, _ string) (memory.ChatMemoryIngestResult, error) {
 	f.ingestCalls++
+	return f.result, f.ingestErr
+}
+
+func (f *fakeChatMemoryWriter) IngestChatCorrection(_ context.Context, project, _, _, content string) (memory.ChatMemoryIngestResult, error) {
+	f.corrections = append(f.corrections, project+"|"+content)
 	return f.result, f.ingestErr
 }
 

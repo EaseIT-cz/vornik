@@ -19,7 +19,7 @@ const webhookRepoScopeAll = "*"
 
 // ForgeRepos is the set of repositories this project is scoped to:
 // forge.issues.repos, forge.github.repo, github.repo and
-// github_app.repo_allowlist, each a valid owner/repo. It never infers scope
+// github_app.repo_allowlist, each a valid owner/repo (on GitLab also a project in nested groups). It never infers scope
 // from task input or clone remotes. Order is config order; duplicates are kept
 // (callers compare, they do not count).
 func (p *Project) ForgeRepos() []string {
@@ -31,7 +31,7 @@ func (p *Project) ForgeRepos() []string {
 	candidates = append(candidates, p.GitHubApp.RepoAllowlist...)
 	var out []string
 	for _, r := range candidates {
-		if forge.ValidateIssueRepo(r) == nil {
+		if p.validateForgeRepo(r) == nil {
 			out = append(out, r)
 		}
 	}

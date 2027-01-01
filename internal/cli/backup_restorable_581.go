@@ -70,22 +70,17 @@ func openSecretsRoot(dir string) (*os.Root, error) {
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory (absent, or a link)", dir)
 	}
-	return os.OpenRoot(dir)
-}
-
-// createPrivateFile creates (or truncates) path at mode 0600 before anything
-// is written to it, so an archive is never readable by others, not even for
-// the moment before a chmod.
-func createPrivateFile(path string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the operator names the archive
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := f.Chmod(0o600); err != nil { // an existing file keeps its mode through O_TRUNC
-		_ = f.Close()
-		return err
+	// The service user may replace the directory between the look and the
+	// opening (GitHub #1410).
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%s was replaced while it was opened", dir)
 	}
-	return f.Close()
+	return root, nil
 }
 
 // restoreSecrets puts an archive's secrets/ back into secretsDir. The
@@ -98,19 +93,19 @@ func createPrivateFile(path string) error {
 // link is refused: a link the daemon user plants cannot carry a root write,
 // or a chown, outside it (commit security review of 54502c9b2).
 func restoreSecrets(staged, secretsDir string) (int, error) {
-	info, err := os.Lstat(secretsDir)
-	if err != nil || !info.IsDir() {
-		return 0, fmt.Errorf("%s is not a directory (absent, or a link): run provision first, which creates it with its owner, then restore", secretsDir)
+	root, err := openSecretsRoot(secretsDir)
+	if err != nil {
+		return 0, fmt.Errorf("%w: run provision first, which creates it with its owner, then restore", err)
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(".")
+	if err != nil {
+		return 0, err
 	}
 	uid, gid := -1, -1
 	if u, g, ok := fileowner.Owner(info); ok {
 		uid, gid = u, g
 	}
-	root, err := os.OpenRoot(secretsDir)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = root.Close() }()
 	n := 0
 	err = filepath.WalkDir(staged, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

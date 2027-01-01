@@ -12,7 +12,7 @@
                 <h1 class="text-xl font-semibold text-gray-100">Reminders</h1>
                 {{if .Available}}
                 <span class="text-sm text-gray-500">
-                    {{.Counts.Total}} total
+                    {{.Counts.Total}} {{if .More}}shown, there are more{{else if or .ReadFailed .Paginator.HasPrev}}on this page{{else}}total{{end}}
                     {{if gt .Counts.Pending 0}}<span class="text-amber-800 dark:text-amber-400">· {{.Counts.Pending}} pending</span>{{end}}
                     {{if gt .Counts.Fired 0}}<span class="text-emerald-800 dark:text-emerald-400">· {{.Counts.Fired}} fired</span>{{end}}
                     {{if gt .Counts.Cancelled 0}}<span class="text-gray-400">· {{.Counts.Cancelled}} cancelled</span>{{end}}
@@ -21,17 +21,15 @@
             </div>
 
             <p class="text-xs text-gray-500 max-w-3xl">
-                Scheduled reminders set via the dispatcher (chat or
-                <code class="font-mono text-gray-400">set_reminder</code> tool) or the
-                <code class="font-mono text-gray-400">vornikctl reminders</code> CLI.
-                One-shot rows fire once; recurring rows (↻ marker) re-arm to the next cron slot
-                after every delivery. The heartbeat sweeps due rows every 30s on the operator's
-                channel of record; cancel a pending row to stop it firing.
+                What you asked to be reminded of, and the jobs you scheduled: in chat, or with
+                <code class="font-mono text-gray-400">vornikctl reminders</code>.
+                ↻ marks one that repeats. Each is sent within about 30 seconds of its time, to the
+                chat it was made in. Pause or cancel one to stop it.
             </p>
 
             {{if not .Available}}
             <div class="glass rounded-xl border border-dark-700 p-10 text-center text-gray-500 text-sm">
-                Reminders are not configured on this deployment. The dispatcher_reminders table requires Postgres; SQLite deployments don't get the heartbeat.
+                Reminders are not available on this installation: they need a PostgreSQL database.
             </div>
             {{else}}
             <form method="get" action="/ui/reminders"
@@ -51,6 +49,9 @@
                 <button class="v-btn v-btn--primary">Filter</button>
             </form>
 
+            {{if .ReadFailed}}
+            <p role="alert" class="glass rounded-xl border border-dark-700 p-5 text-amber-700 dark:text-amber-300 text-sm">Some or all reminders could not be read, so this list is not complete. Reload to try again; the daemon log has the error.</p>
+            {{end}}
             {{if .Rows}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="overflow-x-auto">
@@ -129,9 +130,10 @@
                     </table>
                 </div>
             </div>
-            {{else}}
-            <div class="glass rounded-xl border border-dark-700 p-10 text-center text-gray-500 text-sm">No reminders match the filter.</div>
+            {{else if not .ReadFailed}}
+            <div class="glass rounded-xl border border-dark-700 p-10 text-center text-gray-500 text-sm">{{if or .FilterStatus .FilterProject}}No reminders match the filter.{{else}}You have no reminders.{{end}}</div>
             {{end}}
+            {{if or .Paginator.HasPrev .Paginator.HasNext}}{{template "pagination" .Paginator}}{{end}}
             {{end}}
         </div>
     </main>

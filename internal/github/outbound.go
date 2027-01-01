@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // defaultAPIBaseURL is GitHub's public REST endpoint. Tests
@@ -422,7 +424,7 @@ func parseGitHubSessionID(s string) (owner, repo string, number int, err error) 
 // messages.
 func truncateErrorBody(s string) string {
 	if len(s) > errorBodyExcerpt {
-		return s[:errorBodyExcerpt] + "..."
+		return textutil.TruncateBytes(s, errorBodyExcerpt) + "..."
 	}
 	return s
 }

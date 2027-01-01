@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/retention"
 )
 
@@ -55,10 +56,112 @@ func RunRetentionSweepSuite(t *testing.T, db *sql.DB, seedTime func(time.Time) a
 		f.t = t
 		f.pushConfigs()
 	})
+	t.Run("tasks: every ended status, CLOSED too (#1287)", func(t *testing.T) {
+		f.t = t
+		f.closedTasks()
+	})
 	t.Run("companion events: 7 days, retention floor; subscriptions kept (#1115)", func(t *testing.T) {
 		f.t = t
 		f.companionEvents()
 	})
+	t.Run("web chats: 30 days, both key forms; other channels stay (#1445)", func(t *testing.T) {
+		f.t = t
+		f.webChats()
+	})
+	t.Run("task messages: a question stays until its answer is due", func(t *testing.T) {
+		f.t = t
+		f.answeredQuestions()
+	})
+	t.Run("restricted records stay (#1474)", func(t *testing.T) {
+		f.t = t
+		f.restrictedRecords()
+	})
+}
+
+// webChats pins the step for GitHub #1445: a web chat goes 30 days after its last
+// write, with the links that name it. A chat of a person under an active Art 18
+// restriction stays, and so does every other channel's chat. SQLite stores no
+// chat and has no table: the step does nothing there.
+func (f *retentionFixture) webChats() {
+	t, ctx := f.t, context.Background()
+	var there bool
+	if err := f.db.QueryRowContext(ctx, `SELECT to_regclass('channel_sessions') IS NOT NULL`).Scan(&there); err != nil {
+		counts, err := f.sweeper().SweepHousekeeping(ctx)
+		if err != nil || counts.WebChats != 0 {
+			t.Errorf("without the table: %d, %v", counts.WebChats, err)
+		}
+		return
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+	person, restricted := uniqueID("ds_ret_chat"), uniqueID("ds_ret_chat_r")
+	for _, id := range []string{person, restricted} {
+		exec(`INSERT INTO data_subjects (id, display_name) VALUES ($1, 'Test Person')`, id)
+	}
+	t.Cleanup(func() {
+		for _, q := range []string{`DELETE FROM channel_sessions WHERE session_id LIKE '%' || $1`, `DELETE FROM data_subject_restrictions WHERE subject_id = $1`, `DELETE FROM data_subject_requests WHERE subject_id = $1`,
+			`DELETE FROM data_subject_links WHERE subject_id = $1`, `DELETE FROM data_subjects WHERE id = $1`} {
+			for _, id := range []string{person, restricted} {
+				if _, err := f.db.ExecContext(ctx, q, id); err != nil {
+					t.Errorf("clean up: %v", err)
+				}
+			}
+		}
+	})
+	request := uniqueID("dsreq")
+	exec(`INSERT INTO data_subject_requests (id, subject_id, kind, state) VALUES ($1, $2, 'restriction', 'verified')`, request, restricted)
+	exec(`INSERT INTO data_subject_restrictions (id, subject_id, request_id, ground, restricted_by) VALUES ($1, $2, $3, 'art18_1_a', 'test')`,
+		uniqueID("dsr"), restricted, request)
+	limit := f.now.AddDate(0, 0, -retention.WebChatDays)
+	due := 0
+	for _, c := range []struct {
+		kind, key, who string
+		at             time.Time
+		bare, goes     bool
+	}{
+		{"webchat", "member@a#alpha:", person, limit.Add(-time.Second), false, true},
+		{"webchat", "operator:", person, limit.Add(-time.Second), true, true},
+		{"webchat", "member@b#alpha:", person, limit.Add(time.Second), false, false},
+		{"webchat", "member@b:", person, limit.Add(time.Second), true, false},
+		{"webchat", "member@c#alpha:", restricted, f.daysAgo(400), false, false},
+		{"webchat", "member@c:", restricted, f.daysAgo(400), true, false},
+		{"telegram", "1", person, f.daysAgo(400), false, false},
+		{"slack", "T/C#", person, f.daysAgo(400), false, false},
+		{"email", "m", person, f.daysAgo(400), false, false},
+		{"github", "o/r#", person, f.daysAgo(400), false, false},
+	} {
+		id := c.key + c.who
+		f.seed("channel_sessions", "session_id", id, !c.goes, `INSERT INTO channel_sessions (kind, session_id, history, updated_at)
+			VALUES ($1, $2, '[]', $3)`, c.kind, id, f.seedTime(c.at))
+		row := c.kind + "/" + id
+		if c.bare {
+			row = id
+		}
+		f.seed("data_subject_links", "row_id", row, !c.goes, `INSERT INTO data_subject_links (subject_id, table_name, row_id, source, confidence, exclusivity)
+			VALUES ($1, 'channel_sessions', $2, 'operator', 'asserted', 'exclusive')`, c.who, row)
+		if c.goes {
+			due++
+		}
+	}
+	preview, err := f.sweeper().PreviewGlobal(ctx, retention.GlobalPolicy{})
+	if err != nil || preview.WebChats < due {
+		t.Errorf("preview: %d web chats, %v; want at least %d", preview.WebChats, err, due)
+	}
+	if preview.RestrictedWebChats < 2 {
+		t.Errorf("preview: %d web chats kept under a restriction, want at least the 2 seeded (#1474)", preview.RestrictedWebChats)
+	}
+	counts, err := f.sweeper().SweepHousekeeping(ctx)
+	if err != nil || counts.WebChats != preview.WebChats {
+		t.Errorf("sweep: %d web chats, %v; the preview said %d", counts.WebChats, err, preview.WebChats)
+	}
+	if counts.RestrictedWebChats != preview.RestrictedWebChats {
+		t.Errorf("sweep: %d web chats kept, the preview said %d", counts.RestrictedWebChats, preview.RestrictedWebChats)
+	}
+	f.verify()
 }
 
 // companionEvents pins the companion_events step (GitHub #1115, event-
@@ -166,6 +269,65 @@ func (f *retentionFixture) verify() {
 	f.expect = nil
 }
 
+// answeredQuestions: the answer's parent_id refuses the delete of its question on
+// PostgreSQL. With the window's end between the two, the whole statement failed
+// and no message of the project went (found at review of #1474, 2026-12-26).
+func (f *retentionFixture) answeredQuestions() {
+	project, task := uniqueID("ret-answer"), uniqueID("t")
+	f.seed("tasks", "id", task, true, `INSERT INTO tasks (id, project_id, status, payload, created_at, updated_at)
+		VALUES ($1, $2, 'RUNNING', '{}', $3, $3)`, task, project, f.seedTime(f.now))
+	message := func(kind string, age int, parent any, keep bool) string {
+		id := uniqueID("m")
+		f.seed("task_messages", "id", id, keep, `INSERT INTO task_messages (id, task_id, author_kind, message_kind, parent_id, content, created_at)
+			VALUES ($1, $2, 'operator', $3, $4, 'words', $5)`, id, task, kind, parent, f.seedTime(f.daysAgo(age)))
+		return id
+	}
+	message("answer", 89, message("checkpoint", 91, nil, true), true)
+	message("answer", 91, message("checkpoint", 92, nil, false), false)
+	message("message", 91, nil, false)
+	policy := retention.Policy{ProjectID: project, ToolAuditDays: 180,
+		TaskLLMUsageDays: 90, TasksDays: 60, ExecutionsDays: 60, ArtifactsDays: 60, ChatAuditDays: 90, TaskMessagesDays: 90,
+		MemoryIngestAuditDays: 90, MemoryPolicyEvalAllowDays: 30, MemoryPolicyEvalBlockDays: 365,
+		MemoryEvictionAuditDays: 365}
+	preview, err := f.sweeper().Preview(context.Background(), policy)
+	if err != nil || preview.TaskMessages != 3 {
+		f.t.Errorf("preview: %d messages, %v; want 3", preview.TaskMessages, err)
+	}
+	if _, err := f.sweeper().Sweep(context.Background(), policy); err != nil {
+		f.t.Error(err)
+	}
+	f.verify()
+}
+
+// closedTasks: the tasks sweep takes every task that has ended, a CLOSED one
+// too. Before GitHub #1287 its status list left CLOSED out, so a task the
+// operator closed was kept forever, with its chat origin row.
+func (f *retentionFixture) closedTasks() {
+	project := uniqueID("ret-closed")
+	task := func(status string, age int, keep bool) {
+		id, turn := uniqueID("t"), uniqueID("turn")
+		f.seed("chat_audit_log", "id", turn, keep, `INSERT INTO chat_audit_log (id, project_id, chat_id, ts)
+			VALUES ($1, $2, 'c', $3)`, turn, project, f.seedTime(f.daysAgo(200)))
+		f.seed("tasks", "id", id, keep, `INSERT INTO tasks (id, project_id, status, payload, chat_turn_id, created_at, updated_at)
+			VALUES ($1, $2, $3, '{}', $4, $5, $5)`, id, project, status, turn, f.seedTime(f.daysAgo(age)))
+	}
+	for _, s := range []persistence.TaskStatus{persistence.TaskStatusCompleted, persistence.TaskStatusFailed,
+		persistence.TaskStatusCancelled, persistence.TaskStatusClosed} {
+		task(string(s), 61, false)
+		task(string(s), 59, true)
+	}
+	for _, s := range persistence.CancellableTaskStatuses() { // not ended: kept, however old
+		task(string(s), 400, true)
+	}
+	if _, err := f.sweeper().Sweep(context.Background(), retention.Policy{ProjectID: project, ToolAuditDays: 180,
+		TaskLLMUsageDays: 90, TasksDays: 60, ExecutionsDays: 60, ArtifactsDays: 60, ChatAuditDays: 90,
+		MemoryIngestAuditDays: 90, MemoryPolicyEvalAllowDays: 30, MemoryPolicyEvalBlockDays: 365,
+		MemoryEvictionAuditDays: 365}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.verify()
+}
+
 func (f *retentionFixture) projectSteps() {
 	t := f.t
 	ctx := context.Background()
@@ -233,6 +395,21 @@ func (f *retentionFixture) projectSteps() {
 	tick("ae-thr-minus-1h", floor.Add(-time.Hour), false)
 	tick("ae-400d", f.daysAgo(400), false)
 
+	// GitHub #1454 (2026-12-30): intent_verdicts follows the tool-audit window,
+	// floor included (retention design, amendment of that date). Its arguments
+	// can name a person, and only deleting the project removed them.
+	verdict := func(name string, at time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("intent_verdicts", "id", id, keep, `INSERT INTO intent_verdicts
+			(id, project_id, tool_name, tool_args, heuristic_risk, heuristic_rec, final_risk, final_rec, created_at)
+			VALUES ($1, $2, 'send_mail', '{"to":"the plumber"}', 'medium', 'allow', 'medium', 'allow', $3)`,
+			id, project, f.seedTime(at))
+	}
+	verdict("iv-29d", f.daysAgo(29), true)
+	verdict("iv-thr-plus-1h", floor.Add(time.Hour), true)
+	verdict("iv-thr-minus-1h", floor.Add(-time.Hour), false)
+	verdict("iv-400d", f.daysAgo(400), false)
+
 	evaluation := func(name, decision string, at time.Time, keep bool) {
 		id := uniqueID(name)
 		f.seed("memory_policy_evaluations", "id", id, keep, `INSERT INTO memory_policy_evaluations
@@ -272,6 +449,7 @@ func (f *retentionFixture) projectSteps() {
 		{"agent_admin_refusals", preview.AgentAdminRefusals, swept.AgentAdminRefusals, 2},
 		{"memory_retrieval_audit", preview.MemoryRetrievalAudit, swept.MemoryRetrievalAudit, 2},
 		{"autonomy_evaluations", preview.AutonomyEvaluations, swept.AutonomyEvaluations, 2},
+		{"intent_verdicts", preview.IntentVerdicts, swept.IntentVerdicts, 2},
 		{"allow evaluations", preview.MemoryPolicyEvalAllow, swept.MemoryPolicyEvalAllow, 2},
 		{"block evaluations", preview.MemoryPolicyEvalBlock, swept.MemoryPolicyEvalBlock, 1},
 		{"artifacts", preview.Artifacts, swept.Artifacts, 2},
@@ -306,7 +484,7 @@ func (f *retentionFixture) globalSteps() {
 		f.seed("config_apply_journal", "id", id, keep, `INSERT INTO config_apply_journal
 			(id, proposal_id, state, op_digest, schema_version, deployment_root, affected_projects,
 			 writer_epoch, ops, pre_images, read_set, created_at, updated_at, terminal_at)
-			VALUES ($1, 'prop', $2, 'digest', 1, '/x', '[]', 1, '[]', '[]', '[]', $3, $3, $4)`,
+			VALUES ($1, $1, $2, 'digest', 1, '/x', '[]', 1, '[]', '[]', '[]', $3, $3, $4)`,
 			id, state, f.seedTime(f.daysAgo(100)), terminal)
 	}
 	journal("j-terminal-old", "APPLIED", f.seedTime(f.daysAgo(31)), false)
@@ -500,6 +678,24 @@ func (f *retentionFixture) companionOAuth() {
 	}
 	ticket("tk-old", f.daysAgo(2), false)
 	ticket("tk-young", f.now.Add(-time.Hour), true)
+	// GitHub #1430: nothing deleted these two. A question expired over a day ago
+	// goes, answered or not; the record of who allowed a memory goes after 97 days.
+	question := func(name string, expires time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("chat_memory_write_confirmations", "session_id", id, keep, `INSERT INTO chat_memory_write_confirmations
+			(channel, session_id, content_fingerprint, scope, operator_id, proposed_at, expires_at) VALUES ('telegram', $1, 'f', 'shared', 'telegram:1', $2, $2)`,
+			id, f.seedTime(expires))
+	}
+	question("cq-old", f.daysAgo(2), false)
+	question("cq-young", f.now.Add(-time.Hour), true)
+	allowed := func(name string, at time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("chat_memory_write_audit", "session_id", id, keep, `INSERT INTO chat_memory_write_audit
+			(channel, session_id, content_fingerprint, scope, operator_id, proposed_at, acknowledged_at, granted_at)
+			VALUES ('telegram', $1, 'f', 'shared', 'telegram:1', $2, $2, $2)`, id, f.seedTime(at))
+	}
+	allowed("ca-old", f.daysAgo(98), false)
+	allowed("ca-young", f.daysAgo(96), true)
 	// Device codes (GitHub #1024): expired over a day ago go; younger stay.
 	device("odev-old", active, f.daysAgo(2), false)
 	device("odev-young", active, f.now.Add(-time.Hour), true)
@@ -538,6 +734,9 @@ func (f *retentionFixture) companionOAuth() {
 	}
 	if counts.CallTickets != 1 {
 		t.Errorf("call tickets removed = %d, want 1", counts.CallTickets)
+	}
+	if counts.ChatMemoryConfirmations != 1 || counts.ChatMemoryAudit != 1 {
+		t.Errorf("chat memory questions removed = %d, records of who allowed one = %d, want 1 and 1", counts.ChatMemoryConfirmations, counts.ChatMemoryAudit)
 	}
 	if counts.OAuthRevokedFamilies != 1 {
 		t.Errorf("revocation marks removed = %d, want 1", counts.OAuthRevokedFamilies)
@@ -603,6 +802,8 @@ func (f *retentionFixture) pushConfigs() {
 
 	// Goes: a task ended 8 days ago with no actions.
 	config(task("pt-done", "COMPLETED", f.daysAgo(8)), old, false)
+	// Goes: a task closed 8 days ago; until 2026-12-24 its token stayed.
+	config(task("pt-closed", "CLOSED", f.daysAgo(8)), old, false)
 	// Goes: ...with an action executed 8 days ago.
 	settled := task("pt-done-executed", "COMPLETED", f.daysAgo(8))
 	action(settled, "executed", at(9), at(8), f.daysAgo(30))
@@ -631,8 +832,8 @@ func (f *retentionFixture) pushConfigs() {
 	if err != nil {
 		t.Errorf("SweepGlobal: %v", err)
 	}
-	if counts.A2APushConfigs != 4 {
-		t.Errorf("push configs removed = %d, want the 4 seeded above (pc-purged-old, pt-done, pt-done-executed, pt-done-final)", counts.A2APushConfigs)
+	if counts.A2APushConfigs != 5 {
+		t.Errorf("push configs removed = %d, want the 5 seeded above (pc-purged-old, pt-done, pt-closed, pt-done-executed, pt-done-final)", counts.A2APushConfigs)
 	}
 	f.verify()
 }

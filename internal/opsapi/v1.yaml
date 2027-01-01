@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Vornik operations API
-  version: 1.6.0
+  version: 1.7.0
   description: |
     The operations a hosting control plane calls on a managed Vornik instance,
     over the instance's operations listener, authenticated with the
@@ -92,6 +92,14 @@ components:
         chat_proxy: {type: integer}
         total: {type: integer}
         draining: {type: boolean}
+        tasks_held_until: {type: string, format: date-time, description: "Queued tasks do not start until then (1.7.0). Absent when they start as usual."}
+    TaskDrain:
+      type: object
+      required: [tasks_held]
+      properties:
+        tasks_held: {type: boolean}
+        since: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
     Drain:
       type: object
       required: [draining, shutting_down, total]
@@ -252,7 +260,7 @@ paths:
                 selected_use_case: {type: string}
       responses:
         '200':
-          description: The new session.
+          description: The operator's unfinished session, or a new one.
           content:
             application/json:
               schema:
@@ -629,6 +637,40 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {description: The daemon is shutting down.}
+  /api/v1/daemon/drain/tasks:
+    post:
+      operationId: daemonTaskDrain
+      summary: >-
+        Start no queued task for a bounded time (1.7.0, GitHub #1340); running
+        tasks finish and readiness does not change. A daemon before 1.7.0
+        answers 404.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttl_seconds: {type: integer, minimum: 1, maximum: 3600}
+      responses:
+        '200':
+          description: The task drain state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskDrain'}
+        '400': {description: An invalid ttl_seconds.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    delete:
+      operationId: daemonTaskUndrain
+      summary: Start queued tasks again.
+      responses:
+        '200':
+          description: The task drain state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskDrain'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /metrics:
     get:
       operationId: metrics

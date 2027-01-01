@@ -11,6 +11,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/mediakind"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Ollama-compatibility layer (2026-05-16). Translates Ollama's
@@ -428,6 +429,9 @@ func (s *Server) OllamaChat(w http.ResponseWriter, r *http.Request) {
 			"chat provider not configured")
 		return
 	}
+	if !s.authorizeModelCall(w, r, respondError) {
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatProxyBodyBytes+1))
 	if err != nil {
@@ -493,7 +497,7 @@ func (s *Server) OllamaChat(w http.ResponseWriter, r *http.Request) {
 		// are blocking Postgres writes that must not stall the client (see
 		// chat_proxy.go ChatCompletions). Detached context: r.Context()
 		// cancels on handler return. De-dup guard inside the recorders
-		// skips agent-originated calls (task/execution header set).
+		// skips an agent's own calls (isInternalAgentRequest).
 		telemetryCtx := context.WithoutCancel(r.Context())
 		cost := s.computeChatCallCost(req.Model, resp)
 		go func() {
@@ -579,6 +583,9 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 			"chat provider not configured")
 		return
 	}
+	if !s.authorizeModelCall(w, r, respondError) {
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatProxyBodyBytes+1))
 	if err != nil {
@@ -629,7 +636,7 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 			s.ollamaProviderError(w, req.Model, "generate", err)
 			return
 		}
-		// Cost metric. Agent calls (task/execution header set)
+		// Cost metric. An agent's own calls
 		// are skipped to avoid double-billing — same as the
 		// chat-completions + /api/chat paths.
 		s.recordChatAPIUsage(r.Context(), r, req.Model, resp)
@@ -644,7 +651,7 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		if resp != nil && len(resp.Choices) > 0 {
 			out.Response = resp.Choices[0].Message.Content
-			out.PromptEvalCount = resp.Usage.PromptTokens
+			out.PromptEvalCount = resp.InputTokens()
 			out.EvalCount = resp.Usage.CompletionTokens
 		}
 		out.TotalDuration = time.Since(startedAt).Nanoseconds()
@@ -685,7 +692,7 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		TotalDuration: time.Since(startedAt).Nanoseconds(),
 	}
 	if resp != nil {
-		final.PromptEvalCount = resp.Usage.PromptTokens
+		final.PromptEvalCount = resp.InputTokens()
 		final.EvalCount = resp.Usage.CompletionTokens
 	}
 	final.AIGenerated = s.ollamaMark(w, r, st.sent.String(), false)
@@ -710,7 +717,7 @@ func translateChatResponseToOllama(resp *chat.ChatResponse, model string, starte
 	if resp.Model != "" {
 		out.Model = resp.Model
 	}
-	out.PromptEvalCount = resp.Usage.PromptTokens
+	out.PromptEvalCount = resp.InputTokens()
 	out.EvalCount = resp.Usage.CompletionTokens
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
@@ -745,7 +752,7 @@ func truncateOllamaErr(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	return textutil.TruncateBytes(s, max) + "…"
 }
 
 // translateOllamaMessagesToInternal walks the wire-shape message

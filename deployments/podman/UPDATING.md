@@ -65,7 +65,7 @@ yet. Expect it to take longer than usual; that is the catch-up pass, not a hang.
 | Service | `vornik.service` (rootless `systemctl --user`) | `VORNIK_SERVICE` |
 | Config | `~/.config/vornik/config.yaml` | `VORNIK_CONFIG` |
 | Database | rootless podman container `vornik-postgres`, db/user `vornik` | `VORNIK_PG_CONTAINER` / `VORNIK_PG_DB` / `VORNIK_PG_USER` |
-| UI/API port | `8080` | `VORNIK_HTTP_PORT` |
+| UI/API port | the port in `vornik.env`, else `8080` | `VORNIK_HTTP_PORT` |
 | Build image | `docker.io/library/golang:1.26.12` | `VORNIK_GO_IMAGE` |
 
 Like the quickstart, it rebuilds `vornik` + `vornikctl` in an **ephemeral
@@ -115,7 +115,8 @@ updater, which has no gate: read that release's box yourself.
 2. **Backup** → `~/vornik-upgrade-backup-<UTC>/`: a full `pg_dump` (custom
    format), the current binaries (`*.prev`), `config.yaml`, and `STATE.txt`
    (the installed commit and version, the checkout's commit, and the DB
-   migration version).
+   migration version). Only your user can enter the folder. The folders of
+   earlier updates are closed to other users too.
 3. **Checkout + rebuild** — checks out the target ref and rebuilds CE binaries
    in the golang container, version-stamped via `-ldflags`.
 3b. **Obtain drifted images** — for every image this host's deployment uses,
@@ -127,16 +128,6 @@ updater, which has no gate: read that release's box yourself.
    created are removed on exit. This runs **before** the cutover and is
    **fatal** on failure, so a failure leaves the running install completely
    untouched rather than pairing a new daemon with an old image.
-3c. **Recreate the sidecars those images run in** — a rebuilt image changes
-   nothing already running, so every long-running container created from a
-   rebuilt image (the scraper, the broker sidecars) is recreated: a compose
-   service with `up -d --no-deps --force-recreate` against its own compose
-   file (the IB Gateway is never touched), a unit-run container by restarting
-   its unit. A `--health-on-failure` setting is carried over. Also before the
-   cutover and fatal on failure, and **not graceful**: a tool call in flight
-   against that sidecar fails at that moment, inside the same interruption
-   window the cutover already causes. The trading stack's environment file
-   is `VORNIK_TRADING_ENV` (default `~/.config/vornik/secrets/trading.env`).
 4. **Smoke check** — runs the new binary's `-version` before touching the
    service; a binary that can't start is caught before any swap.
 4b. **Config-class preflight** — runs the NEW binary's
@@ -152,15 +143,45 @@ updater, which has no gate: read that release's box yourself.
    check has to run from the NEW binary, here, and not at step 6.
 
    Step 6's `doctor` runs AFTER the swap. It diagnoses; it cannot prevent.
+4b2. **Database image check** (since 2027.1.0) — pulls the database image and
+   reads the compose file, before anything stops. If the image cannot be moved,
+   the update ends here and says what to set. `--no-db-image` skips it.
+4c. **Wait for running work** (since 2027.1.0) — queued tasks stay queued,
+   and the script waits up to 10 minutes for running steps and chat requests
+   to finish. `--drain-minutes N` changes the limit; `0` does not wait. The
+   update then goes on, also when work still runs: an interrupted step starts
+   again after the restart and costs the task no attempt. The wait needs an
+   admin API key, which it takes from `VORNIK_API_KEY` or from `shell-env.sh`
+   next to `config.yaml`; without one it says so and goes on. Queued tasks run
+   after the update.
+
+   The version you update FROM decides part of this. 2026.12.7 and older
+   cannot hold queued tasks, so the script waits for a moment with none
+   running, and a step they interrupt can cost an attempt or leave its task
+   `PAUSED`: resume such a task by hand.
+4d. **Recreate the sidecars those images run in** — a rebuilt image changes
+   nothing already running, so every long-running container created from a
+   rebuilt image (the scraper, the broker sidecars) is recreated: a compose
+   service with `up -d --no-deps --force-recreate` against its own compose
+   file (the IB Gateway is never touched), a unit-run container by restarting
+   its unit. A `--health-on-failure` setting is carried over. Also before the
+   cutover and fatal on failure. A tool call in flight against that sidecar
+   fails, so this comes after the wait of step 4c. The containers of running
+   tasks are left alone. The trading stack's environment file
+   is `VORNIK_TRADING_ENV` (default `~/.config/vornik/secrets/trading.env`).
 5. **Cutover** — stops the service, installs the new binaries, deploys config
    assets the release added (`scripts/config-deploy.sh`: it adds missing files,
    such as new templates, and never changes a file you have), and starts it.
    The shipped unit is `Type=notify` (since #898), so the start returns only
    once the daemon sent `READY=1`: migrations applied and listeners serving.
    A start that fails, or that is still not ready after `TimeoutStartSec`
-   (300 s), prints the rollback. A unit installed by an older quickstart is
-   `Type=simple`: the start returns at once and a hung boot is never timed
-   out. The update warns about it and names the command that installs the
+   (300 s), prints the rollback. Since 2027.1.0 the daemon asks for more time
+   while it upgrades the database, and logs `database upgrade started`, `still
+   running` and `finished`. While it says `still running`, wait: do not roll
+   back, even when the script has printed how. A start that was cut off in
+   between can be repeated: the upgrade goes on where it stopped. A unit
+   installed by an older quickstart is `Type=simple`: the start returns at once
+   and a hung boot is never timed out. The update warns about it and names the command that installs the
    shipped unit; the updater never rewrites the unit itself.
 
    **The database image** (since 2026.12.7): right after the service stops,
@@ -170,7 +191,9 @@ updater, which has no gate: read that release's box yourself.
    backup's `STATE.txt`), recreates only the `postgres` container, rebuilds
    the text indexes whose sort order a newer glibc changes, refreshes each
    database's collation version, and updates the `vector` extension. On this
-   project's reference host, 432 such indexes took about two minutes. If it
+   project's reference host, 432 such indexes took about two minutes. Database
+   settings missing from `deployments/podman/.env` are taken from the running
+   container and kept in the backup's `postgres.env`, readable by you only. If it
    fails before the rebuild, it goes back to the old image and the old
    service starts again. If `pg-image-step.sh` fails during the rebuild, the
    old service starts again on the new image and some text indexes are not
@@ -189,14 +212,16 @@ updater, which has no gate: read that release's box yourself.
    [Database dumps are pruned](#database-dumps-are-pruned) below. A failure
    here is a warning; the upgrade has already succeeded.
 8. **Scheduled backups** (since 2026.12.7, #1203) — runs
-   `install-backup-timer.sh`, which installs and enables the daily
+   `install-timer.sh`, which installs and enables the daily
    `vornik-backup.timer` when neither `vornik-backup.service` nor
    `vornik-backup.timer` exists in `~/.config/systemd/user`. An existing unit
    is left alone, and a failure is a warning. What the backup does, and how to
    turn it off: the storage and retention guide, "Scheduled backups".
+   The same script installs `vornik-deps.timer` (#1365), which keeps project
+   dependencies installed and removes old copies, and leaves it off. How to turn it on, and what to
+   know first: the zero-egress page, "Install by itself after every change".
 
-If a running/leased task is in flight, the script warns before the cutover
-(the restart interrupts it) — pass `--yes` to proceed anyway in automation.
+You need no quiet moment for an update: see step 4c.
 
 ### `--no-recreate-sidecars`
 

@@ -379,7 +379,7 @@ func TestOAuthAuthorize673_EnterpriseConnectsTheMembersOwnKey(t *testing.T) {
 	client := e.register()
 	b := e.browser()
 	b.cookies[authsession.SessionCookieName] = "tok-alice"
-	b.cookies[authsession.CSRFCookieName] = "csrf-alice-0123456789"
+	b.cookies[authsession.CSRFCookieName] = authsession.CSRFToken("tok-alice")
 	approve := func() string {
 		flow := b.start(client)
 		page := b.get(oauthConsentPath + "?flow=" + flow)
@@ -414,7 +414,7 @@ func TestOAuthAuthorize673_EnterpriseConnectsTheMembersOwnKey(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", origin673)
 	req.Host = strings.TrimPrefix(origin673, "https://")
-	req.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: "csrf-alice-0123456789"})
+	req.AddCookie(&http.Cookie{Name: authsession.CSRFCookieName, Value: authsession.CSRFToken("tok-alice")})
 	if rec := b.send(req); rec.Code != http.StatusForbidden {
 		t.Fatalf("an approval without the CSRF field: %d", rec.Code)
 	}

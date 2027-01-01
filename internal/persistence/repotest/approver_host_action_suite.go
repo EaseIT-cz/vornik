@@ -18,7 +18,7 @@ import (
 
 func (h *approverHarness) hostAction(id, ns string, created time.Time) persistence.AgentApprovalRequestRow {
 	return persistence.AgentApprovalRequestRow{ID: id, Namespace: ns, Kind: persistence.ApprovalKindHostAction,
-		Sentence: "Hermes (" + ns + ") wants to run a command its safety rules flagged: recursive delete.",
+		Sentence: "Hermes (" + ns + ") wants to run a command its safety rules flagged.",
 		Rendered: []byte(`{"kind":"host_action","request_id":"` + id + `"}`), RenderedSHA256: "sha-" + id,
 		Status: persistence.ApprovalPending, CreatedAt: created, ExpiresAt: created.Add(5 * time.Minute)}
 }

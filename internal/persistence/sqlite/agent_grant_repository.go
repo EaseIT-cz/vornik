@@ -83,7 +83,7 @@ func (r *AgentGrantRepository) UpsertIntegration(ctx context.Context, a persiste
 	} else if n == 0 {
 		return persistence.ErrAccountLabelTaken
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // CreateOwnedIntegration implements persistence.AgentGrantRepository: one
@@ -257,7 +257,7 @@ func (r *AgentGrantRepository) SuspendIntegrationTools(ctx context.Context, proj
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n == 1 {
-			return nil
+			return flushCommits(ctx, r.db)
 		}
 	}
 	return errors.New("persistence: suspend read tools: the row kept changing")
@@ -286,7 +286,7 @@ func (r *AgentGrantRepository) ListSuspendedIntegrations(ctx context.Context) ([
 func (r *AgentGrantRepository) MarkIntegrationRemoved(ctx context.Context, projectID, integration string, at time.Time) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE agent_integration_approvals SET removed_at = ? WHERE project_id = ? AND integration = ? AND removed_at IS NULL AND owner_user_id IS NULL`,
 		sqliteTime(at), projectID, integration)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // UpsertWorkflowReach implements persistence.AgentGrantRepository.
@@ -298,7 +298,7 @@ func (r *AgentGrantRepository) UpsertWorkflowReach(ctx context.Context, a persis
 			namespace = excluded.namespace, project_id = excluded.project_id, reach_hash = excluded.reach_hash,
 			approved_by_device = excluded.approved_by_device, approved_at = excluded.approved_at`,
 		a.WorkflowID, a.Namespace, a.ProjectID, a.ReachHash, a.ApprovedByDevice, sqliteTime(a.ApprovedAt))
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 func scanAgentWorkflow(s interface{ Scan(...interface{}) error }) (persistence.AgentWorkflowApproval, error) {
@@ -344,7 +344,7 @@ func (r *AgentGrantRepository) ListWorkflowReach(ctx context.Context, namespace 
 // DeleteWorkflowReach implements persistence.AgentGrantRepository.
 func (r *AgentGrantRepository) DeleteWorkflowReach(ctx context.Context, workflowID string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM agent_workflow_approvals WHERE workflow_id = ?`, workflowID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // UpsertCeiling implements persistence.AgentGrantRepository.
@@ -354,7 +354,7 @@ func (r *AgentGrantRepository) UpsertCeiling(ctx context.Context, b persistence.
 		ON CONFLICT (namespace) DO UPDATE SET ceiling_usd = excluded.ceiling_usd,
 			approved_by_device = excluded.approved_by_device, updated_at = excluded.updated_at`,
 		b.Namespace, b.CeilingUSD, b.ApprovedByDevice, sqliteTime(b.UpdatedAt))
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // GetCeiling implements persistence.AgentGrantRepository.
@@ -449,5 +449,5 @@ func (r *AgentGrantRepository) MarkModelDestinationRemoved(ctx context.Context, 
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return n > 0, flushCommits(ctx, r.db)
 }

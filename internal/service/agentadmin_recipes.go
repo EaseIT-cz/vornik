@@ -336,6 +336,8 @@ func (s *agentAdminService) credentialSteps(ctx context.Context, ns string, sp *
 			continue
 		case c.Status == "needs_reconnect":
 			sp.NextSteps = append(sp.NextSteps, "sign in again for "+c.Name+": call request_credential")
+		case c.Status == "unreadable":
+			sp.NextSteps = append(sp.NextSteps, "the sign-in "+c.Name+" is stored but cannot be read: ask the operator to restore this installation's key (store.key), or to disconnect it so that you can request it again")
 		case pending[key] != "":
 			sp.NextSteps = append(sp.NextSteps, "enter "+c.Name+" on your phone (request "+pending[key]+")")
 		case declined[key]:

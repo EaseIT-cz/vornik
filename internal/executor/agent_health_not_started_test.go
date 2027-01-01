@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,4 +76,26 @@ func runOneStepWithStartErr(t *testing.T, reg *agenthealth.Registry, startErr er
 	task := &persistence.Task{ID: "t", ProjectID: "p", CreatedAt: time.Now()}
 	_, _, _, err := e.executeWorkflowAttempt(context.Background(), task, exec, plan, time.Minute)
 	require.Error(t, err, "a step whose container cannot start must fail")
+}
+
+// GitHub #1252, found in review: a probe whose container does not start also
+// abstains, and kept the half-open permit: the model was rejected until the
+// daemon restarted. Driven through the executor, which decides to abstain.
+func TestAgentHealth1252_AProbeThatNeverStartedGivesThePermitBack(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Now()
+	advance := func() { mu.Lock(); now = now.Add(31 * time.Second); mu.Unlock() }
+	reg := agenthealth.NewRegistry(agenthealth.Config{
+		Health:  chat.HealthConfig{Window: time.Minute, MinSamples: 3, FailureRate: 0.5, OpenCooldown: 30 * time.Second},
+		Enabled: true,
+		Now:     func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+	})
+	for i := 0; i < 3; i++ {
+		reg.Record("primary-model", false, errors.New("PROVIDER_ERROR"))
+	}
+	advance()
+	runOneStepWithStartErr(t, reg, errors.New("podman run failed: image not known"), "x-probe-not-started")
+	advance()
+	permitted, probe, reject := reg.Gate("primary-model")
+	assert.True(t, permitted && probe, "a cooldown later the next caller must probe (got %v)", reject)
 }

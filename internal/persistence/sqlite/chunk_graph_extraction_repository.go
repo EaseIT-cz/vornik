@@ -25,6 +25,7 @@ func (r *ChunkGraphExtractionRepository) FetchUnextracted(ctx context.Context, l
 		SELECT id, project_id, content
 		FROM project_memory_chunks
 		WHERE needs_graph_extraction = 1
+		  AND NOT `+persistence.ReplacedChunkSQL+`
 		  AND `+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id")+`
 		ORDER BY created_at ASC
 		LIMIT ?`, limit)
@@ -119,25 +120,24 @@ func (r *ChunkGraphExtractionRepository) ResetTransientFailures(ctx context.Cont
 func (r *ChunkGraphExtractionRepository) PendingCount(ctx context.Context) (int, error) {
 	var n int
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM project_memory_chunks WHERE needs_graph_extraction = 1`,
+		`SELECT COUNT(*) FROM project_memory_chunks WHERE needs_graph_extraction = 1 AND NOT `+persistence.ReplacedChunkSQL+
+			` AND `+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id"),
 	).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
 }
 
-// Stats reads pending/done chunk counts + KG totals. SQLite has no
-// FILTER clause; we issue separate COUNT queries.
+// Stats reads pending/done chunk counts + KG totals.
 func (r *ChunkGraphExtractionRepository) Stats(ctx context.Context) (*persistence.KGStats, error) {
 	out := &persistence.KGStats{EntitiesByType: map[string]int{}}
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM project_memory_chunks WHERE needs_graph_extraction = 1`,
-	).Scan(&out.ChunksPending); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM project_memory_chunks WHERE needs_graph_extraction = 0`,
-	).Scan(&out.ChunksDone); err != nil {
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(needs_graph_extraction = 1), 0),
+		       COALESCE(SUM(needs_graph_extraction = 0), 0),
+		       COALESCE(SUM(needs_graph_extraction = 1 AND `+persistence.ReplacedChunkSQL+`), 0),
+		       COALESCE(SUM(needs_graph_extraction = 0 AND `+persistence.ReplacedChunkSQL+`), 0)
+		FROM project_memory_chunks`,
+	).Scan(&out.ChunksPending, &out.ChunksDone, &out.ReplacedPending, &out.ReplacedDone); err != nil {
 		return nil, err
 	}
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_entities`).Scan(&out.Entities); err != nil {
@@ -185,6 +185,7 @@ func (r *ChunkGraphExtractionRepository) ReflagChunksMissingEdges(ctx context.Co
 		FROM project_memory_chunks c
 		WHERE c.project_id = ?
 		  AND c.needs_graph_extraction = 0
+		  AND NOT ` + persistence.ReplacedChunkSQL + `
 		  AND NOT EXISTS (
 		    SELECT 1
 		    FROM knowledge_edges e, json_each(e.source_chunks) j

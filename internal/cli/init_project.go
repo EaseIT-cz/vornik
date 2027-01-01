@@ -267,11 +267,9 @@ func runInitProject(cmd *cobra.Command, args []string) error {
 			},
 		},
 		Permissions: registry.ProjectPermissions{
+			// No AllowedTools: the swarm's roles decide. A list here narrows
+			// every role further (GitHub #1275).
 			Secrets: []string{},
-			AllowedTools: []string{
-				"file_read", "file_write", "run_shell", "file_edit",
-				"read_many_files", "grep", "glob", "git_status", "git_diff", "git_log", "git_show",
-			},
 		},
 	}
 
@@ -401,7 +399,7 @@ func validateRenderedTemplate(configDir string, rendered map[string]string) erro
 		}
 	}
 	reg := newCLIRegistry(configDir)
-	if err := reg.Load(tmp); err != nil {
+	if err := reg.LoadEdited(configDir, tmp); err != nil {
 		return err
 	}
 	return nil
@@ -425,7 +423,7 @@ func validateGeneratedProject(configDir, projectPath string, data []byte) error 
 		return err
 	}
 	reg := newCLIRegistry(configDir)
-	if err := reg.Load(tmp); err != nil {
+	if err := reg.LoadEdited(configDir, tmp); err != nil {
 		return fmt.Errorf("generated project failed registry validation: %w", err)
 	}
 	return nil

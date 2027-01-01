@@ -84,3 +84,21 @@ func TestCheckWorkspaceCanonical_NoRoot(t *testing.T) {
 		t.Errorf("no-root should be OK; got %q", got.Status)
 	}
 }
+
+// Found at: e2e-lane, a fresh package install (2026-12-26): the row warned that
+// the workspaces folder does not exist, which is so until the first task.
+func TestCheckWorkspaceCanonical_NoFolderYetIsNoWarning(t *testing.T) {
+	h := &DoctorHandlers{workspacesRoot: filepath.Join(t.TempDir(), "workspaces")}
+	got := h.checkWorkspaceCanonical()
+	if got.Status != "SKIPPED" || !strings.Contains(got.Message, "0 workspaces examined") {
+		t.Errorf("got %s %q, want SKIPPED with its denominator", got.Status, got.Message)
+	}
+	// A path that is there and cannot be read as a folder still warns.
+	h.workspacesRoot = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(h.workspacesRoot, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.checkWorkspaceCanonical(); got.Status != "WARNING" {
+		t.Errorf("a file in the folder's place: %s, want WARNING", got.Status)
+	}
+}

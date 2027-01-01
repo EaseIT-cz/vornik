@@ -36,14 +36,14 @@ func TestHandleLeadHandoffFinalization_UsesDefaultMessageWhenResultEmpty(t *test
 		logger:   zerolog.Nop(),
 		notifier: notif,
 	}
-	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "exec1"}
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "cid1", nil)
 
 	require.Equal(t, 1, notif.calls)
 	assert.Same(t, task, notif.task)
 	assert.True(t, notif.success)
-	assert.Contains(t, notif.message, "AWAITING_INPUT")
+	assert.Contains(t, notif.message, "recommends closing")
 }
 
 func TestHandleLeadHandoffFinalization_OverridesMessageFromResult(t *testing.T) {
@@ -52,13 +52,13 @@ func TestHandleLeadHandoffFinalization_OverridesMessageFromResult(t *testing.T) 
 		logger:   zerolog.Nop(),
 		notifier: notif,
 	}
-	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "exec1"}
-	result := []byte(`{"message":"need approval on plan"}`)
+	result := []byte(`{"message":"all four parts are in"}`)
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "cid1", result)
 
 	require.Equal(t, 1, notif.calls)
-	assert.Equal(t, "need approval on plan", notif.message)
+	assert.Equal(t, "all four parts are in", notif.message)
 }
 
 func TestHandleLeadHandoffFinalization_InvalidJSONKeepsDefault(t *testing.T) {
@@ -67,17 +67,17 @@ func TestHandleLeadHandoffFinalization_InvalidJSONKeepsDefault(t *testing.T) {
 		logger:   zerolog.Nop(),
 		notifier: notif,
 	}
-	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "exec1"}
 	e.handleLeadHandoffFinalization(context.Background(), task, exec, "cid1", []byte(`{not-json`))
 
 	require.Equal(t, 1, notif.calls)
-	assert.Contains(t, notif.message, "AWAITING_INPUT")
+	assert.Contains(t, notif.message, "recommends closing")
 }
 
 func TestHandleLeadHandoffFinalization_NilNotifierIsSafe(t *testing.T) {
 	e := &Executor{logger: zerolog.Nop()} // no notifier
-	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
+	task := &persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusCompleted}
 	exec := &persistence.Execution{ID: "exec1"}
 	assert.NotPanics(t, func() {
 		e.handleLeadHandoffFinalization(context.Background(), task, exec, "cid1", nil)

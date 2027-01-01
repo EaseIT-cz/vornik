@@ -50,6 +50,25 @@ func (r *TaskWatcherRepository) GetWatchers(ctx context.Context, taskID string) 
 	return out, rows.Err()
 }
 
+// WatchedTasks returns the id of every task that has a watcher.
+func (r *TaskWatcherRepository) WatchedTasks(ctx context.Context) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT task_id FROM task_watchers ORDER BY task_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // RemoveWatchers clears every watcher row for taskID.
 func (r *TaskWatcherRepository) RemoveWatchers(ctx context.Context, taskID string) error {
 	_, err := r.db.ExecContext(ctx,

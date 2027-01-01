@@ -7,6 +7,7 @@
 package hostprobe
 
 import (
+	"encoding/json"
 	"os/exec"
 	"path"
 	"strings"
@@ -44,15 +45,30 @@ func (HostProber) UnitEnabled(name string) bool {
 // StackHasContainers reports whether a compose stack has any containers on
 // this host, running or stopped.
 func (HostProber) StackHasContainers(stack string) bool {
-	out, err := exec.Command("podman", "ps", "-a", "--format",
-		"{{index .Labels \""+composeConfigFilesLabel+"\"}}").Output()
+	// JSON, because no template reads one label on every podman: `index
+	// .Labels` fails on 6, `.Label` on 4.9 (GitHub #1688).
+	out, err := exec.Command("podman", "ps", "-a", "--format", "json").Output()
 	if err != nil {
 		// No podman, or it failed. Reporting "no containers" is the safe
 		// direction: the images are skipped rather than built against a
 		// host we cannot read.
 		return false
 	}
-	return stackMatchesConfigFiles(strings.Split(string(out), "\n"), stack)
+	return stackMatchesConfigFiles(configFiles(out), stack)
+}
+
+// configFiles reads the compose config-files label of each container in the
+// output of `podman ps --format json`.
+func configFiles(ps []byte) []string {
+	var containers []struct{ Labels map[string]string }
+	if json.Unmarshal(ps, &containers) != nil {
+		return nil
+	}
+	var values []string
+	for _, c := range containers {
+		values = append(values, c.Labels[composeConfigFilesLabel])
+	}
+	return values
 }
 
 // stackMatchesConfigFiles reports whether any compose config-files label value

@@ -14,6 +14,7 @@ func TestStepOutcomePoint_ParticipantsArePinned(t *testing.T) {
 	want := []string{
 		"output_file_contract",
 		"review_actions", // GitHub #751, reviewable-output design §6.12
+		"csv_files",      // GitHub #1372, missions design 10.28
 		"broker_egress",
 		"tool_contract",
 		"plausibility",

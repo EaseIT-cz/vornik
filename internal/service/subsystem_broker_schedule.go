@@ -8,6 +8,7 @@ import (
 
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/brokerschedule"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/persistence"
@@ -22,7 +23,10 @@ import (
 type BrokerScheduleSubsystem struct {
 	logger    zerolog.Logger
 	scheduler *brokerschedule.Scheduler
-	elector   *leaderelection.Elector
+	// keys runs the schedules broker keys proposed (§17.8, GitHub #1155),
+	// under the same elector; nil without their table.
+	keys    *brokerschedule.Scheduler
+	elector *leaderelection.Elector
 }
 
 // NewBrokerScheduleSubsystem builds the subsystem.
@@ -48,6 +52,9 @@ func (s *BrokerScheduleSubsystem) Build(deps *BuildDeps) error {
 		return SubsystemSkipped("the API server, registry or approval tables are not wired")
 	}
 	s.scheduler = brokerschedule.New(brokerschedule.Config{Source: scheduleSource{c: c}, Firer: scheduleFirer{c: c}, Logger: s.logger})
+	if c.keySchedulesWired() {
+		s.keys = brokerschedule.New(brokerschedule.Config{Source: keyScheduleSource{c: c}, Firer: keyScheduleFirer{c: c}, Logger: s.logger})
+	}
 	s.elector = c.initWorkerElector(s.Name())
 	return nil
 }
@@ -59,10 +66,16 @@ func (s *BrokerScheduleSubsystem) Start(ctx context.Context) error {
 	}
 	if s.elector != nil {
 		s.scheduler.SetLeaderGate(s.elector)
+		if s.keys != nil {
+			s.keys.SetLeaderGate(s.elector)
+		}
 		s.elector.BootstrapAcquire(ctx)
 		go s.elector.Run(ctx)
 	}
 	go s.scheduler.Run(ctx)
+	if s.keys != nil {
+		go s.keys.Run(ctx)
+	}
 	s.logger.Info().Msg("broker schedule started")
 	return nil
 }
@@ -96,6 +109,28 @@ func (s scheduleSource) Scheduled(ctx context.Context) ([]brokerschedule.Entry, 
 			}
 		}
 		out = append(out, e)
+	}
+	return out, nil
+}
+
+// approvedSchedulePushes is the push target of each approved schedule that has
+// one, for the doctor's push_credential_not_sent (GitHub #1759).
+func (c *Container) approvedSchedulePushes(ctx context.Context) ([]api.SchedulePush, error) {
+	entries, err := scheduleSource{c: c}.Scheduled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []api.SchedulePush
+	for _, e := range entries {
+		if !e.Approved {
+			continue
+		}
+		wf := c.Registry.GetWorkflow(e.WorkflowID)
+		if wf == nil || wf.Broker == nil || wf.Broker.Schedule == nil || wf.Broker.Schedule.Notify == nil {
+			continue
+		}
+		n := wf.Broker.Schedule.Notify
+		out = append(out, api.SchedulePush{ProjectID: agentadmin.ProjectOfWorkflow(wf.ID), URL: n.URL, TokenFrom: n.TokenFrom})
 	}
 	return out, nil
 }

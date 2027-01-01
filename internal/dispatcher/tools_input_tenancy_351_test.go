@@ -11,6 +11,9 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/artifacts/s3"
+	"vornik.io/vornik/internal/artifacts/s3/s3test"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
 	"vornik.io/vornik/internal/persistence/repotest"
@@ -217,4 +220,33 @@ func TestCreateTask_InputFiles_OwnerLookupErrorRefuses(t *testing.T) {
 func TestFlakyOwnerRepo_MissContract(t *testing.T) {
 	repotest.AssertMissRepo(t, "ArtifactRepository.Get", (&flakyOwnerRepo{}).Get)
 	repotest.AssertMissRepo(t, "ArtifactRepository.Get", (&stubArtifactRepoForResolve{}).Get)
+}
+
+// GitHub #1424 (found at review, 2026-12-25): with S3 storage an artifact_id
+// entry named a path that is on no disk, so create_task refused every file the
+// user had uploaded before.
+func TestCreateTask1424_AnArtifactIDOnS3(t *testing.T) {
+	base, server := t.TempDir(), s3test.NewClient()
+	server.Objects["snake/e/report.pdf"] = []byte("%PDF")
+	store, err := artifacts.New(artifacts.WithBasePath(base),
+		artifacts.WithBackend(s3.NewWithClient(s3.Options{Region: "r", Bucket: "b"}, server)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
+	te := &ToolExecutor{
+		registry: confineRegistry(t),
+		taskRepo: repo,
+		artifactRepo: &stubArtifactRepoForResolve{byID: map[string]*persistence.Artifact{
+			"art_1": {ID: "art_1", ProjectID: "snake", Name: "report.pdf", StoragePath: base + "/snake/e/report.pdf"}}},
+		artifactStore: store,
+		logger:        zerolog.Nop(),
+	}
+	res := createWithInputs(t, te, "art_1")
+	if repo.last == nil {
+		t.Fatalf("no task: %s", res.Content)
+	}
+	if len(server.Objects) != 2 {
+		t.Errorf("%d objects, want the file and its snapshot", len(server.Objects))
+	}
 }

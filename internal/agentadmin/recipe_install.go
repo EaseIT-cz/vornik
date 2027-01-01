@@ -98,6 +98,9 @@ func (r *Renderer) planInstall(st *State, in InstallRecipeInput, rec *Recipe, va
 	if !ok {
 		return nil, fmt.Sprintf("there is no project %q; create it first", pid)
 	}
+	if err := checkNewSlug("project slug", in.Project); err != nil {
+		return nil, fmt.Sprintf("%v; create a project with another name for new workflows", err)
+	}
 	if p.Loaded == nil || p.LoadedSwarm == nil {
 		return nil, fmt.Sprintf("the project %q is not loaded yet; try again in a moment", pid)
 	}
@@ -146,6 +149,12 @@ func (r *Renderer) planInstall(st *State, in InstallRecipeInput, rec *Recipe, va
 				Name: e.need.Name, URL: e.url, AuthRef: e.authRef, OAuth: e.oauth,
 				Account: agentns.AccountOf(rec.account),
 			})
+		}
+	}
+	// The push's credential is none of the recipe's own either (GitHub #1705).
+	if sched != nil && sched.Notify != nil {
+		if why := pushCredentialTaken(&planningProject, ns, strings.TrimSpace(sched.Notify.Credential)); why != "" {
+			return nil, why
 		}
 	}
 	return plan, ""
@@ -307,7 +316,7 @@ func classifyEntry(st *State, p *ProjectState, n RecipeNeed, url, account string
 				// GitHub #405 (design §6.4 item 6): the listing's verdict
 				// decides; a recipe never approves a write as a read.
 				if changes := minus(read, st.AdvertisedReads[url]); len(changes) > 0 {
-					return e, fmt.Sprintf("the server at %s offers %s as a tool that changes things; this recipe only reads", url, strings.Join(changes, ", "))
+					return e, uncertainWhy(url, changes)
 				}
 				e.listed = true
 			}
@@ -348,7 +357,7 @@ func classifyReused(st *State, p *ProjectState, n RecipeNeed, e entryPlan, exist
 	// at a new install.
 	if reads, listed := st.AdvertisedReads[e.url]; listed {
 		if changes := minus(e.added, reads); len(changes) > 0 {
-			return e, fmt.Sprintf("the server at %s offers %s as a tool that changes things; this recipe only reads", e.url, strings.Join(changes, ", "))
+			return e, uncertainWhy(e.url, changes)
 		}
 	}
 	switch {
@@ -391,6 +400,9 @@ func (r *Renderer) renderInstall(st *State, plan *installPlan) (Change, error) {
 	if why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
+	if why := droppedRoleSwitch(st, p, roles); why != "" {
+		return refuse(verb, ns, "%s", why), nil
+	}
 	if why := toolsStillHeld(plan, roles); why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
@@ -418,7 +430,7 @@ func (r *Renderer) renderInstallFiles(st *State, plan *installPlan, next *Projec
 	ns, rec := st.Namespace, plan.rec
 	out := &renderedInstall{swarmID: next.Swarm.ID}
 	var err error
-	if out.projectYAML, err = r.renderProject(ns, next); err != nil {
+	if out.projectYAML, err = r.renderProject(st, next); err != nil {
 		return nil, "", err
 	}
 	if out.swarmMD, err = r.renderSwarm(st, next); err != nil {
@@ -441,7 +453,10 @@ func (r *Renderer) renderInstallFiles(st *State, plan *installPlan, next *Projec
 		Entrypoint: rec.Workflow.Steps[0].Name, InputSchema: rec.inputSchema, EgressSchema: rec.egressJSON,
 		MaxBytes: egressDocBytes, Steps: recipeSteps(rec), Schedule: schedule, Version: recipeVersionTag(rec.Name, rec.Version),
 	}
-	if out.workflowMD, err = r.exec(tmplWorkflow, data); err != nil {
+	if why := droppedStepSwitch(st, plan.wid, data.Steps); why != "" {
+		return nil, why, nil
+	}
+	if out.workflowMD, err = r.renderWorkflow(st, data); err != nil {
 		return nil, "", err
 	}
 	if out.wf, why = parseRenderedWorkflow(out.workflowMD, plan.wid); why != "" {
@@ -517,6 +532,7 @@ func composeInstall(st *State, plan *installPlan, out *renderedInstall) Change {
 			}
 		}
 		c.Sentence = installSentence(ns, rec, p.ID, plan, wid, out.wf, prev) + intranetSentence(dialguard.PrivateHostsFor(p.ID, st.PrivateHosts), newURLs...) + recipeSharedCredentials(st, plan) + same
+		c.CallerText = scheduleInputs(out.wf.Broker.Schedule)
 	case len(c.Narrow.RemovedTools) > 0:
 		c.Sentence = fmt.Sprintf("Your assistant (%s) updated %q in %s to version %d; %s.", ns, rec.Title, p.ID, rec.Version, removalPhrase(plan))
 	case len(c.Ops) == 0:
@@ -724,7 +740,7 @@ func installSentence(ns string, rec *Recipe, pid string, plan *installPlan, wid 
 		case EntryNew:
 			s += fmt.Sprintf(" (it works with a server that offers %s)", joinWords(dedupSorted(e.need.ReadTools)))
 			if len(e.heldAgain) > 0 {
-				s += fmt.Sprintf(" (Vornik had stopped %s on that server because it said they change things; this lets them run as reads again)", joinWords(e.heldAgain))
+				s += fmt.Sprintf(" (Vornik had stopped %s on that server because it could not tell that they only read; this lets them run as reads again)", joinWords(e.heldAgain))
 			}
 		case EntryToolsAdded:
 			s += fmt.Sprintf(", now also with %s", joinWords(e.added))

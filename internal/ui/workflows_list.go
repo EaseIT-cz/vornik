@@ -14,6 +14,7 @@ type WorkflowsData struct {
 	Title       string
 	CurrentPage string
 	Rows        []WorkflowRow
+	MayCreate   bool // shows the way to /ui/workflows/new
 }
 
 // WorkflowRow is one row in the workflows table.
@@ -63,5 +64,7 @@ func (s *Server) WorkflowsList(w http.ResponseWriter, r *http.Request) {
 		workflows = s.projectReg.ListWorkflows()
 		usage = buildProjectUsage(s.projectReg.ListProjects())
 	}
-	s.render(w, "workflows.html", buildWorkflowsData(workflows, usage))
+	data := buildWorkflowsData(workflows, usage)
+	data.MayCreate = mayCreate(r, "/workflows/new")
+	s.render(w, "workflows.html", data)
 }

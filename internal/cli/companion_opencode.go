@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,9 +126,39 @@ func opencodePlugin(entry harnessconfig.Entry) ([]byte, error) {
 	return []byte(js), nil
 }
 
+// removeBundleTree removes from dst the files that the bundle's src holds, and the
+// directories that are then empty. left says that something else is still there: it
+// is the user's own, or from an earlier version of the companion (GitHub #1532).
+func removeBundleTree(src, dst string) (left bool, err error) {
+	var dirs []string
+	err = fs.WalkDir(opencodecompanion.Bundle, src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, filepath.FromSlash(path))
+		p := filepath.Join(dst, rel)
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, d := range slices.Backward(dirs) { // the deepest first
+		_ = os.Remove(d) // refuses a directory that is not empty
+	}
+	_, statErr := os.Lstat(dst)
+	return statErr == nil, nil
+}
+
 // writeBundleTree copies the embedded subtree src into dst, replacing dst.
 func writeBundleTree(src, dst string) error {
-	if err := os.RemoveAll(dst); err != nil {
+	if _, err := removeBundleTree(src, dst); err != nil {
 		return err
 	}
 	return fs.WalkDir(opencodecompanion.Bundle, src, func(path string, d fs.DirEntry, err error) error {
@@ -230,8 +261,13 @@ func runCompanionDisconnectOpenCode(out io.Writer) error {
 		}
 	}
 	for _, name := range opencodeSkills() {
-		if err := os.RemoveAll(filepath.Join(dir, "skills", name)); err != nil {
+		p := filepath.Join(dir, "skills", name)
+		left, err := removeBundleTree("skills/"+name, p)
+		if err != nil {
 			return err
+		}
+		if left {
+			_, _ = fmt.Fprintf(out, "%s holds files that the companion did not install; they were left alone.\n", p)
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(dir, opencodeSupportDir)); err != nil {

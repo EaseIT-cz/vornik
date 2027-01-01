@@ -15,6 +15,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/startedby"
 )
 
 type TasksData struct {
@@ -52,6 +53,9 @@ type TasksData struct {
 	// for tasks rendered in flat mode or with no parent/children.
 	// Drives the indented list view + "Subtasks (N)" pill.
 	Hierarchy map[string]TaskHierarchyMeta
+	// StartedBy says who started each task, by task id, as this viewer may
+	// read it (GitHub #1224).
+	StartedBy map[string]startedby.Starter
 	// Flat is true when the operator opted out of indented rendering
 	// via ?flat=1. Template uses it to switch column header /
 	// suppress the indent.
@@ -378,6 +382,7 @@ func (s *Server) Tasks(w http.ResponseWriter, r *http.Request) {
 		StatusCounts: statusCounts,
 		TotalCount:   totalCount,
 		Hierarchy:    hierarchy,
+		StartedBy:    s.startedBy(r.Context(), r, tasks...),
 		Flat:         flat,
 		NestedURL:    viewModeURL(r, false),
 		FlatURL:      viewModeURL(r, true),

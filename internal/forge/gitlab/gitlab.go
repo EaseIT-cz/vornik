@@ -27,6 +27,7 @@ const (
 )
 
 func init() {
+	forge.Describe(forge.ProviderGitLab, (*Provider)(nil))
 	forge.Register(forge.ProviderGitLab, func(cfg forge.Config) (forge.ForgeProvider, error) {
 		return New(cfg)
 	})
@@ -41,6 +42,8 @@ type Provider struct {
 	apiBase  string // baseURL + /api/v4
 	tokenEnv string
 	mention  string
+	// labelsOnOpen: forge.GitLabConfig.LabelsOnOpen.
+	labelsOnOpen bool
 
 	httpClient *http.Client
 	// token reads the access token at each call, so a rotated token
@@ -49,6 +52,9 @@ type Provider struct {
 	// self caches the token's user id (author.go).
 	selfMu sync.Mutex
 	self   int64
+	// issueMu keeps one close at a time, so its comment is posted once, and one
+	// label write that has to read the issue first.
+	issueMu sync.Mutex
 
 	// push publishes a branch; tests replace it.
 	push func(ctx context.Context, gitDir, branch, sha, token string) error
@@ -74,15 +80,22 @@ func New(cfg forge.Config) (*Provider, error) {
 		return nil, err
 	}
 	return &Provider{
-		baseURL:    base,
-		apiBase:    base + "/api/v4",
-		tokenEnv:   tokenEnv,
-		mention:    strings.TrimSpace(cfg.MentionHandle),
+		baseURL:  base,
+		apiBase:  base + "/api/v4",
+		tokenEnv: tokenEnv,
+		mention:  strings.TrimSpace(cfg.MentionHandle),
+
+		labelsOnOpen: g.LabelsOnOpen,
+
 		httpClient: client,
 		token:      func() string { return secretstore.Value(tokenEnv) },
 		push:       gitPush,
 	}, nil
 }
+
+// ClientForTest replaces the guarded client, which refuses loopback, so that a
+// test of another package can use a fake server.
+func ClientForTest(p *Provider, c *http.Client) { p.httpClient = c }
 
 // guardedClient dials through dialguard (AGENTS.md §8): public addresses
 // only, unless allowedCIDRs is set, which lets the instance's own host name
@@ -226,7 +239,14 @@ func (p *Provider) ClassifyEvent(_ http.Header, body []byte) (forge.ForgeJob, bo
 		return job, true
 	case "issue":
 		// Like GitHub, only a label is the maintainer's "handle this".
-		if oa.Action != "update" || oa.IID == 0 || !gainsLabel(pl) {
+		labelled := oa.Action == "update" && gainsLabel(pl)
+		if p.labelsOnOpen && oa.Action == "open" {
+			labelled = len(pl.Labels) > 0
+			// Only a Reporter labels an existing issue, but a guest can set labels
+			// while creating one, so the label alone proves nothing here.
+			job.NeedsTrustedAuthor, job.AuthorID = true, pl.User.ID
+		}
+		if oa.IID == 0 || !labelled {
 			return forge.ForgeJob{}, false
 		}
 		job.Action = "labeled"

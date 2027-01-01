@@ -429,7 +429,7 @@ func TestTaskRetry_ScopeGate_HXRequest_Rejected(t *testing.T) {
 func TestRenderInboxItemFragment_NoTaskRepo(t *testing.T) {
 	srv := &Server{}
 	rec := httptest.NewRecorder()
-	srv.renderInboxItemFragment(context.Background(), rec, "t1")
+	srv.renderInboxItemFragment(rec, httptest.NewRequest(http.MethodPost, "/", nil), "t1")
 	if rec.Body.Len() != 0 {
 		t.Errorf("expected empty body when taskRepo is nil, got %q", rec.Body.String())
 	}
@@ -441,7 +441,7 @@ func TestRenderInboxItemFragment_TaskNotFound(t *testing.T) {
 	}
 	srv := NewServer(WithTaskRepository(repo))
 	rec := httptest.NewRecorder()
-	srv.renderInboxItemFragment(context.Background(), rec, "gone")
+	srv.renderInboxItemFragment(rec, httptest.NewRequest(http.MethodPost, "/", nil), "gone")
 	if rec.Body.Len() != 0 {
 		t.Errorf("expected empty body for a task that no longer exists, got %q", rec.Body.String())
 	}
@@ -461,7 +461,7 @@ func TestRenderInboxItemFragment_CheckpointNoMetadata(t *testing.T) {
 	msgRepo := &uiTcStubMsgRepo{checkpoint: &persistence.TaskMessage{ID: "cp1"}} // no Metadata
 	srv := NewServer(WithTaskRepository(repo), WithTaskMessageRepository(msgRepo))
 	rec := httptest.NewRecorder()
-	srv.renderInboxItemFragment(context.Background(), rec, "t1")
+	srv.renderInboxItemFragment(rec, httptest.NewRequest(http.MethodPost, "/", nil), "t1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -487,7 +487,7 @@ func TestRenderInboxItemFragment_FailedAgedPastWindow(t *testing.T) {
 	}
 	srv := NewServer(WithTaskRepository(repo))
 	rec := httptest.NewRecorder()
-	srv.renderInboxItemFragment(context.Background(), rec, "t1")
+	srv.renderInboxItemFragment(rec, httptest.NewRequest(http.MethodPost, "/", nil), "t1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -508,7 +508,7 @@ func TestByStatusCategory(t *testing.T) {
 
 func TestNewAttentionItem_FailedGetsFixItURL(t *testing.T) {
 	now := time.Now()
-	task := &persistence.Task{ID: "t1", Status: persistence.TaskStatusFailed, CreatedAt: now, UpdatedAt: now}
+	task := &persistence.Task{ID: "t1", ProjectID: "p1", Status: persistence.TaskStatusFailed, CreatedAt: now, UpdatedAt: now}
 	c, ok := byStatusCategory(persistence.TaskStatusFailed)
 	if !ok {
 		t.Fatal("expected a Failed category")
@@ -517,8 +517,8 @@ func TestNewAttentionItem_FailedGetsFixItURL(t *testing.T) {
 	if !ok {
 		t.Fatal("expected ok=true for a fresh failure")
 	}
-	if item.FixItURL != "/ui/fixit/failed_task/t1" {
-		t.Errorf("FixItURL = %q, want /ui/fixit/failed_task/t1", item.FixItURL)
+	if item.FixItURL != "/ui/fixit/failed_task/t1?project=p1" {
+		t.Errorf("FixItURL = %q, want /ui/fixit/failed_task/t1?project=p1", item.FixItURL)
 	}
 }
 
@@ -560,7 +560,7 @@ func TestInbox_FailedItemHasFixItLinkAndRetryButton(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Inbox(rec, httptest.NewRequest(http.MethodGet, "/ui/inbox", nil))
 	body := rec.Body.String()
-	if !strings.Contains(body, `href="/ui/fixit/failed_task/t-failed"`) {
+	if !strings.Contains(body, `href="/ui/fixit/failed_task/t-failed?project=p1"`) {
 		t.Errorf("expected fix-it deep link in body:\n%s", body)
 	}
 	if !strings.Contains(body, "Help me fix this") {

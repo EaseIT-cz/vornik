@@ -71,7 +71,7 @@ func TestGitHubApp975_AHandMadeProjectBesideRegisteredAppsNeedsItsOwnAppID(t *te
 		appID int64
 		field string
 	}{
-		"no app_id":                 {0, "github_app.app_id"},
+		"no app_id":                 {0, "app_id: required"},
 		"a registered App's app_id": {22, "is a registered App"},
 	} {
 		p := handMade975(t, "hand", c.appID, "GH_975_C", "secret-hand")
@@ -81,7 +81,7 @@ func TestGitHubApp975_AHandMadeProjectBesideRegisteredAppsNeedsItsOwnAppID(t *te
 		}
 	}
 	// Review 3562 F1: an empty secret is refused where the set is built.
-	if _, err := handMadeAppSet([]*registry.Project{inboundOnlyProject("e")}, []github.Config{{AppID: 55}}, nil); err == nil ||
+	if err := handMadeAppFits(github.Config{AppID: 55}, registered975(), nil); err == nil ||
 		!strings.Contains(err.Error(), "webhook_secret_env") {
 		t.Fatalf("an empty hand-made secret entered the App set: %v", err)
 	}

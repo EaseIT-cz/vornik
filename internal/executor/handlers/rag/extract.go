@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 
+	"vornik.io/vornik/internal/artifacts"
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/extractor"
 	"vornik.io/vornik/internal/persistence"
@@ -40,6 +41,14 @@ type ExtractHandler struct {
 	registry     *extractor.Registry
 	runner       *extractor.Runner
 	artifactRepo artifactGetter
+	files        artifacts.FileSource // nil: files are local
+}
+
+// WithFiles sets the store that finds an artifact's file when it is not on
+// this disk (S3, GitHub #1424).
+func (h *ExtractHandler) WithFiles(files artifacts.FileSource) *ExtractHandler {
+	h.files = files
+	return h
 }
 
 // NewExtractHandler returns the "rag.extract" handler. Nil-safe
@@ -121,11 +130,18 @@ func (h *ExtractHandler) Execute(ctx context.Context, in executor.SystemStepInpu
 		if err != nil {
 			return executor.SystemStepResult{}, fmt.Errorf("rag.extract: no extractor for %q on artifact %s (%s)", mime, artifactID, art.Name)
 		}
+		path, done := art.StoragePath, func() {}
+		if h.files != nil {
+			if path, done, err = artifacts.LocalFile(ctx, h.files, art.ProjectID, art.StoragePath); err != nil {
+				return executor.SystemStepResult{}, fmt.Errorf("rag.extract: read %s (%s): %w", artifactID, art.Name, err)
+			}
+		}
 		row, err := h.runner.Run(ctx, in.Task.ProjectID, artifactID, ext, extractor.Source{
-			FilePath:     art.StoragePath,
+			FilePath:     path,
 			MimeType:     mime,
 			OriginalName: art.Name,
 		})
+		done()
 		if err != nil {
 			return executor.SystemStepResult{}, fmt.Errorf("rag.extract: extract %s: %w", artifactID, err)
 		}

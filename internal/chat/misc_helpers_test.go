@@ -13,7 +13,6 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 )
@@ -95,42 +94,6 @@ func TestQueuedProvider_CompleteWithToolsStream_PreservesCallback(t *testing.T) 
 	}
 	if got != "chunk-1" {
 		t.Errorf("stream output: got %q, want chunk-1", got)
-	}
-}
-
-// --- stream.readLimited -------------------------------------------------
-
-type fixedReader struct {
-	data []byte
-	off  int
-	err  error
-}
-
-func (r *fixedReader) Read(p []byte) (int, error) {
-	if r.off >= len(r.data) {
-		return 0, r.err
-	}
-	n := copy(p, r.data[r.off:])
-	r.off += n
-	return n, nil
-}
-
-func TestReadLimited_Truncates(t *testing.T) {
-	r := &fixedReader{data: []byte(strings.Repeat("a", 200))}
-	got, _ := readLimited(r, 32)
-	if len(got) != 32 {
-		t.Errorf("len = %d, want 32", len(got))
-	}
-}
-
-func TestReadLimited_PassesError(t *testing.T) {
-	wantErr := errors.New("eof")
-	r := &fixedReader{data: []byte("hi"), err: wantErr}
-	// First call returns "hi" + nil, but we don't iterate; readLimited
-	// just calls Read once.
-	got, _ := readLimited(r, 32)
-	if string(got) != "hi" {
-		t.Errorf("got %q, want hi", got)
 	}
 }
 

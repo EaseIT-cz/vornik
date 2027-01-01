@@ -33,7 +33,9 @@ func TestPages_OAuthSlotConnects(t *testing.T) {
 	phone.pairWith(code)
 	fc := &fakeConnect{}
 	f.svc.RegisterEffect(persistence.ApprovalKindCredentialSlot, func(context.Context, persistence.AgentApprovalRequestRow) error { return nil })
-	f.svc.RegisterValueEntry(persistence.ApprovalKindCredentialSlot, func(context.Context, *Device, persistence.AgentApprovalRequestRow, string, []byte) error { return nil })
+	f.svc.RegisterValueEntry(persistence.ApprovalKindCredentialSlot, func(context.Context, *Device, persistence.AgentApprovalRequestRow, string, []byte) (int, error) {
+		return 0, nil
+	})
 	f.svc.RegisterConnect(persistence.ApprovalKindCredentialSlot, fc)
 	for _, id := range []string{"apr_oauth", "apr_value"} {
 		if err := f.repo.CreateRequest(context.Background(), persistence.AgentApprovalRequestRow{ID: id, Kind: persistence.ApprovalKindCredentialSlot,

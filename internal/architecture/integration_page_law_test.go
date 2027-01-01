@@ -104,6 +104,12 @@ var integrationPageListed = map[string]pageListing{
 		"eventsAfter pages from the cursor to an empty page, keeping only the subjects the subtest wrote"},
 	"internal/persistence/postgres/companion_events_lock_integration_test.go|repo.ReadAfter(ctx, cursor, 100)": {pagePagedThrough,
 		"mine pages from the cursor to an empty page, keeping only the two subjects the test wrote"},
+	// GitHub #1665: the interface has no filter.
+	"internal/persistence/repotest/untested_reads_1665_suite.go|repo.List(ctx, 1000)": {pageOwnRowsFirst,
+		"overrides come newest first and the suite reads its own rows moments after writing them"},
+	// GitHub #1504: only proposalPagesAndCounts writes proposals of "pager".
+	"internal/persistence/repotest/proposal_suite.go|repo.List(ctx, persistence.ProposalListFilter{ProposedBy: \"pager\", Limit: 2, Offset: off})": {pagePagedThrough,
+		"the loop pages through the proposals of a proposer that no other test uses"},
 	// GitHub #864: t864 lives in a database the test creates for itself
 	// (bootstrapShapedDB), so no other test's rows exist there.
 	"internal/cli/restore_clean_864_integration_test.go|`SELECT id FROM t864 ORDER BY e <-> '[4,5,6]' LIMIT 1`": {pageResetFirst,
@@ -127,6 +133,9 @@ var integrationPageListed = map[string]pageListing{
 		"the call tests the limit itself: it asserts one row comes back, whichever"},
 	"internal/persistence/repotest/knowledge_reembed_459_suite.go|repo.ListMissingEmbedding(ctx, 0)": {pageUnbounded,
 		"a limit of 0 lists every vectorless entity (ListMissingEmbedding's contract), so other tests' rows cannot push the subtest's out"},
+	// GitHub #250: a request on the approver phone has no project to scope by.
+	"internal/persistence/repotest/activity_suite.go|h.Activity.PhoneDecisions(ctx, since, 20)": {pageOwnRowsFirst,
+		"the read is newest first and the subtest's rows are decided two days in the future"},
 	// GitHub #806: the dismiss cases run on the approver suite's fresh
 	// repository too.
 	"internal/persistence/repotest/approver_dismiss_806_suite.go|h.repo.ListApplyFailedSince(h.ctx, h.now.Add(-7*24*time.Hour), 20)": {pageResetFirst,
@@ -155,6 +164,8 @@ var integrationPageListed = map[string]pageListing{
 		"asserts properties of each returned execution, never membership"},
 	"internal/persistence/repotest/backend_debt_suites.go|repo.List(ctx, 500)": {pageOwnRowsFirst,
 		"updated_at DESC; both profiles were just upserted"},
+	"internal/persistence/repotest/backend_debt_suites.go|repo.List(context.Background(), persistence.AdminAuditFilter{Action: action, PageSize: 5})": {pageOrderingIndependent,
+		"the filter is an action name made for this one test, so no other row matches"},
 	"internal/persistence/repotest/backend_debt_suites.go|repo.List(ctx, 1)": {pageLimitIsSubject,
 		"asserts the page holds one row"},
 	"internal/persistence/repotest/broker_action_suite.go|h.repo.ListByStatus(h.ctx, \"broker-p\", persistence.BrokerActionPending, 100)": {pageOrderingIndependent,
@@ -177,6 +188,16 @@ var integrationPageListed = map[string]pageListing{
 		"the callee replaces only limit <= 0; older fire_at sorts first"},
 	"internal/persistence/postgres/reminder_task_transitions_integration_test.go|repo.LeaseDue(ctx, time.Now(), 1_000_000)": {pageUnbounded,
 		"the callee replaces only limit <= 0; older fire_at sorts first"},
+	"test/integration/reminder_ended_1250_test.go|rems.LeaseDue(ctx, time.Now(), 1_000_000)": {pageUnbounded,
+		"the callee replaces only limit <= 0; older fire_at sorts first"},
+	"test/integration/reminder_released_1258_test.go|f.rems.ReminderRepository.LeaseDue(ctx, time.Now(), 1_000_000)": {pageUnbounded,
+		"the callee replaces only limit <= 0; older fire_at sorts first"},
+	"test/integration/reminder_released_1258_test.go|r.ReminderRepository.ListAwaitingEnded(ctx, before, 1_000_000)": {pageUnbounded,
+		"the callee replaces only limit <= 0; the test keeps its own rows from the whole list"},
+	"test/integration/reminder_released_1258_test.go|n.ReleaseEnded(ctx, time.Now().Add(time.Hour), 100)": {pageUnbounded,
+		"the test's repository wrapper ignores the limit and lists every row, then keeps its own"},
+	"test/integration/reminder_released_1258_test.go|f.rems.ListAwaitingEnded(ctx, before, 0)": {pageUnbounded,
+		"the test's wrapper ignores the limit and lists every row, then keeps its own"},
 	"internal/persistence/postgres/reminder_stuck_firing_integration_test.go|repo.ReclaimStuckFiring(ctx, cutoff, 1_000_000)": {pageUnbounded,
 		"absence assertions: the row would sort last by fired_at, so only an unbounded page can show it absent"},
 	"internal/persistence/repotest/data_subject_suites.go|s.ListSubjects(ctx, 500)": {pageOwnRowsFirst,

@@ -2,8 +2,8 @@ package chat
 
 import "context"
 
-// ReasoningDefaultProvider puts a model's configured reasoning level on a
-// request context that carries none (reasoning control design, amendment
+// ReasoningDefaultProvider puts a model's configured reasoning level, and its
+// thinking cap (GitHub #1259), on a request context that carries none (reasoning control design, amendment
 // 2026-12-05, GitHub #1017). runtime.agent_llm.model_limits.<model>.reasoning
 // reached agent roles only, through the agent's environment; the daemon's own
 // chat calls carried no level and ran at the model's default reasoning. The
@@ -12,20 +12,28 @@ import "context"
 // sent by the agent, or a caller's own, such as the memory extractor's.
 type ReasoningDefaultProvider struct {
 	inner    Provider
-	defaults map[string]string // model -> level (off, low, medium, high)
+	defaults map[string]ReasoningDefault // by model
+}
+
+// ReasoningDefault is one model's model_limits reasoning: its level and its
+// thinking cap (GitHub #1259). "" and 0 are unset.
+type ReasoningDefault struct {
+	Level        string
+	BudgetTokens int
 }
 
 // NewReasoningDefaultProvider wraps inner. An empty map wraps nothing.
-func NewReasoningDefaultProvider(inner Provider, defaults map[string]string) Provider {
+func NewReasoningDefaultProvider(inner Provider, defaults map[string]ReasoningDefault) Provider {
 	return &ReasoningDefaultProvider{inner: inner, defaults: defaults}
 }
 
 func (r *ReasoningDefaultProvider) withDefault(ctx context.Context) context.Context {
-	if ReasoningEffortFromContext(ctx) != "" {
-		return ctx
+	def := r.defaults[r.inner.Model()]
+	if ReasoningEffortFromContext(ctx) == "" {
+		ctx = WithReasoningEffort(ctx, def.Level)
 	}
-	if level := r.defaults[r.inner.Model()]; level != "" {
-		return WithReasoningEffort(ctx, level)
+	if ReasoningBudgetFromContext(ctx) == 0 {
+		ctx = WithReasoningBudget(ctx, def.BudgetTokens)
 	}
 	return ctx
 }

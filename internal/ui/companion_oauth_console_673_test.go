@@ -129,7 +129,7 @@ func TestProjectKeys673_RevokeOneClientAudited(t *testing.T) {
 			row = &c.audit.rows[i]
 		}
 	}
-	if row == nil || row.Target != gone || row.Source != "ui" || row.Principal != keysActor(withAdminUI(httptest.NewRequest("GET", "/", nil))) {
+	if row == nil || row.Target != gone || row.Source != "ui" || row.Principal != adminPrincipal(withAdminUI(httptest.NewRequest("GET", "/", nil))) {
 		t.Fatalf("audit row = %+v", row)
 	}
 }
@@ -294,7 +294,7 @@ func TestAccount673_RevokesTheUsersOwnClient(t *testing.T) {
 			row = &a.audit.rows[i]
 		}
 	}
-	if row == nil || row.Principal != "session:user_alice" || row.Source != "ui" || row.Target != gone {
+	if row == nil || row.Principal != "console:user_alice" || row.Source != "ui" || row.Target != gone {
 		t.Fatalf("audit row = %+v", row)
 	}
 	if rec := a.revoke(k, "oac_made_up"); rec.Code != http.StatusSeeOther || len(a.refusals()) != 0 {
@@ -324,7 +324,7 @@ func TestAccount673_AnotherUsersKeyAndANonConnectorKeyAre404(t *testing.T) {
 		}
 	}
 	refused := a.refusals()
-	if len(refused) != 2 || refused[0].Principal != "session:user_alice" || refused[0].Target != bc || refused[0].IP != "198.51.100.50" ||
+	if len(refused) != 2 || refused[0].Principal != "console:user_alice" || refused[0].Target != bc || refused[0].IP != "198.51.100.50" ||
 		strings.Contains(strings.ToLower(refused[0].After), "token") {
 		t.Fatalf("refusal rows = %+v", refused)
 	}

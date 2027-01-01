@@ -66,8 +66,9 @@ Environment=VORNIK_RESTART_ON_EXIT=1
 RestartSec=3
 # Must exceed VORNIK_DB_WAIT_SECONDS: TimeoutStartSec covers ExecStartPre and
 # the daemon's boot up to READY=1 together (Type=notify), so a short value
-# would kill the gate mid-wait and leave DB migrations no room either. A boot
-# still not ready at 300 s is killed, and Restart=on-failure tries again.
+# would kill the gate mid-wait. A boot still not ready at 300 s is killed, and
+# Restart=on-failure tries again. While the daemon upgrades the database it asks
+# for 5 more minutes every 15 s, so a long migration is not killed.
 TimeoutStartSec=300
 
 [Install]

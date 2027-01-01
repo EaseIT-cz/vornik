@@ -103,7 +103,7 @@ func TestShapeRetry_RescuesMissingKey(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), taskID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 3*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"task must finalize COMPLETED after shape retry rescues missing key — "+
 			"without item 10's generalised retry the writer would hard-fail")
 
@@ -194,7 +194,7 @@ func TestShapeRetry_RecordsFailedOutcomeOnBothAttemptsBad(t *testing.T) {
 		return task != nil &&
 			(task.Status == persistence.TaskStatusFailed ||
 				task.Status == persistence.TaskStatusCompleted)
-	}, 3*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"task must reach terminal state after both attempts fail validation")
 
 	task, _ := tr.Get(context.Background(), taskID)

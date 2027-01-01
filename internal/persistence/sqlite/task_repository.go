@@ -72,7 +72,7 @@ const taskSelectColumns = `id, project_id, workflow_id, idempotency_key, parent_
 		lease_id, leased_at, leased_by, lease_expires_at,
 		attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
 		brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id,
-		chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin`
+		chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id`
 
 // Create inserts a new task row.
 func (r *TaskRepository) Create(ctx context.Context, task *persistence.Task) error {
@@ -104,14 +104,35 @@ func (r *TaskRepository) Create(ctx context.Context, task *persistence.Task) err
 	if err := persistence.ValidateStoredTaskBudget(task.BudgetUSD); err != nil {
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `
+	// GitHub #1230: a task of a mission passes the mission's rule in the
+	// creating transaction.
+	if err := persistence.InheritMission(ctx, r.db, task); err != nil {
+		return err
+	}
+	if task.MissionID == nil {
+		return insertTask(ctx, r.db, task)
+	}
+	return persistence.RunInTx(ctx, r.db, func(x DBTX) error {
+		day := sqliteTime(time.Now().UTC().Truncate(24 * time.Hour))
+		if err := persistence.AdmitMissionTask(ctx, x, task, day); err != nil {
+			return err
+		}
+		if err := insertTask(ctx, x, task); err != nil {
+			return err
+		}
+		return persistence.CopyMissionSources(ctx, x, task)
+	})
+}
+
+func insertTask(ctx context.Context, x DBTX, task *persistence.Task) error {
+	_, err := x.ExecContext(ctx, `
 		INSERT INTO tasks (
 			id, project_id, workflow_id, idempotency_key, parent_task_id, creation_source,
 			delegation_mode, status, priority, payload, dependencies,
 			lease_id, leased_at, leased_by, lease_expires_at,
 			attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-			chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.ID, task.ProjectID, task.WorkflowID, task.IdempotencyKey, task.ParentTaskID, string(task.CreationSource),
 		nullableDelegationMode(task.DelegationMode), string(task.Status), task.Priority,
 		nullableBlob(task.Payload), sqliteStringArray(task.Dependencies),
@@ -119,7 +140,7 @@ func (r *TaskRepository) Create(ctx context.Context, task *persistence.Task) err
 		task.Attempt, task.MaxAttempts, task.LastError, task.LastErrorClass,
 		sqliteTime(task.CreatedAt), sqliteTime(task.UpdatedAt),
 		task.ChatTurnID, task.BudgetUSD, task.CreatedByAPIKeyID, task.CreatedByActor,
-		nullableGoalOrigin(task.GoalOrigin),
+		nullableGoalOrigin(task.GoalOrigin), task.MissionID, task.CrossProjectCallID,
 	)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		// A second task with the same (project, idempotency key) or id: the
@@ -352,19 +373,36 @@ func appendTaskFilterWhere(b *strings.Builder, args []any, filter persistence.Ta
 		b.WriteString(" AND json_valid(payload) AND json_type(payload, '$.taskType') = 'text' AND json_extract(payload, '$.taskType') = ?")
 		args = append(args, *filter.TaskType)
 	}
+	if filter.MissionID != nil {
+		b.WriteString(" AND mission_id = ?")
+		args = append(args, *filter.MissionID)
+	}
 	if filter.CreationSource != nil {
 		b.WriteString(" AND creation_source = ?")
 		args = append(args, string(*filter.CreationSource))
 	}
+	if filter.DueBy != nil {
+		b.WriteString(" AND expected_by <= ?")
+		args = append(args, sqliteTime(*filter.DueBy))
+	}
+	if filter.HasMessageKind != nil {
+		b.WriteString(" AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = tasks.id AND m.message_kind = ?)")
+		args = append(args, *filter.HasMessageKind)
+	}
 	return args
 }
 
-// List returns tasks matching filter, newest-first.
+// List returns tasks matching filter, newest-first (longest overdue first
+// with DueBy).
 func (r *TaskRepository) List(ctx context.Context, filter persistence.TaskFilter) ([]*persistence.Task, error) {
 	var b strings.Builder
 	b.WriteString(`SELECT ` + taskSelectColumns + ` FROM tasks WHERE 1=1`)
 	args := appendTaskFilterWhere(&b, make([]any, 0, 3), filter)
-	b.WriteString(" ORDER BY created_at DESC, id DESC")
+	if filter.DueBy != nil {
+		b.WriteString(" ORDER BY expected_by, id")
+	} else {
+		b.WriteString(" ORDER BY created_at DESC, id DESC")
+	}
 	if filter.PageSize > 0 {
 		b.WriteString(" LIMIT ?")
 		args = append(args, filter.PageSize)
@@ -659,6 +697,15 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 		return nil, fmt.Errorf("sqlite: LeaseTask requires *sql.DB (got %T) — Tx-wrapped repos can read but not lease", r.db)
 	}
 
+	// Look before taking the write lock. The scheduler asks on every poll,
+	// and SQLite's waiting writers are not queued: they try again every
+	// 100 ms, so a poll that locks each time can keep the lock from a run's
+	// own writes for seconds (GitHub #1517). Readers block nobody. The pick
+	// that counts is made again under the lock below.
+	if _, err := pickLeaseCandidate(ctx, db, opts); err != nil {
+		return nil, err
+	}
+
 	// BEGIN IMMEDIATE — SQLite's writer-lock acquisition mode. It
 	// comes from the DSN's _txlock=immediate (sqlite.go), NOT from the
 	// Isolation below: modernc.org/sqlite ignores TxOptions.Isolation,
@@ -671,12 +718,52 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 	}
 	defer func() { _ = tx.Rollback() }() // no-op if Commit() succeeded
 
+	chosenID, err := pickLeaseCandidate(ctx, tx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	expiresAt := now.Add(time.Duration(opts.LeaseDurationSeconds) * time.Second)
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET status = 'LEASED',
+		    lease_id = ?,
+		    leased_at = ?,
+		    leased_by = ?,
+		    lease_expires_at = ?,
+		    updated_at = ?
+		WHERE id = ?`,
+		leaseID, sqliteTime(now), opts.LeaseHolder, sqliteTime(expiresAt), sqliteTime(now), chosenID,
+	); err != nil {
+		return nil, fmt.Errorf("sqlite: update leased task: %w", err)
+	}
+
+	// Re-SELECT the post-UPDATE row so the caller sees the lease
+	// columns populated. SQLite 3.35+ supports UPDATE RETURNING
+	// but using a plain SELECT keeps the path debuggable in
+	// older SQLite builds; the row is already locked under tx.
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, chosenID)
+	task, err := scanSqliteTask(row)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: rescan leased task: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("sqlite: commit lease tx: %w", err)
+	}
+	return task, nil
+}
+
+// pickLeaseCandidate returns the queued task LeaseTask takes next, or
+// ErrNoTasksAvailable. It only reads.
+func pickLeaseCandidate(ctx context.Context, x DBTX, opts persistence.LeaseOptions) (string, error) {
 	// Per-project concurrency limits: build a comma-joined list
 	// of project_ids whose active count (LEASED + RUNNING + QUEUED
 	// with non-null lease_id) is at-or-above their cap.
-	overCapProjects, err := computeOverCapProjects(ctx, tx, opts.ProjectConcurrencyLimits)
+	overCapProjects, err := computeOverCapProjects(ctx, x, opts.ProjectConcurrencyLimits)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: compute over-cap projects: %w", err)
+		return "", fmt.Errorf("sqlite: compute over-cap projects: %w", err)
 	}
 
 	// Candidate query. Mirrors the Postgres shape minus
@@ -722,16 +809,18 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 			args = append(args, id)
 		}
 	}
+	b.WriteString(persistence.MissionLeaseCapSQL)
 	// Dependency gating belongs in SQL, not in a bounded candidate
 	// scan. The previous implementation fetched the first 64 queued
 	// rows and filtered dependencies in Go, which starved a runnable
-	// task sitting behind enough blocked siblings.
+	// task sitting behind enough blocked siblings. CLOSED is done, as for a
+	// waiting parent (GitHub #1540).
 	b.WriteString(`
 		AND NOT EXISTS (
 			SELECT 1
 			FROM json_each(tasks.dependencies) AS dep
 			LEFT JOIN tasks d ON d.id = dep.value
-			WHERE d.id IS NULL OR d.status <> 'COMPLETED'
+			WHERE d.id IS NULL OR d.status NOT IN ('COMPLETED', 'CLOSED')
 		)`)
 	// Order: project_priority (when configured) → task priority → created_at.
 	// SQLite's CASE expression substitutes the priority CTE for
@@ -755,50 +844,20 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 	b.WriteString(" LIMIT 1")
 
 	var chosenID string
-	if err := tx.QueryRowContext(ctx, b.String(), args...).Scan(&chosenID); err != nil {
+	if err := x.QueryRowContext(ctx, b.String(), args...).Scan(&chosenID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, persistence.ErrNoTasksAvailable
+			return "", persistence.ErrNoTasksAvailable
 		}
-		return nil, fmt.Errorf("sqlite: query candidate: %w", err)
+		return "", fmt.Errorf("sqlite: query candidate: %w", err)
 	}
-
-	now := time.Now().UTC()
-	expiresAt := now.Add(time.Duration(opts.LeaseDurationSeconds) * time.Second)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE tasks
-		SET status = 'LEASED',
-		    lease_id = ?,
-		    leased_at = ?,
-		    leased_by = ?,
-		    lease_expires_at = ?,
-		    updated_at = ?
-		WHERE id = ?`,
-		leaseID, sqliteTime(now), opts.LeaseHolder, sqliteTime(expiresAt), sqliteTime(now), chosenID,
-	); err != nil {
-		return nil, fmt.Errorf("sqlite: update leased task: %w", err)
-	}
-
-	// Re-SELECT the post-UPDATE row so the caller sees the lease
-	// columns populated. SQLite 3.35+ supports UPDATE RETURNING
-	// but using a plain SELECT keeps the path debuggable in
-	// older SQLite builds; the row is already locked under tx.
-	row := tx.QueryRowContext(ctx,
-		`SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, chosenID)
-	task, err := scanSqliteTask(row)
-	if err != nil {
-		return nil, fmt.Errorf("sqlite: rescan leased task: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("sqlite: commit lease tx: %w", err)
-	}
-	return task, nil
+	return chosenID, nil
 }
 
 // computeOverCapProjects returns project IDs whose active task
 // count is at or above their configured concurrency limit. WAITING_
 // FOR_CHILDREN excluded to match Postgres semantics — a parent
 // yielding to its delegated child doesn't occupy a runtime slot.
-func computeOverCapProjects(ctx context.Context, tx *sql.Tx, limits map[string]int) ([]string, error) {
+func computeOverCapProjects(ctx context.Context, tx DBTX, limits map[string]int) ([]string, error) {
 	if len(limits) == 0 {
 		return nil, nil
 	}
@@ -851,6 +910,30 @@ func (r *TaskRepository) RenewLease(ctx context.Context, taskID, leaseID string,
 	return nil
 }
 
+// TakeLease implements persistence.TaskLeaseTaker.
+func (r *TaskRepository) TakeLease(ctx context.Context, taskID, fromLease, holder string, seconds int) (string, error) {
+	leaseID, err := newLeaseID()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE tasks
+		SET lease_id = ?, leased_by = ?, leased_at = ?, lease_expires_at = ?, updated_at = ?
+		WHERE id = ? AND COALESCE(lease_id, '') = ?
+		  AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CLOSED')`,
+		leaseID, holder, sqliteTime(now), sqliteTime(now.Add(time.Duration(seconds)*time.Second)), sqliteTime(now), taskID, fromLease)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", err
+	} else if n == 0 {
+		return "", persistence.ErrLeaseNotFound
+	}
+	return leaseID, nil
+}
+
 // ReleaseLease releases a task back to the queue or marks it
 // terminal. Empty leaseID is rejected — use RequeueTerminalTask
 // for terminal→QUEUED transitions.
@@ -879,19 +962,20 @@ func (r *TaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID strin
 	changed, err := r.transitionTask(ctx, taskID, newStatus, func(x DBTX) (bool, error) {
 		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks
-		SET status = ?,
+		SET status = CASE WHEN ? AND status NOT IN ('LEASED', 'RUNNING') THEN status ELSE ? END,
 		    lease_id = NULL,
 		    leased_at = NULL,
 		    leased_by = NULL,
 		    lease_expires_at = NULL,
 		    attempt = COALESCE(?, attempt),
 		    max_attempts = COALESCE(?, max_attempts),
-		    last_error = ?,
+		    last_error = CASE WHEN ? THEN last_error ELSE ? END,
 		    last_error_class = CASE WHEN ? THEN COALESCE(?, last_error_class) ELSE ? END,
 		    updated_at = ?
 		WHERE id = ?
 		  AND lease_id = ?`,
-			string(newStatus), attemptArg, maxAttemptsArg, errArg, opts.KeepErrorClass, classArg, classArg,
+			opts.KeepStatus, string(newStatus), attemptArg, maxAttemptsArg, opts.KeepStatus, errArg,
+			opts.KeepErrorClass || opts.KeepStatus, classArg, classArg,
 			sqliteTime(time.Now().UTC()), taskID, leaseID))
 	})
 	if err != nil {
@@ -1181,6 +1265,9 @@ func scanSqliteTask(scanner interface{ Scan(dest ...any) error }) (*persistence.
 		createdByAPIKey  sql.NullString
 		createdByActor   sql.NullString
 		goalOrigin       sql.NullString // migration 230 parity (GitHub #347)
+		missionID        sql.NullString
+
+		crossProjectCallID sql.NullString
 	)
 	err := scanner.Scan(
 		&task.ID, &task.ProjectID, &workflowID, &idempotencyKey, &parentTaskID, &task.CreationSource,
@@ -1188,7 +1275,7 @@ func scanSqliteTask(scanner interface{ Scan(dest ...any) error }) (*persistence.
 		&leaseID, &leasedAt, &leasedBy, &leaseExpiresAt,
 		&task.Attempt, &task.MaxAttempts, &lastError, &lastErrorClass, &createdAt, &updatedAt,
 		&briefAmendedAt, &currentPhase, &expectedBy, &closedAt, &closedBy, &messageCount, &openCheckpointID,
-		&chatTurnID, &budgetUSD, &createdByAPIKey, &createdByActor, &goalOrigin,
+		&chatTurnID, &budgetUSD, &createdByAPIKey, &createdByActor, &goalOrigin, &missionID, &crossProjectCallID,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1273,6 +1360,12 @@ func scanSqliteTask(scanner interface{ Scan(dest ...any) error }) (*persistence.
 		task.CreatedByActor = &createdByActor.String
 	}
 	task.GoalOrigin = goalOrigin.String
+	if missionID.Valid {
+		task.MissionID = &missionID.String
+	}
+	if crossProjectCallID.Valid {
+		task.CrossProjectCallID = &crossProjectCallID.String
+	}
 	return &task, nil
 }
 

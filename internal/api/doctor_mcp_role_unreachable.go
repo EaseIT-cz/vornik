@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -38,7 +40,7 @@ func (h *DoctorHandlers) checkMCPRoleUnreachable(fix bool) DoctorCheck {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir or daemon MCP list; skipping"}
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v; skipping", err)}
 	}
 	daemon := map[string]bool{}
@@ -134,7 +136,92 @@ func (h *DoctorHandlers) checkScraperUnregistered() DoctorCheck {
 	}
 	return DoctorCheck{Name: name, Status: "WARNING", Message: "a scraper answers at " + base +
 		" but config.yaml's mcp.servers does not name it, so no project can use it. Register it: vornikctl config mcp-server-ensure --name scraper --transport sse --url " +
-		base + "/sse --timeout-seconds 90, then vornikctl config reload"}
+		base + "/sse --timeout-seconds 90 (add --bearer-secret SCRAPER_AUTH_TOKEN when secrets/scraper.env has a token), then vornikctl config reload"}
+}
+
+// ScraperEntry is the daemon-wide scraper entry as the doctor needs it.
+type ScraperEntry struct {
+	URL string
+	// AuthHeaders is what its auth block sends; empty when it has none or its
+	// secret is not set. A value never goes into a message.
+	AuthHeaders map[string]string
+}
+
+// SetScraperEntry wires the live daemon-wide scraper entry; nil when there is
+// none.
+func (h *DoctorHandlers) SetScraperEntry(fn func() *ScraperEntry) {
+	if h != nil {
+		h.scraperEntry = fn
+	}
+}
+
+const scraperTokenHowTo = `deployments/podman/README.md, "The scraper's token"`
+
+// checkScraperToken is GitHub #1711: a scraper without a token answers any
+// user of this machine, and browses with the signed-in profile of whatever
+// project the caller names. An install from before 2027.1.0 has none, and
+// nothing changes it on an upgrade, so this check says it. A scraper that asks
+// for a token is asked again with the entry's own: after a restore on another
+// machine the two can differ, and then every call fails (GitHub #1766). Only a
+// loopback address is asked.
+func (h *DoctorHandlers) checkScraperToken() DoctorCheck {
+	name := "scraper_token"
+	skip := func(why string) DoctorCheck { return DoctorCheck{Name: name, Status: "SKIPPED", Message: why} }
+	warn := func(what string) DoctorCheck {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: what + ": " + scraperTokenHowTo}
+	}
+	if h.scraperEntry == nil {
+		return skip("no daemon MCP list; skipping")
+	}
+	entry := h.scraperEntry()
+	if entry == nil {
+		return skip("config.yaml's mcp.servers names no scraper")
+	}
+	u, err := url.Parse(entry.URL)
+	if err != nil || !dialguard.IsLoopbackHostForPlainDial(u.Hostname()) {
+		return skip("the scraper is not on this machine; not asked whether it needs a token")
+	}
+	refused, err := scraperRefuses(u, nil)
+	if err != nil {
+		return skip("no scraper answers at " + u.Host)
+	}
+	if !refused {
+		return warn("the scraper at " + u.Host + " asks for no token: any user of this machine can browse with a project's signed-in sessions. Turn its token on")
+	}
+	if len(entry.AuthHeaders) == 0 {
+		return warn("the scraper asks for a token, but config.yaml's scraper entry sends none, so every call to it fails. Add the entry's auth block, or set the secret it names")
+	}
+	refused, err = scraperRefuses(u, entry.AuthHeaders)
+	if err != nil {
+		return skip("the scraper asks for a token, but did not answer when asked with the one config.yaml's entry sends; run the doctor again")
+	}
+	if refused {
+		return warn("the scraper refuses the token that config.yaml's entry sends, so every call to it fails. Make SCRAPER_AUTH_TOKEN the same in the .env beside scraper.compose.yaml and in secrets/scraper.env, then restart the scraper and vornik")
+	}
+	return DoctorCheck{Name: name, Status: "OK", Message: "the scraper asks for a token, and accepts the one that config.yaml's entry sends"}
+}
+
+// scraperRefuses sends the scraper one request for a method that does nothing
+// and reports whether it answered 401. It follows no redirect, so the headers
+// go to u only, and reads no body.
+func scraperRefuses(u *url.URL, headers map[string]string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.Scheme+"://"+u.Host+"/message", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusUnauthorized, nil
 }
 
 // mcpGap is a project whose roles name a server it does not subscribe to.

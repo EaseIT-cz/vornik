@@ -24,6 +24,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/configlock"
@@ -390,6 +391,7 @@ func doConsole794(t *testing.T, srv *Server, method, path string, b keysSessionB
 	t.Helper()
 	req := httptest.NewRequest(method, path, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	if form != nil {
 		req.Body = httpBody(form.Encode())
@@ -429,6 +431,7 @@ func TestModelProvider794_CrossSitePostIsRefused(t *testing.T) {
 	form := goodForm794().Encode()
 	req := httptest.NewRequest(http.MethodPost, modelProvider794, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Body = httpBody(form)
 	req.ContentLength = int64(len(form))

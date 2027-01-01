@@ -181,19 +181,20 @@ func runCPCList(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(out.Entries), cpcListLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "ID\tSTATUS\tCALLER\tCALLEE\tWORKFLOW\tCREATED\tRESOLVED"); err != nil {
 		return err
 	}
 	for _, e := range out.Entries {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			truncate(e.ID, 24),
+			e.ID,
 			e.Status,
 			truncate(e.CallerProject, 18),
 			truncate(e.CalleeProject, 18),
 			truncate(e.CalleeWorkflow, 22),
-			truncate(e.CreatedAt, 19),
-			truncate(e.ResolvedAt, 19)); err != nil {
+			trimTS(e.CreatedAt),
+			trimTS(e.ResolvedAt)); err != nil {
 			return err
 		}
 	}

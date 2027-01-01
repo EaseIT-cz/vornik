@@ -81,3 +81,40 @@ func TestChatview497_CutAfterTheView(t *testing.T) {
 		t.Errorf("Cut kept-short = %q", got)
 	}
 }
+
+// GitHub #1250, recheck: an open code fence swallows whatever follows it.
+func TestCutClosed1250(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		n        int
+		want     string
+	}{
+		{"no fence", "plain", 100, "plain"},
+		{"closed fence", "a\n```go\nx\n```\nb", 100, "a\n```go\nx\n```\nb"},
+		{"open fence", "a\n```go\nx", 100, "a\n```go\nx\n```"},
+		{"tildes and length", "~~~~\n```\n~~~", 100, "~~~~\n```\n~~~\n~~~~"},
+		{"the cut opens it", "```\n" + strings.Repeat("x", 50) + "\n```", 20, "```\n" + strings.Repeat("x", 12) + "…\n```"},
+		{"inline ticks open nothing", "use ```x``` here", 100, "use ```x``` here"},
+	} {
+		got := CutClosed(tc.in, tc.n)
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		if len(got) > tc.n+len("…") {
+			t.Errorf("%s: %d bytes, over %d", tc.name, len(got), tc.n)
+		}
+	}
+}
+
+func TestOptionList1250_SaysWhatItLeavesOut(t *testing.T) {
+	if got := OptionList([]string{"a", "b"}); got != "a\nb" {
+		t.Errorf("got %q", got)
+	}
+	lines := make([]string, 60)
+	for i := range lines {
+		lines[i] = strings.Repeat("x", 100)
+	}
+	if got := OptionList(lines); len(got) > optionListMaxBytes+60 || !strings.HasSuffix(got, "… and 47 more, on the task page") {
+		t.Errorf("%d bytes: …%s", len(got), got[len(got)-60:])
+	}
+}

@@ -10,10 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +23,7 @@ import (
 	"vornik.io/vornik/internal/backlogfile"
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/ctxerr"
 	forgeapi "vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/leaderelection"
@@ -32,6 +33,7 @@ import (
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/textsim"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/untrusted"
 )
 
@@ -140,6 +142,8 @@ type Manager struct {
 	evalRepo       persistence.AutonomyEvaluationRepository
 	rateLimiter    ratelimit.ProjectLimiter
 	budgetNotifier budget.Notifier
+	outageAlerter  OutageAlerter    // nil: outages are recorded, nobody is told (outage.go)
+	clock          func() time.Time // time.Now; a test sets it to land inside a pre-check's window
 	pricing        *pricing.Table
 	defaultModel   string
 	logger         zerolog.Logger
@@ -150,7 +154,7 @@ type Manager struct {
 	// repo dir to origin/<branch> before a backlog tick reads BACKLOG.md,
 	// so each iteration picks up external contributions merged to main.
 	// Called inside the backlog Store lock (via RefreshFromOrigin) so the
-	// local [x]/[!] consumption marks are preserved across the reset.
+	// local [~]/[x]/[!] consumption marks are preserved across the reset.
 	// nil disables the refresh (the tick reads the workspace as-is).
 	gitRefresh func(ctx context.Context, repoDir, backlogRel string) error
 	// backlog is the process-wide backlogfile.Store shared with the
@@ -407,6 +411,7 @@ func New(client chat.Provider, reg *registry.Registry, taskRepo persistence.Task
 		taskRepo:       taskRepo,
 		execRepo:       execRepo,
 		logger:         zerolog.Nop(),
+		clock:          time.Now,
 		defaultTimeout: 5 * time.Minute, // default if no option provided
 		taskCounts:     make(map[string]int),
 		hourReset:      make(map[string]time.Time),
@@ -577,7 +582,9 @@ func (m *Manager) EnableProject(projectID string) error {
 	}
 
 	// Persist the change (in-memory + YAML file).
-	if err := m.registry.SetProjectAutonomyEnabled(projectID, true); err != nil {
+	if err := m.registry.SetProjectAutonomyEnabled(projectID, true); errors.Is(err, configlock.ErrNotConfigWriter) {
+		return err // nothing changed, on disk or here (GitHub #1425)
+	} else if err != nil {
 		m.logger.Warn().Err(err).Str("project", projectID).Msg("autopilot enabled in memory but could not save to config file")
 	}
 
@@ -610,8 +617,9 @@ func (m *Manager) DisableProject(projectID string) error {
 	}
 
 	// Persist the change (in-memory + YAML file).
-	if err := m.registry.SetProjectAutonomyEnabled(projectID, false); err != nil {
-		m.logger.Warn().Err(err).Str("project", projectID).Msg("autopilot disabled in memory but could not save to config file")
+	saveErr := m.registry.SetProjectAutonomyEnabled(projectID, false)
+	if saveErr != nil {
+		m.logger.Warn().Err(saveErr).Str("project", projectID).Msg("autopilot disabled in memory but could not save to config file")
 	}
 
 	m.mu.Lock()
@@ -624,6 +632,9 @@ func (m *Manager) DisableProject(projectID string) error {
 
 	if running {
 		m.logger.Info().Str("project", projectID).Msg("autopilot disabled")
+	}
+	if errors.Is(saveErr, configlock.ErrNotConfigWriter) {
+		return fmt.Errorf("autopilot is off on this daemon only and the setting was not saved: %w", saveErr)
 	}
 	return nil
 }
@@ -644,7 +655,7 @@ func (m *Manager) IsAutonomyEnabled(projectID string) bool {
 func (m *Manager) projectLoop(ctx context.Context, project *registry.Project) {
 	defer m.wg.Done()
 
-	interval := 5 * time.Minute
+	interval := defaultPollInterval
 	if project.Autonomy.PollInterval != "" {
 		d, err := time.ParseDuration(project.Autonomy.PollInterval)
 		switch {
@@ -704,7 +715,9 @@ func (m *Manager) projectLoop(ctx context.Context, project *registry.Project) {
 			PageSize:  1,
 		})
 		if err == nil && len(recent) > 0 {
-			elapsed := time.Since(recent[0].CreatedAt)
+			// Not below 0: a row in the future means that the clock was put
+			// back, and the project would wait until then (GitHub #1540).
+			elapsed := max(time.Since(recent[0].CreatedAt), 0)
 			if elapsed < interval {
 				shouldFireInitial = false
 				initialDelay = interval - elapsed
@@ -898,19 +911,21 @@ func (m *Manager) evaluate(parentCtx context.Context, project *registry.Project)
 	// configure preCheck="trading-rth" to get market-hours +
 	// broker-reachable + remaining-RTH-buffer skipping. Empty
 	// preCheck name passes through (back-compat).
-	if pre := m.runPreCheck(parentCtx, project); pre.Skip {
+	pre := m.runPreCheck(parentCtx, project)
+	if pre.Skip {
 		m.logger.Debug().
 			Str("project", project.ID).
 			Str("reason", pre.Reason).
 			Msg("autonomy skipped: preCheck refused tick")
 		m.recordEvaluation(parentCtx, evalRecord{
 			projectID: project.ID,
-			outcome:   persistence.AutonomyOutcomePreCheckSkipped,
+			outcome:   m.notePreCheckSkip(parentCtx, project, pre),
 			reason:    pre.Reason,
 			start:     evalStart,
 		})
 		return nil
 	}
+	m.noteDependencyUp(parentCtx, project, pre, evalStart)
 
 	start := time.Now()
 	if m.metrics != nil {
@@ -1128,7 +1143,10 @@ IMPORTANT RULES:
 				m.logger.Debug().Str("tool", tc.Function.Name).Msg("autonomous evaluation: ignoring non-create_task tool call")
 				continue
 			}
-			m.logger.Info().Str("project", project.ID).Str("args", tc.Function.Arguments).Msg("autonomous evaluation: create_task tool call")
+			// Sizes, never the text: a prompt can quote a person's message, and
+			// no erasure reaches the log (GitHub #1542). The text is in the
+			// evaluation and task rows.
+			m.logger.Info().Str("project", project.ID).Int("args_bytes", len(tc.Function.Arguments)).Msg("autonomous evaluation: create_task tool call")
 			if _, err := m.createAutonomousTask(ctx, project, tc.Function.Arguments, evalStart); err != nil {
 				m.logger.Warn().Err(err).Str("project", project.ID).Msg("failed to create autonomous task")
 			}
@@ -1199,14 +1217,14 @@ IMPORTANT RULES:
 					})
 					return nil
 				}
-				m.logger.Info().Str("project", project.ID).Str("prompt", truncate(extracted.Prompt, 80)).Msg("autonomous evaluation: extracted task from text response")
+				m.logger.Info().Str("project", project.ID).Int("prompt_bytes", len(extracted.Prompt)).Msg("autonomous evaluation: extracted task from text response")
 				_, err := m.createAutonomousTask(ctx, project, jsonStr, evalStart)
 				return err
 			}
 		}
 	}
 
-	m.logger.Info().Str("project", project.ID).Str("response", truncate(content, 200)).Msg("autonomous lead responded without actionable tool call")
+	m.logger.Info().Str("project", project.ID).Int("response_bytes", len(content)).Msg("autonomous lead responded without actionable tool call")
 	m.recordEvaluation(parentCtx, evalRecord{
 		projectID: project.ID,
 		outcome:   persistence.AutonomyOutcomeParseError,
@@ -1282,10 +1300,10 @@ func (m *Manager) tickCron(ctx context.Context, project *registry.Project, evalS
 //  2. PeekNext: read the top consumable `- [ ]` item (raw text).
 //  3. Validate the project's configured autonomy.workflow_id (if set)
 //     resolves — otherwise skip the tick (defence-in-depth).
-//  4. Dispatch the item wrapped in the injection-hardening frame, with
-//     workflow_id carried on the task args.
-//  5. MarkConsumed: rewrite that line to `- [x] <raw> (task: <id>)`
-//     only after the task was accepted.
+//  4. MarkInFlight: when every gate has passed, rewrite that line to
+//     `- [~] <raw> (task: <id>)`. An item that cannot be marked is not started.
+//  5. Create the task with that id: the item wrapped in the
+//     injection-hardening frame, with workflow_id carried on the task args.
 //
 // Operators add/reorder work by editing the file via normal git
 // workflows — no LLM in the loop. Non-item lines (headers, prose,
@@ -1310,13 +1328,13 @@ func (m *Manager) tickBacklog(ctx context.Context, project *registry.Project, ev
 		})
 		return nil
 	}
-	// safepath.JoinUnder resolves symlinks in the deepest existing
-	// prefix and asserts the candidate stays inside the workspace
-	// root. A bare filepath.Join here would follow symlinks an
+	// safepath.JoinProject resolves symlinks in the deepest existing
+	// prefix and asserts the candidate stays inside the project's
+	// folder. A bare filepath.Join here would follow symlinks an
 	// in-container agent plants under <workspace>/<projectID>/...
 	// and let a backlogFilePath like "link" → /etc/shadow read or
 	// overwrite arbitrary host files.
-	abs, err := safepath.JoinUnder(m.workspacePath, project.ID, rel)
+	abs, err := safepath.JoinProject(m.workspacePath, project.ID, rel)
 	if err != nil {
 		m.recordEvaluation(ctx, evalRecord{
 			projectID: project.ID,
@@ -1347,7 +1365,7 @@ func (m *Manager) tickBacklog(ctx context.Context, project *registry.Project, ev
 	// Workspace refresh (before reading): fetch origin and hard-reset the
 	// project's checkout to origin/main so this iteration picks up external
 	// contributions merged since the last tick, while RefreshFromOrigin
-	// re-applies the local [x]/[!] consumption marks so a consumed item is
+	// re-applies the local [~]/[x]/[!] consumption marks so a consumed item is
 	// never re-run. Best-effort — a git error leaves the workspace as-is and
 	// the tick proceeds. nil gitRefresh (unwired) skips it entirely.
 	if m.gitRefresh != nil {
@@ -1485,48 +1503,56 @@ func (m *Manager) tickBacklog(ctx context.Context, project *registry.Project, ev
 		Str("mode", registry.AutonomyModeBacklog).
 		Str("backlog_path", rel).
 		Str("workflow_id", cfgWorkflowID).
-		Str("prompt", truncate(prompt, 80)).
+		Int("prompt_bytes", len(prompt)).
 		Msg("autonomous tick: dispatching backlog-mode task")
-	taskID, err := m.createAutonomousTask(ctx, project, string(argsJSON), evalStart)
+	// The item is stamped IN-FLIGHT (`[~]`, with the task's id) before the task
+	// exists, so no kill and no full disk can leave a started item open
+	// (GitHub #1554). It is not stamped done: the reconciler flips `[~]` to
+	// `[x]` or `[!]` when the task ends (LLD 2026-07-12-backlog-success-
+	// terminal-stamp). The RAW item text, not the framed prompt, matches the line.
+	claimed := ""
+	taskID, err := m.createClaimedTask(ctx, project, string(argsJSON), evalStart, func(id string) error {
+		marked, err := m.backlog.MarkInFlight(abs, project.ID, prompt, id)
+		if err != nil {
+			return fmt.Errorf("the backlog item could not be marked as started: %w", err)
+		}
+		if !marked {
+			return errors.New("the backlog item changed while it was being started")
+		}
+		claimed = id
+		return nil
+	})
 	if err != nil {
-		// Task creation failed (rate limit, workflow invalid, etc.).
-		// DO NOT mark the item consumed — the operator wants this work
-		// retried on the next tick. Leaving the line `- [ ]` keeps the
-		// backlog truthful.
+		if claimed != "" {
+			m.reopenBacklogItem(ctx, abs, project.ID, claimed)
+		}
 		return err
 	}
-	if taskID == "" {
-		// createAutonomousTask suppressed the task (duplicate, circuit
-		// open, cooldown, budget, leader fence) without an error. No task
-		// exists to annotate, so leave the item pending for a later tick.
+	if taskID == "" || taskID == claimed {
+		// Started, or suppressed (duplicate, circuit open, cooldown, budget,
+		// leader fence): then the item stays open for a later tick.
 		return nil
 	}
-	// Stamp the item IN-FLIGHT (`[~]`) only after the task was accepted —
-	// NOT done (`[x]`). A task that fails before the next tick's reconcile
-	// must never be misread as done (LLD 2026-07-12-backlog-success-terminal-
-	// stamp): the reconciler flips `[~]` → `[x]` on a successful terminal or
-	// `[~]` → `[!]` on failure. The RAW item text (not the framed prompt)
-	// matches the file line; MarkInFlight appends " (task: <id>)". Best-effort:
-	// the task is already queued, so a write failure or a no-match (operator
-	// edited the line, or a concurrent consumer won the race) is logged, not
-	// fatal.
-	marked, mErr := m.backlog.MarkInFlight(abs, project.ID, prompt, taskID)
-	switch {
-	case mErr != nil:
-		m.logger.Warn().
-			Err(mErr).
-			Str("project", project.ID).
-			Str("path", abs).
-			Str("task_id", taskID).
-			Msg("backlog-mode tick: task queued but failed to mark item consumed; manual edit recommended")
-	case !marked:
-		m.logger.Debug().
-			Str("project", project.ID).
-			Str("path", abs).
-			Str("task_id", taskID).
-			Msg("backlog-mode tick: consumed item no longer matched (operator edit or concurrent consume)")
+	// The idempotency key named a task that already exists: mark the item with it.
+	if _, err := m.backlog.MarkInFlight(abs, project.ID, prompt, taskID); err != nil {
+		m.logger.Warn().Err(err).Str("project", project.ID).Str("path", abs).Str("task_id", taskID).
+			Msg("backlog-mode tick: the item's task exists, but the item could not be marked; the next tick tries again")
 	}
 	return nil
+}
+
+// reopenBacklogItem takes back the mark of an item whose task could not be
+// created. The insert's answer can be lost after the row was written, so the
+// mark goes only when the database says that there is no such task; otherwise
+// the reconciler settles the item.
+func (m *Manager) reopenBacklogItem(ctx context.Context, abs, projectID, taskID string) {
+	if _, err := m.taskRepo.Get(ctx, taskID); !errors.Is(err, persistence.ErrNotFound) {
+		return
+	}
+	if _, err := m.backlog.RevertToPending(abs, projectID, taskID); err != nil {
+		m.logger.Warn().Err(err).Str("project", projectID).Str("path", abs).Str("task_id", taskID).
+			Msg("backlog-mode tick: no task was created, but the item could not be opened again; the next tick marks it blocked")
+	}
 }
 
 // reconcileBacklogItems scans the project's BACKLOG.md for
@@ -1718,10 +1744,15 @@ func (m *Manager) buildStateContext(ctx context.Context, project *registry.Proje
 	// bookkeeping doesn't collide with project files at the workspace root.
 	if m.workspacePath != "" {
 		relPath := autonomyContextFilePath(project)
-		pcPath := filepath.Join(m.workspacePath, project.ID, relPath)
-		data, err := os.ReadFile(pcPath)
+		const maxContextBytes = 6000
+		// An agent can write this file: os.ReadFile followed a link that it left
+		// to any file the daemon can read, into the lead's prompt (GitHub #1594).
+		data, err := safepath.ReadFileIn(filepath.Join(m.workspacePath, project.ID), relPath, maxContextBytes+1, true)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			m.logger.Warn().Err(err).Str("project", project.ID).Str("path", relPath).
+				Msg("autonomy: the project context file was not read; it must be a regular file in the project's folder")
+		}
 		if err == nil {
-			const maxContextBytes = 6000
 			content := string(data)
 			truncated := ""
 			if len(content) > maxContextBytes {
@@ -1959,13 +1990,20 @@ func (m *Manager) buildStateContext(ctx context.Context, project *registry.Proje
 // fence, NO_ACTION) return ("", nil); the idempotency-hit path returns
 // the pre-existing task's ID. A returned error means the task was NOT
 // created and the caller should treat the dispatch as failed.
+func (m *Manager) createAutonomousTask(ctx context.Context, project *registry.Project, argsJSON string, evalStart time.Time) (string, error) {
+	return m.createClaimedTask(ctx, project, argsJSON, evalStart, nil)
+}
+
+// createClaimedTask is createAutonomousTask with a claim: a call made after
+// every gate passed and just before the insert, with the id the task will have.
+// When it fails, no task is created (GitHub #1554).
 //
 // complexity (budget, dedup, circuit, cooldown, idempotency,
 // leader-fence gates). Task 6 only threaded the (taskID, error) return
 // through the existing branches; a decomposition is a separate refactor.
 //
 //nolint:gocognit,funlen // Pre-existing admission-control size and
-func (m *Manager) createAutonomousTask(ctx context.Context, project *registry.Project, argsJSON string, evalStart time.Time) (string, error) {
+func (m *Manager) createClaimedTask(ctx context.Context, project *registry.Project, argsJSON string, evalStart time.Time, claim func(taskID string) error) (string, error) {
 	var args struct {
 		Prompt     string             `json:"prompt"`
 		Type       string             `json:"type"`
@@ -2193,8 +2231,8 @@ func (m *Manager) createAutonomousTask(ctx context.Context, project *registry.Pr
 		return "", fmt.Errorf("failed to inspect recent tasks: %w", err)
 	}
 
-	if reason, blocked := autonomyCircuitOpen(recentTasks); blocked {
-		m.logger.Warn().Str("project", project.ID).Str("reason", reason).Msg("autonomous task suppressed by circuit breaker")
+	if reason, since, blocked := autonomyCircuitOpen(project, recentTasks, time.Now()); blocked {
+		m.logCircuitOpen(ctx, project.ID, reason, since)
 		m.recordEvaluation(ctx, evalRecord{
 			projectID:  project.ID,
 			outcome:    persistence.AutonomyOutcomeCircuitOpen,
@@ -2409,13 +2447,35 @@ func (m *Manager) createAutonomousTask(ctx context.Context, project *registry.Pr
 			start:          evalStart,
 			proposedPrompt: args.Prompt,
 		})
-		m.logger.Info().Str("project", project.ID).Str("prompt", truncate(args.Prompt, 100)).
+		m.logger.Info().Str("project", project.ID).Int("prompt_bytes", len(args.Prompt)).
 			Msg("autonomy observe mode: would start a task; nothing started")
 		return "", nil
 	}
 
+	releaseReservation := func() {
+		if serr := budget.Release(ctx, m.reservRepo, task.ID); serr != nil {
+			m.logger.Warn().Err(serr).Str("project", project.ID).Msg("autonomy: no task was created; its budget reservation stays until the stale sweep")
+		}
+	}
+	if claim != nil {
+		if err := claim(task.ID); err != nil {
+			releaseReservation()
+			m.recordEvaluation(ctx, evalRecord{
+				projectID:  project.ID,
+				outcome:    persistence.AutonomyOutcomeNoAction,
+				reason:     "no task was created: " + err.Error(),
+				taskType:   args.Type,
+				workflowID: effectiveWorkflowID,
+				prompt:     args.Prompt,
+				start:      evalStart,
+			})
+			return "", err
+		}
+	}
+
 	callStart := time.Now()
 	if err := m.taskRepo.Create(ctx, task); err != nil {
+		releaseReservation()
 		m.recordEvaluation(ctx, evalRecord{
 			projectID:  project.ID,
 			outcome:    persistence.AutonomyOutcomeDBError,
@@ -2445,7 +2505,7 @@ func (m *Manager) createAutonomousTask(ctx context.Context, project *registry.Pr
 	m.logger.Info().
 		Str("project", project.ID).
 		Str("task_id", task.ID).
-		Str("prompt", truncate(args.Prompt, 100)).
+		Int("prompt_bytes", len(args.Prompt)).
 		Str("status", string(status)).
 		Msg("autonomous task created")
 
@@ -2493,6 +2553,7 @@ type autonomyTaskSummary struct {
 	lastError string
 	createdAt time.Time
 	updatedAt time.Time
+	endedAt   time.Time // meaningful for an ended task only
 }
 
 func summarizeAutonomyTask(task *persistence.Task) autonomyTaskSummary {
@@ -2502,6 +2563,13 @@ func summarizeAutonomyTask(task *persistence.Task) autonomyTaskSummary {
 		source:    task.CreationSource,
 		createdAt: task.CreatedAt,
 		updatedAt: task.UpdatedAt,
+		endedAt:   task.UpdatedAt,
+	}
+	// A row can be written again after its end, so FAILED has its own time.
+	if task.FailedAt != nil {
+		summary.endedAt = *task.FailedAt
+	} else if summary.endedAt.IsZero() {
+		summary.endedAt = task.CreatedAt
 	}
 	if task.WorkflowID != nil {
 		summary.workflow = *task.WorkflowID
@@ -2767,60 +2835,6 @@ func autonomyFailureCooldown(tasks []*persistence.Task, taskType, workflowID, pr
 	return "", false
 }
 
-func autonomyCircuitOpen(tasks []*persistence.Task) (string, bool) {
-	var terminal []autonomyTaskSummary
-	bare := 0
-	for _, task := range tasks {
-		summary := summarizeAutonomyTask(task)
-		if summary.source != persistence.TaskCreationSourceAutonomous {
-			continue
-		}
-		switch summary.status {
-		case persistence.TaskStatusCompleted, persistence.TaskStatusFailed:
-			terminal = append(terminal, summary)
-		case persistence.TaskStatusCancelled:
-			// Only a cancel with a recorded cause, e.g. an approval timeout,
-			// counts. A bare operator cancel is dropped before the window is
-			// cut (#369 Q15b, decision B; outcome-quality Amendment
-			// 2026-11-18, item 2).
-			if strings.TrimSpace(summary.lastError) == "" {
-				bare++
-				continue
-			}
-			terminal = append(terminal, summary)
-		}
-	}
-	if len(terminal) < 8 {
-		return "", false
-	}
-	sort.Slice(terminal, func(i, j int) bool {
-		return terminal[i].createdAt.After(terminal[j].createdAt)
-	})
-	if len(terminal) > 12 {
-		terminal = terminal[:12]
-	}
-	failed, cancelled, completed := 0, 0, 0
-	for _, task := range terminal {
-		switch task.status {
-		case persistence.TaskStatusCompleted:
-			completed++
-		case persistence.TaskStatusFailed:
-			failed++
-		case persistence.TaskStatusCancelled:
-			cancelled++
-		}
-	}
-	// The reason reports failed and caused cancels apart, and the bare
-	// cancels left out, so an operator can tell failing work from work they
-	// stopped (§S7 #15, #369 Q15b).
-	failures := failed + cancelled
-	if len(terminal) >= 8 && failures >= 6 && failures > completed*2 {
-		return fmt.Sprintf("recent autonomous completion ratio too low (%d failed, %d cancelled with a cause, %d completed; %d bare operator cancels left out)",
-			failed, cancelled, completed, bare), true
-	}
-	return "", false
-}
-
 func (m *Manager) checkRateLimit(project *registry.Project) bool {
 	if project.Autonomy.MaxTasksPerHour <= 0 {
 		return true // no limit
@@ -2952,7 +2966,7 @@ func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return textutil.TruncateBytes(s, max) + "..."
 }
 
 // taskCreatedField renders the "created=…" segment of an observe-bundle

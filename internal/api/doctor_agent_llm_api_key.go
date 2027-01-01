@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -151,7 +152,9 @@ func (h *DoctorHandlers) checkAgentLLMAPIKey(ctx context.Context) DoctorCheck {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "upstream key present; live probe skipped (" + err.Error() + ")"}
 	case code == 401 || code == 403:
 		return DoctorCheck{Name: name, Status: "ERROR", Message: "upstream rejected chat.api_key (HTTP " + http.StatusText(code) + ") against chat.endpoint"}
-	default:
+	case code >= 200 && code < 300:
 		return DoctorCheck{Name: name, Status: "OK", Message: "upstream key present and accepted by chat.endpoint"}
+	default:
+		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("chat.endpoint answered HTTP %d to the check of chat.api_key, so it is not known whether the key is accepted", code)}
 	}
 }

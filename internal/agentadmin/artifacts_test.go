@@ -18,7 +18,7 @@ func TestDefineWorkflowArtifactReach(t *testing.T) {
 	input["artifacts"] = []string{"rendered.pdf", "report.md"}
 	added := tr.render(VerbDefineWorkflow, input)
 	tr.mustClass(added, Widening)
-	if !strings.Contains(added.Sentence, "whole-file") || !strings.Contains(added.Sentence, "rendered.pdf") {
+	if !strings.Contains(added.Sentence, "2 whole-file outputs") || len(added.CallerText) != 1 || added.CallerText[0].Text != `"rendered.pdf", "report.md"` {
 		t.Fatalf("approval omits file reach: %s", added.Sentence)
 	}
 	tr.apply(added)

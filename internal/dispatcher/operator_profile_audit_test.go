@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // TestBuildOperatorProfileBlock_ReturnsKeysAndNotesFlag pins the
@@ -130,6 +131,9 @@ func (s *stubProfileRepo) Get(_ context.Context, id string) (*persistence.Operat
 	p := *s.profile
 	p.OperatorID = id
 	return &p, nil
+}
+func (s *stubProfileRepo) SetKey(ctx context.Context, id, key, value string) error {
+	return repotest.SetProfileKey(ctx, s, id, key, value)
 }
 func (s *stubProfileRepo) Upsert(_ context.Context, _ *persistence.OperatorProfile) error { return nil }
 func (s *stubProfileRepo) Delete(_ context.Context, _ string) error                       { return nil }

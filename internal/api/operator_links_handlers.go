@@ -135,8 +135,11 @@ func (s *Server) CreateOperatorLink(w http.ResponseWriter, r *http.Request, oper
 
 // DeleteOperatorLink handles
 // DELETE /api/v1/operators/{id}/links/{channel_speaker_id}.
-// {id} is parsed but not strictly enforced — the canonical
-// scope check is done client-side by `vornikctl operator unlink`.
+// The link is deleted only when it resolves to {id}; a link belonging
+// to another operator — or no link at all — is a 404, so a wrong
+// operator id cannot delete another operator's link (GitHub #1654).
+// {id} is "_" when the caller names no operator: `vornikctl operator
+// unlink` knows only the speaker.
 func (s *Server) DeleteOperatorLink(w http.ResponseWriter, r *http.Request, operatorID, channelSpeakerID string) {
 	if !s.requireOperatorScopeFor(w, r, SurfaceOperatorLinks) {
 		return
@@ -146,8 +149,21 @@ func (s *Server) DeleteOperatorLink(w http.ResponseWriter, r *http.Request, oper
 			"operator identity-link repository not wired")
 		return
 	}
-	if channelSpeakerID == "" {
-		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "channel_speaker_id required")
+	if operatorID == "" || channelSpeakerID == "" {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "operator id and channel_speaker_id required")
+		return
+	}
+	stored, err := s.operatorIdentityLinkRepo.Get(r.Context(), channelSpeakerID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "NOT_FOUND", "operator link not found")
+		} else {
+			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		}
+		return
+	}
+	if stored == nil || operatorID != "_" && stored.OperatorID != operatorID {
+		respondError(w, http.StatusNotFound, "NOT_FOUND", "operator link not found")
 		return
 	}
 	if err := s.operatorIdentityLinkRepo.Delete(r.Context(), channelSpeakerID); err != nil {

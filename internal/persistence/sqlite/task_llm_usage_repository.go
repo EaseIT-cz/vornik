@@ -32,6 +32,25 @@ func NewTaskLLMUsageRepository(db DBTX) *TaskLLMUsageRepository {
 	return &TaskLLMUsageRepository{db: db}
 }
 
+// usageWriteLimit bounds how long one usage write may wait for the lock.
+const usageWriteLimit = time.Minute
+
+// write runs one usage statement and repeats it while the database is locked.
+// The provider has charged by now, so the row is not given up for a lock, nor
+// because the caller stopped waiting: the agent's report times out after the
+// same 5 s as busy_timeout (GitHub #1349). A busy statement changed nothing,
+// so repeating it is safe.
+func (r *TaskLLMUsageRepository) write(ctx context.Context, query string, args ...any) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageWriteLimit)
+	defer cancel()
+	for {
+		_, err := r.db.ExecContext(ctx, query, args...)
+		if !IsBusy(err) || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
 // Record inserts one usage row.
 func (r *TaskLLMUsageRepository) Record(ctx context.Context, u *persistence.TaskLLMUsage) error {
 	if u == nil {
@@ -44,24 +63,27 @@ func (r *TaskLLMUsageRepository) Record(ctx context.Context, u *persistence.Task
 	if source == "" {
 		source = persistence.TaskLLMUsageSourceWorkflowStep
 	}
-	_, err := r.db.ExecContext(ctx, `
+	return r.write(ctx, `
 		INSERT INTO task_llm_usage (
 			id, project_id, task_id, execution_id, step_id,
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated, recipient
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			tokens_estimated, recipient,
+			computed_cost_usd, provider_cost_usd, cost_source
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, u.ProjectID, u.TaskID, u.ExecutionID, u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, u.SessionID, sqliteTime(u.RecordedAt),
 		u.CacheCreationTokens, u.CacheReadTokens, u.APIKeyID, u.CacheHit,
 		u.TokensEstimated, u.Recipient,
+		u.ComputedCostUSD, u.ProviderCostUSD, u.CostSource,
 	)
-	return err
 }
 
-// Upsert is the streaming-friendly variant — same ID overwrites.
+// Upsert is the streaming-friendly variant — same ID overwrites, unless the
+// stored report is newer: two that waited for the lock can be written in either
+// order, and an older one must not lower the total.
 func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.TaskLLMUsage) error {
 	if u == nil {
 		return fmt.Errorf("nil usage row")
@@ -73,14 +95,15 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 	if source == "" {
 		source = persistence.TaskLLMUsageSourceWorkflowStep
 	}
-	_, err := r.db.ExecContext(ctx, `
+	return r.write(ctx, `
 		INSERT INTO task_llm_usage (
 			id, project_id, task_id, execution_id, step_id,
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated, recipient
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			tokens_estimated, recipient,
+			computed_cost_usd, provider_cost_usd, cost_source
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			prompt_tokens         = excluded.prompt_tokens,
 			completion_tokens     = excluded.completion_tokens,
@@ -92,14 +115,18 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			api_key_id            = excluded.api_key_id,
 			cache_hit             = excluded.cache_hit,
 			tokens_estimated      = excluded.tokens_estimated,
-			recipient             = excluded.recipient`,
+			recipient             = excluded.recipient,
+			computed_cost_usd     = excluded.computed_cost_usd,
+			provider_cost_usd     = excluded.provider_cost_usd,
+			cost_source           = excluded.cost_source
+		WHERE excluded.recorded_at >= task_llm_usage.recorded_at`,
 		u.ID, u.ProjectID, u.TaskID, u.ExecutionID, u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, u.SessionID, sqliteTime(u.RecordedAt),
 		u.CacheCreationTokens, u.CacheReadTokens, u.APIKeyID, u.CacheHit,
 		u.TokensEstimated, u.Recipient,
+		u.ComputedCostUSD, u.ProviderCostUSD, u.CostSource,
 	)
-	return err
 }
 
 // List returns rows matching filter, newest-first.
@@ -110,7 +137,7 @@ func (r *TaskLLMUsageRepository) List(ctx context.Context, f persistence.TaskLLM
 		       role, model, prompt_tokens, completion_tokens, iterations,
 		       cost_usd, source, session_id, recorded_at,
 		       cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-		       tokens_estimated
+		       tokens_estimated, computed_cost_usd, provider_cost_usd, cost_source
 		FROM task_llm_usage WHERE 1=1`)
 	args := make([]any, 0, 6)
 
@@ -122,9 +149,25 @@ func (r *TaskLLMUsageRepository) List(ctx context.Context, f persistence.TaskLLM
 		b.WriteString(" AND task_id = ?")
 		args = append(args, *f.TaskID)
 	}
+	if f.ExecutionID != nil {
+		b.WriteString(" AND execution_id = ?")
+		args = append(args, *f.ExecutionID)
+	}
 	if f.Role != nil {
 		b.WriteString(" AND role = ?")
 		args = append(args, *f.Role)
+	}
+	if f.Model != nil {
+		b.WriteString(" AND model = ?")
+		args = append(args, *f.Model)
+	}
+	if f.Source != nil {
+		b.WriteString(" AND source = ?")
+		args = append(args, *f.Source)
+	}
+	if f.SessionID != nil {
+		b.WriteString(" AND session_id = ?")
+		args = append(args, *f.SessionID)
 	}
 	if f.Since != nil {
 		b.WriteString(" AND recorded_at >= ?")
@@ -165,7 +208,7 @@ func (r *TaskLLMUsageRepository) List(ctx context.Context, f persistence.TaskLLM
 			&u.Role, &u.Model, &u.PromptTokens, &u.CompletionTokens, &u.Iterations,
 			&u.CostUSD, &u.Source, &sessionID, &recordedAt,
 			&u.CacheCreationTokens, &u.CacheReadTokens, &apiKeyID, &u.CacheHit,
-			&u.TokensEstimated,
+			&u.TokensEstimated, &u.ComputedCostUSD, &u.ProviderCostUSD, &u.CostSource,
 		); err != nil {
 			return nil, err
 		}
@@ -320,7 +363,10 @@ func (r *TaskLLMUsageRepository) AggregateByRoleModel(ctx context.Context, since
 		       COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
 		       -- MAX over 0/1 is sqlite's BOOL_OR: true when ANY row in the group
 		       -- carried a derived token count.
-		       COALESCE(MAX(tokens_estimated), 0) AS any_tokens_estimated
+		       COALESCE(MAX(tokens_estimated), 0) AS any_tokens_estimated,
+		       COALESCE(SUM(provider_cost_usd), 0),
+		       COALESCE(SUM(CASE WHEN provider_cost_usd IS NOT NULL THEN cost_usd - computed_cost_usd END), 0),
+		       COUNT(provider_cost_usd)
 		FROM task_llm_usage WHERE 1=1`)
 	args := make([]any, 0, 4)
 	if projectID != "" {
@@ -351,7 +397,8 @@ func (r *TaskLLMUsageRepository) AggregateByRoleModel(ctx context.Context, since
 	for rows.Next() {
 		var s persistence.RoleModelSpend
 		if err := rows.Scan(&s.Role, &s.Model, &s.CostUSD, &s.StepCount, &s.PromptTokens, &s.CompletionTokens,
-			&s.CacheCreationTokens, &s.CacheReadTokens, &s.AnyTokensEstimated); err != nil {
+			&s.CacheCreationTokens, &s.CacheReadTokens, &s.AnyTokensEstimated,
+			&s.ProviderCostUSD, &s.ProviderDeltaUSD, &s.ProviderRows); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -479,7 +526,10 @@ func (r *TaskLLMUsageRepository) AggregateBySource(ctx context.Context, since, u
 		       COALESCE(SUM(completion_tokens), 0),
 		       COALESCE(SUM(cache_creation_tokens), 0),
 		       COALESCE(SUM(cache_read_tokens), 0),
-		       SUM(CASE WHEN cache_hit <> 0 THEN 1 ELSE 0 END)
+		       SUM(CASE WHEN cache_hit <> 0 THEN 1 ELSE 0 END),
+		       COALESCE(SUM(provider_cost_usd), 0),
+		       COALESCE(SUM(CASE WHEN cost_source = 'computed' THEN cost_usd - COALESCE(provider_cost_usd, 0) END), 0),
+		       COALESCE(SUM(CASE WHEN cost_source = 'notional' THEN cost_usd - COALESCE(provider_cost_usd, 0) END), 0)
 		FROM task_llm_usage WHERE 1=1`)
 	args := make([]any, 0, 3)
 	if !since.IsZero() {
@@ -504,7 +554,8 @@ func (r *TaskLLMUsageRepository) AggregateBySource(ctx context.Context, since, u
 	for rows.Next() {
 		var s persistence.SourceSpend
 		if err := rows.Scan(&s.Source, &s.CostUSD, &s.CallCount, &s.PromptTokens, &s.CompletionTokens,
-			&s.CacheCreationTokens, &s.CacheReadTokens, &s.CacheHitCount); err != nil {
+			&s.CacheCreationTokens, &s.CacheReadTokens, &s.CacheHitCount,
+			&s.ProviderCostUSD, &s.ComputedCostUSD, &s.NotionalCostUSD); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

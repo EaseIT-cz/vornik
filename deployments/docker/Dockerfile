@@ -20,19 +20,9 @@
 # That is intentional: smaller image, no privileged mode, minimal
 # attack surface for the UI/webhook tier.
 #
-# Two deployment modes are supported by the full image:
-#
-#   1. Privileged pod (default in the Helm chart)
-#      securityContext.privileged: true + an emptyDir at
-#      /var/lib/containers. Simplest; works on RKE2 / vanilla k8s
-#      without exposing the host's podman socket.
-#
-#   2. Host-socket mount (advanced)
-#      Mount /run/podman/podman.sock into the pod and set
-#      CONTAINER_HOST=unix:///var/run/podman/podman.sock. Avoids
-#      privileged mode but couples every pod to the specific node
-#      running the podman service. Not recommended for multi-node
-#      clusters.
+# The full image runs its own Podman, so its container must be privileged
+# (Kubernetes: securityContext.privileged: true). The host's Podman socket does
+# not work: Podman there does not see the files of a task (GitHub #1565).
 
 # -----------------------------------------------------------------------
 # Stage 1: build Go binaries (vornik daemon + vornikctl CLI + mcp-bridge)
@@ -51,8 +41,9 @@ ARG VERSION=dev
 ARG BUILD_DATE=unknown
 ARG LDFLAGS="-X main.Version=${VERSION} -X main.BuildDate=${BUILD_DATE}"
 
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="" -o /out/vornik        ./cmd/vornik        \
- && CGO_ENABLED=0 GOOS=linux go build -ldflags="" -o /out/vornikctl      ./cmd/vornikctl
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="${LDFLAGS}" -o /out/vornik        ./cmd/vornik        \
+ && CGO_ENABLED=0 GOOS=linux go build -ldflags="${LDFLAGS}" -o /out/vornikctl      ./cmd/vornikctl
+
 
 # -----------------------------------------------------------------------
 # Stage 2 (thin): podman-free, minimal image for ui/webhook/future roles
@@ -139,12 +130,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
         podman \
+        git \
         crun \
         fuse-overlayfs \
         uidmap \
         slirp4netns \
         tini \
         iproute2 \
+        wget \
         jq \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /etc/vornik /var/lib/vornik /var/lib/containers /etc/containers
@@ -163,6 +156,13 @@ RUN printf '%s\n' \
     '[storage.options.overlay]' \
     'mountopt = "nodev,metacopy=on"' \
     > /etc/containers/storage.conf
+
+# Agents reach this container's daemon as host.containers.internal. Without
+# this, Podman copies the name from this container's own hosts file, where it
+# means the machine around it, and no agent reaches its daemon (GitHub #1565).
+RUN mkdir -p /etc/containers/containers.conf.d \
+ && printf '%s\n' '[containers]' 'base_hosts_file = "none"' \
+    > /etc/containers/containers.conf.d/vornik.conf
 
 # Default podman policy: allow any image (vornik pulls its agent image
 # at runtime). Operators who want signature enforcement can override

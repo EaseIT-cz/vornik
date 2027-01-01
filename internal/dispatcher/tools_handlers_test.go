@@ -199,7 +199,7 @@ func TestExecute_DispatchesAllNamedTools(t *testing.T) {
 	for _, name := range tools {
 		t.Run(name, func(t *testing.T) {
 			tc := chat.ToolCall{Function: chat.FunctionCall{Name: name, Arguments: "{}"}}
-			res := te.Execute(context.Background(), tc, "", nil, 0, "0", nil)
+			res := te.Execute(context.Background(), tc, "", []string{"*"}, 0, "0", nil)
 			if strings.HasPrefix(res.Content, "Unknown tool:") {
 				t.Errorf("dispatch missed for tool %q: %q", name, res.Content)
 			}
@@ -210,7 +210,7 @@ func TestExecute_DispatchesAllNamedTools(t *testing.T) {
 func TestExecute_UnknownToolFallthrough(t *testing.T) {
 	te := newExecutor()
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "nope_not_real", Arguments: "{}"}}
-	res := te.Execute(context.Background(), tc, "", nil, 0, "0", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 0, "0", nil)
 	if !strings.HasPrefix(res.Content, "Unknown tool") {
 		t.Errorf("expected Unknown-tool fallthrough, got %q", res.Content)
 	}
@@ -246,7 +246,7 @@ func TestLogAudit_RecordsEntry(t *testing.T) {
 	audit := &stubAuditRepo{}
 	te := newExecutor(withAuditRepo(audit))
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "list_projects", Arguments: "{}"}}
-	te.Execute(context.Background(), tc, "", nil, 0, "0", nil)
+	te.Execute(context.Background(), tc, "", []string{"*"}, 0, "0", nil)
 	if len(audit.entries) != 1 {
 		t.Fatalf("expected 1 audit entry, got %d", len(audit.entries))
 	}
@@ -288,7 +288,7 @@ func TestLogAudit_LogErrorIsSwallowed(t *testing.T) {
 
 func TestListProjects_NilRegistry(t *testing.T) {
 	te := newExecutor()
-	res := te.listProjects(nil)
+	res := te.listProjects([]string{"*"})
 	if !strings.Contains(res.Content, "not available") {
 		t.Errorf("expected registry-unavailable message, got %q", res.Content)
 	}
@@ -309,7 +309,7 @@ func TestListProjects_RendersVisibleProjects(t *testing.T) {
 		minimalProject("naked-id", ""), // empty DisplayName -> falls back to id
 	}, oneSwarm("s"), oneWorkflow("w"))
 	te := newExecutor(withRegistry(reg))
-	res := te.listProjects(nil)
+	res := te.listProjects([]string{"*"})
 	if !strings.Contains(res.Content, "Snake Project") {
 		t.Errorf("expected display name in output: %q", res.Content)
 	}
@@ -367,7 +367,7 @@ func mustRegistry(t *testing.T, projects []registry.Project, swarms []registry.S
 
 func TestSwitchProject_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.switchProject("not-json", nil)
+	res := te.switchProject("not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("expected json-parse error, got %q", res.Content)
 	}
@@ -375,7 +375,7 @@ func TestSwitchProject_InvalidJSON(t *testing.T) {
 
 func TestSwitchProject_EmptyID(t *testing.T) {
 	te := newExecutor()
-	res := te.switchProject(`{}`, nil)
+	res := te.switchProject(`{}`, []string{"*"})
 	if !strings.Contains(res.Content, "project_id is required") {
 		t.Errorf("expected required-field error, got %q", res.Content)
 	}
@@ -392,7 +392,7 @@ func TestSwitchProject_NotAllowed(t *testing.T) {
 func TestSwitchProject_NotInRegistry(t *testing.T) {
 	reg := registry.New() // empty
 	te := newExecutor(withRegistry(reg))
-	res := te.switchProject(`{"project_id":"ghost"}`, nil)
+	res := te.switchProject(`{"project_id":"ghost"}`, []string{"*"})
 	if !strings.Contains(res.Content, "not found") {
 		t.Errorf("expected not-found, got %q", res.Content)
 	}
@@ -401,18 +401,19 @@ func TestSwitchProject_NotInRegistry(t *testing.T) {
 func TestSwitchProject_Happy(t *testing.T) {
 	reg := mustRegistry(t, []registry.Project{minimalProject("snake", "")}, oneSwarm("s"), oneWorkflow("w"))
 	te := newExecutor(withRegistry(reg))
-	res := te.switchProject(`{"project_id":"snake"}`, nil)
+	res := te.switchProject(`{"project_id":"snake"}`, []string{"*"})
 	if res.ProjectSwitch == nil || res.ProjectSwitch.ProjectID != "snake" {
 		t.Errorf("expected ProjectSwitch payload, got %+v", res.ProjectSwitch)
 	}
-	if !strings.Contains(res.Content, "Switched") {
+	// The old words mark a conversation that may be mixed (GitHub #1473).
+	if res.Content != "The active project is now 'snake'." || res.Content == oldSwitchedText("snake") {
 		t.Errorf("expected switched message, got %q", res.Content)
 	}
 }
 
 func TestSwitchProject_NoRegistryAllowsAnything(t *testing.T) {
 	te := newExecutor()
-	res := te.switchProject(`{"project_id":"anything"}`, nil)
+	res := te.switchProject(`{"project_id":"anything"}`, []string{"*"})
 	if res.ProjectSwitch == nil {
 		t.Errorf("with no registry wired and unscoped session, switch should succeed; got %+v", res)
 	}
@@ -422,7 +423,7 @@ func TestSwitchProject_NoRegistryAllowsAnything(t *testing.T) {
 
 func TestListTasks_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.listTasks(context.Background(), "not-json", "", nil)
+	res := te.listTasks(context.Background(), "not-json", "", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("expected json error, got %q", res.Content)
 	}
@@ -430,7 +431,7 @@ func TestListTasks_InvalidJSON(t *testing.T) {
 
 func TestListTasks_NoProject(t *testing.T) {
 	te := newExecutor()
-	res := te.listTasks(context.Background(), `{}`, "", nil)
+	res := te.listTasks(context.Background(), `{}`, "", []string{"*"})
 	if !strings.Contains(res.Content, "project_id is required") {
 		t.Errorf("expected resolveProjectAllowed error, got %q", res.Content)
 	}
@@ -443,7 +444,7 @@ func TestListTasks_ExecuteActionError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withExecRepo(&mocks.MockExecutionRepository{}))
-	res := te.listTasks(context.Background(), `{}`, "snake", nil)
+	res := te.listTasks(context.Background(), `{}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "Error") {
 		t.Errorf("expected error surfaced, got %q", res.Content)
 	}
@@ -456,7 +457,7 @@ func TestListTasks_Happy(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withExecRepo(&mocks.MockExecutionRepository{}))
-	res := te.listTasks(context.Background(), `{"status":"QUEUED"}`, "snake", nil)
+	res := te.listTasks(context.Background(), `{"status":"QUEUED"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "t1") {
 		t.Errorf("expected task id in result, got %q", res.Content)
 	}
@@ -466,7 +467,7 @@ func TestListTasks_Happy(t *testing.T) {
 
 func TestGetTaskStatus_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.getTaskStatus(context.Background(), "not-json", nil)
+	res := te.getTaskStatus(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -495,7 +496,7 @@ func TestGetTaskStatus_ExecuteActionError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	// taskProjectAllowed will surface "failed to load task"
 	if !strings.Contains(res.Content, "failed to load") {
 		t.Errorf("expected taskProjectAllowed error surface, got %q", res.Content)
@@ -508,7 +509,7 @@ func TestGetTaskStatus_Happy(t *testing.T) {
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) { return task, nil },
 	}
 	te := newExecutor(withTaskRepo(repo), withExecRepo(&mocks.MockExecutionRepository{}))
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if strings.Contains(res.Content, "Error") {
 		t.Errorf("unexpected error in result: %q", res.Content)
 	}
@@ -536,7 +537,7 @@ func TestGetTaskStatus_CompletedIncludesHarvestedArtifacts(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withExecRepo(&mocks.MockExecutionRepository{}), withArtifactRepo(artifacts))
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "friday-date-night-2026-08-21-20260817-929c.md") {
 		t.Fatalf("terminal status omitted harvested deliverable: %q", res.Content)
 	}
@@ -549,7 +550,7 @@ func TestGetTaskStatus_CompletedIncludesHarvestedArtifacts(t *testing.T) {
 
 func TestCancelTask_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.cancelTask(context.Background(), "not-json", nil)
+	res := te.cancelTask(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -578,7 +579,7 @@ func TestCancelTask_Happy(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedTaskAck(confirms, scopeCancelTask, "t1", testMemOperator, time.Now().Add(time.Hour))
 	te := taskExecutor(confirms, repo)
-	res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	if strings.Contains(res.Content, "Error:") || strings.Contains(res.Content, "Confirmation required") {
 		t.Errorf("an authorized cancel must execute: %q", res.Content)
 	}
@@ -597,7 +598,7 @@ func TestCancelTask_ExecuteActionError(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedTaskAck(confirms, scopeCancelTask, "t1", testMemOperator, time.Now().Add(time.Hour))
 	te := taskExecutor(confirms, repo)
-	res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	res := te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Error") {
 		t.Errorf("expected error surface: %q", res.Content)
 	}
@@ -613,10 +614,10 @@ func TestDestructiveTools_RequireConfirm(t *testing.T) {
 		call func(*ToolExecutor) ToolResult
 	}{
 		{"cancel", func(te *ToolExecutor) ToolResult {
-			return te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+			return te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 		}},
 		{"retry", func(te *ToolExecutor) ToolResult {
-			return te.retryTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+			return te.retryTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -642,7 +643,7 @@ func TestDestructiveTools_RequireConfirm(t *testing.T) {
 
 func TestRetryTask_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.retryTask(context.Background(), "not-json", nil)
+	res := te.retryTask(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -673,7 +674,7 @@ func TestRetryTask_Happy(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedTaskAck(confirms, scopeRetryTask, "t1", testMemOperator, time.Now().Add(time.Hour))
 	te := taskExecutor(confirms, repo)
-	res := te.retryTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	res := te.retryTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	if strings.Contains(res.Content, "Error:") || strings.Contains(res.Content, "Confirmation required") {
 		t.Errorf("an authorized retry must execute: %q", res.Content)
 	}
@@ -689,7 +690,7 @@ func TestRetryTask_ExecuteActionError(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	seedTaskAck(confirms, scopeRetryTask, "t1", testMemOperator, time.Now().Add(time.Hour))
 	te := taskExecutor(confirms, repo)
-	res := te.retryTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	res := te.retryTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 	if strings.Contains(res.Content, "db down") {
 		t.Errorf("the store error is quoted (#916): %q", res.Content)
 	}
@@ -702,7 +703,7 @@ func TestRetryTask_ExecuteActionError(t *testing.T) {
 
 func TestListExecutions_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.listExecutions(context.Background(), "not-json", "", nil)
+	res := te.listExecutions(context.Background(), "not-json", "", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -710,7 +711,7 @@ func TestListExecutions_InvalidJSON(t *testing.T) {
 
 func TestListExecutions_NoProject(t *testing.T) {
 	te := newExecutor()
-	res := te.listExecutions(context.Background(), `{}`, "", nil)
+	res := te.listExecutions(context.Background(), `{}`, "", []string{"*"})
 	if !strings.Contains(res.Content, "project_id is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -718,7 +719,7 @@ func TestListExecutions_NoProject(t *testing.T) {
 
 func TestListExecutions_NoRepo(t *testing.T) {
 	te := newExecutor()
-	res := te.listExecutions(context.Background(), `{}`, "snake", nil)
+	res := te.listExecutions(context.Background(), `{}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "Execution repository not available") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -730,7 +731,7 @@ func TestListExecutions_RepoError(t *testing.T) {
 			return nil, errors.New("db down")
 		},
 	}))
-	res := te.listExecutions(context.Background(), `{}`, "snake", nil)
+	res := te.listExecutions(context.Background(), `{}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "Error listing executions") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -742,7 +743,7 @@ func TestListExecutions_Empty(t *testing.T) {
 			return nil, nil
 		},
 	}))
-	res := te.listExecutions(context.Background(), `{}`, "snake", nil)
+	res := te.listExecutions(context.Background(), `{}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "No executions found") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -761,7 +762,7 @@ func TestListExecutions_HappyWithStatus(t *testing.T) {
 			}, nil
 		},
 	}))
-	res := te.listExecutions(context.Background(), `{"status":"running"}`, "snake", nil)
+	res := te.listExecutions(context.Background(), `{"status":"running"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "e1") || !strings.Contains(res.Content, "e2") {
 		t.Errorf("missing executions in output: %q", res.Content)
 	}
@@ -771,7 +772,7 @@ func TestListExecutions_HappyWithStatus(t *testing.T) {
 
 func TestListArtifacts_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.listArtifacts(context.Background(), "not-json", nil)
+	res := te.listArtifacts(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -779,7 +780,7 @@ func TestListArtifacts_InvalidJSON(t *testing.T) {
 
 func TestListArtifacts_RequiresTaskID(t *testing.T) {
 	te := newExecutor()
-	res := te.listArtifacts(context.Background(), `{}`, nil)
+	res := te.listArtifacts(context.Background(), `{}`, []string{"*"})
 	if !strings.Contains(res.Content, "task_id is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -787,7 +788,7 @@ func TestListArtifacts_RequiresTaskID(t *testing.T) {
 
 func TestListArtifacts_NoRepo(t *testing.T) {
 	te := newExecutor()
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "not available") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -821,7 +822,7 @@ func TestListArtifacts_ArtifactRepoError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Failed to list") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -839,7 +840,7 @@ func TestListArtifacts_Empty(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "No artifacts") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -862,7 +863,7 @@ func TestListArtifacts_HappyWithExecID(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "out.txt") || !strings.Contains(res.Content, "scratch.txt") {
 		t.Errorf("missing artifact names: %q", res.Content)
 	}
@@ -891,7 +892,7 @@ func TestListArtifacts_DeduplicatesRepeatedHarvestRows(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Found 2 artifact(s)") {
 		t.Fatalf("duplicate registrations were exposed as distinct deliverables: %q", res.Content)
 	}
@@ -912,7 +913,7 @@ func TestListArtifacts_LabelsStepTranscriptsAsDiagnostics(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.listArtifacts(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "step transcript; diagnostic, not a deliverable") {
 		t.Fatalf("transcript was not distinguished from a published deliverable: %q", res.Content)
 	}
@@ -922,7 +923,7 @@ func TestListArtifacts_LabelsStepTranscriptsAsDiagnostics(t *testing.T) {
 
 func TestSendArtifact_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.sendArtifact(context.Background(), "not-json", nil, nil)
+	res := te.sendArtifact(context.Background(), "not-json", []string{"*"}, nil)
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -930,7 +931,7 @@ func TestSendArtifact_InvalidJSON(t *testing.T) {
 
 func TestSendArtifact_RequiresTaskID(t *testing.T) {
 	te := newExecutor()
-	res := te.sendArtifact(context.Background(), `{}`, nil, nil)
+	res := te.sendArtifact(context.Background(), `{}`, []string{"*"}, nil)
 	if !strings.Contains(res.Content, "task_id is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -938,7 +939,7 @@ func TestSendArtifact_RequiresTaskID(t *testing.T) {
 
 func TestSendArtifact_NotConfigured(t *testing.T) {
 	te := newExecutor() // no artifactRepo, no fs
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, nil, nil)
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"}, nil)
 	if !strings.Contains(res.Content, "not configured") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -976,7 +977,7 @@ func TestSendArtifact_ArtifactListError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, nil, &stubFileSender{})
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"}, &stubFileSender{})
 	if !strings.Contains(res.Content, "Failed to list") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -994,7 +995,7 @@ func TestSendArtifact_NoArtifacts(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, nil, &stubFileSender{})
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"}, &stubFileSender{})
 	if !strings.Contains(res.Content, "No artifacts") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1047,7 +1048,7 @@ func TestSendArtifact_FallsBackToChildArtifacts(t *testing.T) {
 	}
 	fs := &stubFileSender{}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"parent","artifact_name":"cv.pdf"}`, nil, fs)
+	res := te.sendArtifact(context.Background(), `{"task_id":"parent","artifact_name":"cv.pdf"}`, []string{"*"}, fs)
 	if !fs.called {
 		t.Fatalf("expected FileSender to be called via child fallback; got %q", res.Content)
 	}
@@ -1073,7 +1074,7 @@ func TestSendArtifact_NameNotFound(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1","artifact_name":"missing"}`, nil, &stubFileSender{})
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1","artifact_name":"missing"}`, []string{"*"}, &stubFileSender{})
 	if !strings.Contains(res.Content, "not found") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1100,7 +1101,7 @@ func TestSendArtifact_NameMatchHappy(t *testing.T) {
 	}
 	fs := &stubFileSender{}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1","artifact_name":"out.txt"}`, nil, fs)
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1","artifact_name":"out.txt"}`, []string{"*"}, fs)
 	if !fs.called {
 		t.Fatal("file sender not invoked")
 	}
@@ -1126,13 +1127,13 @@ func TestSendArtifact_DefaultsToFirstWhenNoName(t *testing.T) {
 	ar := &mocks.MockArtifactRepository{
 		ListFunc: func(_ context.Context, _ persistence.ArtifactFilter) ([]*persistence.Artifact, error) {
 			return []*persistence.Artifact{
-				{Name: "first.txt", StoragePath: firstPath},
+				{Name: "first.txt", ArtifactClass: persistence.ArtifactClassOutput, StoragePath: firstPath},
 			}, nil
 		},
 	}
 	fs := &stubFileSender{}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	te.sendArtifact(context.Background(), `{"task_id":"t1"}`, nil, fs)
+	te.sendArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"}, fs)
 	if fs.name != "first.txt" {
 		t.Errorf("expected default to first artifact: %s", fs.name)
 	}
@@ -1151,14 +1152,107 @@ func TestSendArtifact_SendError(t *testing.T) {
 	}
 	ar := &mocks.MockArtifactRepository{
 		ListFunc: func(_ context.Context, _ persistence.ArtifactFilter) ([]*persistence.Artifact, error) {
-			return []*persistence.Artifact{{Name: "x", StoragePath: xPath}}, nil
+			return []*persistence.Artifact{{Name: "x", ArtifactClass: persistence.ArtifactClassOutput, StoragePath: xPath}}, nil
 		},
 	}
 	fs := &stubFileSender{err: errors.New("network down")}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, nil, fs)
+	res := te.sendArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"}, fs)
 	if !strings.Contains(res.Content, "Failed to send") {
 		t.Errorf("got %q", res.Content)
+	}
+}
+
+// GitHub #1276 (found at review): "send me the file" sent the newest artifact
+// of the task, which can be a step transcript or an input. byTask is newest
+// first, as both repositories list, and the page size is honoured.
+func sendArtifact1276(t *testing.T, args string, byTask map[string][]*persistence.Artifact) (ToolResult, *stubFileSender) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, rows := range byTask {
+		for _, a := range rows {
+			a.StoragePath = filepath.Join(dir, a.Name)
+			if err := os.WriteFile(a.StoragePath, []byte(a.Name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tasks := &mocks.MockTaskRepository{
+		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
+			return &persistence.Task{ID: id, ProjectID: "snake"}, nil
+		},
+		GetChildrenFunc: func(_ context.Context, parentID string) ([]*persistence.Task, error) {
+			var out []*persistence.Task
+			for _, id := range []string{"child1", "child2"} {
+				if parentID == "t1" && byTask[id] != nil {
+					out = append(out, &persistence.Task{ID: id, ProjectID: "snake"})
+				}
+			}
+			return out, nil
+		},
+	}
+	ar := &mocks.MockArtifactRepository{
+		ListFunc: func(_ context.Context, f persistence.ArtifactFilter) ([]*persistence.Artifact, error) {
+			rows := byTask[*f.TaskID]
+			rows = rows[min(f.Offset, len(rows)):]
+			if f.PageSize > 0 {
+				rows = rows[:min(f.PageSize, len(rows))]
+			}
+			return rows, nil
+		},
+	}
+	fs := &stubFileSender{}
+	res := newExecutor(withTaskRepo(tasks), withArtifactRepo(ar)).sendArtifact(context.Background(), args, []string{"*"}, fs)
+	return res, fs
+}
+
+func TestSendArtifact_WithoutANameSendsADeliverable_1276(t *testing.T) {
+	now := time.Now()
+	row := func(name string, class persistence.ArtifactClass, age time.Duration) *persistence.Artifact {
+		return &persistence.Artifact{Name: name, ArtifactClass: class, CreatedAt: now.Add(-age)}
+	}
+	const out, in = persistence.ArtifactClassOutput, persistence.ArtifactClassInput
+	transcript := row("write-response-20261224-929c.md", out, 0)
+	var manyTranscripts []*persistence.Artifact
+	for i := range 60 {
+		manyTranscripts = append(manyTranscripts, row(fmt.Sprintf("s%d-response.md", i), out, time.Duration(i)*time.Second))
+	}
+	for _, tc := range []struct {
+		name   string
+		args   string
+		byTask map[string][]*persistence.Artifact
+		want   string // the file sent; empty when none is
+	}{
+		{"a newer transcript and input are passed over", `{"task_id":"t1"}`,
+			map[string][]*persistence.Artifact{"t1": {transcript, row("brief.pdf", in, time.Second), row("new.md", out, time.Minute), row("old.md", out, time.Hour)}}, "new.md"},
+		{"a page full of transcripts hides nothing", `{"task_id":"t1"}`,
+			map[string][]*persistence.Artifact{"t1": append(manyTranscripts, row("report.md", out, time.Hour))}, "report.md"},
+		{"a routing parent with only a transcript: the newest among its children", `{"task_id":"t1"}`,
+			map[string][]*persistence.Artifact{"t1": {transcript}, "child1": {row("older.md", out, time.Hour)}, "child2": {row("newer.md", out, time.Minute)}}, "newer.md"},
+		{"a transcript asked for by name is sent", `{"task_id":"t1","artifact_name":"write-response-20261224-929c.md"}`,
+			map[string][]*persistence.Artifact{"t1": {row("new.md", out, 0), transcript}}, "write-response-20261224-929c.md"},
+		{"no deliverable: nothing is sent", `{"task_id":"t1"}`,
+			map[string][]*persistence.Artifact{"t1": {transcript, row("brief.pdf", in, time.Second)}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, fs := sendArtifact1276(t, tc.args, tc.byTask)
+			if fs.name != tc.want {
+				t.Fatalf("sent %q, want %q; answer: %s", fs.name, tc.want, res.Content)
+			}
+			if tc.want == "" {
+				for _, part := range []string{"no deliverable", "write-response-20261224-929c.md", "brief.pdf"} {
+					if !strings.Contains(res.Content, part) {
+						t.Errorf("the answer lacks %q: %s", part, res.Content)
+					}
+				}
+			}
+		})
+	}
+
+	// The names are capped, with a count.
+	res, fs := sendArtifact1276(t, `{"task_id":"t1"}`, map[string][]*persistence.Artifact{"t1": manyTranscripts})
+	if fs.called || !strings.Contains(res.Content, "and 40 more") {
+		t.Errorf("60 transcripts: sent=%v, answer: %s", fs.called, res.Content)
 	}
 }
 
@@ -1166,7 +1260,7 @@ func TestSendArtifact_SendError(t *testing.T) {
 
 func TestMemorySearch_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.memorySearch(context.Background(), "not-json", "", nil)
+	res := te.memorySearch(context.Background(), "not-json", "", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1174,7 +1268,7 @@ func TestMemorySearch_InvalidJSON(t *testing.T) {
 
 func TestMemorySearch_RequiresQuery(t *testing.T) {
 	te := newExecutor()
-	res := te.memorySearch(context.Background(), `{}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "query is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1182,7 +1276,7 @@ func TestMemorySearch_RequiresQuery(t *testing.T) {
 
 func TestMemorySearch_NoProject(t *testing.T) {
 	te := newExecutor()
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "", []string{"*"})
 	if !strings.Contains(res.Content, "project_id is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1190,7 +1284,7 @@ func TestMemorySearch_NoProject(t *testing.T) {
 
 func TestMemorySearch_NotEnabled(t *testing.T) {
 	te := newExecutor() // no memory
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "not enabled") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1198,7 +1292,7 @@ func TestMemorySearch_NotEnabled(t *testing.T) {
 
 func TestMemorySearch_SearchError(t *testing.T) {
 	te := newExecutor(withMemory(&stubMemory{err: errors.New("vector store down")}))
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "Memory search failed") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1206,7 +1300,7 @@ func TestMemorySearch_SearchError(t *testing.T) {
 
 func TestMemorySearch_NoHits(t *testing.T) {
 	te := newExecutor(withMemory(&stubMemory{results: nil}))
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "No memory hits") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1218,7 +1312,7 @@ func TestMemorySearch_HitsRendered(t *testing.T) {
 		{SourceName: "doc2", Score: 0.80, Content: strings.Repeat("x", 1000)}, // tests truncation
 	}
 	te := newExecutor(withMemory(&stubMemory{results: hits}))
-	res := te.memorySearch(context.Background(), `{"query":"x","limit":3}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x","limit":3}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "doc1") || !strings.Contains(res.Content, "doc2") {
 		t.Errorf("expected hits rendered, got %q", res.Content)
 	}
@@ -1231,12 +1325,12 @@ func TestMemorySearch_LimitClamped(t *testing.T) {
 	captured := 0
 	mem := &stubMemoryCapture{}
 	te := newExecutor(withMemory(mem))
-	te.memorySearch(context.Background(), `{"query":"x","limit":50}`, "snake", nil)
+	te.memorySearch(context.Background(), `{"query":"x","limit":50}`, "snake", []string{"*"})
 	captured = mem.limit
 	if captured > 20 {
 		t.Errorf("limit should be clamped to 20, got %d", captured)
 	}
-	te.memorySearch(context.Background(), `{"query":"x","limit":-1}`, "snake", nil)
+	te.memorySearch(context.Background(), `{"query":"x","limit":-1}`, "snake", []string{"*"})
 	if mem.limit != 5 {
 		t.Errorf("negative limit should default to 5, got %d", mem.limit)
 	}
@@ -1310,7 +1404,7 @@ func TestMemorySearch_RendersPolicyProof(t *testing.T) {
 		},
 	}}}
 	te := newExecutor(withMemory(mem))
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "policy=decision=allow") {
 		t.Fatalf("expected policy proof line, got %q", res.Content)
 	}
@@ -1338,7 +1432,7 @@ func TestMemorySearch_RendersPolicyWarning(t *testing.T) {
 		PolicyWarning: "block: role not permitted",
 	}}}
 	te := newExecutor(withMemory(mem))
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "policy_warning=block: role not permitted") {
 		t.Fatalf("expected policy warning, got %q", res.Content)
 	}
@@ -1350,7 +1444,7 @@ func TestMemorySearch_NilPolicyProofOmitsLine(t *testing.T) {
 	te := newExecutor(withMemory(&stubMemory{results: []memory.SearchResult{
 		{SourceName: "doc1", Score: 0.9, Content: "fact"},
 	}}))
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if strings.Contains(res.Content, "policy=") || strings.Contains(res.Content, "policy_warning=") {
 		t.Fatalf("nil proof must not emit a policy line, got %q", res.Content)
 	}
@@ -1365,7 +1459,7 @@ func TestMemorySearch_TemporalBoundsDispatchToOptionalInterface(t *testing.T) {
 	mem := &stubMemoryTemporalCapture{}
 	te := newExecutor(withMemory(mem))
 	te.memorySearch(context.Background(),
-		`{"query":"x","from_date":"2026-05-01","to_date":"2026-05-15"}`, "snake", nil)
+		`{"query":"x","from_date":"2026-05-01","to_date":"2026-05-15"}`, "snake", []string{"*"})
 	if mem.temporalCalls != 1 {
 		t.Fatalf("expected 1 SearchWithOptions call, got plain=%d temporal=%d", mem.plainCalls, mem.temporalCalls)
 	}
@@ -1387,7 +1481,7 @@ func TestMemorySearch_TemporalBoundsDispatchToOptionalInterface(t *testing.T) {
 func TestMemorySearch_NoBoundsKeepsPlainSearchPath(t *testing.T) {
 	mem := &stubMemoryTemporalCapture{}
 	te := newExecutor(withMemory(mem))
-	te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	if mem.plainCalls != 1 || mem.temporalCalls != 0 {
 		t.Errorf("expected plain dispatch, got plain=%d temporal=%d", mem.plainCalls, mem.temporalCalls)
 	}
@@ -1399,7 +1493,7 @@ func TestMemorySearch_NoBoundsKeepsPlainSearchPath(t *testing.T) {
 func TestMemorySearch_InvalidDateBoundRejected(t *testing.T) {
 	mem := &stubMemoryTemporalCapture{}
 	te := newExecutor(withMemory(mem))
-	res := te.memorySearch(context.Background(), `{"query":"x","from_date":"yesterday"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x","from_date":"yesterday"}`, "snake", []string{"*"})
 	if !strings.Contains(res.Content, "from_date:") {
 		t.Errorf("expected error mentioning from_date, got %q", res.Content)
 	}
@@ -1454,7 +1548,7 @@ func TestParseMemoryDateBound(t *testing.T) {
 
 func TestReadArtifact_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.readArtifact(context.Background(), "not-json", nil)
+	res := te.readArtifact(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1462,7 +1556,7 @@ func TestReadArtifact_InvalidJSON(t *testing.T) {
 
 func TestReadArtifact_RequiresBoth(t *testing.T) {
 	te := newExecutor()
-	res := te.readArtifact(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "both required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1470,7 +1564,7 @@ func TestReadArtifact_RequiresBoth(t *testing.T) {
 
 func TestReadArtifact_NoRepo(t *testing.T) {
 	te := newExecutor()
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"a"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"a"}`, []string{"*"})
 	if !strings.Contains(res.Content, "not available") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1504,7 +1598,7 @@ func TestReadArtifact_ListError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"a"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"a"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Failed to list") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1524,7 +1618,7 @@ func TestReadArtifact_NotFound(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"missing"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"missing"}`, []string{"*"})
 	if !strings.Contains(res.Content, "not found") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1544,7 +1638,7 @@ func TestReadArtifact_NoStoragePath(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"ghost"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"ghost"}`, []string{"*"})
 	if !strings.Contains(res.Content, "no storage path") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1564,7 +1658,7 @@ func TestReadArtifact_ReadError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"x"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"x"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Failed to read") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1589,7 +1683,7 @@ func TestReadArtifact_HappySmall(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"out.txt"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"out.txt"}`, []string{"*"})
 	if !strings.Contains(res.Content, "hello world") {
 		t.Errorf("expected body in result, got %q", res.Content)
 	}
@@ -1616,7 +1710,7 @@ func TestReadArtifact_Truncated(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withArtifactRepo(ar))
-	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"big.txt"}`, nil)
+	res := te.readArtifact(context.Background(), `{"task_id":"t1","artifact_name":"big.txt"}`, []string{"*"})
 	if !strings.Contains(res.Content, "truncated") {
 		t.Errorf("expected truncation note, got %q", res.Content)
 	}
@@ -1739,7 +1833,7 @@ func min(a, b int) int {
 
 func TestTaskProjectAllowed_NoRepo(t *testing.T) {
 	te := newExecutor()
-	_, err := te.taskProjectAllowed(context.Background(), "t1", nil)
+	_, err := te.taskProjectAllowed(context.Background(), "t1", []string{"*"})
 	if err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Errorf("expected not-available error, got %v", err)
 	}
@@ -1752,7 +1846,7 @@ func TestTaskProjectAllowed_LookupError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	_, err := te.taskProjectAllowed(context.Background(), "t1", nil)
+	_, err := te.taskProjectAllowed(context.Background(), "t1", []string{"*"})
 	if err == nil || !strings.Contains(err.Error(), "failed to load") {
 		t.Errorf("expected lookup error, got %v", err)
 	}
@@ -1765,7 +1859,7 @@ func TestTaskProjectAllowed_NotFound(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	_, err := te.taskProjectAllowed(context.Background(), "t1", nil)
+	_, err := te.taskProjectAllowed(context.Background(), "t1", []string{"*"})
 	if err == nil || !strings.Contains(err.Error(), "task not found") {
 		t.Errorf("expected not-found, got %v", err)
 	}
@@ -1856,7 +1950,7 @@ func TestFormatWaitResult_WithArtifacts(t *testing.T) {
 
 func TestWaitForTask_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.waitForTask(context.Background(), "not-json", nil)
+	res := te.waitForTask(context.Background(), "not-json", []string{"*"})
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1887,7 +1981,7 @@ func TestWaitForTask_GetError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, []string{"*"})
 	if !strings.Contains(res.Content, "Failed to read task") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1905,7 +1999,7 @@ func TestWaitForTask_NotFound(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, []string{"*"})
 	if !strings.Contains(res.Content, "not found") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -1917,7 +2011,7 @@ func TestWaitForTask_TerminalImmediately(t *testing.T) {
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) { return task, nil },
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "COMPLETED") {
 		t.Errorf("expected terminal-state result: %q", res.Content)
 	}
@@ -1932,7 +2026,7 @@ func TestWaitForTask_ContextCancelledBeforePoll(t *testing.T) {
 	te := newExecutor(withTaskRepo(repo))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // pre-cancelled
-	res := te.waitForTask(ctx, `{"task_id":"t1"}`, nil)
+	res := te.waitForTask(ctx, `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "cancelled") {
 		t.Errorf("expected cancellation message: %q", res.Content)
 	}
@@ -1955,7 +2049,7 @@ func TestWaitForTask_TimeoutClampedAt30Min(t *testing.T) {
 	// 0 → default 600s would block tests; the timeout=1 path
 	// (1s) is the deterministic version.
 	start := time.Now()
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, []string{"*"})
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("waitForTask hung well past timeout")
 	}
@@ -1973,7 +2067,7 @@ func TestWaitForTask_LargeTimeoutIsClampedTo30Min(t *testing.T) {
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) { return task, nil },
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":7200}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":7200}`, []string{"*"})
 	if !strings.Contains(res.Content, "COMPLETED") {
 		t.Errorf("expected immediate-terminal result: %q", res.Content)
 	}
@@ -2159,7 +2253,7 @@ func (s *stubBudgetNotifier) NotifyBudgetBreach(_ context.Context, projectID, le
 
 func TestCreateTask_InvalidJSON(t *testing.T) {
 	te := newExecutor()
-	res := te.createTask(context.Background(), "not-json", "snake", nil, 0)
+	res := te.createTask(context.Background(), "not-json", "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "Invalid arguments") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -2167,7 +2261,7 @@ func TestCreateTask_InvalidJSON(t *testing.T) {
 
 func TestCreateTask_NoProjectResolution(t *testing.T) {
 	te := newExecutor()
-	res := te.createTask(context.Background(), `{}`, "", nil, 0)
+	res := te.createTask(context.Background(), `{}`, "", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "project_id is required") {
 		t.Errorf("got %q", res.Content)
 	}
@@ -2186,7 +2280,7 @@ func TestCreateTask_RejectsDisallowedType(t *testing.T) {
 		withRegistry(reg),
 		withTaskRepo(&capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}),
 	)
-	res := te.createTask(context.Background(), `{"type":"feature","prompt":"x"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"type":"feature","prompt":"x"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "is not allowed") {
 		t.Errorf("expected type rejection, got %q", res.Content)
 	}
@@ -2201,7 +2295,7 @@ func TestCreateTask_DefaultsTypeToFirstAllowed(t *testing.T) {
 	}, oneSwarm("s"), oneWorkflow("w"))
 	taskRepo := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
 	te := newExecutor(withRegistry(reg), withTaskRepo(taskRepo))
-	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "is not allowed") {
 		t.Errorf("default type should have been auto-applied: %q", res.Content)
 	}
@@ -2228,7 +2322,7 @@ func TestCreateTask_StampsChatTurnIDFromContext(t *testing.T) {
 
 	turn := "chat_20260521190824_abcd"
 	ctx := WithChatTurnID(context.Background(), turn)
-	res := te.createTask(ctx, `{"prompt":"x"}`, "snake", nil, 0)
+	res := te.createTask(ctx, `{"prompt":"x"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error:") {
 		t.Fatalf("createTask returned error: %s", res.Content)
 	}
@@ -2241,7 +2335,7 @@ func TestCreateTask_StampsChatTurnIDFromContext(t *testing.T) {
 
 	// Bare context — no turn id — leaves the task pointer nil.
 	taskRepo.last = nil
-	res = te.createTask(context.Background(), `{"prompt":"y"}`, "snake", nil, 0)
+	res = te.createTask(context.Background(), `{"prompt":"y"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error:") {
 		t.Fatalf("createTask returned error: %s", res.Content)
 	}
@@ -2272,7 +2366,7 @@ func TestCreateTask_DedupSuppressesActiveDuplicate(t *testing.T) {
 		},
 	}
 	te := newExecutor(withRegistry(reg), withTaskRepo(taskRepo))
-	res := te.createTask(context.Background(), `{"prompt":"run trading tick"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"run trading tick"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "already in flight") {
 		t.Errorf("expected dedup suppression, got %q", res.Content)
 	}
@@ -2288,7 +2382,7 @@ func TestCreateTask_ExecuteActionError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withRegistry(reg), withTaskRepo(taskRepo))
-	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "Error") {
 		t.Errorf("expected error surface: %q", res.Content)
 	}
@@ -2310,7 +2404,7 @@ func TestCreateTask_WorkflowRoleMismatch(t *testing.T) {
 	})
 	taskRepo := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
 	te := newExecutor(withRegistry(reg), withTaskRepo(taskRepo))
-	res := te.createTask(context.Background(), `{"prompt":"x","workflow_id":"w2"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","workflow_id":"w2"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "not present in the project's swarm") {
 		t.Errorf("expected workflow-role rejection, got %q", res.Content)
 	}
@@ -2322,7 +2416,7 @@ func TestCreateTask_WorkflowIDDashIsSanitised(t *testing.T) {
 	reg := mustRegistry(t, []registry.Project{{ID: "snake", SwarmID: "s", DefaultWorkflowID: "w"}}, oneSwarm("s"), oneWorkflow("w"))
 	taskRepo := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
 	te := newExecutor(withRegistry(reg), withTaskRepo(taskRepo))
-	te.createTask(context.Background(), `{"prompt":"x","type":"feature","workflow_id":"-"}`, "snake", nil, 0)
+	te.createTask(context.Background(), `{"prompt":"x","type":"feature","workflow_id":"-"}`, "snake", []string{"*"}, 0)
 	if taskRepo.last == nil || taskRepo.last.WorkflowID == nil || *taskRepo.last.WorkflowID != "w" {
 		t.Errorf("dash workflow_id should be sanitised to project default, got %+v",
 			taskRepo.last)
@@ -2341,7 +2435,7 @@ func TestCreateTask_PassesInputFilesThroughArtifactStore(t *testing.T) {
 		allowedInputRoots: []string{"/tmp"},
 		logger:            zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/b.txt","/tmp/c.txt"]}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/b.txt","/tmp/c.txt"]}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error") {
 		t.Errorf("unexpected error: %q", res.Content)
 	}
@@ -2362,7 +2456,7 @@ func TestCreateTask_ArtifactStoreErrorFallsBackToPath(t *testing.T) {
 		allowedInputRoots: []string{"/tmp"},
 		logger:            zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/path.txt"]}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/path.txt"]}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error") {
 		t.Errorf("snapshot failure should fall back, not error: %q", res.Content)
 	}
@@ -2386,7 +2480,7 @@ func TestCreateTask_LinksArtifactsToTask(t *testing.T) {
 		allowedInputRoots: []string{"/tmp"},
 		logger:            zerolog.Nop(),
 	}
-	te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", nil, 0)
+	te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", []string{"*"}, 0)
 	if artUpdates != 1 {
 		t.Errorf("expected 1 artifact link update, got %d", artUpdates)
 	}
@@ -2409,7 +2503,7 @@ func TestCreateTask_ArtifactLinkErrorIsLogged(t *testing.T) {
 		logger:            zerolog.Nop(),
 	}
 	// Best-effort: error must NOT bubble up.
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error") {
 		t.Errorf("artifact-link error should not surface: %q", res.Content)
 	}
@@ -2444,7 +2538,7 @@ func TestCreateTask_RateLimiterBlocked(t *testing.T) {
 		rateLimiter: limiter,
 		logger:      zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("expected rate-limit refusal, got %q", res.Content)
 	}
@@ -2460,8 +2554,8 @@ func TestCreateTask_RateLimiterRecordOnSuccess(t *testing.T) {
 	// Type required by chat.executeCreateTask — without it the
 	// rate-limiter Record branch is never reached because
 	// ExecuteAction returns an error and we exit early.
-	te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
-	res2 := te.createTask(context.Background(), `{"prompt":"y","type":"feature"}`, "snake", nil, 0)
+	te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
+	res2 := te.createTask(context.Background(), `{"prompt":"y","type":"feature"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res2.Content, "Cannot create task") {
 		t.Fatalf("second create should not be rate-blocked: %q", res2.Content)
 	}
@@ -2480,7 +2574,7 @@ func TestCreateTask_RegisterFollowupSkippedOnExplicitOptOut(t *testing.T) {
 		watchFunc: func(_ string, _ int64) { watched++ },
 		logger:    zerolog.Nop(),
 	}
-	te.createTask(context.Background(), `{"prompt":"x","type":"feature","await_completion":false}`, "snake", nil, 42)
+	te.createTask(context.Background(), `{"prompt":"x","type":"feature","await_completion":false}`, "snake", []string{"*"}, 42)
 	if watched != 1 {
 		t.Errorf("expected watchFunc called once, got %d", watched)
 	}
@@ -2561,7 +2655,7 @@ func TestGetTaskStatus_ExecuteActionGetError(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo), withExecRepo(&mocks.MockExecutionRepository{}))
-	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, nil)
+	res := te.getTaskStatus(context.Background(), `{"task_id":"t1"}`, []string{"*"})
 	if !strings.Contains(res.Content, "Error") {
 		t.Errorf("expected ExecuteAction-error surface, got %q", res.Content)
 	}
@@ -2591,7 +2685,7 @@ func TestWaitForTask_DeadlineAfterPolls(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, []string{"*"})
 	if !strings.Contains(res.Content, "timed out") {
 		t.Errorf("expected timeout result, got %q", res.Content)
 	}
@@ -2621,7 +2715,7 @@ func TestWaitForTask_CtxCancelledDuringPoll(t *testing.T) {
 		},
 	}
 	te := newExecutor(withTaskRepo(repo))
-	res := te.waitForTask(ctx, `{"task_id":"t1","timeout_seconds":30}`, nil)
+	res := te.waitForTask(ctx, `{"task_id":"t1","timeout_seconds":30}`, []string{"*"})
 	if !strings.Contains(res.Content, "cancelled") {
 		t.Errorf("expected cancellation: %q", res.Content)
 	}
@@ -2695,7 +2789,7 @@ func TestCreateTask_BudgetHardCapBlocks(t *testing.T) {
 		budgetNotifier: notifier,
 		logger:         zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("expected budget refusal, got %q", res.Content)
 	}
@@ -2732,7 +2826,7 @@ func TestCreateTask_BudgetSoftBreachProceeds(t *testing.T) {
 		llmUsageRepo: usage, budgetNotifier: notifier,
 		logger: zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("soft breach should NOT block: %q", res.Content)
 	}
@@ -2776,7 +2870,7 @@ func TestCreateTask_BudgetCheckErrorProceeds(t *testing.T) {
 		registry: reg, taskRepo: taskRepo, llmUsageRepo: usage,
 		logger: zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	// Should proceed (Create called) and not surface the error.
 	if strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("budget-check error should NOT block: %q", res.Content)
@@ -2794,7 +2888,7 @@ func TestCreateTask_InputFilesWithoutArtifactStore(t *testing.T) {
 		allowedInputRoots: []string{"/tmp"},
 		logger:            zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature","input_files":["/tmp/a.txt"]}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error") {
 		t.Errorf("unexpected error: %q", res.Content)
 	}
@@ -2816,7 +2910,7 @@ func TestCreateTask_InputFilesWithoutPrompt(t *testing.T) {
 	reg := mustRegistry(t, []registry.Project{{ID: "snake", SwarmID: "s", DefaultWorkflowID: "w"}}, oneSwarm("s"), oneWorkflow("w"))
 	taskRepo := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
 	te := &ToolExecutor{registry: reg, taskRepo: taskRepo, allowedInputRoots: []string{"/tmp"}, logger: zerolog.Nop()}
-	res := te.createTask(context.Background(), `{"type":"feature","input_files":["/tmp/a.txt"]}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"type":"feature","input_files":["/tmp/a.txt"]}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Error:") {
 		t.Errorf("unexpected error: %q", res.Content)
 	}
@@ -2864,7 +2958,7 @@ func TestCreateTask_ForecastError(t *testing.T) {
 		registry: reg, taskRepo: taskRepo, llmUsageRepo: usage,
 		logger: zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("forecast error must not block: %q", res.Content)
 	}
@@ -2895,7 +2989,7 @@ func TestWaitForTask_FastToSlowPollTransition(t *testing.T) {
 	te := newExecutor(withTaskRepo(repo))
 	// timeout_seconds=1 → 1s deadline; the fast→slow flip fires
 	// after the 5ms grace; the deadline expires within the test.
-	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, nil)
+	res := te.waitForTask(context.Background(), `{"task_id":"t1","timeout_seconds":1}`, []string{"*"})
 	if !strings.Contains(res.Content, "timed out") {
 		t.Errorf("expected timeout result, got %q", res.Content)
 	}
@@ -2968,7 +3062,7 @@ func TestCreateTask_ForecastDebugLog(t *testing.T) {
 		defaultModel: "test-model",
 		logger:       zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	if strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("forecast within cap should not block: %q", res.Content)
 	}
@@ -3001,7 +3095,7 @@ func TestCreateTask_ForecastRefused(t *testing.T) {
 		defaultModel: "test-model",
 		logger:       zerolog.Nop(),
 	}
-	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", nil, 0)
+	res := te.createTask(context.Background(), `{"prompt":"x","type":"feature"}`, "snake", []string{"*"}, 0)
 	if !strings.Contains(res.Content, "Cannot create task") {
 		t.Errorf("forecast over cap should block: %q", res.Content)
 	}

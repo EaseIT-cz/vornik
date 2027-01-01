@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/mcpconnect"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // MCP debug CLI — read-only list of a project's MCP tools and a
@@ -113,7 +114,7 @@ func runMCPTools(cmd *cobra.Command, args []string) error {
 	for _, t := range resp.Tools {
 		desc := t.Function.Description
 		if len(desc) > 80 {
-			desc = desc[:77] + "..."
+			desc = textutil.TruncateBytes(desc, 77) + "..."
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\n", t.Function.Name, desc)
 	}
@@ -188,7 +189,7 @@ func runMCPServers(cmd *cobra.Command, args []string) error {
 				// — operators with --json get the full string.
 				e := s.Error
 				if len(e) > 50 {
-					e = e[:47] + "..."
+					e = textutil.TruncateBytes(e, 47) + "..."
 				}
 				status = "unreachable: " + e
 			}

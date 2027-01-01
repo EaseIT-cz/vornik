@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/configassist"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -136,19 +137,12 @@ func (s *Server) operatorAssistRouter(w http.ResponseWriter, r *http.Request) {
 // never a bearer (review R2/R5).
 func uiAssistActor(r *http.Request) configassist.Actor {
 	p := adminPrincipal(r)
-	if strings.HasPrefix(p, "session:") {
-		// The console marked the actor human and left AccountID empty, so
-		// the ledger recorded that a person acted without recording WHICH
-		// person (audit 2026-09-15 CA-11). The session principal already
-		// carries the id; it just has to reach the structured field.
-		return configassist.Actor{
-			Kind:         "human",
-			AccountID:    strings.TrimPrefix(p, "session:"),
-			Principal:    p,
-			CredentialID: p,
-			SourceID:     p,
-		}
+	if uid := api.SessionUserID(r.Context()); uid != "" {
+		// Which person, not only that it was one (audit 2026-09-15 CA-11; the
+		// account was "admin" for every administrator until #1442).
+		return configassist.Actor{Kind: "human", AccountID: uid, Principal: p, CredentialID: p, SourceID: p}
 	}
+
 	return configassist.Actor{Kind: "credential", Principal: p, CredentialID: p, SourceID: p}
 }
 

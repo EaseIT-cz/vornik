@@ -19,7 +19,7 @@
 //
 // Design of record: https://docs.vornik.io
 //
-// Import boundary: only internal/persistence, internal/pricing and stdlib. No
+// Import boundary: only internal/persistence, its pgoutage, and stdlib. No
 // internal/enterprise (the CE→EE law would fail the build), no internal/chat, no
 // internal/memory. Enterprise components import this package; it imports nothing
 // edition-specific.
@@ -33,6 +33,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/pgoutage"
 )
 
 // UsageRepo is the ledger write surface. An interface so tests can inject a fake
@@ -45,11 +46,12 @@ type UsageRepo interface {
 	Upsert(ctx context.Context, u *persistence.TaskLLMUsage) error
 }
 
-// PricingTable turns token counts into dollars. Mirrors *pricing.Table.CostUSD;
+// PricingTable turns token counts into dollars. Mirrors
+// *pricing.Table.CostUSDWithCache;
 // declared locally so this package does not depend on the pricing package's full
 // surface.
 type PricingTable interface {
-	CostUSD(model string, promptTokens, completionTokens int) float64
+	CostUSDWithCache(model string, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens int) float64
 }
 
 // FailureSink counts ledger-write failures. Satisfied by a Prometheus CounterVec
@@ -177,8 +179,10 @@ type Input struct {
 	ProjectID string
 	// Model is the provider model id actually used.
 	Model string
-	// PromptTokens / CompletionTokens are the billed counts. Embedding calls
-	// generate no output, so CompletionTokens is zero for them.
+	// PromptTokens / CompletionTokens are the billed counts. PromptTokens is
+	// fresh input only; what a prompt cache served goes in CacheReadTokens and
+	// is priced there (GitHub #1236). Embedding calls generate no output, so
+	// CompletionTokens is zero for them.
 	PromptTokens     int
 	CompletionTokens int
 	// TokensEstimated marks counts DERIVED from text length because the provider
@@ -196,8 +200,9 @@ type Input struct {
 	// for a titling call). Empty when the call spans many, like a rerank over a
 	// candidate set or an embed over a batch.
 	StepID string
-	// CacheCreationTokens / CacheReadTokens carry provider prompt-cache
-	// observability where the provider reports it.
+	// CacheCreationTokens / CacheReadTokens are the input written to and served
+	// from the provider's prompt cache. Leave them out and the call is
+	// under-priced: PromptTokens does not include them.
 	CacheCreationTokens int
 	CacheReadTokens     int
 
@@ -211,6 +216,14 @@ type Input struct {
 	// being a property of the component doing the recording. A Recorder with a
 	// fixed role cannot express that.
 	RoleOverride string
+	// ProviderCostUSD is what the provider said it charged (GitHub #1240). nil
+	// when it said nothing, which is not 0. Spend and budgets count it instead
+	// of the calculated cost, which is stored beside it.
+	ProviderCostUSD *float64
+	// Unreported is the tokens of the calls in this row whose reply carried no
+	// cost, on a row that sums several calls. They are priced from the table.
+	// Zero when ProviderCostUSD covers the whole row.
+	Unreported Tokens
 	// CostUSD overrides the pricing-table computation. nil means "compute it",
 	// which is what every component doing its own provider call wants.
 	//
@@ -293,16 +306,27 @@ func (r Recorder) Record(ctx context.Context, in Input) {
 	in = r.withRecipient(in)
 	r.noteRecipient(in)
 	row := r.row(persistence.GenerateID("llm"), in)
-	if err := r.repo.Record(ctx, row); err != nil {
-		if r.sink != nil {
-			r.sink.Inc(r.source)
-		}
-		r.logger.Warn().Err(err).
-			Str("source", r.source).
-			Str("role", r.role).
-			Str("project_id", in.ProjectID).
-			Msg("llmspend: ledger write failed — this call's spend is not attributed")
+	err := r.repo.Record(ctx, row)
+	if pgoutage.ConnectionLost(err) {
+		r.recordLater(waiting, row, err, r.repo.Record)
+		return
 	}
+	r.recorded(row, err)
+}
+
+// recorded counts and logs a row that could not be written.
+func (r Recorder) recorded(row *persistence.TaskLLMUsage, err error) {
+	if err == nil {
+		return
+	}
+	if r.sink != nil {
+		r.sink.Inc(r.source)
+	}
+	r.logger.Warn().Err(err).
+		Str("source", r.source).
+		Str("role", r.role).
+		Str("project_id", row.ProjectID).
+		Msg("llmspend: ledger write failed — this call's spend is not attributed")
 }
 
 // Upsert writes a row under the caller's STABLE id, replacing any previous one.
@@ -318,12 +342,44 @@ func (r Recorder) Record(ctx context.Context, in Input) {
 // can retry, the existing contract already answers 500 on failure, and swallowing
 // the error would silently lose the usage the agent went out of its way to report.
 func (r Recorder) Upsert(ctx context.Context, id string, in Input) error {
+	row, err := r.stableRow(id, in)
+	if row == nil {
+		return err
+	}
+	if err = r.repo.Upsert(ctx, row); err != nil && r.sink != nil {
+		r.sink.Inc(r.source)
+	}
+	return err
+}
+
+// UpsertFinal is Upsert for the last report of a step, which nobody sends again.
+// It waits for a PostgreSQL that restarts, unless stop says that the daemon
+// stops. When that was not long enough the row waits on without its caller, as
+// one of Record does, and the answer is nil.
+func (r Recorder) UpsertFinal(ctx context.Context, stop func() bool, id string, in Input) error {
+	row, err := r.stableRow(id, in)
+	if row == nil {
+		return err
+	}
+	err = pgoutage.Repeat(ctx, stop, func() error { return r.repo.Upsert(ctx, row) })
+	if pgoutage.ConnectionLost(err) {
+		r.recordLater(waiting, row, err, r.repo.Upsert)
+		return nil
+	}
+	if err != nil && r.sink != nil {
+		r.sink.Inc(r.source)
+	}
+	return err
+}
+
+// stableRow is the row of an upsert; nil when nothing is to be written.
+func (r Recorder) stableRow(id string, in Input) (*persistence.TaskLLMUsage, error) {
 	if id == "" {
-		return fmt.Errorf("llmspend: Upsert requires a stable id")
+		return nil, fmt.Errorf("llmspend: Upsert requires a stable id")
 	}
 	switch r.state {
 	case stateDisabled:
-		return nil
+		return nil, nil
 	case stateUnset:
 		r.logger.Error().
 			Str("project_id", in.ProjectID).
@@ -332,17 +388,11 @@ func (r Recorder) Upsert(ctx context.Context, id string, in Input) error {
 		if r.sink != nil {
 			r.sink.Inc("__unset__")
 		}
-		return fmt.Errorf("llmspend: recorder not configured")
+		return nil, fmt.Errorf("llmspend: recorder not configured")
 	}
 	in = r.withRecipient(in)
 	r.noteRecipient(in)
-	if err := r.repo.Upsert(ctx, r.row(id, in)); err != nil {
-		if r.sink != nil {
-			r.sink.Inc(r.source)
-		}
-		return err
-	}
-	return nil
+	return r.row(id, in), nil
 }
 
 // row builds the ledger row. One place, so Record and Upsert cannot drift on the
@@ -387,13 +437,8 @@ func (r Recorder) row(id string, in Input) *persistence.TaskLLMUsage {
 	if in.RoleOverride != "" {
 		role = in.RoleOverride
 	}
-	costUSD := 0.0
-	switch {
-	case in.CostUSD != nil:
-		costUSD = *in.CostUSD
-	case r.pricing != nil:
-		costUSD = r.pricing.CostUSD(in.Model, in.PromptTokens, in.CompletionTokens)
-	}
+	in = in.atLeastZero()
+	cost := Price(r.pricing, in)
 	iterations := in.Iterations
 	if iterations <= 0 {
 		iterations = 1
@@ -413,7 +458,10 @@ func (r Recorder) row(id string, in Input) *persistence.TaskLLMUsage {
 		PromptTokens:        int64(in.PromptTokens),
 		CompletionTokens:    int64(in.CompletionTokens),
 		Iterations:          iterations,
-		CostUSD:             costUSD,
+		CostUSD:             cost.USD,
+		ComputedCostUSD:     &cost.ComputedUSD,
+		ProviderCostUSD:     cost.ProviderUSD,
+		CostSource:          cost.Source,
 		Source:              r.source,
 		TokensEstimated:     in.TokensEstimated,
 		CacheHit:            in.CacheHit,

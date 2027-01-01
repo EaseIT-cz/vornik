@@ -52,7 +52,7 @@ func consent1085(t *testing.T, b *browser673, client, project string) (flow, bod
 
 func signIn1085(b *browser673, token string) {
 	b.cookies[authsession.SessionCookieName] = token
-	b.cookies[authsession.CSRFCookieName] = "csrf-" + token + "-0123456789"
+	b.cookies[authsession.CSRFCookieName] = authsession.CSRFToken(token)
 }
 
 func TestOAuthMemberProjects1085_AMemberPicksTheirOwnProject(t *testing.T) {

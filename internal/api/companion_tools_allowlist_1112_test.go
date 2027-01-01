@@ -81,7 +81,8 @@ func TestCompanionToolsAllowlist1112_OfferedExactlyWhenCallable(t *testing.T) {
 		for _, d := range companionToolDefs() {
 			_, text, isErr := f.call(t, raw, d.Name, map[string]any{})
 			gated := isErr && (strings.Contains(text, "TOOL_NOT_ALLOWED") || strings.Contains(text, "this key lacks") ||
-				strings.Contains(text, "DELEGATE_DISABLED") || strings.Contains(text, "AGENT_ADMIN") || strings.Contains(text, "BROKER_PROJECT"))
+				strings.Contains(text, "DELEGATE_DISABLED") || strings.Contains(text, "AGENT_ADMIN") || strings.Contains(text, "BROKER_PROJECT") ||
+				strings.Contains(text, "SCHEDULE_KEY_KIND"))
 			if offered[d.Name] == gated {
 				t.Errorf("scopes %03b: %s offered=%v but gate-refused=%v (%s)", mask, d.Name, offered[d.Name], gated, text)
 			}

@@ -158,7 +158,7 @@ func (c *CodexCLIClient) WithModel(model string) Provider {
 
 // Complete implements Provider.
 func (c *CodexCLIClient) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, nil, nil)
+	return c.sent(c.invoke(ctx, messages, nil, nil))
 }
 
 // CompleteWithTools implements Provider. Uses the same prompt shim as
@@ -166,14 +166,14 @@ func (c *CodexCLIClient) Complete(ctx context.Context, messages []Message) (*Cha
 // system prompt and the response text is scanned for a tool_call
 // envelope.
 func (c *CodexCLIClient) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, tools, nil)
+	return c.sent(c.invoke(ctx, messages, tools, nil))
 }
 
 // CompleteWithToolsStream implements Provider. Text deltas are emitted
 // as codex streams its agent_message; tool-call detection runs once
 // the stream completes.
 func (c *CodexCLIClient) CompleteWithToolsStream(ctx context.Context, messages []Message, tools []Tool, onText StreamCallback) (*ChatResponse, error) {
-	return c.invoke(ctx, messages, tools, onText)
+	return c.sent(c.invoke(ctx, messages, tools, onText))
 }
 
 // ---------------------------------------------------------------------
@@ -467,12 +467,12 @@ func parseCodexStream(r io.Reader, onText StreamCallback) (*ChatResponse, error)
 			}
 		case "turn.completed":
 			if u := evt.Usage; u != nil {
-				finalResp.Usage.PromptTokens = u.InputTokens
 				finalResp.Usage.CompletionTokens = u.OutputTokens
 				// cached_input_tokens is the subset of input_tokens served from
 				// codex's automatic prompt cache — surface it for cost
-				// observability (was parsed into codexUsage but dropped).
-				finalResp.Usage.CacheReadTokens = u.CachedInputTokens
+				// observability (was parsed into codexUsage but dropped), and
+				// count it apart from the fresh part (GitHub #1236).
+				finalResp.Usage.PromptTokens, finalResp.Usage.CacheReadTokens, _ = splitCachedPrompt(u.InputTokens, u.CachedInputTokens, 0)
 			}
 		case "error":
 			if evt.Message != "" {
@@ -492,7 +492,7 @@ func parseCodexStream(r io.Reader, onText StreamCallback) (*ChatResponse, error)
 		return nil, fmt.Errorf("codex: %s", truncate(turnError, 400))
 	}
 
-	finalResp.Usage.TotalTokens = finalResp.Usage.PromptTokens + finalResp.Usage.CompletionTokens
+	finalResp.Usage.TotalTokens = finalResp.InputTokens() + finalResp.Usage.CompletionTokens
 
 	if !haveText {
 		return nil, fmt.Errorf("codex: no agent_message in stream output")

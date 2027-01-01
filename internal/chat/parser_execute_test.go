@@ -479,3 +479,23 @@ func TestExecuteAction_CreateTask_StampsChatGoalOrigin(t *testing.T) {
 		t.Fatalf("want goal_origin %q, got %+v", persistence.TaskGoalOriginChat, created)
 	}
 }
+
+// GitHub #1586: the error of a failed detach was dropped, although the old
+// subtasks can make the new attempt fail at once.
+func TestExecuteAction_1586_RetrySaysThatOldSubtasksStayed(t *testing.T) {
+	repo := &mocks.MockTaskRepository{
+		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
+			return &persistence.Task{ID: id, Status: persistence.TaskStatusFailed, MaxAttempts: 3}, nil
+		},
+		OrphanChildrenFunc:      func(context.Context, string) (int, error) { return 0, errors.New("pq: secret detail") },
+		RequeueTerminalTaskFunc: func(context.Context, string, int, int) (bool, error) { return true, nil },
+	}
+	res, err := ExecuteAction(context.Background(),
+		Action{Type: ActionRetryTask, TaskID: "t-1", Confirm: true}, repo, nil, nil)
+	if err != nil || !res.Success {
+		t.Fatalf("ExecuteAction: %v %q", err, res.Message)
+	}
+	if !strings.Contains(res.Message, "subtasks") || strings.Contains(res.Message, "secret detail") {
+		t.Errorf("message = %q", res.Message)
+	}
+}

@@ -33,20 +33,22 @@
             </div>
             {{end}}
 
+            {{if .OutcomeNote}}<div class="text-sm text-amber-700 dark:text-amber-400">{{.OutcomeNote}}</div>{{end}}
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Metadata</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Metadata</h2>
                     <dl class="grid grid-cols-3 gap-y-1.5 text-xs">
                         <dt class="text-gray-500 col-span-1">ID</dt><dd class="text-gray-200 font-mono col-span-2 break-all">{{.Proposal.ID}}</dd>
                         <dt class="text-gray-500">Kind</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.Kind}}</dd>
                         <dt class="text-gray-500">Architect</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.ArchitectModel}}</dd>
                         <dt class="text-gray-500">Confidence</dt><dd class="text-gray-200 font-mono col-span-2">{{printf "%.2f" .Proposal.Confidence}}</dd>
-                        <dt class="text-gray-500">Created</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.CreatedAt.Format "2006-01-02 15:04:05 UTC"}}</dd>
+                        <dt class="text-gray-500">Created</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</dd>
                         {{if .Proposal.DecidedAt}}
-                        <dt class="text-gray-500">Decided</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.DecidedAt.Format "2006-01-02 15:04:05 UTC"}} by {{.Proposal.DecidedBy}}</dd>
+                        <dt class="text-gray-500">Decided</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.DecidedAt.Format "2006-01-02 15:04:05 MST"}} by {{.Proposal.DecidedBy}}</dd>
                         {{end}}
                         {{if .Proposal.AppliedAt}}
-                        <dt class="text-gray-500">Applied</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.AppliedAt.Format "2006-01-02 15:04:05 UTC"}} (commit {{.Proposal.AppliedCommit}})</dd>
+                        <dt class="text-gray-500">Applied</dt><dd class="text-gray-200 font-mono col-span-2">{{.Proposal.AppliedAt.Format "2006-01-02 15:04:05 MST"}} (commit {{.Proposal.AppliedCommit}})</dd>
                         {{end}}
                         {{if .Proposal.RollbackCommit}}
                         <dt class="text-gray-500">Rollback</dt><dd class="text-gray-200 font-mono col-span-2">commit {{.Proposal.RollbackCommit}}</dd>
@@ -58,9 +60,9 @@
                 </div>
 
                 <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Motivation</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Motivation</h2>
                     <p class="text-sm text-gray-200 whitespace-pre-line">{{.Proposal.Motivation}}</p>
-                    <h3 class="text-xs font-medium text-gray-400 uppercase tracking-wider pt-2">Evidence ({{len .Proposal.EvidenceRunIDs}} runs)</h3>
+                    <h3 class="text-xs font-medium text-gray-400 pt-2">Evidence ({{len .Proposal.EvidenceRunIDs}} runs)</h3>
                     <ul class="space-y-0.5 text-xs font-mono text-gray-300">
                         {{range .Proposal.EvidenceRunIDs}}
                         <li class="flex items-center gap-2">
@@ -74,10 +76,10 @@
 
             {{if or .PredictedImpact .Baseline}}
             <div class="glass rounded-xl border border-dark-700 px-5 py-3 space-y-3">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-1">Predicted impact</h2>
+                <h2 class="text-sm font-semibold text-gray-300 mb-1">Predicted impact</h2>
                 {{if .Baseline}}
                 <div class="rounded-lg border border-dark-700/70 bg-dark-900/40 px-4 py-3">
-                    <h3 class="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">Current baseline (last {{.Baseline.WindowDays}}d)</h3>
+                    <h3 class="text-xs font-medium text-gray-400 mb-2">Current baseline (last {{.Baseline.WindowDays}}d)</h3>
                     {{if .Baseline.HasRuns}}
                     <dl class="grid grid-cols-3 gap-3 text-sm">
                         <div>
@@ -124,7 +126,7 @@
             {{if .HasDiff}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-5 py-3 border-b border-dark-700/60 flex items-center justify-between">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Diff — current vs proposed</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Diff — current vs proposed</h2>
                     <span class="text-xs font-mono"><span class="text-emerald-800 dark:text-emerald-400">+{{.DiffAdded}}</span> <span class="text-rose-800 dark:text-rose-400">−{{.DiffRemoved}}</span></span>
                 </div>
                 <pre class="px-0 py-0 text-xs font-mono overflow-auto max-h-[480px]">{{range .Diff}}<div class="px-5 {{if eq (printf "%s" .Op) "add"}}bg-emerald-900/20 text-emerald-600 dark:text-emerald-200{{else if eq (printf "%s" .Op) "remove"}}bg-rose-900/20 text-rose-600 dark:text-rose-200{{else}}text-gray-400{{end}}">{{if eq (printf "%s" .Op) "add"}}+ {{else if eq (printf "%s" .Op) "remove"}}- {{else}}  {{end}}{{.Text}}</div>{{end}}</pre>
@@ -144,9 +146,9 @@
 
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-5 py-3 border-b border-dark-700/60 flex items-center justify-between">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Proposed WORKFLOW.md</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Proposed WORKFLOW.md</h2>
                     <span class="text-xs text-gray-500">
-                        {{if eq (printf "%s" .Proposal.Status) "applied"}}This is what was written to disk on apply.
+                        {{if or (eq (printf "%s" .Proposal.Status) "applied") (eq (printf "%s" .Proposal.Status) "regressed")}}This is what was written to disk on apply.
                         {{else if eq (printf "%s" .Proposal.Status) "rolled_back"}}This was on disk between apply and rollback.
                         {{else}}Proposed content. The WORKFLOW.md on disk is unchanged until Apply runs.{{end}}
                     </span>
@@ -154,10 +156,13 @@
                 <pre class="px-5 py-4 text-xs font-mono text-gray-200 whitespace-pre-wrap overflow-auto max-h-[480px]">{{.Proposal.ProposalYAML}}</pre>
             </div>
 
+            {{if .StaleNote}}
+            <p class="rounded-md border border-amber-700/50 bg-amber-900/30 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">{{.StaleNote}}</p>
+            {{end}}
             {{if .CanDecide}}
             <form method="post" action="/ui/admin/workflow-proposals/{{.Proposal.ID}}/decide"
                   class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Decide</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Decide</h2>
                 <label class="block">
                     <span class="block text-xs text-gray-500 uppercase tracking-wider mb-1">Notes (optional, recorded in audit)</span>
                     <textarea name="notes" rows="3" class="w-full bg-dark-700 border border-control text-gray-200 text-sm rounded-md px-2 py-1.5 font-mono" placeholder="Why are you approving or rejecting?"></textarea>
@@ -176,10 +181,10 @@
             {{else if .CanApply}}
             <form method="post" action="/ui/admin/workflow-proposals/{{.Proposal.ID}}/apply"
                   class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3"
-                  data-confirm="Apply this proposal? This writes the new WORKFLOW.md to disk and git-commits the change.">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Apply</h2>
+                  data-confirm="Apply this proposal? This writes the new workflow file and reloads the configuration.">
+                <h2 class="text-sm font-semibold text-gray-300">Apply</h2>
                 <p class="text-xs text-gray-500">
-                    Writes the proposed WORKFLOW.md to the source + deployed config trees, git-commits the change, and broadcasts a config-reload to all replicas. Reversible via the Rollback button once applied.
+                    Writes the proposed workflow file to the source and deployed config trees and reloads the configuration on every replica. The file as it was before is recorded, so that Rollback can write it back.
                 </p>
                 <button type="submit"
                         class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-md">
@@ -189,23 +194,30 @@
             {{else if .CanRollback}}
             <form method="post" action="/ui/admin/workflow-proposals/{{.Proposal.ID}}/rollback"
                   class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3"
-                  data-confirm="Roll back this applied proposal? Runs git revert and broadcasts config-reload.">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Rollback</h2>
+                  data-confirm="Roll back this change? The workflow file goes back to what it was before the apply.">
+                <h2 class="text-sm font-semibold text-gray-300">Rollback</h2>
                 <p class="text-xs text-gray-500">
-                    Runs git revert against commit <code class="font-mono text-gray-400">{{.Proposal.AppliedCommit}}</code> in the source tree and reverts the WORKFLOW.md change.
+                    Writes back the workflow file recorded before the apply and reloads the configuration. Refused when the file was changed since.
                 </p>
                 <button type="submit"
                         class="bg-purple-700 hover:bg-purple-600 text-white text-sm font-medium px-4 py-2 rounded-md">
                     Roll back
                 </button>
             </form>
-            {{else}}
+            {{else if not .CanWithdraw}}
             <div class="glass rounded-xl border border-dark-700 px-5 py-3 text-xs text-gray-500">
                 {{if eq (printf "%s" .Proposal.Status) "rejected"}}Rejected proposals cannot be re-decided. The architect may re-propose later if evidence changes.
                 {{else if eq (printf "%s" .Proposal.Status) "rolled_back"}}This proposal has been rolled back. Re-propose to apply a similar change.
-                {{else if eq (printf "%s" .Proposal.Status) "regressed"}}This proposal was auto-flagged as regressed. Roll back via the API if needed.
                 {{else}}No further action available on this proposal.{{end}}
             </div>
+            {{end}}
+            {{if .CanWithdraw}}
+            <form method="post" action="/ui/admin/workflow-proposals/{{.Proposal.ID}}/decide"
+                  class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3"
+                  data-confirm="Reject this approved proposal? It can no longer be applied. The workflow is not changed.">
+                <p class="text-xs text-gray-500">Approved, but not applied. Reject it if you no longer want it.</p>
+                <button type="submit" name="status" value="rejected" class="v-btn v-btn--danger">Reject</button>
+            </form>
             {{end}}
 
             {{end}}

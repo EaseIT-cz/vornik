@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 
@@ -52,6 +54,10 @@ type fakeForwarder struct {
 	decoratedRepos  *storage.Repositories
 	decorateCalls   int
 	appWriterCalled bool
+	// logger is what SetLogger got; loggerFirst says it came before Start
+	// and before the root logger was re-pointed at AppWriter.
+	logger      *zerolog.Logger
+	loggerFirst bool
 }
 
 func (f *fakeForwarder) Start() { f.mu.Lock(); f.started = true; f.mu.Unlock() }
@@ -75,7 +81,34 @@ func (f *fakeForwarder) DecorateAuditRepos(repos *storage.Repositories) {
 	f.mu.Unlock()
 }
 
+func (f *fakeForwarder) SetLogger(l zerolog.Logger) {
+	f.mu.Lock()
+	f.logger, f.loggerFirst = &l, !f.started && !f.appWriterCalled
+	f.mu.Unlock()
+}
+
 var _ contracts.LogForwarder = (*fakeForwarder)(nil)
+
+// GitHub #1278: the forwarder got no logger, so the daemon never said that it
+// dropped log events. It gets the root logger before the app-log tap exists:
+// a warning about a full queue must not go into that queue.
+func TestInitLogship_GivesTheForwarderALogger_1278(t *testing.T) {
+	var out bytes.Buffer
+	fwd := &fakeForwarder{}
+	c := &Container{Config: &config.Config{}, Logger: zerolog.New(&out)}
+	c.Config.Logging.Forward = enabledSyslogForwardCfg()
+	c.providers = ProviderSet{Logship: true, LogForwarderFactory: fakeFactory(fwd, nil)}
+	if err := c.initLogship(); err != nil {
+		t.Fatal(err)
+	}
+	if fwd.logger == nil || !fwd.loggerFirst {
+		t.Fatalf("logger set = %v, before Start and the tap = %v; want both", fwd.logger != nil, fwd.loggerFirst)
+	}
+	fwd.logger.Warn().Msg("dropped")
+	if got := out.String(); !strings.Contains(got, `"component":"logship"`) || !strings.Contains(got, "dropped") {
+		t.Fatalf("the warning did not reach the daemon's log: %q", got)
+	}
+}
 
 // fakeFactory returns a LogForwarderFactory that builds fwd when cfg.Enabled,
 // mirroring the EE factory contract: (nil, nil) when disabled, (nil, err) on a

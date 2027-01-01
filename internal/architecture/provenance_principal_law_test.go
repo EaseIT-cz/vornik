@@ -6,8 +6,9 @@ package architecture
 // principal because a single server-side writer stamps each kind. These laws
 // fail when a second writer appears:
 //
-//   - only internal/autonomy creates an AUTONOMOUS task or stamps
-//     actor.Autonomy (the pair the predicate trusts);
+//   - only internal/autonomy stamps actor.Autonomy, and only it and
+//     internal/missions create an AUTONOMOUS task (the predicate trusts the
+//     two together; a mission stamps actor.Mission and is not trusted, #1230);
 //   - only internal/api's companion surfaces create a COMPANION task;
 //   - only internal/api/task_principal.go stamps the operator-key principal;
 //   - every DB key mint site is a known one, and each tags its class (a
@@ -158,7 +159,7 @@ var provenancePrincipalLaws = []struct {
 	allowed map[string]bool
 }{
 	{"an AUTONOMOUS task is created", regexp.MustCompile(`CreationSource:\s*persistence\.TaskCreationSourceAutonomous`), "CreationSource: persistence.TaskCreationSourceAutonomous,",
-		map[string]bool{"internal/autonomy/manager.go": true}},
+		map[string]bool{"internal/autonomy/manager.go": true, "internal/missions/tools.go": true}},
 	{"the autonomy principal is stamped", regexp.MustCompile(`actor\.Autonomy\b`), "by := actor.Autonomy",
 		map[string]bool{"internal/autonomy/manager.go": true}},
 	{"a COMPANION task is created", regexp.MustCompile(`(?:CreationSource|source):\s*persistence\.TaskCreationSourceCompanion`), "source: persistence.TaskCreationSourceCompanion,",

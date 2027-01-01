@@ -48,7 +48,7 @@ func TestPricingDrift_ReportsDisagreementWithBothNumbers(t *testing.T) {
 		"deepseek-v4-flash": {Input: 0.300, Output: 1.200},
 	}}
 	h := driftFixture(t, map[string][2]float64{"deepseek-v4-flash": {0.065, 0.180}})
-	got := h.checkPricingDriftAgainst(snap)
+	got := h.checkPricingDriftAgainst(t.Context(), snap)
 
 	require.Equal(t, "WARNING", got.Status)
 	joined := strings.Join(got.Items, "\n")
@@ -68,7 +68,7 @@ func TestPricingDrift_MessageCarriesTheDenominatorItExamined(t *testing.T) {
 	h := driftFixture(t, map[string][2]float64{
 		"matched": {1.00, 3.00}, "no-upstream": {9.99, 9.99}, "not-in-snapshot": {5, 5},
 	})
-	got := h.checkPricingDriftAgainst(snap)
+	got := h.checkPricingDriftAgainst(t.Context(), snap)
 
 	require.Equal(t, "OK", got.Status, "prices that agree must not warn")
 	require.Contains(t, got.Message, "1 of 3",
@@ -85,7 +85,7 @@ func TestPricingDrift_EnrichmentIsReportedButIsNotDrift(t *testing.T) {
 		"m": {Input: 0.35, Output: 2.75, CacheRead: &cr, MaxInputTokens: 262144},
 	}}
 	h := driftFixture(t, map[string][2]float64{"m": {0.35, 2.75}})
-	got := h.checkPricingDriftAgainst(snap)
+	got := h.checkPricingDriftAgainst(t.Context(), snap)
 
 	require.Equal(t, "OK", got.Status, "an available cache_read is not a wrong price")
 	require.Contains(t, strings.Join(got.Items, "\n"), "cache_read")
@@ -94,7 +94,7 @@ func TestPricingDrift_EnrichmentIsReportedButIsNotDrift(t *testing.T) {
 // A check that cannot find its inputs must SKIP, not report OK (C1/C5).
 func TestPricingDrift_NoPricingPathSkipsRatherThanPasses(t *testing.T) {
 	h := &DoctorHandlers{}
-	got := h.checkPricingDriftAgainst(upstream.Snapshot{})
+	got := h.checkPricingDriftAgainst(t.Context(), upstream.Snapshot{})
 	require.NotEqual(t, "OK", got.Status,
 		"with no pricing table configured the check has examined nothing and must not read as OK")
 }

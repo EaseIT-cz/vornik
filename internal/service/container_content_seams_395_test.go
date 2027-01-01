@@ -40,6 +40,8 @@ func contentSeamContainer(t *testing.T, enabled bool) *Container {
 		MemoryRetrievalAudit: sqlite.NewMemoryRetrievalAuditRepository(db.DB),
 		// GitHub #602: an observe-mode proposal stores model text.
 		AutonomyEvaluations: sqlite.NewAutonomyEvaluationRepository(db.DB),
+		// GitHub #1691: a safety check stores a tool call's arguments.
+		IntentVerdicts: sqlite.NewIntentVerdictRepository(db.DB),
 	}
 	return c
 }
@@ -74,7 +76,7 @@ func TestContentSeams395_DecoratedAndCountedWhenScanningIsOff(t *testing.T) {
 	// The doctor's snapshot names every store present.
 	reason, stores := c.redactionSeamsState()
 	require.Equal(t, auditredact.ReasonSecretsDisabled, reason)
-	require.Len(t, stores, 6)
+	require.Len(t, stores, 7)
 	require.Contains(t, stores, auditredact.StoreMemoryRetrievalAudit)
 	require.Contains(t, stores, auditredact.StoreAutonomyEvaluations)
 }
@@ -122,7 +124,7 @@ func TestContentSeams395_IdempotentAndUpgradesABypass(t *testing.T) {
 
 	reason, stores := c.redactionSeamsState()
 	require.Equal(t, auditredact.ReasonNone, reason)
-	require.Equal(t, "chat_audit_log,chat_system_prompts,step_prompts,task_messages,memory_retrieval_audit,autonomy_evaluations", strings.Join(stores, ","))
+	require.Equal(t, "chat_audit_log,chat_system_prompts,step_prompts,task_messages,memory_retrieval_audit,autonomy_evaluations,intent_verdicts", strings.Join(stores, ","))
 }
 
 // The Postgres rebuild replaces every handle with an undecorated one; the

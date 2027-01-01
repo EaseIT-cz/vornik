@@ -32,6 +32,11 @@ type RetrievalObservation struct {
 	// deployment silently losing every rerank looks identical to one with the
 	// reranker switched off.
 	RerankAttempted bool
+	// Fused is true when the results came from a hybrid statement, so an
+	// unreranked score is a reciprocal-rank-fusion one: at most 2/61, a
+	// position and not a relevance. False after a keyword search, whose score
+	// is 1 or more when the chunk holds every term.
+	Fused bool
 }
 
 // Method renders the observation as a recall-method token, matching the

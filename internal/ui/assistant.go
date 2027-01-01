@@ -80,6 +80,11 @@ type AssistantResult struct {
 	// cache fields.
 	CacheCreationTokens int
 	CacheReadTokens     int
+	// ProviderCostUSD is what the provider said it charged; nil when it said
+	// nothing (GitHub #1240).
+	ProviderCostUSD *float64
+	// Recipient names who received the prompt (GitHub #819).
+	Recipient string
 }
 
 // assistantResponse is the JSON envelope the JS panel reads.
@@ -279,6 +284,8 @@ func (s *Server) recordAssistantUsage(ctx context.Context, proj *registry.Projec
 		CostUSD:             &cost,
 		CacheCreationTokens: result.CacheCreationTokens,
 		CacheReadTokens:     result.CacheReadTokens,
+		ProviderCostUSD:     result.ProviderCostUSD,
+		Recipient:           result.Recipient,
 	})
 }
 

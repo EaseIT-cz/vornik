@@ -29,7 +29,7 @@ func RandomBirthdates(size int) []time.Time {
 
 func EstimatedProbability(size int) float64 {
 	var shared float64
-	rounds := 1024 * 8
+	rounds := 1024 * 32
 	for range rounds {
 		if SharedBirthday(RandomBirthdates(size)) {
 			shared++

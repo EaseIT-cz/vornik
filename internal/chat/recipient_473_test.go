@@ -13,6 +13,7 @@ func TestKindRecipient473(t *testing.T) {
 	cases := []struct{ kind, endpoint, region, want string }{
 		{"claude-cli", "", "", "claude-cli:anthropic"},
 		{"claude-subscription", "", "", "claude-subscription:anthropic"},
+		{"anthropic", "https://api.anthropic.com", "", "anthropic:anthropic"},
 		{"codex-cli", "", "", "codex-cli:openai"},
 		{"codex-subscription", "", "", "codex-subscription:openai"},
 		{"vertex", "https://europe-west4-aiplatform.googleapis.com/v1", "", "vertex:google"},
@@ -42,6 +43,7 @@ func TestRecipient473_EveryLeafKeepsItsRecipientWhenPinned(t *testing.T) {
 		"claude-cli":          NewCLIClient("m"),
 		"codex-cli":           NewCodexCLIClient("m"),
 		"claude-subscription": NewClaudeSubscriptionClient("m"),
+		"anthropic":           NewAnthropicClient("https://api.anthropic.com", "k", "m"),
 		"codex-subscription":  NewCodexSubscriptionClient("m"),
 		"bedrock":             &BedrockProvider{model: "m", region: "eu-central-1"},
 	}

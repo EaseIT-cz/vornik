@@ -143,7 +143,7 @@ func newRKGFixture(state datasubject.RequestState) *rkgFixture {
 	f := &rkgFixture{
 		log: log,
 		kg: &rkgKG{log: log, cands: []datasubject.KGCandidate{
-			{Entity: datasubject.KGEntity{ID: "ent_free", ProjectID: "p1", CanonicalName: rkgSentinelName},
+			{Entity: datasubject.KGEntity{ID: "ent_free", ProjectID: "p1", CanonicalName: rkgSentinelName, StoredState: "quarantined"},
 				MatchedOn: rkgSentinelName, MentionCount: 4, State: datasubject.KGUnbound},
 			{Entity: datasubject.KGEntity{ID: "ent_restricted", ProjectID: "p1", CanonicalName: "Restricted " + rkgSentinelName},
 				MatchedOn: rkgSentinelName, MentionCount: 2, State: datasubject.KGBoundHere},
@@ -283,7 +283,7 @@ func TestResolveKG_PreviewWithholdsRestricted(t *testing.T) {
 	if strings.Contains(out, "--entity ent_restricted") {
 		t.Fatalf("restricted entity offered for binding:\n%s", out)
 	}
-	if !strings.Contains(out, "--entity ent_free") || !strings.Contains(out, "--request dsr_1") {
+	if !strings.Contains(out, "quarantined") || !strings.Contains(out, "--entity ent_free") || !strings.Contains(out, "--request dsr_1") {
 		t.Fatalf("suggested bind line missing the free entity or the request:\n%s", out)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/mcpauth"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/aimark"
 	"vornik.io/vornik/internal/benchlearning"
 	"vornik.io/vornik/internal/modelcheck"
@@ -53,6 +54,7 @@ import (
 	"vornik.io/vornik/internal/ratelimit"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/slack"
 	"vornik.io/vornik/internal/taskcreate"
 	"vornik.io/vornik/internal/taskwait"
 	"vornik.io/vornik/internal/telemetryclient"
@@ -155,6 +157,9 @@ type WebhookForwarder interface {
 type ReadinessCheck struct {
 	Name  string
 	Check func(ctx context.Context) error
+	// Provider marks a check of a service outside the installation, which
+	// /readyz?for=traffic leaves out.
+	Provider bool
 }
 
 // MemoryStatsProvider is the interface required for GET /api/v1/memory/stats.
@@ -312,10 +317,8 @@ type WorkflowRollbacker interface {
 // workflow proposal as an instinct-layer contradiction so the architect
 // stops re-proposing what was declined (Consumer B). Narrow interface
 // so the api package doesn't import internal/memetic / internal/instinct
-// directly; a service-layer adapter over *memetic.Architect +
-// persistence.InstinctRepository satisfies it. Only wired when
-// instinct.enabled && instinct.consumers.architect_priors; nil → no
-// write-back (gate-off behaviour unchanged). The proposal is passed as
+// directly. The daemon wires none today, so there is no write-back and
+// instinct.consumers.architect_priors has no effect (#1472). The proposal is passed as
 // an opaque value (the handler holds *persistence.WorkflowProposal); the
 // adapter type-asserts it, keeping the persistence type out of this
 // interface's signature.
@@ -593,17 +596,28 @@ type FixItDoctor interface {
 	// a daemon-scope session (FixItDaemonScope over the session's kind and
 	// project) to an admin-class caller (IsAdminClassRequest) before
 	// ever calling Apply — Apply itself does not re-derive HTTP-level
-	// caller identity/admin-ness.
-	Apply(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string) (*FixItApplyResult, error)
+	// caller identity/admin-ness: the caller states it in may, and Apply
+	// refuses by the stored action's kind (#1440).
+	Apply(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string, may FixItAuthority) (*FixItApplyResult, error)
+	// ActionRefusal is Apply's rule for one action kind, for the card: ""
+	// when may covers it, else one sentence that names who can.
+	ActionRefusal(kind string, may FixItAuthority) string
 	// Rollback drives the §5.4 Rollback affordance for a previously
 	// applied config_apply action, identified by the ControlPlaneProposal
 	// id FixItApplyResult.RollbackID carried. Same scope-gating
-	// obligation as Apply.
-	Rollback(ctx context.Context, sessionID, operatorID, proposalID string) (*FixItApplyResult, error)
+	// obligation as Apply, and the same rule as config_apply.
+	Rollback(ctx context.Context, sessionID, operatorID, proposalID string, may FixItAuthority) (*FixItApplyResult, error)
+}
+
+// FixItAuthority mirrors fixitdoctor.Authority: what the caller may change
+// beyond the chat's project. The zero value is a project member's.
+type FixItAuthority struct {
+	Configuration bool
+	Credentials   bool
 }
 
 // FixItApplyResult mirrors fixitdoctor.DispatchResult at the API
-// boundary. Result is one of "applied" | "rejected" | "failed"
+// boundary. Result is one of "applied" | "filed" | "rejected" | "failed"
 // (fixitdoctor.ActionResult*). RollbackID is populated only for a
 // successfully applied config_apply — the ControlPlaneProposal id the
 // Rollback affordance targets.
@@ -613,6 +627,8 @@ type FixItApplyResult struct {
 	Detail     string `json:"detail"`
 	Diff       string `json:"diff,omitempty"`
 	RollbackID string `json:"rollback_id,omitempty"`
+	// ProposalID is the draft that a setting change filed (Result "filed").
+	ProposalID string `json:"proposal_id,omitempty"`
 }
 
 // FixItResult mirrors fixitdoctor.Result at the API boundary.
@@ -676,6 +692,8 @@ type ForkExecutorResult struct {
 // Server handles HTTP API requests for the data plane.
 // This is the primary external interface for all execution-related traffic.
 type Server struct {
+	missions missionService // GitHub #1230; nil when missions are off
+
 	// The first-run self-restart (POST /api/v1/setup/apply, #758 W1):
 	// restartRequester asks the container to stop for a restart;
 	// setupApplying is the in-progress flag; setupApplyUnlock holds the
@@ -683,6 +701,9 @@ type Server struct {
 	// supervisor's variables (os.Getenv when nil; a seam for tests).
 	restartRequester func()
 	setupApplying    atomic.Bool
+	// setupSaved is set by a setup save this process has not loaded yet; only
+	// a restart clears it (GitHub #1184).
+	setupSaved       atomic.Bool
 	setupApplyUnlock func()
 	setupEnv         func(string) string
 
@@ -751,7 +772,7 @@ type Server struct {
 	agentGrants     persistence.AgentGrantRepository
 	agentToolCounts agentToolGateCounts
 	// agentRoleAllowlistForTest replaces the role resolution in tests only.
-	agentRoleAllowlistForTest func(ctx context.Context, taskID string) ([]string, mcpGapReason)
+	agentRoleAllowlistForTest func(ctx context.Context, taskID string) (agenttools.Allowlist, mcpGapReason)
 	// companionPushConfigs stores delegate's notify (broker write-actions
 	// design §7a); nil: notify is refused and companion-push is off.
 	companionPushConfigs persistence.A2APushConfigRepository
@@ -783,6 +804,9 @@ type Server struct {
 	// Step-3 memory form. nil → the memory validate/commit endpoints return
 	// 503. The container injects a real onboarding.MemoryValidator.
 	setupMemoryValidator onboarding.MemoryValidatorInterface
+	// setupEmbeddedProjects lists the projects a model change leaves with the
+	// old model's vectors (#1191). nil: the memory step says nothing of them.
+	setupEmbeddedProjects EmbeddedProjects
 	// setupConfigPath is the daemon's resolved config.yaml path. The commit
 	// handler patches this file via featuredoctor.FileConfigWriter.
 	setupConfigPath string
@@ -866,6 +890,9 @@ type Server struct {
 	// healingTriggerRepo backs the workflow-healing trigger admin
 	// endpoints (Black Box Phase B). Nil keeps endpoints at 503.
 	healingTriggerRepo persistence.WorkflowHealingTriggerRepository
+	// healingTriggerLocks has one *sync.Mutex for each trigger id: candidate
+	// generation runs once at a time for a trigger (GitHub #1654).
+	healingTriggerLocks sync.Map
 	// healingOverrideRepo backs the Phase B operator-override
 	// surface (migration 81). Nil keeps the override endpoints
 	// at 503. SQLite deployments leave this unwired.
@@ -890,6 +917,9 @@ type Server struct {
 	// executions to pick the offending step. Nil → recipe generation is
 	// skipped and generate-candidate uses the architect only.
 	stepOutcomeRepo persistence.ExecutionStepOutcomeRepository
+	// observedSources is the outside text a task has read, stored while its
+	// step still runs (GitHub #1289).
+	observedSources *persistence.ObservedSources
 	// healingTrialRunner drives the operator-triggered run-trial endpoint
 	// (Self-Healing Workflow Genome v1). Nil keeps run-trial at 503.
 	// There is NO background auto-trial loop — trials are operator-
@@ -1107,6 +1137,13 @@ type Server struct {
 	// Slack channel is configured, which leaves the route unmounted — the same
 	// 404-when-unwired posture as slackWebhook.
 	slackInteractions SlackInteractionParser
+	// slackQuestions is where a button's question is read and answered. It has
+	// its own type, so that a restricted question (Art 18) is never answered
+	// from Slack: taskMessageRepo, which the console and the API use, shows it.
+	slackQuestions *persistence.RestrictedCheckpoints
+	// slackMissionPress does what a button of a mission says (GitHub #1378)
+	// and returns a refusal for the person who tapped it. It checks who that is.
+	slackMissionPress func(ctx context.Context, tap slack.Interaction) (refusal string)
 	// apiKeyRepo backs the DB-backed bearer-token surface (replaces
 	// the operator-trusted X-Vornik-Project-ID + static YAML keys
 	// for new deployments). nil falls back to the static-keys path
@@ -1150,6 +1187,8 @@ type Server struct {
 	// oauthLimits are the OAuth surface's own limiters (public routes skip
 	// AuthMiddleware's; companion_oauth_673.go).
 	oauthLimits oauthLimiters
+	// oauthRefused bounds the audit rows its refusals write (GitHub #1725).
+	oauthRefused oauthRefusals
 	// oauthFlows are the authorize requests pinned in their browsers, and
 	// oauthKeyLocks the Community key-attempt lockouts (slice 3b, F2.4).
 	oauthFlows    oauthFlowStore
@@ -1191,27 +1230,31 @@ type Server struct {
 	// window, never a fabricated 0% failure rate.
 	verdictRepo     persistence.TaskJudgeVerdictRepository
 	readinessChecks []ReadinessCheck
-	// draining is the graceful-shutdown gate. SIGTERM in
-	// container.Run flips this true, then sleeps the grace period
-	// before calling shutdown(). While set, /readyz returns 503
-	// {"status":"draining"} so load balancers stop sending new
-	// requests; /livez keeps returning 200 so k8s doesn't escalate
-	// to kill -9. Atomic so the SIGTERM goroutine and every probe
-	// request can read/write it without taking a mutex on the
-	// hot path.
-	draining atomic.Bool
-	// drainState is the bit's writer side: the operator drain lease
-	// (GitHub #290) and the permanent SIGTERM drain; see drain.go.
+	// drainState is the chat drain and the graceful-shutdown gate: the
+	// draining bit, the operator drain lease (GitHub #290) and the permanent
+	// SIGTERM drain; see drain.go. While the bit is set, /readyz returns 503
+	// {"status":"draining"} so load balancers stop sending new requests;
+	// /livez keeps returning 200 so k8s doesn't escalate to kill -9.
 	drainState
+	// taskDrain is the second lease of the same type (GitHub #1340): while
+	// its bit is set the scheduler starts no queued task. SIGTERM does not
+	// touch it, and neither /readyz nor chat admission reads it.
+	taskDrain drainState
 	// holdState is the held start (GitHub #586): the gate's bit, the
 	// release and the deadline; see hold.go.
 	holdState
+	// modelsCheckedByProvider: see WithModelsCheckedByProvider.
+	modelsCheckedByProvider bool
+	// keyStartLocks holds one *sync.Mutex per capped API key (keyMayStart).
+	keyStartLocks sync.Map
 	// inflight counts in-flight chat-proxy requests for the deploy idle
 	// gate (GitHub #97); see inflight.go.
 	inflight        longRequestCounter
 	rateLimiter     ratelimit.ProjectLimiter
 	queue           *queue.Queue
 	projectRegistry *registry.Registry
+	// previewHandler serves a running workflow preview's agent key (#992).
+	previewHandler func(taskID string) http.Handler
 	// configAssist is the configuration assistant engine behind
 	// POST /api/v1/operator/assist (2026-09-13). Nil → 503. Built by
 	// EnableConfigAssistant once the server's own wiring exists.
@@ -1329,6 +1372,8 @@ type Server struct {
 	// field is unset, so deployments that don't run the memory
 	// subsystem (e.g. tests, minimal harnesses) continue to work.
 	memoryCompanion MemoryCompanionAdapter
+	// recallHintWithoutReranker is memory.recall_hint_without_reranker.
+	recallHintWithoutReranker bool
 
 	// publicOrigin is the daemon's public origin (Config.PublicOrigin), read
 	// per call; memory_list's export_url is absolute when it is set (LLD 22,
@@ -1389,8 +1434,8 @@ type Server struct {
 	workflowRollbacker WorkflowRollbacker
 	// proposalRejectionRecorder writes a rejected workflow proposal
 	// back to the instinct layer as an 'architect-reject' contradiction
-	// (Consumer B — instinct.consumers.architect_priors). Best-effort:
-	// nil (gate off / not wired) means the reject path behaves exactly
+	// (Consumer B). The daemon wires none today (#1472). Best-effort:
+	// nil means the reject path behaves exactly
 	// as before, and a write-back error never fails the operator's
 	// rejection — it is logged and swallowed.
 	proposalRejectionRecorder WorkflowRejectionRecorder
@@ -1448,6 +1493,11 @@ type Server struct {
 	// (taint-lineage-tracking §7). Empty ≡ advisory. Per-project overrides
 	// resolve via the project registry. Validated at load.
 	taintDefaultMode string
+	// taintJudgeModel and writeJudge serve mode judge (GitHub #1288).
+	taintJudgeModel string
+	writeJudge      writeJudge
+	// outsideTexts serves the modes judge and enforce.
+	outsideTexts outsideTexts
 	// taintWriteMetrics counts tainted-write outcomes by {mode, write_surface,
 	// outcome}. nil disables (same contract as the other api metrics).
 	taintWriteMetrics *TaintWriteMetrics
@@ -1580,6 +1630,10 @@ type Server struct {
 	// cleanly — the X-Vornik-Context-Tier header still fires.
 	chatDispatcherMetrics ChatContextTierMetrics
 	chatCacheMetrics      ChatCacheMetrics
+	// stepCacheTotals is the last cache report of each step, by usage id:
+	// see observeCumulativeChatCacheUsage. stepCacheMu guards it.
+	stepCacheMu     sync.Mutex
+	stepCacheTotals map[string]cacheTotals
 	// pricingTableCache is the lazily-loaded pricing table reused
 	// across chat-proxy calls. Loaded on first need to keep the
 	// hot path off-disk; reloads only on operator-initiated
@@ -1616,6 +1670,9 @@ type Server struct {
 	// companionSubscriber backs subscribe and unsubscribe (GitHub #1115
 	// stage 3); nil while the push loop does not run.
 	companionSubscriber CompanionSubscriber
+	// keySchedules backs propose_schedule, list_schedules and
+	// remove_schedule (GitHub #1155); nil: not offered, nothing fires.
+	keySchedules *KeyScheduleConfig
 	// scheduleSecrets resolves a schedule's push token at fire (GitHub
 	// #1114 part 3); nil: every target registers without a bearer.
 	scheduleSecrets func() mcpauth.SecretSource
@@ -2180,10 +2237,10 @@ func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) ServerOptio
 		// up reading the ledger while silently not writing to it.
 		// The recipient of each call, by model, through the daemon's router,
 		// read at record time so option order does not matter (GDPR §4.24).
-		s.externalAPISpend = llmspend.New(repo, nil,
+		s.externalAPISpend = llmspend.New(repo, serverPricing{s},
 			persistence.TaskLLMUsageSourceExternalAPI, "external_api",
 			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
-		s.workflowStepSpend = llmspend.New(repo, nil,
+		s.workflowStepSpend = llmspend.New(repo, serverPricing{s},
 			persistence.TaskLLMUsageSourceWorkflowStep, "worker",
 			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
 	}
@@ -2370,6 +2427,16 @@ func WithSlackInteractionParser(p SlackInteractionParser) ServerOption {
 	return func(s *Server) { s.slackInteractions = p }
 }
 
+// WithSlackQuestions wires the questions that Slack buttons answer.
+func WithSlackQuestions(q *persistence.RestrictedCheckpoints) ServerOption {
+	return func(s *Server) { s.slackQuestions = q }
+}
+
+// WithSlackMissionPress wires the buttons of a mission's Slack messages.
+func WithSlackMissionPress(press func(ctx context.Context, tap slack.Interaction) string) ServerOption {
+	return func(s *Server) { s.slackMissionPress = press }
+}
+
 func WithSlackWebhookHandler(h http.HandlerFunc) ServerOption {
 	return func(s *Server) {
 		s.slackWebhook = h
@@ -2528,6 +2595,19 @@ func WithReadinessCheck(name string, check func(ctx context.Context) error) Serv
 	}
 }
 
+// WithProviderReadinessCheck appends the check of a service outside the
+// installation, such as the model provider. /readyz runs it;
+// /readyz?for=traffic does not, because the console, approvals and the API work
+// without that service (GitHub #1396).
+func WithProviderReadinessCheck(name string, check func(ctx context.Context) error) ServerOption {
+	return func(s *Server) {
+		if name == "" || check == nil {
+			return
+		}
+		s.readinessChecks = append(s.readinessChecks, ReadinessCheck{Name: name, Check: check, Provider: true})
+	}
+}
+
 // WithRateLimiter wires the shared task-creation rate limiter. When set,
 // POST /tasks returns 429 RATE_LIMITED when the project is over its
 // configured per-minute/per-hour caps. Accepts any backend (in-process
@@ -2647,6 +2727,12 @@ func WithMCPGateMetrics(m *MCPGateMetrics) ServerOption {
 	}
 }
 
+// WithObservedSources wires what the write gate knows of a running step's
+// reads (GitHub #1289).
+func WithObservedSources(repo *persistence.ObservedSources) ServerOption {
+	return func(s *Server) { s.observedSources = repo }
+}
+
 // WithTaintEnforcementMode wires the daemon-default taint-lineage enforcement
 // mode (off|advisory|enforce). The value MUST already be normalized (via
 // config.TaintLineageConfig.TaintLineageMode); empty ≡ advisory. See
@@ -2654,6 +2740,22 @@ func WithMCPGateMetrics(m *MCPGateMetrics) ServerOption {
 func WithTaintEnforcementMode(mode string) ServerOption {
 	return func(s *Server) {
 		s.taintDefaultMode = mode
+	}
+}
+
+// WithWriteJudge wires mode judge: the daemon's judge model and the judge.
+// Without it, judge holds as enforce.
+func WithWriteJudge(model string, judge writeJudge) ServerOption {
+	return func(s *Server) { s.taintJudgeModel, s.writeJudge = model, judge }
+}
+
+// WithOutsideTexts wires the store of the outside texts (mode judge) and of
+// their hashes (mode enforce). Without it both modes withhold every answer.
+func WithOutsideTexts(repo *persistence.WriteJudgments) ServerOption {
+	return func(s *Server) {
+		if repo != nil {
+			s.outsideTexts = repo
+		}
 	}
 }
 
@@ -2831,6 +2933,14 @@ func WithMemorySearchRolePolicy(fn MemorySearchRolePolicyFunc) ServerOption {
 func WithMemoryCompanionAdapter(a MemoryCompanionAdapter) ServerOption {
 	return func(s *Server) {
 		s.memoryCompanion = a
+	}
+}
+
+// WithRecallHintWithoutReranker sets memory.recall_hint_without_reranker: a
+// fused, unreranked score may give the hint before a delegation (#1318).
+func WithRecallHintWithoutReranker(on bool) ServerOption {
+	return func(s *Server) {
+		s.recallHintWithoutReranker = on
 	}
 }
 
@@ -3198,9 +3308,9 @@ type ChatContextTierMetrics interface {
 // interface so the api package doesn't take a hard dependency on a
 // constructed chat.Metrics — nil disables the surface.
 type ChatCacheMetrics interface {
-	// ObserveCacheUsage records one recorded usage row's cache tokens,
-	// labelled by model/role/source, plus the USD saved.
-	ObserveCacheUsage(model, role, source string, creationTokens, readTokens int64, dollarsSaved float64)
+	// ObserveCacheUsage records one recorded usage row's input tokens,
+	// labelled by model/role/source, plus the USD saved and spent on writes.
+	ObserveCacheUsage(model, role, source string, u chat.CacheUsage)
 }
 
 // WithChatCacheMetrics wires the chat prompt-cache observability

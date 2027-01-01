@@ -85,7 +85,7 @@ func TestPhoneBar_FiveCellsForEveryAudience_18(t *testing.T) {
 // entries the rail gives it (visibleKeys, the #755 audience model).
 func TestPhoneBar_EveryAudienceKeepsItsEntries_18(t *testing.T) {
 	// The model the rendered page uses: edition-filtered (Trading off here).
-	m := navModelFunc(NewServer().tradingNavEnabled)()
+	m := navModelFunc(NewServer().navCap)()
 	for _, audience := range []string{"admin", "owner", "project user"} {
 		want := map[string]bool{}
 		keys := map[string]bool{}

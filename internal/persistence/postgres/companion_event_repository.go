@@ -125,7 +125,7 @@ func scanCompanionSubscription(sc interface{ Scan(...any) error }) (*persistence
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(kinds), &s.Kinds); err != nil {
-		return nil, fmt.Errorf("%w: subscription %d kinds: %v", persistence.ErrMalformedSubscription, s.ID, err)
+		return nil, fmt.Errorf("%w: subscription %d kinds: %w", persistence.ErrMalformedSubscription, s.ID, err)
 	}
 	if delivered.Valid {
 		t := delivered.Time

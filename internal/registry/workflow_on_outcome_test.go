@@ -97,3 +97,24 @@ func TestValidate_GatesStillWorkWhereTheyAreEvaluated(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1239 (found at unit, loading the grooming workflow): the
+// reachability walk skipped on_outcome, so a step that only an outcome leads
+// to was refused as unreachable.
+func TestValidate_AStepBehindOnOutcomeAloneIsReachable_1239(t *testing.T) {
+	w := validAgentWorkflow()
+	w.Entrypoint = "pick"
+	w.Steps["pick"] = WorkflowStep{
+		Type: "system", Handler: "x", OnSuccess: "done", OnFail: "done",
+		OnOutcome: map[string]string{"more": "work"},
+	}
+	for id := range w.Steps {
+		if id != "pick" {
+			delete(w.Steps, id)
+		}
+	}
+	w.Steps["work"] = WorkflowStep{Type: "agent", Role: "coder", OnSuccess: "done"}
+	if err := w.Validate("wf.md"); err != nil {
+		t.Fatal(err)
+	}
+}

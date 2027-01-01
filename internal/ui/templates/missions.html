@@ -1,0 +1,86 @@
+{{define "missions.html"}}
+<!DOCTYPE html>
+<html lang="en">
+{{template "pageHead" .}}
+<body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
+    {{template "nav" .}}
+    <main id="main" tabindex="-1" class="flex-1 max-w-5xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
+        <div class="space-y-5">
+            <div class="flex items-start justify-between gap-3 flex-wrap">
+                <div class="space-y-1">
+                    <h1 class="text-xl font-semibold text-ink-100">Missions</h1>
+                    <p class="text-sm text-ink-400">Long-running work with a goal. A mission starts jobs, wakes up when they end, and asks you when it cannot go on.</p>
+                </div>
+                {{if not .Off}}<a href="/ui/missions/new" class="v-btn v-btn--primary">Start a mission</a>{{end}}
+            </div>
+            {{if .Did}}<p class="v-card text-sm text-ink-100" role="status">{{.Did}}</p>{{end}}
+            {{if .Error}}<p class="v-card text-sm text-ink-100" role="alert">{{.Error}}</p>{{end}}
+            {{if .Off}}
+            <div class="v-card space-y-3" data-missions-off>
+                <h2 class="v-card__title">Missions are off</h2>
+                <p class="text-sm text-ink-300">To turn them on, set <code>missions.enabled</code> in the daemon's configuration file and restart it:</p>
+                <pre class="text-sm text-ink-200 whitespace-pre-wrap">missions:
+  enabled: true</pre>
+                <p class="text-sm text-ink-400">If it is set already, the daemon's log says why missions could not start. Read first what a mission may do: <a class="underline" href="https://docs.vornik.io/guides/missions">the missions guide</a>.</p>
+            </div>
+            {{else}}
+            <div id="missions-list" class="space-y-5" hx-get="/ui/missions" hx-trigger="every 30s" data-poll hx-select="#missions-list" hx-target="this" hx-swap="outerHTML">
+                {{if not (or .Waiting .Live .Stopped)}}
+                {{template "emptyState" (dict "Icon" "tasks" "Title" "No missions yet" "Hint" "Start with a ready-made one: answer two or three questions, and it begins.")}}
+                {{end}}
+                {{if .Waiting}}
+                <section class="space-y-2" aria-labelledby="missions-waiting">
+                    <h2 id="missions-waiting" class="text-lg font-semibold text-ink-100">Waiting for you</h2>
+                    <ul class="v-list">{{range .Waiting}}{{template "missionListRow" .}}{{end}}</ul>
+                </section>
+                {{end}}
+                {{if .Live}}
+                <section class="space-y-2" aria-labelledby="missions-live">
+                    <h2 id="missions-live" class="text-lg font-semibold text-ink-100">{{if .Waiting}}The others{{else}}In progress{{end}}</h2>
+                    <ul class="v-list">{{range .Live}}{{template "missionListRow" .}}{{end}}</ul>
+                </section>
+                {{end}}
+                {{if .Stopped}}
+                {{template "discOpen" (dict "Title" "Stopped missions" "Summary" (printf "%d" (len .Stopped)) "ID" "missions-stopped")}}
+                    <ul class="v-list">{{range .Stopped}}{{template "missionListRow" .}}{{end}}</ul>
+                    {{if .More}}<p class="mt-2 text-sm text-ink-400">{{.More}} older ones are not shown.</p>{{end}}
+                {{template "discClose"}}
+                {{end}}
+                {{if or .Waiting .Live .Stopped}}<p class="text-sm text-ink-400">{{template "missionCostNote"}}</p>{{end}}
+                <p class="text-sm text-ink-400 break-words">On the command line: <code>vornikctl mission starters -p PROJECT</code>, <code>vornikctl mission start -p PROJECT --charter-file FILE</code></p>
+            </div>
+            {{end}}
+        </div>
+    </main>
+</body>
+</html>
+{{end}}
+
+{{define "missionListRow"}}
+<li class="v-inbox-row"><div class="v-inbox-row__body space-y-2">
+    <div class="flex items-center gap-2 flex-wrap text-sm text-ink-400">
+        <span class="pill {{.State.Pill}}">{{.State.Label}}</span>
+        <span>{{.ProjectID}}</span>
+    </div>
+    <a href="{{.Href}}" class="block py-1 font-semibold text-ink-100 hover:underline line-clamp-2 break-words">{{.Goal}}</a>
+    {{if .Question}}<p class="text-sm text-ink-200 whitespace-pre-line break-words line-clamp-6">{{.Question}}</p>
+    <a href="{{.Href}}" class="v-btn v-btn--primary">Read and answer</a>
+    {{else if .State.Detail}}<p class="text-sm text-ink-300">{{.State.Detail}}</p>{{end}}
+    <p class="text-sm text-ink-400 tabular-nums">{{if not .Stopped}}{{fmtTokens .TokensToday}} of {{fmtTokens .Limit}} tokens today · {{end}}{{template "missionMoney" .Cost}} so far{{if .Notional}}, {{fmtUSD .Notional}} of it on self-hosted models{{end}}</p>
+    {{if and .Muted (not .Stopped)}}<p class="text-sm text-ink-300">Muted: it sends you nothing, also not its questions.</p>{{end}}
+    {{/* A row's actions. Mute switches every message off, Unmute only "Needs you" on (missions design 10.31). */}}
+    <div class="flex items-center gap-3 flex-wrap" data-row-acts>
+        {{if .Stopped}}<a id="again-{{.ID}}" href="{{.Again}}" class="v-btn v-btn--secondary">Start a new one from this</a>
+        {{else if .Paused}}<form method="post" action="{{.Href}}/resume"><input type="hidden" name="from" value="list"><button type="submit" id="resume-{{.ID}}" class="v-btn v-btn--secondary" aria-label="Resume: {{.Goal}}">Resume</button></form>
+        {{else}}<form method="post" action="{{.Href}}/pause"><input type="hidden" name="from" value="list"><button type="submit" id="pause-{{.ID}}" class="v-btn v-btn--secondary" aria-label="Pause: {{.Goal}}">Pause</button></form>{{end}}
+        {{if not .Stopped}}<form method="post" action="{{.Href}}/edit"><input type="hidden" name="from" value="list">
+            {{if .Muted}}<button type="submit" id="unmute-{{.ID}}" name="needs_you" value="on" class="v-btn v-btn--secondary" aria-label="Unmute: {{.Goal}}">Unmute</button>
+            {{else}}<input type="hidden" name="needs_you" value="off"><input type="hidden" name="reports" value="none"><input type="hidden" name="job_results" value="off"><input type="hidden" name="status" value="off">
+            <button type="submit" id="mute-{{.ID}}" class="v-btn v-btn--secondary" aria-label="Mute: {{.Goal}}">Mute</button>{{end}}</form>{{end}}
+    </div>
+</div></li>
+{{end}}
+
+{{define "missionMoney"}}{{if .}}{{fmtUSD .}}{{else}}$0{{end}}{{end}}
+
+{{define "missionCostNote"}}Dollars cover a mission's own turns and all its jobs since it started. Work on a self-hosted model counts at the price set for the model; nobody bills it. A model without a price counts as $0. Subscriptions and electricity are not in it.{{end}}

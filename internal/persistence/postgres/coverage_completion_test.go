@@ -60,6 +60,8 @@ func TestTaskGet_FullyPopulatedRow(t *testing.T) {
 		"key-abc",          // created_by_api_key_id
 		"api_key:key-abc",  // created_by_actor
 		"rest",             // goal_origin (migration 230, GitHub #347)
+		"msn-1",            // mission_id (migration 289, GitHub #1230)
+		"ccp-1",            // cross_project_call_id (migration 52, GitHub #1314)
 	)
 
 	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE id = $1")).

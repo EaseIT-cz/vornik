@@ -961,9 +961,8 @@ func (p *Pipeline) IngestArtifactWithOptions(
 				// Phase-5 Pillar-4 shadow lifecycle (lifecycle_state=
 				// 'shadow' routing + operator review queue) is DEFERRED /
 				// not implemented — see https://docs.vornik.io
-				// memory-hardening-phase5-design.md §5 (status banner) and
-				// AUDIT-2026-05-30-lld-drift-consolidated.md §3.5
-				// (R2/R9/R10). So a flagged chunk is still admitted at
+				// memory-hardening-phase5-design.md §5 (status banner).
+				// So a flagged chunk is still admitted at
 				// lifecycle_state='published'; the signal is observability,
 				// not a gate. This metric is the deliberate, documented
 				// surface for the otherwise-dropped signal.
@@ -1411,6 +1410,30 @@ func (p *Pipeline) IngestChatMemory(
 	ctx context.Context,
 	projectID, channel, sessionID, content string,
 ) (ChatMemoryIngestResult, error) {
+	return p.ingestChatDeposit(ctx, "chatmem", projectID, channel, sessionID, content)
+}
+
+// ChatCorrectionArtifactPrefix is CompanionCorrectionArtifactPrefix for a
+// correction that came from a chat (GitHub #1703).
+const ChatCorrectionArtifactPrefix = "chatcorrection"
+
+// IngestChatCorrection stores the correction a chat's memory_correct carries.
+// A model wrote the text, so it is a chat deposit like any other: same gates,
+// same secret scan, same low trust and same expiry as IngestChatMemory. Only
+// the artifact id differs, which keeps a later claim refute off it. Until
+// GitHub #1703 it was stored as a verified operator correction, unscanned,
+// with no expiry.
+func (p *Pipeline) IngestChatCorrection(
+	ctx context.Context,
+	projectID, channel, sessionID, content string,
+) (ChatMemoryIngestResult, error) {
+	return p.ingestChatDeposit(ctx, ChatCorrectionArtifactPrefix, projectID, channel, sessionID, content)
+}
+
+func (p *Pipeline) ingestChatDeposit(
+	ctx context.Context,
+	artifactPrefix, projectID, channel, sessionID, content string,
+) (ChatMemoryIngestResult, error) {
 	if p == nil {
 		return ChatMemoryIngestResult{}, errors.New("pipeline is nil")
 	}
@@ -1418,7 +1441,7 @@ func (p *Pipeline) IngestChatMemory(
 		return ChatMemoryIngestResult{}, errors.New("IngestChatMemory: project_id and channel are required")
 	}
 
-	artifactID := persistence.GenerateID("chatmem")
+	artifactID := persistence.GenerateID(artifactPrefix)
 	ingestExec := persistence.GenerateID("chatmem")
 	producerRole := "chat:" + channel
 	sourceName := "chat:" + channel + ":" + sessionID

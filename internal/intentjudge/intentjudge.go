@@ -32,6 +32,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Risk is the four-tier ordinal scale.
@@ -293,7 +295,7 @@ func EvaluateHeuristic(tool, argsJSON string) Verdict {
 			if m.argPattern != nil {
 				if hit := m.argPattern.FindString(argsJSON); hit != "" {
 					if len(hit) > 200 {
-						hit = hit[:200] + "…"
+						hit = textutil.TruncateBytes(hit, 200) + "…"
 					}
 					evidence = append(evidence, hit)
 				}

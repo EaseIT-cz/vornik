@@ -13,6 +13,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/secretstore"
 )
 
 // initDispatcher constructs the daemon's shared dispatcher.Agent
@@ -71,7 +72,7 @@ func (c *Container) initDispatcher() {
 		if c.repos != nil && c.repos.Watchers != nil {
 			opts = append(opts, dispatcher.WithTaskWatchFunc(c.TelegramBot.WatchTask))
 		}
-		opts = append(opts, dispatcher.WithFollowupRegistrar(c.TelegramBot))
+		opts = append(opts, dispatcher.WithFollowupRegistrar(c.TelegramBot), dispatcher.WithCredentialNote(c.TelegramBot.CredentialNote))
 	}
 	// Budget breaches: the #1115 budget_near_cap event, then Telegram.
 	if n := c.budgetNotifier(); n != nil {
@@ -215,8 +216,8 @@ func (c *Container) initDispatcher() {
 	}
 	// Scheduled reminders — set_reminder tool. Wired only when the
 	// reminders repo + Runner are available; nil-tolerant for tests.
-	if c.repos != nil && c.repos.Reminders != nil {
-		opts = append(opts, dispatcher.WithReminderRepository(c.repos.Reminders))
+	if repo := c.reminderRepo(); repo != nil {
+		opts = append(opts, dispatcher.WithReminderRepository(repo))
 	}
 	if c.reminderRunner != nil {
 		opts = append(opts, dispatcher.WithReminderKicker(c.reminderRunner))
@@ -317,6 +318,10 @@ func (c *Container) initDispatcher() {
 		// repository scope accepts every repository an App installation
 		// reaches.
 		registry.WarnUnscopedWebhookSources(c.Logger, c.Registry.ListProjects())
+		// GitHub #1174: a token sent in the clear, a signing token that
+		// cannot verify anything.
+		registry.WarnWeakGitLabSetup(c.Logger, c.Registry.ListProjects(), secretstore.Value)
+		registry.WarnStrictAuthWithoutTrustedServers(c.Logger, c.Registry.ListProjects())
 	}
 
 	// dispatcher.NewAgent accepts nil for any of the three repos;

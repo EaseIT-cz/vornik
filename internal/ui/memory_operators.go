@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/admin"
+	"vornik.io/vornik/internal/api"
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -33,7 +35,7 @@ import (
 type OperatorProfileSource interface {
 	Get(ctx context.Context, operatorID string) (*persistence.OperatorProfile, error)
 	List(ctx context.Context, limit int) ([]*persistence.OperatorProfile, error)
-	Upsert(ctx context.Context, profile *persistence.OperatorProfile) error
+	SetKey(ctx context.Context, operatorID, key, value string) error
 	Delete(ctx context.Context, operatorID string) error
 }
 
@@ -46,6 +48,8 @@ type OperatorProfileAuditSource interface {
 
 // MemoryOperatorsData backs /ui/memory/operators.
 type MemoryOperatorsData struct {
+	// Notice says what the forget that led here did.
+	Notice taskNotice
 	adminCommonData
 
 	// Available reports whether the source is wired. False
@@ -156,6 +160,9 @@ func (s *Server) MemoryOperators(w http.ResponseWriter, r *http.Request) {
 		Available:   s.operatorProfiles != nil,
 		GeneratedAt: time.Now().UTC(),
 	}
+	if r.URL.Query().Get("notice") == "forgotten" {
+		data.Notice = taskNotice{Text: "The profile is deleted, and with it every channel identity that was linked to it."}
+	}
 	if s.operatorProfiles == nil {
 		s.render(w, "memory_operators.html", data)
 		return
@@ -255,13 +262,13 @@ func (s *Server) renderOperatorDetail(w http.ResponseWriter, r *http.Request, op
 	// unavailable)" in the panel header.
 	if s.operatorProfileAudit != nil {
 		entries, aerr := s.operatorProfileAudit.List(ctx, persistence.AdminAuditFilter{
-			Action:    "operator_profile.updated",
-			Principal: operatorID,
-			PageSize:  50,
+			Action:       "operator_profile.updated",
+			TargetPrefix: operatorID,
+			PageSize:     50,
 		})
 		if aerr == nil {
 			for _, e := range entries {
-				if e == nil {
+				if e == nil || e.Target != operatorID {
 					continue
 				}
 				row := OperatorProfileAuditRow{
@@ -341,34 +348,11 @@ func (s *Server) MemoryOperatorAction(w http.ResponseWriter, r *http.Request, op
 			s.renderOperatorDetail(w, r, operatorID, "Set rejected: unknown key.")
 			return
 		}
-		current, err := s.operatorProfiles.Get(ctx, operatorID)
-		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
-			http.Error(w, "load failed: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if current == nil {
-			current = &persistence.OperatorProfile{OperatorID: operatorID}
-		}
-		if key == "notes" {
-			current.Notes = value
-		} else {
-			structured := map[string]any{}
-			if len(current.Structured) > 0 {
-				_ = json.Unmarshal(current.Structured, &structured)
-			}
-			if value == "" {
-				delete(structured, key)
-			} else {
-				structured[key] = value
-			}
-			raw, _ := json.Marshal(structured)
-			current.Structured = raw
-		}
-		if err := s.operatorProfiles.Upsert(ctx, current); err != nil {
+		if err := s.operatorProfiles.SetKey(ctx, operatorID, key, value); err != nil {
 			http.Error(w, "save failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		s.auditOperatorProfileEdit(ctx, operatorID, key, value, rationale)
+		s.auditOperatorProfileEdit(ctx, adminPrincipal(r), operatorID, key, value, rationale)
 		notice := fmt.Sprintf("Updated %s.", key)
 		if value == "" && key != "notes" {
 			notice = fmt.Sprintf("Removed %s.", key)
@@ -376,11 +360,12 @@ func (s *Server) MemoryOperatorAction(w http.ResponseWriter, r *http.Request, op
 		s.renderOperatorDetail(w, r, operatorID, notice)
 
 	case "forget":
-		if err := s.operatorProfiles.Delete(ctx, operatorID); err != nil {
-			http.Error(w, "delete failed: "+err.Error(), http.StatusInternalServerError)
+		actor := authz.Actor{Principal: adminPrincipal(r), Source: "ui", IP: clientIP(r), UserAgent: r.UserAgent()}
+		if _, err := api.ForgetOperatorProfile(ctx, s.operatorProfiles, s.operatorIdentityLinks, s.adminAuditRepo, actor, operatorID, rationale); err != nil {
+			s.logger.Warn().Err(err).Str("operator_id", operatorID).Msg("ui: operator forget failed")
+			http.Error(w, "forget failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		s.auditOperatorProfileForget(ctx, operatorID, rationale)
 		// Forget → redirect to the list page; the detail URL
 		// would 404 immediately and confuse the operator.
 		http.Redirect(w, r, "/ui/memory/operators?notice=forgotten", http.StatusSeeOther)
@@ -393,7 +378,7 @@ func (s *Server) MemoryOperatorAction(w http.ResponseWriter, r *http.Request, op
 // auditOperatorProfileEdit logs a UI-initiated set call into
 // admin_audit so the detail page's "Recent changes" panel
 // shows both dispatcher-tool and admin-UI edits in one stream.
-func (s *Server) auditOperatorProfileEdit(ctx context.Context, operatorID, key, value, rationale string) {
+func (s *Server) auditOperatorProfileEdit(ctx context.Context, principal, operatorID, key, value, rationale string) {
 	if s.adminAuditRepo == nil {
 		return
 	}
@@ -403,27 +388,9 @@ func (s *Server) auditOperatorProfileEdit(ctx context.Context, operatorID, key, 
 		"rationale": rationale,
 	})
 	_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
-		Principal: operatorID,
+		Principal: principal,
 		Source:    "ui",
 		Action:    "operator_profile.updated",
-		Target:    operatorID,
-		After:     string(afterJSON),
-	})
-}
-
-// auditOperatorProfileForget logs a UI-initiated delete with a
-// distinct action="operator_profile.forgotten" so the audit
-// list can distinguish "preference updated" from "operator
-// purged".
-func (s *Server) auditOperatorProfileForget(ctx context.Context, operatorID, rationale string) {
-	if s.adminAuditRepo == nil {
-		return
-	}
-	afterJSON, _ := json.Marshal(map[string]string{"rationale": rationale})
-	_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
-		Principal: operatorID,
-		Source:    "ui",
-		Action:    "operator_profile.forgotten",
 		Target:    operatorID,
 		After:     string(afterJSON),
 	})

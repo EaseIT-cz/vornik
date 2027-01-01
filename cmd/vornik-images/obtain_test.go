@@ -325,3 +325,38 @@ func TestSkopeoResolveWithoutSkopeoIsResolverAbsent(t *testing.T) {
 		t.Fatalf("err = %v, want ErrResolverAbsent", err)
 	}
 }
+
+// GitHub #1246: a packaged host obtains the release's own image, and records
+// the release tag it resolved through. The package used to name the digest of
+// a development build, which this step then pulled.
+func TestReleaseRecordObtainsTheReleaseImage_1246(t *testing.T) {
+	o := baseOpts(t)
+	o.recordPath = filepath.Join(t.TempDir(), "build", "images.json")
+	if err := writeReleaseRecord(o.recordPath, "2026.12.8"); err != nil {
+		t.Fatalf("writeReleaseRecord: %v", err)
+	}
+	releaseTag := "ghcr.io/easeit-cz/vornik-agent:2026.12.8"
+	o.resolve = func(ref string) (string, error) {
+		if ref != releaseTag {
+			t.Errorf("resolved %q, want %q", ref, releaseTag)
+		}
+		return digestA, nil
+	}
+	build, err := runObtain([]imagemanifest.Image{agent}, o)
+	if err != nil || len(build) != 0 {
+		t.Fatalf("runObtain = %v, %v", build, err)
+	}
+	rec, err := imagemanifest.LoadObtained(imagemanifest.DefaultObtainedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rec.MethodFor(agent.Tag); got.ResolvedFrom != releaseTag || got.Method != imagemanifest.MethodPulled {
+		t.Errorf("provenance = %+v, want pulled through %s", got, releaseTag)
+	}
+}
+
+func TestWriteReleaseRecordNeedsBothFlags_1246(t *testing.T) {
+	if writeReleaseRecord("", "2026.12.8") == nil || writeReleaseRecord(filepath.Join(t.TempDir(), "r.json"), "") == nil {
+		t.Error("a release without a path, or a path without a release, was accepted")
+	}
+}

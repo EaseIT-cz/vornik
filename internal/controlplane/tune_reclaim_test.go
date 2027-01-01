@@ -162,3 +162,41 @@ func TestScanTimeoutReclaim_FilesMaxFlooredSuggestion(t *testing.T) {
 		t.Fatal("suggestion is the p95-derived 259s — the incident value")
 	}
 }
+
+// GitHub #1538: a step's timeout is shared by every project that runs the
+// workflow, so all their runs decide about a reduction. Incident: 45 minutes
+// became 188 s from one project's six hours; another project's runs of the same
+// step took up to 438 s.
+func TestScanTimeoutReclaim_CountsEveryProjectAndTheLongWindow_1538(t *testing.T) {
+	step := func(project string, p95, slowest float64, n, degraded int) StepLatencySample {
+		return StepLatencySample{Project: project, Workflow: "dev-pipeline", Step: "implement", P95Seconds: p95, MaxSeconds: slowest, Count: n, DegradedCount: degraded}
+	}
+	for name, tc := range map[string]struct {
+		others []StepLatencySample
+		want   int
+	}{
+		"another project is slow":     {[]StepLatencySample{step("p2", 500, 550, 4, 0)}, 0},
+		"another project's timed out": {[]StepLatencySample{step("p2", 50, 60, 4, 1)}, 0},
+		"all are fast":                {[]StepLatencySample{step("p2", 50, 60, 4, 0)}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newTuneTestRepo(t)
+			fast := step("p1", 100, 120, 50, 0)
+			w := newReclaimWorker(t, repo, []StepLatencySample{fast})
+			w.MinSamplesReduce = 30
+			w.ReclaimLatencies = func(context.Context) ([]StepLatencySample, error) {
+				return append([]StepLatencySample{fast}, tc.others...), nil
+			}
+			for range 3 {
+				w.scanTimeoutReclaim(context.Background())
+			}
+			if n := draftCount(t, repo); n != tc.want {
+				t.Fatalf("filed %d proposal(s), want %d", n, tc.want)
+			}
+		})
+	}
+	m := mergeStepSamples([]StepLatencySample{step("p1", 100, 120, 50, 0), step("p2", 90, 438, 4, 0)})
+	if len(m) != 1 || m[0].Project != "p1" || m[0].Count != 54 || reclaimSuggestion(m[0]) != 657*time.Second {
+		t.Fatalf("merged = %+v, suggestion %v; want 1.5 times the slowest run of any project", m, reclaimSuggestion(m[0]))
+	}
+}

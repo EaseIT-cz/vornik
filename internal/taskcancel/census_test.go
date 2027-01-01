@@ -49,7 +49,9 @@ var censusAllowed = map[string]map[string]bool{
 	"internal/persistence/repotest/repotest.go":                    {"*": true},
 	"internal/persistence/repotest/companion_event_sites_suite.go": {"sitesRunEnds": true},
 	"internal/executor/executor.go":                                {"Cancel": true},
-	"internal/executor/workflow.go":                                {"handleCancelled": true, "cancelDescendants": true, "cancelBlockedDependents": true},
+	// Closes COMPLETED tasks only, after their grace period.
+	"internal/scheduler/external_wait.go": {"scanClosureGrace": true},
+	"internal/executor/workflow.go":       {"handleCancelled": true, "cancelDescendants": true, "cancelBlockedDependents": true},
 }
 
 // setCancelledSQL is a SET of the status column to CANCELLED.
@@ -61,12 +63,14 @@ type cancelWrite struct {
 	shape    string
 }
 
-func isCancelledConst(e ast.Expr) bool {
+func isCancelledConst(e ast.Expr) bool { return isConst(e, "TaskStatusCancelled") }
+
+func isConst(e ast.Expr, name string) bool {
 	switch v := e.(type) {
 	case *ast.SelectorExpr:
-		return v.Sel.Name == "TaskStatusCancelled"
+		return v.Sel.Name == name
 	case *ast.Ident:
-		return v.Name == "TaskStatusCancelled"
+		return v.Name == name
 	}
 	return false
 }
@@ -96,6 +100,11 @@ func findCancelWrites(fset *token.FileSet, rel string, f *ast.File) []cancelWrit
 				case "TransitionConditional":
 					if len(v.Args) >= 4 && isCancelledConst(v.Args[3]) {
 						add(v, "TransitionConditional(CANCELLED)")
+					}
+					// CLOSED too, since #1250: Close tells people that a
+					// waiting task ended.
+					if len(v.Args) >= 4 && isConst(v.Args[3], "TaskStatusClosed") {
+						add(v, "TransitionConditional(CLOSED)")
 					}
 				case "UpdateStatus":
 					if len(v.Args) >= 3 && isCancelledConst(v.Args[2]) {

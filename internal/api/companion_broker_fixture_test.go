@@ -189,6 +189,27 @@ mcp:
       broker_write: true
       allowed_tools: [gmail_send]
 `)
+	// A second broker project, for a key that is moved (GitHub #1155).
+	write("projects/broker-other.yaml", `
+projectId: broker-other
+displayName: Broker
+swarmId: swarm-broker
+defaultWorkflowId: mail-digest
+defaultPriority: 50
+broker: true
+mcp:
+  servers:
+    - name: gmail
+      transport: sse
+      url: http://gmail.invalid/sse
+      broker_read_only: true
+      allowed_tools: [search_messages]
+    - name: gmail-write
+      transport: sse
+      url: http://gmail.invalid/sse
+      broker_write: true
+      allowed_tools: [gmail_send]
+`)
 	write("projects/memory-acme.yaml", `
 projectId: memory-acme
 displayName: Memory

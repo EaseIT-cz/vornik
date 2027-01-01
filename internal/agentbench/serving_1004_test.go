@@ -38,6 +38,7 @@ runtime:
         context_size: 131072
         max_tokens: 8192
         reasoning: low
+        reasoning_budget_tokens: 2048
 instinct:
   enabled: false
 `
@@ -94,7 +95,7 @@ func TestServingLeavesTheConfigHash1004(t *testing.T) {
 
 func TestServingLimitsRecordTheAgentModel1004(t *testing.T) {
 	a := identity1004(t, cfgA1004)
-	want := ServingLimits{Model: "model-a", ContextSize: 131072, MaxTokens: 8192, Reasoning: "low", HasEntry: true}
+	want := ServingLimits{Model: "model-a", ContextSize: 131072, MaxTokens: 8192, Reasoning: "low", ReasoningBudgetTokens: 2048, HasEntry: true}
 	if a.ServingLimits == nil || *a.ServingLimits != want {
 		t.Fatalf("serving limits %+v, want %+v", a.ServingLimits, want)
 	}

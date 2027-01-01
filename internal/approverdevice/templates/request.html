@@ -4,8 +4,11 @@
 {{with .Notice}}<p class="err">{{.}}</p>{{end}}
 {{with .Desc}}<div class="card plain"><p class="summary">{{.Summary}}</p>
 <p class="risk risk-{{.Level}}"><strong>Risk: {{.Level}}</strong></p>
-{{with .Reasons}}<ul class="reasons">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</div>{{end}}
-{{if .Host}}<div class="card"><p>{{.Req.Sentence}}</p>
+{{with .Reasons}}<ul class="reasons">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{range .CallerText}}<p class="mut">{{.Label}}, which Vornik did not check: {{shown .Text}}</p>{{end}}</div>{{end}}
+{{if .Host}}<div class="card"><p>{{shown .Req.Sentence}}</p>
+{{with .Host.Description}}<p class="mut">In the assistant's own words, which Vornik did not check:</p>
+<p>{{.}}</p>{{end}}
 <p class="mut">The command, as Hermes shows it (secrets already masked):</p>
 <pre class="command">{{.Host.Command}}</pre>
 <p class="mut">Asked {{.Host.Surface}}. {{.Host.Deadline}}</p>
@@ -18,7 +21,7 @@
 {{else if eq . "deny"}}<button class="no" type="submit" name="decision" value="deny">Deny</button>
 {{end}}{{end}}</form>
 {{else if not .Expired}}<div class="card"><p class="mut">Already answered: {{with .Req.DecidedChoice}}{{.}}{{else}}{{.Req.Status}}{{end}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}.</p></div>{{end}}
-{{else if .Choices}}<div class="card"><p>{{.Req.Sentence}}</p>
+{{else if .Choices}}<div class="card"><p>{{shown .Req.Sentence}}</p>
 <details><summary class="mut">Exactly what you are deciding</summary><pre>{{.Pretty}}</pre></details></div>
 {{if .Pending}}<form method="post" action="/ui/approve/{{.Req.ID}}">
 <input type="hidden" name="rendered_sha256" value="{{.Req.RenderedSHA256}}">
@@ -28,7 +31,7 @@
 {{else if .Withdrawn}}<div class="card"><p class="mut">Vornik withdrew this request{{with .Req.DecidedAt}} at {{whenp .}}{{end}}: {{.Req.WithdrawReason}} Nothing needs deciding.</p></div>
 {{else if .Expired}}<div class="card"><p class="mut">This request expired.</p></div>
 {{else}}<div class="card"><p class="mut">Already answered: {{with .Req.DecidedChoice}}{{.}}{{else}}{{.Req.Status}}{{end}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}{{with .Req.ApplyError}}. It could not be applied: {{.}}{{end}}.</p></div>{{end}}
-{{else}}<div class="card"><p>{{.Req.Sentence}}</p>
+{{else}}<div class="card"><p>{{shown .Req.Sentence}}</p>
 <details><summary class="mut">Exactly what will change</summary><pre>{{.Pretty}}</pre></details></div>
 {{if and .Pending .Connect}}
 <form method="post" action="/ui/approve/{{.Req.ID}}/connect">
@@ -40,7 +43,7 @@
 <input type="hidden" name="rendered_sha256" value="{{.Req.RenderedSHA256}}">
 <button class="no" type="submit" name="decision" value="reject">Reject</button>
 </form>
-{{else if .Pending}}
+{{else if .Pending}}{{template "preview" .}}
 <form method="post" action="/ui/approve/{{.Req.ID}}">
 <input type="hidden" name="rendered_sha256" value="{{.Req.RenderedSHA256}}">
 {{if .TakesValue}}<label for="value">Value</label>
@@ -62,3 +65,26 @@ at most <select name="grant_uses">{{range .Uses}}<option value="{{.}}">{{.}}</op
 {{else if .Expired}}<div class="card"><p class="mut">This request expired. Your assistant has to ask again.</p></div>
 {{else}}<div class="card"><p class="mut">Already decided: {{.Req.Status}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}.</p></div>{{end}}{{end}}
 {{template "foot"}}{{end}}
+
+{{define "preview"}}{{with .Preview}}<div class="card"><h2>Preview</h2>
+{{if .Unavailable}}<p class="mut">No preview: {{.Unavailable}}.</p>
+{{else if .Offer}}<p>Try it once on your data before you decide. Nothing is proposed or sent to your assistant.</p>
+<p class="mut">The text it works on goes to {{range $i, $d := .Destinations}}{{if $i}}, {{end}}{{$d}}{{end}}, the model its roles already use. That host and the services it reads may log or count the requests. It stops at about ${{.CapUSD}} or after {{.Minutes}} minutes. A request has one preview.</p>
+<form method="post" action="/ui/approve/{{$.Req.ID}}/preview">
+<input type="hidden" name="rendered_sha256" value="{{$.Req.RenderedSHA256}}">
+<button type="submit">Preview once</button>
+</form>
+{{else if .Running}}<p>Running since {{whenp .StartedAt}}. {{len .Reads}} read{{if ne (len .Reads) 1}}s{{end}} so far. <a class="act" href="/ui/approve/{{$.Req.ID}}">Check again</a></p>
+<p class="mut">You can decide without waiting; the preview then stops.</p>
+{{else if .Gone}}<p class="mut">The preview ended ({{.State}}). Its result is kept for at most a day and not across a restart, and is gone now.</p>
+{{else}}<p><strong>A one-run sample on your data, on inputs your assistant chose.</strong> It shows what the workflow did, not whether to approve it.</p>
+<p>{{if eq .State "completed"}}It finished.{{else}}It did not finish{{with .Why}}: {{.}}{{end}}.{{end}} It cost about ${{.CostUSD}}.</p>
+<details><summary>Inputs, chosen by your assistant</summary><pre>{{.Inputs}}</pre></details>
+<p><strong>What it read</strong></p>
+{{if .Reads}}<ul>{{range .Reads}}<li><code>{{.Tool}}</code>{{with .Host}} at {{.}}{{end}}: <code>{{.Args}}</code> ({{.Outcome}})</li>{{end}}</ul>{{else}}<p class="mut">Nothing from your connected services.</p>{{end}}
+{{if .MoreReads}}<p class="mut">And {{.MoreReads}} more.</p>{{end}}
+{{with .Steps}}<p><strong>Steps</strong></p><ul>{{range .}}<li>{{.Name}} ({{.Role}}): {{.Outcome}}</li>{{end}}</ul>{{end}}
+<p><strong>What your assistant would have received</strong></p>
+{{if .NoAnswer}}<p class="mut">Nothing: {{.NoAnswer}}.</p>{{else}}<details><summary>Show it. A model wrote this text from what it read; it may be written to persuade you.</summary><pre>{{.Answer}}</pre></details>{{end}}
+{{with .Proposals}}<p><strong>Writes it would have asked you for</strong> (none was filed)</p>{{range .}}<details><summary>{{.Action}} ({{.Status}})</summary><pre>{{.Args}}</pre></details>{{end}}{{end}}
+{{end}}</div>{{end}}{{end}}

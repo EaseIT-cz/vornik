@@ -23,6 +23,10 @@ type LiveEvent struct {
 	Timestamp   time.Time `json:"ts"`
 	Kind        string    `json:"kind"`
 	Payload     any       `json:"payload,omitempty"`
+	// Remote is true for an event of a run on another node, which that
+	// node's own workers have seen: one that acts on events, such as the
+	// narrator, leaves it alone (GitHub #1539).
+	Remote bool `json:"-"`
 }
 
 // Event kind constants. Centralised here so the publisher, taps,
@@ -139,6 +143,9 @@ type HintAppliedPayload struct {
 type PausedPayload struct {
 	PauseKind string `json:"pause_kind"` // operator / shutdown / awaiting_children
 	By        string `json:"by,omitempty"`
+	StepID    string `json:"step_id,omitempty"` // the approval step that waits
+	// WaitingSince is when that wait began: a loop can come back to the step.
+	WaitingSince string `json:"waiting_since,omitempty"`
 }
 
 type ResumedPayload struct {

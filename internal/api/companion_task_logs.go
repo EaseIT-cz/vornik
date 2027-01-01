@@ -254,7 +254,7 @@ func (s *Server) companionToolTaskLogs(ctx context.Context, key *persistence.API
 		return "", err
 	}
 	task, err := s.taskRepo.Get(ctx, args.TaskID)
-	if err != nil || task == nil || !keyCoversProject(key, task.ProjectID) {
+	if err != nil || task == nil || !keyCoversTask(key, task) {
 		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
 			s.logger.Warn().Err(err).Str("task_id", args.TaskID).Msg("task_logs: task lookup failed")
 		}

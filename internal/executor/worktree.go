@@ -882,6 +882,12 @@ func isVornikInternalDirPath(path string) bool {
 // any human author context; the task ID in the commit message links the
 // auto-commit back to the execution that produced it.
 func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, logger zerolog.Logger) error {
+	return commitLeftoverChanges(ctx, worktreeDir, taskID, "", logger)
+}
+
+// commitLeftoverChanges is autoCommitLeftoverChanges with a commit message of
+// the caller's own; "" is the usual one (GitHub #1300).
+func commitLeftoverChanges(ctx context.Context, worktreeDir, taskID, msg string, logger zerolog.Logger) error {
 	if worktreeDir == "" || !isGitRepo(worktreeDir) {
 		return nil
 	}
@@ -899,7 +905,7 @@ func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, 
 		return nil
 	}
 
-	if out, err := gitExec.combined(ctx, "-C", worktreeDir, "add", "-A"); err != nil {
+	if out, err := stageAll(ctx, worktreeDir, "-A", logger); err != nil {
 		logger.Warn().
 			Str("task_id", taskID).
 			Str("worktree_dir", worktreeDir).
@@ -908,8 +914,15 @@ func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, 
 			Msg("auto-commit: git add -A failed — the merge is refused; the work is pinned if it can be")
 		return fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	// Status also names a nested repository, which stageAll leaves out. With
+	// nothing else left there is nothing to commit, and that is no failure.
+	if _, err := gitExec.combined(ctx, "-C", worktreeDir, "diff", "--cached", "--quiet"); err == nil {
+		return nil
+	}
 
-	msg := "auto-commit: leftover work from " + taskID
+	if msg == "" {
+		msg = "auto-commit: leftover work from " + taskID
+	}
 	if out, err := gitExec.combined(ctx, "-C", worktreeDir,
 		"-c", "user.name=vornik-agent",
 		"-c", "user.email=agent@vornik.io",
@@ -1132,7 +1145,7 @@ func stageAndCommitPrelude(ctx context.Context, dir, taskID, backlogRel string, 
 
 	// Stage all tracked modifications, then classify the staged set so the
 	// backlog marker can be committed separately from rescued residue.
-	if out, err := gitExec.combined(ctx, "-C", dir, "add", "-u"); err != nil {
+	if out, err := stageAll(ctx, dir, "-u", logger); err != nil {
 		logger.Warn().
 			Str("task_id", taskID).
 			Str("dir", dir).
@@ -1210,7 +1223,7 @@ func commitBacklogCheckpoint(ctx context.Context, dir, backlogRel, msg, taskID s
 		return
 	}
 	// Re-stage the rest for the rescue commit.
-	_, _ = gitExec.combined(ctx, "-C", dir, "add", "-u")
+	_, _ = stageAll(ctx, dir, "-u", logger)
 	logger.Info().
 		Str("task_id", taskID).
 		Str("dir", dir).
@@ -1419,6 +1432,11 @@ func removeWorktree(ctx context.Context, projectDir, worktreeDir, taskID string,
 			Str("worktree_dir", worktreeDir).
 			Msg("worktree .git pointer does not name its admin dir (tampered or missing) — removing the directory without letting git read it")
 		_ = os.RemoveAll(worktreeDir)
+		// `git worktree add` killed half way leaves its "initializing" lock,
+		// and prune skips a locked entry for ever: the branch then stays "used
+		// by worktree" and every daemon start fails on it again (production,
+		// 2026-12-26: a task cancelled on 2026-11-10).
+		_ = os.Remove(filepath.Join(worktreeAdminDir(projectDir, taskID), "locked"))
 		_, _ = gitExec.combined(cleanupCtx, "-C", projectDir, "worktree", "prune")
 	} else if out, err := gitExec.combined(cleanupCtx, "-C", projectDir, "worktree", "remove", "--force", worktreeDir); err != nil {
 		logger.Warn().
@@ -1467,7 +1485,7 @@ func removeWorktree(ctx context.Context, projectDir, worktreeDir, taskID string,
 	// `worktree/` prefix already protects it), but the separator
 	// removes the dependence on that prefix never being dropped in a
 	// future refactor.
-	if out, err := gitExec.combined(cleanupCtx, "-C", projectDir, "branch", "-D", "--", branch); err != nil {
+	if out, err := gitExec.combined(cleanupCtx, "-C", projectDir, "branch", "-D", "--", branch); err != nil && branchExists(cleanupCtx, projectDir, branch) {
 		// One retry after prune covers the "branch still associated with a
 		// pruned worktree" race where the first branch -D fails but works
 		// once the worktree registry is clean. If it still fails after
@@ -1494,6 +1512,13 @@ func removeWorktree(ctx context.Context, projectDir, worktreeDir, taskID string,
 	}
 
 	logger.Info().Str("task_id", taskID).Msg("git worktree removed")
+}
+
+// branchExists reports whether the project has the branch; true when git does
+// not say, so that a failed delete is still reported.
+func branchExists(ctx context.Context, projectDir, branch string) bool {
+	out, err := gitExec.combined(ctx, "-C", projectDir, "branch", "--list", "--", branch)
+	return err != nil || strings.TrimSpace(string(out)) != ""
 }
 
 // pruneWorktrees runs `git worktree prune` to clean up stale worktree metadata
@@ -1579,6 +1604,7 @@ func pruneWorktrees(ctx context.Context, projectDir string, logger zerolog.Logge
 	// Third pass: the refs a failed merge-back pinned are kept across the
 	// removals above and expire here (executor design §9.5.2 P4).
 	prunePreservedWork(ctx, projectDir, time.Now(), PreservedWorkRetention, logger)
+	pruneMissionWork(ctx, projectDir, time.Now(), logger)
 }
 
 // pruneDecider says whether the startup prune may remove a task's worktree,
@@ -1767,7 +1793,7 @@ func containsPath(paths []string, p string) bool {
 }
 
 // taskBaseCommit is the merge base of a task's worktree branch and the
-// project's HEAD, resolved at the call (GitHub #951, dev-pipeline API-kept
+// project's HEAD (against), resolved at the call (GitHub #951, dev-pipeline API-kept
 // design): what the task changed relative to the newest project state it
 // started from or merged in. The process-spawn law allows rev-list and refuses
 // merge-base, so it is computed from `rev-list --boundary <branch> ^HEAD`: the
@@ -1781,7 +1807,10 @@ func containsPath(paths []string, p string) bool {
 // means the caller has a worktree and git cannot answer (the project root is
 // not a repository, or a git call failed), which the caller logs: the API check
 // would otherwise vanish silently for that run.
-func taskBaseCommit(ctx context.Context, projectDir, taskID string) (string, error) {
+//
+// against is HEAD, except for a mission's job (missionBase): it starts at
+// origin's default branch, which the clone's HEAD can be behind.
+func taskBaseCommit(ctx context.Context, projectDir, taskID, against string) (string, error) {
 	if projectDir == "" || !isGitRepo(projectDir) {
 		return "", fmt.Errorf("project root %q is not a git repository", projectDir)
 	}
@@ -1792,9 +1821,9 @@ func taskBaseCommit(ctx context.Context, projectDir, taskID string) (string, err
 		}
 		return "", nil
 	}
-	out, err := gitExec.output(ctx, "-C", projectDir, "rev-list", "--boundary", branch, "^HEAD")
+	out, err := gitExec.output(ctx, "-C", projectDir, "rev-list", "--boundary", branch, "^"+against)
 	if err != nil {
-		return "", fmt.Errorf("rev-list --boundary %s ^HEAD: %w", branch, err)
+		return "", fmt.Errorf("rev-list --boundary %s ^%s: %w", branch, against, err)
 	}
 	best, bestCount := "", -1
 	for _, line := range strings.Split(string(out), "\n") {

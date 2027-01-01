@@ -117,7 +117,7 @@ func (r *GitHubAppBindingRepository) ApplyInstallationEvent(ctx context.Context,
 	if err != nil {
 		return res, err
 	}
-	return res, tx.Commit()
+	return res, flushed(ctx, r.db, tx.Commit())
 }
 
 // ListGitHubAppRepos implements the interface.
@@ -165,7 +165,7 @@ func (r *GitHubAppBindingRepository) SetGitHubAppRepoState(ctx context.Context, 
 			return false, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
-			return true, nil
+			return true, flushCommits(ctx, r.db)
 		}
 	}
 	return false, nil

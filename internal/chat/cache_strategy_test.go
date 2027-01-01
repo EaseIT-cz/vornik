@@ -16,8 +16,9 @@ func TestCacheStrategyActive(t *testing.T) {
 		{"off", &CacheStrategy{Mode: CacheModeOff}, false},
 		{"OFF uppercase", &CacheStrategy{Mode: "OFF"}, false},
 		{"auto", &CacheStrategy{Mode: CacheModeAuto}, true},
-		{"prefix", &CacheStrategy{Mode: CacheModePrefix}, true},
+		{"prefix", &CacheStrategy{Mode: cacheModePrefix}, true},
 		{"PREFIX uppercase", &CacheStrategy{Mode: "PREFIX"}, true},
+		{"unknown", &CacheStrategy{Mode: "sometimes"}, false},
 	}
 	for _, c := range cases {
 		if got := cacheStrategyActive(c.s); got != c.want {
@@ -50,35 +51,6 @@ func TestShouldCacheSystemFromInput_AutoNoSystem(t *testing.T) {
 	msgs := []Message{{Role: "user", Content: "hi"}}
 	if shouldCacheSystemFromInput(msgs, &CacheStrategy{Mode: CacheModeAuto}) {
 		t.Error("auto mode with no system message must NOT cache")
-	}
-}
-
-func TestShouldCacheSystemFromInput_PrefixRespectsFlag(t *testing.T) {
-	// Prefix mode without any CachePrefix flag → no cache.
-	msgs := []Message{
-		{Role: "system", Content: "system text"},
-		{Role: "user", Content: "hi"},
-	}
-	if shouldCacheSystemFromInput(msgs, &CacheStrategy{Mode: CacheModePrefix}) {
-		t.Error("prefix mode without CachePrefix flag must NOT cache")
-	}
-	// Same input with CachePrefix=true on the system message → cache.
-	msgs[0].CachePrefix = true
-	if !shouldCacheSystemFromInput(msgs, &CacheStrategy{Mode: CacheModePrefix}) {
-		t.Error("prefix mode with CachePrefix on system message must cache")
-	}
-}
-
-func TestShouldCacheSystemFromInput_PrefixIgnoresNonSystemFlag(t *testing.T) {
-	// Prefix=true on a user message must NOT trigger system-block
-	// caching (the user-message cache marker is out of scope for
-	// this slice).
-	msgs := []Message{
-		{Role: "system", Content: "system text"},
-		{Role: "user", Content: "x", CachePrefix: true},
-	}
-	if shouldCacheSystemFromInput(msgs, &CacheStrategy{Mode: CacheModePrefix}) {
-		t.Error("CachePrefix on user message must NOT cache system block in prefix mode")
 	}
 }
 

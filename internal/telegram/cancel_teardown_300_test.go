@@ -51,3 +51,6 @@ func TestHandleCancelCmd_TearsDownTheExecution(t *testing.T) {
 		}
 	}
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*tgTeardownSpy) ClaimEndNotice(string) func(string) { return nil }

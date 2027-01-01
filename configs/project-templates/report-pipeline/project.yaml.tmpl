@@ -33,21 +33,14 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "file_write"
-    - "file_edit"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "memory_search"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 {{if .daemonScraper}}mcp:
   # The bundled scraper, read-only (#1216): the daemon registers it; this
   # project's collecting role names it. Remove this block to opt out.
   servers:
     - name: "scraper"
-      allowed_tools: ["web_fetch", "web_search", "ical_events", "encode_image"]
+      allowed_tools: ["web_fetch", "ical_events", "encode_image"]
 {{end}}firewall:
   mode: ""  # inherit daemon default

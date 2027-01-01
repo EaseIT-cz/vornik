@@ -35,7 +35,7 @@ func TestRenderInbox_ScopedUserOnlySeesOwnProjects(t *testing.T) {
 	bot.taskRepo = repo
 
 	// Scoped user 111 must see proj-a tasks but NOT proj-b's.
-	scoped, err := bot.renderInbox(context.Background(), 111)
+	scoped, err := bot.renderInbox(context.Background(), 0, 111)
 	if err != nil {
 		t.Fatalf("renderInbox: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestRenderInbox_ScopedUserOnlySeesOwnProjects(t *testing.T) {
 	}
 
 	// Wildcard user 222 sees everything (no restriction).
-	wild, err := bot.renderInbox(context.Background(), 222)
+	wild, err := bot.renderInbox(context.Background(), 0, 222)
 	if err != nil {
 		t.Fatalf("renderInbox(wildcard): %v", err)
 	}

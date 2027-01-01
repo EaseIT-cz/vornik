@@ -70,7 +70,8 @@ func (s *Server) embedSkillForPreflight(ctx context.Context, sk *persistence.Ski
 }
 
 // backfillSkillEmbeddings lazily embeds candidates that have no vector, or one
-// from a different model, and persists the result.
+// from a different model or of another length than width, and persists the
+// result.
 //
 // Lazy because a migration cannot call an embedder (§12.2): the 21 rows that
 // predate this feature, and any written while the embedder was down, get their
@@ -79,7 +80,7 @@ func (s *Server) embedSkillForPreflight(ctx context.Context, sk *persistence.Ski
 // Best-effort throughout. A failure to embed or persist leaves the row as it
 // was and the comparison falls back to lexical for that row only — one
 // un-embeddable neighbour must not stop the author's propose from completing.
-func (s *Server) backfillSkillEmbeddings(ctx context.Context, model string, candidates []*persistence.Skill) {
+func (s *Server) backfillSkillEmbeddings(ctx context.Context, model string, width int, candidates []*persistence.Skill) {
 	if s.skillEmbedder == nil || model == "" {
 		return
 	}
@@ -91,7 +92,7 @@ func (s *Server) backfillSkillEmbeddings(ctx context.Context, model string, cand
 		if c == nil {
 			continue
 		}
-		if len(c.Embedding) > 0 && c.EmbeddingModel == model {
+		if len(c.Embedding) == width && c.EmbeddingModel == model {
 			continue
 		}
 		stale = append(stale, c)
@@ -187,7 +188,7 @@ func (s *Server) runSkillDupePreflight(ctx context.Context, candidate *persisten
 		return nil, err
 	}
 	if s.embedSkillForPreflight(ctx, candidate) {
-		s.backfillSkillEmbeddings(ctx, candidate.EmbeddingModel, existing)
+		s.backfillSkillEmbeddings(ctx, candidate.EmbeddingModel, len(candidate.Embedding), existing)
 	}
 	return findSkillDuplicates(candidate, existing), nil
 }

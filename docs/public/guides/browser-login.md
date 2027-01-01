@@ -53,6 +53,13 @@ A `204` with three `Set-Cookie` headers is success. The key must already be
 **mapped to an account** — an unmapped key is refused exactly like an invalid
 one, on purpose (see *Why every refusal looks the same*).
 
+The same session opens the console at `/ui/` and the API. **Sign out** in the
+console ends it on the daemon and clears the cookies.
+
+To use the console with a key and no session, open **Sign in with an API key**
+on the sign-in page. The browser asks for a name and a password: type any name,
+and the key as the password.
+
 The credential goes in the `Authorization` header and nowhere else. Never a
 query parameter, never a form field, never `localStorage`: a key in a URL
 reaches the access log, the browser history, the `Referer` of every subsequent
@@ -113,7 +120,9 @@ host.
 
 Once a session exists, mutating requests that arrive with the cookie are
 checked twice: a same-origin signal (`Sec-Fetch-Site`, falling back to
-`Origin`, failing closed when neither is present), and a double-submit token.
+`Origin`, failing closed when neither is present), and a token that belongs to
+that session. A cookie planted by another site under the same domain does not
+satisfy it.
 
 **If you are writing a browser client against this API**, read the
 `vornik_csrf` cookie and echo it in the `X-Vornik-CSRF` header on every POST,
@@ -123,6 +132,10 @@ instead send the token as the form's **first** field, named `vornik_csrf`
 403 `CSRF_BLOCKED`, and the message says which check failed: no same-origin
 signal, a missing token, or a token that did not match. The daemon logs the
 same cause alongside the signals that drove the decision.
+
+A page load renews the `vornik_csrf` cookie when it does not match the session,
+for example after an upgrade from a version before 2027.1.0. The refusal renews
+it too, so a second try works.
 
 The web console does all of this itself. If a console button answers
 "CSRF token missing" or "did not match", reload the page; the session may

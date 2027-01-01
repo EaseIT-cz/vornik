@@ -310,10 +310,10 @@ func (te *ToolExecutor) resumeReminderTool(ctx context.Context, argsJSON string,
 	if !reminderBelongsToCaller(row, chatID, ctx) {
 		return ToolResult{Content: fmt.Sprintf("resume_reminder: reminder %q is not yours (belongs to a different operator).", args.ReminderID)}
 	}
-	if row.CronExpr == "" {
-		return ToolResult{Content: fmt.Sprintf("resume_reminder: reminder %q is one-shot and can't be resumed; create a new one.", args.ReminderID)}
+	next, err := reminders.ResumeAt(row, time.Now())
+	if errors.Is(err, reminders.ErrTimePassed) {
+		return ToolResult{Content: fmt.Sprintf("resume_reminder: reminder %q can't be resumed: %s.", args.ReminderID, err)}
 	}
-	next, err := reminders.NextFireAt(row.CronExpr, time.Now())
 	if err != nil {
 		return ToolResult{Content: "resume_reminder: " + err.Error()}
 	}

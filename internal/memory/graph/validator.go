@@ -47,11 +47,17 @@ type ValidateMetrics struct {
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
-	Kept             int
-	Dropped          int
-	ScoreSum         float32
-	ScoreCount       int
-	DropsByReason    map[string]int
+	// Input the provider wrote to and served from its prompt cache; not part
+	// of PromptTokens.
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ProviderCostUSD     *float64 // what the provider said it charged (GitHub #1240)
+	Recipient           string   // who received the prompt (GitHub #819); "" on a cache hit
+	Kept                int
+	Dropped             int
+	ScoreSum            float32
+	ScoreCount          int
+	DropsByReason       map[string]int
 }
 
 // ValidatorDropReason* are the stable identifiers under which
@@ -151,13 +157,19 @@ func (v *Validator) Validate(ctx context.Context, content string, proposals []Ed
 		{Role: "system", Content: validatorSystemPrompt},
 		{Role: "user", Content: user},
 	}, maxAttempts)
+	// Before the error: an answer that was cut off comes with one, and was paid.
+	if resp != nil {
+		metrics.PromptTokens = resp.Usage.PromptTokens
+		metrics.CompletionTokens = resp.Usage.CompletionTokens
+		metrics.CacheCreationTokens, metrics.CacheReadTokens = resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens
+		metrics.ProviderCostUSD = resp.Usage.ProviderCostUSD
+		metrics.Recipient = resp.Recipient
+		if resp.Model != "" {
+			metrics.Model = resp.Model
+		}
+	}
 	if err != nil {
 		return nil, metrics, fmt.Errorf("validator LLM call failed: %w", err)
-	}
-	metrics.PromptTokens = resp.Usage.PromptTokens
-	metrics.CompletionTokens = resp.Usage.CompletionTokens
-	if resp.Model != "" {
-		metrics.Model = resp.Model
 	}
 	if len(resp.Choices) == 0 {
 		return nil, metrics, fmt.Errorf("validator returned no choices")

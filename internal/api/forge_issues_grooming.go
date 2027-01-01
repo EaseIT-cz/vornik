@@ -18,6 +18,7 @@ import (
 
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/forge"
+	"vornik.io/vornik/internal/groomingtext"
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/registry"
 )
@@ -89,7 +90,7 @@ func groomingAddedLabels(req forgeIssueRequest) []string {
 	return nil
 }
 
-// groomingEvidenceRefusal checks, through GitHub, the commit an evidence label
+// groomingEvidenceRefusal checks, through the forge, the commit an evidence label
 // cites: on the default branch, and naming the issue. Asked whatever tool adds
 // the label.
 func groomingEvidenceRefusal(ctx context.Context, provider forge.ForgeProvider, iss registry.ProjectForgeIssues, req forgeIssueRequest) string {
@@ -187,6 +188,40 @@ func groomingCommentBody(body string, now time.Time, notice aidisclosure.Notice)
 	}
 	escaped := strings.ReplaceAll(body, "@", "@\u200b")
 	return aidisclosure.WithFooter("Vornik weekly grooming, "+now.UTC().Format("2006-01-02")+":\n\n"+escaped, notice)
+}
+
+const claimsRemovedNote = "the daemon took out the sentences that claim nothing shipped: an unchecked line is no evidence of that. State only what the ledger records"
+
+// groomingComment holds a comment of a grooming run to the rules the reporter's
+// prompt states and a model broke (GitHub #1336). A grooming run is one whose
+// check step listed the working set candidates: the comments of any other
+// workflow are the operator's own and lose only a second heading. It returns
+// the body to post, the number of sentences taken out, and why the comment is
+// refused, if it is.
+func (s *Server) groomingComment(ctx context.Context, taskID, body string) (string, int, string) {
+	body = groomingtext.DropHeading(body)
+	exec, err := s.executionRepo.GetByTaskID(ctx, taskID)
+	if err != nil || exec == nil {
+		return body, 0, "the run's working set candidates could not be read; refusing (fail closed)"
+	}
+	var state struct {
+		StepResults map[string]json.RawMessage `json:"stepResults"`
+	}
+	if len(exec.StateSnapshot) > 0 && json.Unmarshal(exec.StateSnapshot, &state) != nil {
+		return body, 0, "the run's working set candidates could not be read; refusing (fail closed)"
+	}
+	allowed, listed := groomingtext.Candidates(state.StepResults)
+	if !listed {
+		return body, 0, ""
+	}
+	clean, removed := groomingtext.DropNothingShipped(body)
+	if removed > 0 && clean == "" {
+		return body, removed, "every sentence of this comment claims that nothing shipped, which an unchecked line does not show; write what the ledger records about the issue, or skip it"
+	}
+	if _, wrong := groomingtext.FilterWorkingSet(clean, allowed); len(wrong) > 0 {
+		return clean, removed, fmt.Sprintf("the working set in this comment names %s, which the daemon's check did not list as a candidate (somebody has it, or it is done). Send the comment again without it", groomingtext.IssueList(wrong))
+	}
+	return clean, removed, ""
 }
 
 // groomingKind is the metric kind of an applied write.

@@ -106,7 +106,7 @@ func makeAutopilotBot(t *testing.T) (*Bot, *[]apiCall, func()) {
 func TestHandleAutopilot_NoActiveProject(t *testing.T) {
 	bot, calls, cleanup := makeAutopilotBot(t)
 	defer cleanup()
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot"})
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot"})
 	if len(*calls) != 1 {
 		t.Fatalf("expected 1 call; got %d", len(*calls))
 	}
@@ -121,7 +121,7 @@ func TestHandleAutopilot_NoManager(t *testing.T) {
 	bot.mu.Lock()
 	bot.activeProjects[1] = "p1"
 	bot.mu.Unlock()
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot"})
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot"})
 	if !strings.Contains((*calls)[0].Body, "not available") {
 		t.Errorf("expected not-available message; got %q", (*calls)[0].Body)
 	}
@@ -135,7 +135,7 @@ func TestHandleAutopilot_ReportsState(t *testing.T) {
 	bot.mu.Unlock()
 	mgr := &fakeAutonomyMgr{enabled: map[string]bool{"p1": true}}
 	bot.autonomyMgr = mgr
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot"})
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot"})
 	body := (*calls)[0].Body
 	if !strings.Contains(body, "is on") {
 		t.Errorf("expected 'is on' state report; got %q", body)
@@ -150,7 +150,8 @@ func TestHandleAutopilot_EnableOn(t *testing.T) {
 	bot.mu.Unlock()
 	mgr := &fakeAutonomyMgr{}
 	bot.autonomyMgr = mgr
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot", "on"})
+	bot.AddAllowedUser(1) // the administrator, #1719
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot", "on"})
 	if !mgr.IsAutonomyEnabled("p1") {
 		t.Errorf("expected autopilot enabled for p1")
 	}
@@ -166,7 +167,8 @@ func TestHandleAutopilot_EnableError(t *testing.T) {
 	bot.activeProjects[1] = "p1"
 	bot.mu.Unlock()
 	bot.autonomyMgr = &fakeAutonomyMgr{enableErr: errors.New("not configured")}
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot", "on"})
+	bot.AddAllowedUser(1) // the administrator, #1719
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot", "on"})
 	if !strings.Contains((*calls)[0].Body, "Failed to enable") {
 		t.Errorf("expected enable error message; got %q", (*calls)[0].Body)
 	}
@@ -180,7 +182,8 @@ func TestHandleAutopilot_Disable(t *testing.T) {
 	bot.mu.Unlock()
 	mgr := &fakeAutonomyMgr{enabled: map[string]bool{"p1": true}}
 	bot.autonomyMgr = mgr
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot", "off"})
+	bot.AddAllowedUser(1) // the administrator, #1719
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot", "off"})
 	if mgr.IsAutonomyEnabled("p1") {
 		t.Errorf("expected autopilot disabled for p1")
 	}
@@ -196,7 +199,8 @@ func TestHandleAutopilot_DisableError(t *testing.T) {
 	bot.activeProjects[1] = "p1"
 	bot.mu.Unlock()
 	bot.autonomyMgr = &fakeAutonomyMgr{disableErr: errors.New("oops")}
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot", "off"})
+	bot.AddAllowedUser(1) // the administrator, #1719
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot", "off"})
 	if !strings.Contains((*calls)[0].Body, "Failed to disable") {
 		t.Errorf("expected disable error; got %q", (*calls)[0].Body)
 	}
@@ -209,7 +213,8 @@ func TestHandleAutopilot_UnknownArg(t *testing.T) {
 	bot.activeProjects[1] = "p1"
 	bot.mu.Unlock()
 	bot.autonomyMgr = &fakeAutonomyMgr{}
-	_ = bot.handleAutopilot(context.Background(), 1, []string{"/autopilot", "banana"})
+	bot.AddAllowedUser(1) // the administrator, #1719
+	_ = bot.handleAutopilot(context.Background(), 1, 1, []string{"/autopilot", "banana"})
 	if !strings.Contains((*calls)[0].Body, "Usage:") {
 		t.Errorf("expected usage hint; got %q", (*calls)[0].Body)
 	}

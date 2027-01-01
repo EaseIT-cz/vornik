@@ -80,6 +80,31 @@ func JoinUnder(root string, elems ...string) (string, error) {
 	return candidate, nil
 }
 
+// JoinProject joins elems under one project's folder in root, the folder of all
+// projects. JoinUnder(root, projectID, elems...) let a symbolic link in one
+// project's folder lead to another project's files (GitHub #1594): both are
+// under root. The project's folder itself may be a link that stays under root.
+func JoinProject(root, projectID string, elems ...string) (string, error) {
+	id, err := CleanPathComponent(projectID)
+	if err != nil {
+		return "", err
+	}
+	project, err := JoinUnder(root, id)
+	if err != nil {
+		return "", err
+	}
+	return JoinUnder(project, elems...)
+}
+
+// JoinProjectRel is JoinProject for one relative path "<project>/<file>".
+func JoinProjectRel(root, rel string) (string, error) {
+	projectID, file, ok := strings.Cut(rel, "/")
+	if !ok || file == "" {
+		return "", fmt.Errorf("path %q names no file of a project", rel)
+	}
+	return JoinProject(root, projectID, file)
+}
+
 // JoinUnderRel is JoinUnder for elements that must be RELATIVE. It rejects any
 // elem that is an absolute path, then delegates to JoinUnder.
 //

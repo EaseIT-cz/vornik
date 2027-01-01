@@ -80,6 +80,19 @@ func (c *ComposedMCPExecutor) Tools(projectID string) []chat.Tool {
 	return out
 }
 
+// WriteGuard answers for the project's own servers; Vornik's built-in tools
+// change nothing outside Vornik (GitHub #1289).
+func (c *ComposedMCPExecutor) WriteGuard(projectID, name string) (mayWrite, guarded bool) {
+	if c.Builtin != nil && c.Builtin.Owns(name) || c.Consult != nil && c.Consult.Owns(name) ||
+		c.Assistant != nil && c.Assistant.Owns(name) || c.Grants != nil && c.Grants.Owns(name) {
+		return false, false
+	}
+	if g, ok := c.External.(writeGuarder); ok {
+		return g.WriteGuard(projectID, name)
+	}
+	return true, false
+}
+
 // Execute routes by the server segment of the qualified name. The builtin
 // document + consult server names are reserved — an external server registered
 // under those names is shadowed (defensive against a project mis-configuring an

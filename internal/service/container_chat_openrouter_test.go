@@ -1,6 +1,10 @@
 package service
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -11,6 +15,44 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
 )
+
+// TestInitChatRouter_OnlyOpenRouterGetsItsCacheFields (GitHub #239): the
+// openrouter sub-provider sends the sticky session id and the cache marks; the
+// generic http one, whose server may refuse unknown fields, sends neither.
+func TestInitChatRouter_OnlyOpenRouterGetsItsCacheFields(t *testing.T) {
+	for _, kind := range []string{"openrouter", "http"} {
+		t.Run(kind, func(t *testing.T) {
+			var body string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				body = string(raw)
+				_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+			}))
+			defer srv.Close()
+
+			const model = "anthropic/claude-sonnet-5.6"
+			c := &Container{Logger: zerolog.Nop(), Config: &config.Config{}}
+			c.Config.Chat = config.ChatConfig{
+				Enabled: true, Provider: "router", Model: model,
+				Router: config.ChatRouterConfig{
+					Default:    kind,
+					OpenRouter: config.ChatOpenRouterSubConfig{Enabled: kind == "openrouter", APIKey: "k", Endpoint: srv.URL, Model: model},
+					HTTP:       config.ChatHTTPSubConfig{Enabled: kind == "http", APIKey: "k", Endpoint: srv.URL, Model: model},
+				},
+			}
+			require.NoError(t, c.initChatRouter(c.Config.Chat))
+
+			ctx := chat.WithRequestPromptCacheKey(context.Background(), "proj:coder")
+			ctx = chat.WithRequestCacheStrategy(ctx, &chat.CacheStrategy{Mode: chat.CacheModeAuto})
+			_, err := c.ChatClient.Complete(ctx, []chat.Message{{Role: "system", Content: "role"}, {Role: "user", Content: "hi"}})
+			require.NoError(t, err)
+
+			assert.Contains(t, body, `"prompt_cache_key":"proj:coder"`)
+			assert.Equal(t, kind == "openrouter", strings.Contains(body, `"session_id":"proj:coder"`))
+			assert.Equal(t, kind == "openrouter", strings.Contains(body, `"cache_control":{"type":"ephemeral"}`))
+		})
+	}
+}
 
 // TestDefaultRouterRoutesIncludeOpenRouterWhenEnabled verifies the default
 // table routes ":free" models (by suffix) and "openrouter/" IDs to the

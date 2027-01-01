@@ -91,12 +91,18 @@ func receiptPayload(projectID string, n evictionNotice, unix int64) string {
 }
 
 func (s *Server) signReceipt(projectID string, n evictionNotice, unix int64) string {
+	return s.sign(receiptPayload(projectID, n, unix))
+}
+
+// sign returns the signature of what a redirect carries to the next page, ""
+// without a key.
+func (s *Server) sign(payload string) string {
 	key := s.receiptKey()
 	if len(key) == 0 {
 		return ""
 	}
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(receiptPayload(projectID, n, unix)))
+	_, _ = mac.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

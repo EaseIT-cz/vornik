@@ -15,17 +15,8 @@ autonomy:
 permissions:
   secrets:
     - "GITHUB_TOKEN"
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "read_many_files"
-    - "grep"
-    - "glob"
-    - "git_status"
-    - "git_diff"
-    - "git_log"
-    - "git_show"
-    - "memory_search"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # Review triggers: wire the GitHub channel for {{.repo}} after
 # creation — the project setup checklist links the steps. See

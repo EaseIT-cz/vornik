@@ -30,16 +30,16 @@ func TestSubjectErase_SharedTranscriptOnPostgres(t *testing.T) {
 	proj, anna, bob := id("p344"), id("anna"), id("bob")
 	annaTG, chat := "telegram:"+id("4242"), id("group")
 
-	for _, s := range []string{anna, bob} {
-		if err := repo.CreateSubject(ctx, datasubject.Subject{ID: s, DisplayName: s}); err != nil {
+	// Anna's name is only her subject's label, as `subject create --name` leaves
+	// it: until GitHub #1381 an erasure kept it in Bob's messages.
+	for s, name := range map[string]string{anna: "Anna Novak", bob: bob} {
+		if err := repo.CreateSubject(ctx, datasubject.Subject{ID: s, DisplayName: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, v := range []string{annaTG, "Anna Novak"} {
-		if err := repo.AddIdentifier(ctx, anna, datasubject.Identifier{Kind: "channel", Value: v,
-			Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceCertain}); err != nil {
-			t.Fatal(err)
-		}
+	if err := repo.AddIdentifier(ctx, anna, datasubject.Identifier{Kind: "channel", Value: annaTG,
+		Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceCertain}); err != nil {
+		t.Fatal(err)
 	}
 	own, other, origin := id("own"), id("other"), id("task")
 	exec := func(q string, args ...any) {

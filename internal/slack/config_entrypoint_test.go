@@ -20,7 +20,10 @@ type stubAssistant struct {
 	calls                        int
 	projectID, intent, accountID string
 	reply                        string
+	closed                       bool // config_assistant.chat_entrypoint is off
 }
+
+func (s *stubAssistant) Open() bool { return !s.closed }
 
 func (s *stubAssistant) ProposeFromChat(_ context.Context, projectID, intent, accountID string) string {
 	s.mu.Lock()
@@ -46,7 +49,7 @@ func assistChannel(t *testing.T, a ConfigAssistant, linked []string, listed []st
 	t.Helper()
 	principals := map[string]*authz.Principal{}
 	for _, u := range linked {
-		principals["slack:"+u] = &authz.Principal{UserID: "user_" + u}
+		principals["slack:"+u] = &authz.Principal{UserID: "user_" + u, Projects: []string{"*"}}
 	}
 	inst := buildInstallation(InstallationConfig{TeamID: "T1", ProjectID: "assistant", SenderAllowlist: listed})
 	c := &Channel{
@@ -168,7 +171,7 @@ func TestConfigEntrypoint_RefusesALegacyOnlySender(t *testing.T) {
 
 	// Precondition: the shim really would admit this sender for ordinary chat.
 	// Without this the test could pass because nothing admits anyone.
-	if d := c.authorize("U-listed", c.legacyForInstallation(inst, "U-listed")); !d.Allowed || !d.ViaLegacyOnly {
+	if d := c.authorizeProject(inst, "U-listed", inst.projectID); !d.Allowed || !d.ViaLegacyOnly {
 		t.Fatalf("precondition failed: the legacy allowlist does not admit U-listed (%+v) — "+
 			"this test cannot distinguish the two reasons for refusing", d)
 	}
@@ -260,6 +263,18 @@ func TestConfigEntrypoint_UnwiredIsAnOrdinaryPrompt(t *testing.T) {
 	c := &Channel{logger: zerolog.Nop()}
 	if c.tryConfigAssistant(httptest.NewRecorder(), buildInstallation(InstallationConfig{ProjectID: "p"}), "U1", "config raise the retry budget") {
 		t.Error("an unwired deployment answered a request it cannot serve")
+	}
+}
+
+// GitHub #1486: closed by a reload, the wired door answers nothing.
+func TestConfigEntrypoint_ClosedIsAnOrdinaryPrompt1486(t *testing.T) {
+	a := &stubAssistant{closed: true}
+	c, inst := assistChannel(t, a, []string{"U1"}, nil, nil)
+	if c.tryConfigAssistant(httptest.NewRecorder(), inst, "U1", "config raise the retry budget") {
+		t.Error("a closed door took the message")
+	}
+	if calls, _, _, _ := a.seen(); calls != 0 {
+		t.Error("a closed door reached the assistant")
 	}
 }
 

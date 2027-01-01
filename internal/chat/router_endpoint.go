@@ -15,6 +15,9 @@ import (
 // internal/service so the CLI resolves it in the same place.
 func RouterSubEndpoint(cfg config.ChatConfig, kind string) (endpoint string, cli, ok bool) {
 	rcfg := cfg.Router
+	if ep, named := rcfg.NamedEndpoint(kind); named {
+		return ep.Endpoint, false, true // its own, never chat.endpoint (GitHub #819)
+	}
 	switch kind {
 	case "http":
 		if rcfg.HTTP.Endpoint != "" {
@@ -38,6 +41,8 @@ func RouterSubEndpoint(cfg config.ChatConfig, kind string) (endpoint string, cli
 		return BedrockRuntimeEndpoint(rcfg.Bedrock.Region), false, true
 	case "claude-subscription":
 		return ClaudeSubscriptionEndpoint(), false, true
+	case "anthropic":
+		return AnthropicEndpoint(rcfg.Anthropic.Endpoint), false, true
 	case "codex-subscription":
 		return CodexSubscriptionEndpoint(), false, true
 	case "claude-cli", "codex-cli":

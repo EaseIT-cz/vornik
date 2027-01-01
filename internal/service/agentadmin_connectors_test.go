@@ -479,7 +479,7 @@ func TestConnectorConfirm_StepFailureFallsBackToAgentPath(t *testing.T) {
 		t.Fatalf("slots %v", slots)
 	}
 	req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, slots["CALENDAR_TOKEN"])
-	if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	tools := pendingToolsRequest(t, f.agentAdminFixture)

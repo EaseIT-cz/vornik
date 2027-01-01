@@ -47,7 +47,7 @@ func (s *Server) emitLLMCallFinished(ctx context.Context, executionID, model str
 		DurationMs: dur.Milliseconds(),
 	}
 	if resp != nil {
-		payload.PromptTokens = resp.Usage.PromptTokens
+		payload.PromptTokens = resp.InputTokens()
 		payload.CompletionTokens = resp.Usage.CompletionTokens
 		if payload.Model == "" {
 			payload.Model = resp.Model

@@ -46,22 +46,19 @@ type loginPageData struct {
 //
 // Break-glass (?method=key): the design keeps API-key access to the
 // UI working alongside OIDC. The login page links here with
-// method=key; this handler answers 401 + WWW-Authenticate: Basic so
-// the browser pops its native credential dialog (the exact flow that
-// worked before login existed). Producing the 401 from the handler
-// — rather than special-casing it in the middleware — keeps the
-// middleware's /ui/login exemption unconditional.
+// method=key; this handler sends the browser on to the page it wanted,
+// keeping method=key, and there the auth middleware asks for the key
+// (401 + WWW-Authenticate: Basic; the user types any name and the key
+// as the password). The challenge cannot come from this page: the
+// middleware does not check a public page's credentials, so it asked
+// again for a right key too (#1381).
 func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("method") == "key" {
 		if !s.keyLoginOffered(r) { // GitHub #560, M1c D3
 			http.NotFound(w, r)
 			return
 		}
-		// Same challenge respondUnauthorized emits on the API side so
-		// the browser shows the credential prompt; the user types any
-		// username + their API-key bearer as the password.
-		w.Header().Set("WWW-Authenticate", `Basic realm="vornik"`)
-		http.Error(w, "API key authentication required", http.StatusUnauthorized)
+		http.Redirect(w, r, keyLoginURL(sanitizeLoginNext(r.URL.Query().Get("next"))), http.StatusFound)
 		return
 	}
 
@@ -86,6 +83,19 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, "login.html", data)
+}
+
+// keyLoginURL is next with method=key, which makes the auth middleware ask
+// for a key instead of showing the login page.
+func keyLoginURL(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || strings.HasPrefix(u.Path, "/ui/login") { // never back here
+		return "/ui/?method=key"
+	}
+	q := u.Query()
+	q.Set("method", "key")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // sanitizeLoginNext mirrors the loginflow next-sanitizer: a usable

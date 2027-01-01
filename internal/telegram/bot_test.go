@@ -212,24 +212,6 @@ func TestBot_GetConversation_UsesConfiguredMaxHistory(t *testing.T) {
 	assert.Equal(t, "3", msgs[0].Content)
 }
 
-func TestSanitizeTelegramError_RedactsToken(t *testing.T) {
-	err := sanitizeTelegramError(assert.AnError)
-	assert.Equal(t, assert.AnError.Error(), err)
-
-	raw := `Get "https://api.telegram.org/bot123456:secret/getUpdates?timeout=30&offset=0": context deadline exceeded`
-	sanitized := sanitizeTelegramError(&testError{msg: raw})
-	assert.NotContains(t, sanitized, "bot123456:secret")
-	assert.Contains(t, sanitized, "bot%3Credacted%3E")
-}
-
-type testError struct {
-	msg string
-}
-
-func (e *testError) Error() string {
-	return e.msg
-}
-
 func TestHandleNew_ResetsConversation(t *testing.T) {
 	bot, err := NewBot(BotConfig{
 		Token:        "test",

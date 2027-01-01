@@ -24,6 +24,9 @@ import (
 // pipeline wired behaves as slice 3 did.
 type ChatMemoryWriter interface {
 	IngestChatMemory(ctx context.Context, projectID, channel, sessionID, content string) (memory.ChatMemoryIngestResult, error)
+	// IngestChatCorrection is the same write for memory_correct's correction
+	// (GitHub #1703); a later claim refute passes over it.
+	IngestChatCorrection(ctx context.Context, projectID, channel, sessionID, content string) (memory.ChatMemoryIngestResult, error)
 	DeleteChatMemory(ctx context.Context, projectID, artifactID string) error
 }
 
@@ -191,6 +194,17 @@ type rememberArgs struct {
 	Scope string `json:"scope"`
 }
 
+// mayWriteMemory asks the channel grant for every chat tool that changes
+// project memory: remember, and since GitHub #1703 memory_correct and
+// memory_forget. No originating channel (API, A2A, an autonomy tick) means
+// there is no channel whose grant could be checked: refused rather than fall
+// through to a default.
+func (te *ToolExecutor) mayWriteMemory(ctx context.Context) bool {
+	channel, sessionID := originatingChannelFromContext(ctx)
+	return te.memoryWrite != nil && channel != "" && sessionID != "" &&
+		te.memoryWrite.CanWriteMemory(ctx, channel, sessionID)
+}
+
 // remember is the chat-facing memory-write tool.
 //
 // SLICE 1 BEHAVIOUR: gate, validate, then say plainly that the write path is not built.
@@ -200,13 +214,7 @@ type rememberArgs struct {
 // original bug with extra steps.
 func (te *ToolExecutor) remember(ctx context.Context, args, activeProject string) ToolResult {
 	channel, sessionID := originatingChannelFromContext(ctx)
-
-	// No originating channel (API, A2A, an autonomy tick) means there is no channel whose
-	// grant could be checked. Refuse rather than fall through to a default.
-	if te.memoryWrite == nil || channel == "" || sessionID == "" {
-		return ToolResult{Content: rememberUnavailable}
-	}
-	if !te.memoryWrite.CanWriteMemory(ctx, channel, sessionID) {
+	if !te.mayWriteMemory(ctx) {
 		return ToolResult{Content: rememberUnavailable}
 	}
 
@@ -260,39 +268,52 @@ func (te *ToolExecutor) rememberPersonal(ctx context.Context, channel, sessionID
 			"is speaking, and a personal note has to belong to someone. Nothing has been saved."}
 	}
 
-	res, err := te.chatMemory.IngestChatMemory(ctx, activeProject, channel, sessionID, content)
+	if _, refusal := te.storeChatNote(ctx, te.chatMemory.IngestChatMemory, operatorID, channel, sessionID, activeProject, content); refusal != nil {
+		return *refusal
+	}
+	return ToolResult{Content: "Saved to this project's memory as a personal chat note — it's kept for " +
+		"about 90 days, only surfaces as low-confidence context, and others in the project can recall it. Tell the user it was saved and who can recall it."}
+}
+
+// storeChatNote writes one deposit through the memory gates and links it to
+// the operator who made it. It returns the chunk ids, or the refusal to relay
+// when nothing was kept.
+func (te *ToolExecutor) storeChatNote(
+	ctx context.Context,
+	ingest func(ctx context.Context, projectID, channel, sessionID, content string) (memory.ChatMemoryIngestResult, error),
+	operatorID, channel, sessionID, project, content string,
+) ([]string, *ToolResult) {
+	res, err := ingest(ctx, project, channel, sessionID, content)
 	if err != nil {
-		te.logger.Warn().Err(err).Str("project", activeProject).Str("channel", channel).
-			Msg("remember: IngestChatMemory failed")
-		return ToolResult{Content: "I hit a temporary problem saving that, so nothing was kept. " +
+		te.logger.Warn().Err(err).Str("project", project).Str("channel", channel).
+			Msg("chat memory write failed")
+		return nil, &ToolResult{Content: "I hit a temporary problem saving that, so nothing was kept. " +
 			"Tell the user there was a problem and to try again."}
 	}
 	if res.Stats.Admitted == 0 {
 		// Gated out: duplicate, too short, or a secret-dump. Report truthfully
 		// rather than implying a save.
-		return ToolResult{Content: "I couldn't keep that: the memory gates filtered it (it may be a " +
+		return nil, &ToolResult{Content: "I couldn't keep that: the memory gates filtered it (it may be a " +
 			"duplicate of something already in memory, too short, or contain a secret). Nothing was kept."}
 	}
 
 	// GDPR link (design D4.1, operator-self variant). Best case the linker is wired;
 	// if it is and the link fails, compensate.
 	if te.dataSubjects != nil {
-		if linkErr := te.linkOperatorToChunks(ctx, operatorID, activeProject, res.ChunkIDs); linkErr != nil {
-			if delErr := te.chatMemory.DeleteChatMemory(ctx, activeProject, res.ArtifactID); delErr != nil {
-				te.logger.Error().Err(delErr).Str("project", activeProject).Str("artifact", res.ArtifactID).
+		if linkErr := te.linkOperatorToChunks(ctx, operatorID, project, res.ChunkIDs); linkErr != nil {
+			if delErr := te.chatMemory.DeleteChatMemory(ctx, project, res.ArtifactID); delErr != nil {
+				te.logger.Error().Err(delErr).Str("project", project).Str("artifact", res.ArtifactID).
 					Msg("remember: COMPENSATION delete failed after link error — an unlinked chat_memory chunk may persist")
 			}
 			chatMemoryCompensationDeletes.Inc()
-			te.logger.Warn().Err(linkErr).Str("project", activeProject).
+			te.logger.Warn().Err(linkErr).Str("project", project).
 				Msg("remember: data-subject link failed; compensated by deleting the chunk")
-			return ToolResult{Content: "I couldn't record who this memory belongs to, so I did NOT keep " +
+			return nil, &ToolResult{Content: "I couldn't record who this memory belongs to, so I did NOT keep " +
 				"it (a memory that can't be tied to a person can't be erased on request). Tell the user " +
 				"there was a temporary problem and to try again."}
 		}
 	}
-
-	return ToolResult{Content: "Saved to this project's memory as a personal chat note — it's kept for " +
-		"about 90 days and only surfaces as low-confidence context. Tell the user it was saved."}
+	return res.ChunkIDs, nil
 }
 
 // linkOperatorToChunks resolves (or creates) the operator's data subject and links
@@ -343,7 +364,7 @@ func (te *ToolExecutor) linkOperatorToChunks(ctx context.Context, operatorID, pr
 // the confirmation store is unwired), so the model always tells the user which scope it would
 // have used rather than implying a save.
 func rememberSaveNotBuilt(scope memoryScope) ToolResult {
-	where := "your personal profile (only you)"
+	where := "this project's memory as your own note (others in the project can recall it)"
 	if scope == memoryScopeShared {
 		where = "shared project memory (everyone in this project)"
 	}
@@ -671,7 +692,8 @@ func sharedNEDBlockRefusal(persons []string) string {
 	}
 	return "I can't save that to shared memory: it names " + who + ", and I can't link them to a known " +
 		"person in this project, so an erasure request for them later would not find this. You can: rephrase " +
-		"it without naming them, ask me to save it to your personal profile instead, or route it through a " +
+		"it without naming them, ask me to keep it as your own note (it stays in this project's memory, and others in the " +
+		"project can recall it), or route it through a " +
 		"task so it gets reviewed before it lands. Nothing has been saved. Relay this to the user."
 }
 
@@ -680,7 +702,7 @@ func sharedNEDBlockRefusal(persons []string) string {
 func sharedNEDErrorRefusal() string {
 	return "I couldn't verify who that shared note might name (the check failed), so I did NOT save it — " +
 		"on shared memory I fail safe rather than risk storing something about a person we can't later erase. " +
-		"Tell the user to try again in a moment, or to save it to their personal profile instead. Nothing has been saved."
+		"Tell the user to try again in a moment, or to save it as their own note, which others in the project can recall too. Nothing has been saved."
 }
 
 // namedList renders a person list for the refusal: "Alice", "Alice and Bob",

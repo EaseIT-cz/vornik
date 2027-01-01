@@ -75,6 +75,7 @@ func finishOfflineDoctorReport(ctx context.Context, cfg *config.Config, cfgPath 
 	}
 	offlineCheckJournal(ctx, &report)
 	offlineCheckConfigClasses(cfgPath, &report)
+	offlineCheckDeniedDelegations(cfgPath, &report)
 
 	failed := 0
 	for _, c := range report.Checks {
@@ -137,7 +138,7 @@ func cfgHint(path string) string {
 }
 
 func offlineCheckConfig(r *doctorReport) (*config.Config, string) {
-	cfg, path, err := config.Load()
+	cfg, path, err := loadConfig()
 	if err != nil {
 		r.Checks = append(r.Checks, doctorCheck{
 			Name: "config", Status: "fail",
@@ -275,6 +276,36 @@ func offlineCheckConfigClasses(cfgPath string, r *doctorReport) {
 		Message: "this binary accepts every retry class in " + dir,
 		Items:   scan.Skipped,
 	})
+}
+
+// offlineCheckDeniedDelegations names the roles this binary will refuse a
+// delegation from (GitHub #1428). A warning: the daemon starts, but a workflow
+// that relied on one stops creating tasks.
+func offlineCheckDeniedDelegations(cfgPath string, r *doctorReport) {
+	const name = "workflow_swarm_compat"
+	dir := resolveConfigsDir(cfgPath)
+	if dir == "" {
+		r.Checks = append(r.Checks, doctorCheck{Name: name, Status: "skipped", Message: "no configs directory resolved, skipping"})
+		return
+	}
+	reg := registry.New()
+	if _, err := reg.LoadUsable(dir); err != nil {
+		r.Checks = append(r.Checks, doctorCheck{Name: name, Status: "skipped",
+			Message: "the configs directory does not load, so roles that may not delegate were not checked: " + err.Error()})
+		return
+	}
+	if items := registry.DeniedDelegations(reg); len(items) > 0 {
+		r.Checks = append(r.Checks, doctorCheck{Name: name, Status: "warn",
+			Message: fmt.Sprintf("%d role(s) are asked for delegatedTasks but may not delegate; this binary refuses them", len(items)), Items: items})
+		return
+	}
+	if asked, _ := registry.UnsetDelegations(reg); len(asked) > 0 {
+		r.Checks = append(r.Checks, doctorCheck{Name: name, Status: "warn",
+			Message: fmt.Sprintf("%d role(s) or step(s) ask for delegatedTasks that the role may create only until 2027.2", len(asked)), Items: asked})
+		return
+	}
+	r.Checks = append(r.Checks, doctorCheck{Name: name, Status: "ok",
+		Message: fmt.Sprintf("no role of %d swarm(s) is asked for delegatedTasks without being allowed to delegate", len(reg.ListSwarms()))})
 }
 
 func offlineCheckJournal(ctx context.Context, r *doctorReport) {

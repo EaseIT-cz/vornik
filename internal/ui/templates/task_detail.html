@@ -2,11 +2,7 @@
 <!DOCTYPE html>
 <html lang="en">
 {{template "pageHead" .}}
-{{/* data-with-action-bar opts in to the extra 56px bottom padding so
-     the conversation thread's last message clears the sticky action
-     bar (Compose / Pause / Close) on phone. Desktop ignores the
-     attribute (the action bar is hidden md:+). */}}
-<body class="bg-surface-900 text-ink-100 min-h-screen flex flex-col" data-with-action-bar>
+<body class="bg-surface-900 text-ink-100 min-h-screen flex flex-col">
     {{template "nav" .}}
 
     {{/* Phase 36 — phone-first sticky context bar.
@@ -18,7 +14,7 @@
          md:+   bar collapses; the existing wide header below
                 renders as before.
     */}}
-    <header class="md:hidden sticky top-0 z-40 bg-surface-900/95 backdrop-blur border-b border-surface-600/60 px-3 py-2 flex items-center gap-2">
+    <header data-safe-top-sticky class="md:hidden sticky z-40 bg-surface-900/95 backdrop-blur border-b border-surface-600/60 px-3 py-2 flex items-center gap-1">
         <a href="{{if .Project}}/ui/projects/{{.Project.ID}}{{else}}/ui/tasks{{end}}"
            class="tap -ml-1 p-2 text-ink-400" aria-label="Back">
             <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
@@ -63,14 +59,16 @@
              _partials.html closes the stream if the task transitions
              terminal mid-session. */}}
         {{if or (eq .Task.Status "QUEUED") (eq .Task.Status "PENDING") (eq .Task.Status "LEASED") (eq .Task.Status "RUNNING") (eq .Task.Status "WAITING_FOR_CHILDREN") (eq .Task.Status "AWAITING_INPUT") (eq .Task.Status "AWAITING_EXTERNAL")}}
+        {{/* The connection sits outside the part it refreshes: htmx looks for
+             it before the sse extension has made it on the same element (#1381). */}}
+        <div hx-ext="sse" sse-connect="/ui/tasks/{{.Task.ID}}/events">
         <div id="task-status-pill-mobile"
-             hx-ext="sse"
-             sse-connect="/ui/tasks/{{.Task.ID}}/events"
              hx-get="/ui/tasks/{{.Task.ID}}/status"
              hx-trigger="sse:status, every 30s" data-poll
              hx-swap="innerHTML"
              hx-target="#task-status-pill-mobile">
             {{statusPill (printf "%s" .Task.Status)}}
+        </div>
         </div>
         {{else}}
         <div id="task-status-pill-mobile">
@@ -122,9 +120,28 @@
                 </div>
             </div>
 
-            {{if .Notice}}
-            <div class="bg-brand-500/10 border border-brand-500/30 rounded-xl px-4 py-2 text-sm text-brand-200">
-                {{.Notice}}
+            {{template "actionNotice" .Notice}}
+
+            {{if and .ApprovalStep (eq .Task.Status "PENDING")}}
+            <p id="task-approval" class="bg-surface-800 border border-amber-600/50 rounded-xl px-5 py-3 text-sm text-amber-700 dark:text-amber-300 break-words">This task waits for your approval at step “{{.ApprovalStep}}”. <a href="/ui/tasks/{{.Task.ID}}/live" class="underline">Open the live view</a> and press Resume there to approve. To refuse, cancel the task.</p>
+            {{end}}
+
+            {{with .PauseText}}
+            <p id="task-pause" class="bg-surface-800 border border-surface-600/60 rounded-xl px-5 py-3 text-sm text-amber-700 dark:text-amber-300 break-words">{{.}}</p>
+            {{end}}
+
+            {{/* What the workflow says about the end it reached (GitHub #1268) */}}
+            {{if .EndMessage}}
+            <div class="bg-surface-800 border border-surface-600/60 rounded-xl px-5 py-3">
+                <div class="text-xs font-medium text-ink-500 mb-1">How it ended</div>
+                <div class="text-sm text-ink-200 whitespace-pre-wrap [overflow-wrap:anywhere]">{{.EndMessage}}</div>
+            </div>
+            {{end}}
+
+            {{if .Unpublished}}
+            <div class="bg-surface-800 border border-surface-600/60 rounded-xl px-5 py-3">
+                <div class="text-xs font-medium text-ink-500 mb-1">Work that was not published</div>
+                <div class="text-sm text-ink-200 break-words">{{.Unpublished}}</div>
             </div>
             {{end}}
 
@@ -141,12 +158,12 @@
                 {{end}}
                 <div class="px-5 py-4">
                     {{if $r.message}}
-                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap max-h-[70vh] overflow-auto leading-relaxed mb-4">{{$r.message}}</div>
+                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-[70vh] overflow-auto leading-relaxed mb-4">{{$r.message}}</div>
                     {{end}}
                     {{if $r.error}}
                     <div class="mb-4 p-3 rounded-lg bg-rose-900/20 border border-rose-800/40">
                         <div class="text-xs font-medium text-rose-800 dark:text-rose-400 mb-1">Error</div>
-                        <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap">{{$r.error}}</pre>
+                        <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap [overflow-wrap:anywhere]">{{$r.error}}</pre>
                     </div>
                     {{end}}
                     {{if $r.artifactNames}}
@@ -236,7 +253,7 @@
                     <p class="text-xs text-ink-600">
                         Your verdict on execution <code title="{{.Rating.ExecutionID}}">{{shortID .Rating.ExecutionID}}</code>. Changing it
                         replaces your previous one; another operator's rating is separate.
-                        {{if not .Rating.RatedAt.IsZero}}First rated {{.Rating.RatedAt.Format "2006-01-02 15:04"}} UTC.{{end}}
+                        {{if not .Rating.RatedAt.IsZero}}First rated {{.Rating.RatedAt.Format "2006-01-02 15:04 MST"}}.{{end}}
                     </p>
                 </form>
             </div>
@@ -259,7 +276,7 @@
                     {{with .Conversation.CheckpointPayload}}
                         {{if .Question}}<p class="text-sm text-ink-200">{{.Question}}</p>{{end}}
                         {{if .TaskForHuman}}<p class="text-sm text-ink-200"><span class="text-amber-800 dark:text-amber-400">action:</span> {{.TaskForHuman}}</p>{{end}}
-                        {{if .Draft}}<pre class="text-xs text-ink-300 bg-surface-900 rounded p-3 whitespace-pre-wrap">{{.Draft}}</pre>{{end}}
+                        {{if .Draft}}<pre class="text-xs text-ink-300 bg-surface-900 rounded p-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{{.Draft}}</pre>{{end}}
                         {{if .ExpectedBy}}<p class="text-xs text-ink-500">expected by: {{.ExpectedBy}}</p>{{end}}
                     {{end}}
                     <form method="POST" action="/ui/tasks/{{.Task.ID}}/answer" class="space-y-2">
@@ -271,6 +288,10 @@
                                     <input type="radio" name="choice" value="{{.ID}}" class="form-radio text-brand-500">
                                     <span>{{.Label}}</span>
                                 </label>
+                                {{end}}
+                                {{if .AsksBudget}}
+                                <label for="taskBudget" class="block text-sm text-ink-200">New budget for this task, $ (only for a raise)</label>
+                                <input type="number" id="taskBudget" name="budget_usd" min="0" step="any" class="w-full bg-surface-900 border border-control rounded px-3 py-2 text-sm text-ink-200">
                                 {{end}}
                             {{end}}
                         {{end}}
@@ -316,7 +337,7 @@
             {{/* Phase tracker — sidebar-style horizontal pills */}}
             {{if .Conversation.PhaseTracker}}
             <div class="glass rounded-xl border border-surface-600 px-5 py-3.5">
-                <h3 class="text-xs uppercase tracking-wide text-ink-500 mb-2">Phases</h3>
+                <h3 class="text-xs font-semibold text-ink-500 mb-2">Phases</h3>
                 <div class="flex flex-wrap gap-2">
                     {{range .Conversation.PhaseTracker}}
                         {{if .IsCurrent}}
@@ -368,7 +389,7 @@
                     {{$lastTime := ""}}
                     {{range $i, $m := .Conversation.Messages}}
                     {{$thisAuthor := printf "%s" $m.AuthorKind}}
-                    {{$thisTime := $m.CreatedAt.Format "Jan 02 15:04"}}
+                    {{$thisTime := $m.CreatedAt.Format "Jan 02 15:04 MST"}}
                     {{$grouped := and (eq $thisAuthor $lastAuthor) (eq $thisTime $lastTime)}}
                     <div class="conv-msg flex gap-3" data-search="{{lower $m.Content}} {{lower $m.MessageKind}} {{lower $thisAuthor}}">
                         <div class="text-xs text-ink-500 w-24 md:w-32 shrink-0 font-mono">
@@ -465,7 +486,7 @@
             </div>
 
 
-            <dialog id="composeSheet" class="md:hidden bottom-0 left-0 right-0 m-0 mb-0 mt-auto w-full max-w-full p-0 glass border-t border-surface-600 backdrop:bg-black/50 rounded-t-xl text-ink-100" aria-label="Compose message">
+            <dialog id="composeSheet" class="v-sheet md:hidden w-full max-w-full p-0 glass border-t border-surface-600 backdrop:bg-black/50 rounded-t-xl text-ink-100" aria-label="Compose message">
                 {{/* 2026-05-26 mobile compose collapse: same single-Send
                      pattern as desktop. Checkbox swaps the form action
                      between /message and /directive. */}}
@@ -487,7 +508,7 @@
                             <span>Course correction (directive)</span>
                         </label>
                     </div>
-                    <div class="px-4 pb-4 safe-pb">
+                    <div class="px-4 pb-4">
                         <button type="submit" class="w-full h-12 bg-brand-600 active:bg-brand-500 text-white text-sm font-medium rounded-lg">Send</button>
                     </div>
                 </form>
@@ -511,10 +532,10 @@
                     {{with .Conversation.Scratchpad.CurrentPhase}}<span class="vk-disc-meta">phase: {{.}}</span>{{end}}
                 </summary>
                 <div class="px-5 py-4 space-y-2 border-t border-surface-600/60">
-                    {{if .Conversation.Scratchpad.Summary}}<p class="text-sm text-ink-200 whitespace-pre-wrap">{{.Conversation.Scratchpad.Summary}}</p>{{end}}
+                    {{if .Conversation.Scratchpad.Summary}}<p class="text-sm text-ink-200 whitespace-pre-wrap [overflow-wrap:anywhere]">{{.Conversation.Scratchpad.Summary}}</p>{{end}}
                     {{if .Conversation.ScratchpadOpenQuestions}}
                     <div>
-                        <h4 class="text-xs uppercase tracking-wide text-ink-500 mt-2 mb-1">Open questions</h4>
+                        <h4 class="text-xs font-semibold text-ink-500 mt-2 mb-1">Open questions</h4>
                         <ul class="text-sm text-ink-300 list-disc pl-4 space-y-0.5">
                             {{range .Conversation.ScratchpadOpenQuestions}}<li>{{.}}</li>{{end}}
                         </ul>
@@ -525,51 +546,6 @@
             {{end}}
 
             {{end}}{{/* /.Conversation.Enabled */}}
-
-            {{/* Phone: sticky action bar above the bottom nav.
-
-                 Position math:
-                   nav height = 64px (h-16)
-                   nav reserved bottom inset = env(safe-area-inset-bottom)
-                   ⇒ action bar bottom = nav height + safe-area inset
-                   so the bar clears the iOS home indicator AND the nav
-                   without depending on flexible-units that don't pick
-                   up the env() variable.
-
-                 Colorblind-aware: every action shows a text label, not
-                 just an icon or color. Compose stays primary indigo;
-                 Pause/Resume use neutral gray; Close uses amber + a
-                 ✓ icon + the word "Close" so red-green colorblind
-                 operators don't have to read the colour as a signal. */}}
-            {{/* Mobile action bar (below md:). GitHub #375: it renders for
-                 every status but CLOSED, outside the .Conversation.Enabled
-                 block, so a deployment without a task-message repository
-                 still offers Cancel and Requeue on the phone; only Compose
-                 (and its sheet) needs the conversation. The status controls
-                 come from the same partial as the md:+ header row, so the
-                 two layouts cannot offer different controls. Wraps to two
-                 rows when many actions apply. */}}
-            {{if ne (printf "%s" .Task.Status) "CLOSED"}}
-            <div class="md:hidden fixed left-0 right-0 z-30 bg-surface-900/95 backdrop-blur border-t border-surface-600/60 px-3 py-2 flex flex-wrap gap-2"
-                 style="bottom: calc(64px + env(safe-area-inset-bottom));">
-                {{if .Conversation.Enabled}}
-                <button type="button" data-on-click="show-modal" data-dialog="composeSheet"
-                        class="flex-1 min-w-[8rem] h-12 bg-brand-600 active:bg-brand-500 text-white text-sm font-medium rounded-lg flex items-center justify-center gap-1.5">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
-                    Compose
-                </button>
-                {{end}}
-                {{template "taskStatusControls" (dict "D" . "Layout" "bar")}}
-                {{if .Conversation.Closeable}}
-                <form method="POST" action="/ui/tasks/{{.Task.ID}}/close" class="contents" data-confirm="Close this task? This is terminal.">
-                    <button class="h-12 px-3 bg-transparent text-rose-700 dark:text-rose-300 text-sm font-medium rounded-lg flex items-center gap-1 ring-1 ring-rose-600/60 active:bg-rose-600/10" aria-label="Close task — terminal">
-                        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-                        Close
-                    </button>
-                </form>
-                {{end}}
-            </div>
-            {{end}}
 
             <!-- Live Logs -->
             <div class="glass rounded-xl border border-surface-600 overflow-hidden">
@@ -636,13 +612,20 @@
                         {{if .Project.DisplayName}}<span class="ml-1 text-xs text-ink-500 font-mono">{{.Project.ID}}</span>{{end}}
                         {{else}}<span class="font-mono text-ink-300">{{.Task.ProjectID}}</span><span class="ml-1 text-xs text-ink-500">not configured</span>{{end}}
                     </dd>
+                    <dt class="mt-4 text-ink-500 uppercase tracking-wider text-xs">Started by</dt>
+                    <dd class="mt-0.5 text-sm text-ink-100 break-words">
+                        {{.StartedBy.Text}}
+                        {{if .StartedBy.MissionID}}<a href="/ui/missions/{{.Task.ProjectID}}/{{.StartedBy.MissionID}}" class="ml-1 text-brand-400 hover:text-brand-300">Open the mission</a>{{end}}
+                        {{if .StartedBy.TaskID}}<a href="/ui/tasks/{{.StartedBy.TaskID}}" class="ml-1 text-brand-400 hover:text-brand-300">Open that task</a>{{end}}
+                        {{if .StartedBy.Note}}<p class="mt-0.5 text-xs text-ink-500">{{.StartedBy.Note}}</p>{{end}}
+                    </dd>
                 </dl>
                 {{template "statStrip" (dict "Items" (slice
                     (dict "Label" "Workflow" "Value" (or .Task.WorkflowID "-") "Mono" true)
                     (dict "Label" "Priority" "Value" .Task.Priority)
                     (dict "Label" "Source"   "Value" .Task.CreationSource)
                     (dict "Label" "Attempt"  "Value" (printf "%d / %d" .Task.Attempt .Task.MaxAttempts))
-                    (dict "Label" "Created"  "Value" (.Task.CreatedAt.Format "2006-01-02 15:04:05"))
+                    (dict "Label" "Created"  "Value" (.Task.CreatedAt.Format "2006-01-02 15:04:05 MST"))
                 ))}}
                 {{if .Task.LastError}}
                 <div class="border-t border-surface-600/60 px-5 py-4">
@@ -673,7 +656,7 @@
                         <div class="flex items-center gap-2">
                             <svg class="h-3.5 w-3.5 text-amber-800 dark:text-amber-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z"/></svg>
                             <span class="text-xs font-medium text-amber-800 dark:text-amber-400">Post-mortem</span>
-                            {{if .PostMortem}}<span class="text-xs text-ink-500">recorded {{.PostMortem.RecordedAt.Format "Jan 2 15:04"}}</span>{{end}}
+                            {{if .PostMortem}}<span class="text-xs text-ink-500">recorded {{.PostMortem.RecordedAt.Format "Jan 2 15:04 MST"}}</span>{{end}}
                         </div>
                         {{if .PostMortemAvailable}}
                         <form method="POST" action="/ui/tasks/{{.Task.ID}}/post-mortem" class="m-0">
@@ -684,13 +667,8 @@
                         </form>
                         {{end}}
                     </div>
-                    {{if .PostMortemError}}
-                    <div class="text-xs text-rose-700 dark:text-rose-300 bg-rose-900/20 border border-rose-800/40 rounded-md px-3 py-2 mb-2">
-                        Post-mortem generation failed: {{.PostMortemError}}
-                    </div>
-                    {{end}}
                     {{if .PostMortem}}
-                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-3 border border-surface-600/60 whitespace-pre-wrap">{{.PostMortem.Summary}}</div>
+                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-3 border border-surface-600/60 whitespace-pre-wrap [overflow-wrap:anywhere]">{{.PostMortem.Summary}}</div>
                     <div class="mt-2 flex items-center gap-3 text-xs text-ink-500">
                         {{if .PostMortem.Model}}<span>model: <span class="text-ink-400 font-mono">{{.PostMortem.Model}}</span></span>{{end}}
                         {{if gt .PostMortem.CostUSD 0.0}}<span>cost: <span class="text-ink-400 font-mono">${{printf "%.4f" .PostMortem.CostUSD}}</span></span>{{end}}
@@ -980,7 +958,7 @@
                     {{if $prompt}}
                     <div class="mb-3">
                         <div class="text-xs text-ink-500 mb-1.5">Prompt</div>
-                        <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-3 border border-surface-600/60 whitespace-pre-wrap">{{$prompt}}</div>
+                        <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-3 border border-surface-600/60 whitespace-pre-wrap [overflow-wrap:anywhere]">{{$prompt}}</div>
                     </div>
                     {{end}}
                     <details class="vk-disc vk-disc-row">
@@ -1042,8 +1020,8 @@
                 <div class="px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
                     <dl><dt class="text-xs text-ink-500 mb-1">Lease ID</dt><dd class="text-sm text-ink-100 font-mono text-xs"{{with .Task.LeaseID}} title="{{.}}">{{shortID .}}{{else}}>{{end}}</dd></dl>
                     <dl><dt class="text-xs text-ink-500 mb-1">Leased By</dt><dd class="text-sm text-ink-100 font-mono">{{if .Task.LeasedBy}}{{.Task.LeasedBy}}{{else}}-{{end}}</dd></dl>
-                    <dl><dt class="text-xs text-ink-500 mb-1">Leased At</dt><dd class="text-sm text-ink-100">{{if .Task.LeasedAt}}{{.Task.LeasedAt.Format "15:04:05"}}{{else}}-{{end}}</dd></dl>
-                    <dl><dt class="text-xs text-ink-500 mb-1">Expires At</dt><dd class="text-sm text-ink-100">{{if .Task.LeaseExpiresAt}}{{.Task.LeaseExpiresAt.Format "15:04:05"}}{{else}}-{{end}}</dd></dl>
+                    <dl><dt class="text-xs text-ink-500 mb-1">Leased At</dt><dd class="text-sm text-ink-100">{{if .Task.LeasedAt}}{{.Task.LeasedAt.Format "15:04:05 MST"}}{{else}}-{{end}}</dd></dl>
+                    <dl><dt class="text-xs text-ink-500 mb-1">Expires At</dt><dd class="text-sm text-ink-100">{{if .Task.LeaseExpiresAt}}{{.Task.LeaseExpiresAt.Format "15:04:05 MST"}}{{else}}-{{end}}</dd></dl>
                 </div>
             </details>
             {{end}}
@@ -1053,8 +1031,24 @@
             <details class="vk-disc">
                 <summary class="vk-disc-sum"><h2 class="vk-disc-title">Changelog</h2></summary>
                 <div class="px-5 py-4">
-                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap max-h-[70vh] overflow-auto leading-relaxed">{{.ChangelogContent}}</div>
+                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-[70vh] overflow-auto leading-relaxed">{{.ChangelogContent}}</div>
                 </div>
+            </details>
+            {{end}}
+
+            {{if .WriteDecisions}}
+            <details class="vk-disc" open>
+                <summary class="vk-disc-sum"><h2 class="vk-disc-title">Write judge</h2></summary>
+                <ul class="px-5 py-3 space-y-3 text-xs text-ink-400">
+                    {{range .WriteDecisions}}
+                    <li>
+                        <span class="text-ink-200 font-medium">{{if .Answer}}{{.Answer}}{{else}}no answer{{end}}</span>
+                        · {{.Surface}} · <span class="font-mono">{{.Model}}</span> · {{.Tokens}} tokens · {{.CreatedAt.Format "2006-01-02 15:04:05 MST"}}
+                        {{if .Reason}}<p class="text-ink-300 break-words">{{.Reason}}</p>{{end}}
+                        <pre class="whitespace-pre-wrap break-words max-h-40 overflow-auto">{{.Action}}</pre>
+                    </li>
+                    {{end}}
+                </ul>
             </details>
             {{end}}
 
@@ -1285,14 +1279,14 @@
                 <div class="px-5 py-4 space-y-3">
                     {{range $i, $exec := .Executions}}
                     <div class="bg-surface-900 rounded-lg p-4 border {{if eq $exec.Status "FAILED"}}border-rose-900/50{{else if eq $exec.Status "COMPLETED"}}border-emerald-900/50{{else}}border-surface-600{{end}}">
-                        <div class="flex items-center justify-between mb-3">
+                        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-3">
                             <div class="flex items-center gap-2.5">
                                 <a href="/ui/executions/{{$exec.ID}}" class="text-sm font-mono text-brand-400 hover:text-brand-300" title="{{$exec.ID}}">{{shortID $exec.ID}}</a>
                                 {{template "executionStatusBadge" $exec.Status}}
                             </div>
                             <div class="text-xs text-ink-500">
-                                {{if $exec.StartedAt}}{{$exec.StartedAt.Format "15:04:05"}}{{end}}
-                                {{if $exec.CompletedAt}} — {{$exec.CompletedAt.Format "15:04:05"}}{{end}}
+                                {{if $exec.StartedAt}}{{$exec.StartedAt.Format "15:04:05 MST"}}{{end}}
+                                {{if $exec.CompletedAt}} — {{$exec.CompletedAt.Format "15:04:05 MST"}}{{end}}
                             </div>
                         </div>
                         {{if $exec.CompletedSteps}}
@@ -1311,7 +1305,7 @@
                         {{end}}
                         {{if $exec.ErrorMessage}}
                         <div class="p-3 rounded-lg bg-rose-900/20 border border-rose-800/40">
-                            <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap max-h-48 overflow-y-auto">{{$exec.ErrorMessage}}</pre>
+                            <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-48 overflow-y-auto">{{$exec.ErrorMessage}}</pre>
                         </div>
                         {{end}}
                     </div>
@@ -1321,6 +1315,37 @@
             {{end}}
         </div>
     </main>
+
+    {{/* Mobile action bar (below md:), above the bottom bar. It is sticky, the
+         last thing on the page before the footer, so it takes its own room at
+         the end however many rows it wraps to; fixed, with 56px set aside for
+         it, two rows lay over the footer (2026-12-26). GitHub #375: it renders
+         for every status but CLOSED, so a deployment without a task-message
+         repository still offers Cancel and Requeue on the phone; only Compose
+         (and its sheet) needs the conversation. The status controls come from
+         the same partial as the md:+ header row, so the two layouts cannot
+         offer different controls. Colorblind-aware: every action shows a text
+         label, not just an icon or colour. */}}
+    {{if ne (printf "%s" .Task.Status) "CLOSED"}}
+    <div data-action-bar class="md:hidden sticky z-30 bg-surface-900/95 backdrop-blur border-t border-surface-600/60 px-3 py-2 flex flex-wrap gap-2">
+        {{if .Conversation.Enabled}}
+        <button type="button" data-on-click="show-modal" data-dialog="composeSheet"
+                class="flex-1 min-w-[8rem] h-12 bg-brand-600 active:bg-brand-500 text-white text-sm font-medium rounded-lg flex items-center justify-center gap-1.5">
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+            Compose
+        </button>
+        {{end}}
+        {{template "taskStatusControls" (dict "D" . "Layout" "bar")}}
+        {{if .Conversation.Closeable}}
+        <form method="POST" action="/ui/tasks/{{.Task.ID}}/close" class="contents" data-confirm="Close this task? This is terminal.">
+            <button class="h-12 px-3 bg-transparent text-rose-700 dark:text-rose-300 text-sm font-medium rounded-lg flex items-center gap-1 ring-1 ring-rose-600/60 active:bg-rose-600/10" aria-label="Close task — terminal">
+                <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                Close
+            </button>
+        </form>
+        {{end}}
+    </div>
+    {{end}}
 
     {{template "pageFooter" .}}
 <script>

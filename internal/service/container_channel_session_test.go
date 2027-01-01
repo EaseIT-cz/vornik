@@ -426,4 +426,8 @@ func (f *fakeChanSessionRepo) SaveIfVersion(ctx context.Context, kind, sessionID
 	return f.fence.Bump(kind, sessionID), true, nil
 }
 
+func (*fakeChanSessionRepo) Rename(context.Context, string, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeChanSessionRepo) Fenced() bool { return true }

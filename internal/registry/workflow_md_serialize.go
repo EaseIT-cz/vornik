@@ -26,6 +26,7 @@ package registry
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -50,7 +51,7 @@ func MarshalWorkflowMarkdown(wf *Workflow) ([]byte, error) {
 	if err := node.Encode(stripped); err != nil {
 		return nil, fmt.Errorf("%s: encode frontmatter: %w", workflowKindLabel, err)
 	}
-	pruneZeroValueNodes(&node)
+	pruneLeftOut(&node, reflect.ValueOf(stripped))
 	frontmatterBytes, err := yaml.Marshal(&node)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal frontmatter: %w", workflowKindLabel, err)

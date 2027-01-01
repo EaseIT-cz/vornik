@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -55,8 +56,14 @@ func WithFixItSessionReader(src FixItSessionReader) ServerOption {
 type fixItTurnView struct {
 	Role     string // "user" | "assistant"
 	Content  string
+	Plain    bool // shown as written, not as markdown: the opening quotes raw error text
 	Actions  []fixItActionView
 	Resolved bool
+	// ProposesNothing: a model's answer without an action. The page says so,
+	// whatever the text claims (#1632).
+	ProposesNothing bool
+	// ProposalHref opens the draft that this turn filed; "" for others.
+	ProposalHref string
 }
 
 // fixItActionView is one proposed-action card. Executable is true ONLY
@@ -77,6 +84,12 @@ type fixItActionView struct {
 	Applyable        bool
 	ActionIndex      int
 	NeedsSecretValue bool
+	// FilesDraft marks a setting change: the button files a draft and opens it
+	// in Control plane, and nothing changes until it is approved there (#1632).
+	FilesDraft bool
+	// Refusal names who can take the action when this caller cannot (#1440);
+	// Applyable is false then.
+	Refusal string
 }
 
 // FixItPanelData is the template payload for /ui/fixit/{kind}/{id}.
@@ -92,12 +105,42 @@ type FixItPanelData struct {
 	Turns      []fixItTurnView
 	StatusPoll *api.FixItStatusPoll
 	Notice     string
+	Unsent     bool // the message got no answer: the page puts it back into the box
 	// RollbackID is the ControlPlaneProposal id of the most recent
 	// successfully-applied config_apply action, if any — the §5.4
 	// "Rollback affordance" shown for the session's lifetime. Empty
 	// when no config_apply has been applied yet (or it was already
 	// rolled back).
 	RollbackID string
+	// Closed says, in place of the chat, why this caller cannot use it and
+	// what to do (GitHub #1440).
+	Closed string
+}
+
+// fixItHref is the address of a repair chat. It names the project: without one
+// the chat is about the installation, which only an administrator may open.
+func fixItHref(kind, refID, projectID string) string {
+	href := "/ui/fixit/" + kind + "/" + refID
+	if projectID != "" {
+		href += "?project=" + url.QueryEscape(projectID)
+	}
+	return href
+}
+
+// fixItClosed is the sentence for a caller who may not use a chat about the
+// installation. It never looks the failure up: whether a task exists is not
+// said here.
+func fixItClosed(kind, projectID string) string {
+	const noProject = "This address does not say which project it is about. "
+	if projectID == "" {
+		switch kind {
+		case "failed_task":
+			return noProject + "Open the task from Needs you and choose Help me fix this there."
+		case "red_integration":
+			return noProject + "Open the project's integrations and choose Help me fix this there."
+		}
+	}
+	return "This repair chat is about the whole installation. Only an administrator can use it."
 }
 
 // FixItDoctorPanel handles GET /ui/fixit/{kind}/{id}. With
@@ -141,11 +184,14 @@ func (s *Server) FixItDoctorPanel(w http.ResponseWriter, r *http.Request, kind, 
 	// failed_reload summary is daemon-wide whatever the project, so —
 	// mirroring the apply/message daemon-scope gate — a daemon-scope summary
 	// is fetched only for an admin-class caller (doctor design §E8.8).
-	// Otherwise the panel opens blank.
-	if data.Configured && data.SessionID == "" && len(data.Turns) == 0 &&
-		(!api.FixItDaemonScope(data.Kind, data.ProjectID) || s.fixItCallerIsAdmin(r)) {
+	// Otherwise the page says what to do in place of a chat that would answer
+	// every message with 404.
+	if api.FixItDaemonScope(data.Kind, data.ProjectID) && !s.fixItCallerIsAdmin(r) {
+		data.Closed = fixItClosed(data.Kind, data.ProjectID)
+	}
+	if data.Configured && data.Closed == "" && data.SessionID == "" && len(data.Turns) == 0 {
 		if summary := s.fixItOpeningSummary(r, data.Kind, data.RefID, data.ProjectID); summary != "" {
-			data.Turns = []fixItTurnView{{Role: "assistant", Content: summary}}
+			data.Turns = []fixItTurnView{{Role: "assistant", Content: summary, Plain: true}}
 		}
 	}
 
@@ -199,8 +245,39 @@ func (s *Server) populateFixItResume(r *http.Request, data *FixItPanelData, sid 
 	}
 	data.SessionID = row.ID
 	data.ProjectID = row.ProjectID
+	s.showFixItSession(r, data, row)
+}
+
+// fixItAuthority is what the caller may change beyond the chat's project. An
+// action is decided with it, whatever the chat is about (GitHub #1440, design
+// §5.3a). The configuration is closed to a managed instance's owner here as on
+// every other page; the credentials are the Credentials page's.
+func (s *Server) fixItAuthority(r *http.Request) api.FixItAuthority {
+	return api.FixItAuthority{
+		Configuration: s.fixItCallerIsAdmin(r),
+		Credentials:   s.mayUseOwnerSurface(r, api.SurfaceOperatorCredentials),
+	}
+}
+
+// showFixItSession fills data with the session as this caller may use it: an
+// action that is not theirs stays readable and says who can take it.
+func (s *Server) showFixItSession(r *http.Request, data *FixItPanelData, row *persistence.FixItSession) {
 	data.Turns = decodeFixItTurns(row.Transcript)
-	data.RollbackID = latestRollbackID(row.AppliedActions)
+	if s.fixItDoctor == nil {
+		return
+	}
+	may := s.fixItAuthority(r)
+	for _, turn := range data.Turns {
+		for i := range turn.Actions {
+			if a := &turn.Actions[i]; a.Applyable {
+				a.Refusal = s.fixItDoctor.ActionRefusal(a.Kind, may)
+				a.Applyable = a.Refusal == ""
+			}
+		}
+	}
+	if s.fixItDoctor.ActionRefusal("config_apply", may) == "" {
+		data.RollbackID = latestRollbackID(row.AppliedActions)
+	}
 }
 
 // fixItCallerIsAdmin gates daemon-scope fixit sessions (api.FixItDaemonScope)
@@ -375,20 +452,21 @@ func (s *Server) FixItDoctorMessage(w http.ResponseWriter, r *http.Request, kind
 	}
 
 	if message == "" {
-		s.renderFixItTranscript(w, FixItPanelData{
-			Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: projectID,
-			Notice: "Message is required.",
-		})
+		data := FixItPanelData{Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: projectID, Notice: "Message is required."}
+		s.fillFixItTalk(r, &data)
+		s.renderFixItTranscript(w, data)
 		return
 	}
 
 	// On a resumed session Converse ignores kind/refID and uses the row's.
 	result, err := s.fixItDoctor.Converse(ctx, sessionID, operator, kind, refID, projectID, message)
 	if err != nil {
-		s.renderFixItTranscript(w, FixItPanelData{
+		data := FixItPanelData{
 			Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: projectID,
-			Notice: "Turn failed: " + err.Error(),
-		})
+			Notice: "Turn failed: " + err.Error(), Unsent: true,
+		}
+		s.fillFixItTalk(r, &data)
+		s.renderFixItTranscript(w, data)
 		return
 	}
 
@@ -399,13 +477,27 @@ func (s *Server) FixItDoctorMessage(w http.ResponseWriter, r *http.Request, kind
 	}
 	// Re-fetch the persisted transcript so the fragment shows the full
 	// history (Converse's result only carries this turn's envelope).
-	if s.fixItSessions != nil && data.SessionID != "" {
-		if row, err := s.fixItSessions.Get(ctx, data.SessionID); err == nil && row != nil {
-			data.Turns = decodeFixItTurns(row.Transcript)
-			data.RollbackID = latestRollbackID(row.AppliedActions)
-		}
-	}
+	s.fillFixItTalk(r, &data)
 	s.renderFixItTranscript(w, data)
+}
+
+// fillFixItTalk puts what was said so far into data: the chat's turns, or the
+// opening before there is a chat. Call it only after the scope checks: it reads
+// the chat that data names. A message that fails must not empty the page
+// (GitHub #1631).
+func (s *Server) fillFixItTalk(r *http.Request, data *FixItPanelData) {
+	if data.SessionID == "" {
+		if summary := s.fixItOpeningSummary(r, data.Kind, data.RefID, data.ProjectID); summary != "" {
+			data.Turns = []fixItTurnView{{Role: "assistant", Content: summary, Plain: true}}
+		}
+		return
+	}
+	if s.fixItSessions == nil {
+		return
+	}
+	if row, err := s.fixItSessions.Get(r.Context(), data.SessionID); err == nil && row != nil {
+		s.showFixItSession(r, data, row)
+	}
 }
 
 // FixItDoctorApply handles POST /ui/fixit/{kind}/{id}/actions/{n}/apply
@@ -437,7 +529,7 @@ func (s *Server) FixItDoctorApply(w http.ResponseWriter, r *http.Request, kind, 
 	sessionID := strings.TrimSpace(r.FormValue("session_id"))
 	secretValue := r.FormValue("secret_value")
 	if sessionID == "" {
-		s.renderFixItTranscript(w, FixItPanelData{Kind: kind, RefID: refID, Notice: "No active session to apply an action on."})
+		s.renderFixItTranscript(w, FixItPanelData{Kind: kind, RefID: refID, ProjectID: r.FormValue("project"), Notice: "No active session to apply an action on."})
 		return
 	}
 
@@ -450,18 +542,21 @@ func (s *Server) FixItDoctorApply(w http.ResponseWriter, r *http.Request, kind, 
 	}
 
 	ctx := r.Context()
-	result, err := s.fixItDoctor.Apply(ctx, sessionID, operator, actionIndex, secretValue)
+	result, err := s.fixItDoctor.Apply(ctx, sessionID, operator, actionIndex, secretValue, s.fixItAuthority(r))
 	data := FixItPanelData{Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: projectID}
 	switch {
 	case err != nil:
 		data.Notice = "Apply failed: " + err.Error()
+	case result != nil && result.ProposalID != "":
+		// The draft is what the person asked to see (GitHub #1632). The chat
+		// keeps the same link for the way back.
+		w.Header().Set("HX-Redirect", cpProposalHref(result.ProposalID))
 	case result != nil:
 		data.Notice = fmt.Sprintf("[%s] %s", result.Result, result.Detail)
 	}
 	if s.fixItSessions != nil {
 		if row, gerr := s.fixItSessions.Get(ctx, sessionID); gerr == nil && row != nil {
-			data.Turns = decodeFixItTurns(row.Transcript)
-			data.RollbackID = latestRollbackID(row.AppliedActions)
+			s.showFixItSession(r, &data, row)
 		}
 	}
 	s.renderFixItTranscript(w, data)
@@ -492,7 +587,7 @@ func (s *Server) FixItDoctorRollback(w http.ResponseWriter, r *http.Request, kin
 	sessionID := strings.TrimSpace(r.FormValue("session_id"))
 	proposalID := strings.TrimSpace(r.FormValue("proposal_id"))
 	if sessionID == "" || proposalID == "" {
-		s.renderFixItTranscript(w, FixItPanelData{Kind: kind, RefID: refID, Notice: "Nothing to roll back."})
+		s.renderFixItTranscript(w, FixItPanelData{Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: r.FormValue("project"), Notice: "Nothing to roll back."})
 		return
 	}
 
@@ -502,7 +597,7 @@ func (s *Server) FixItDoctorRollback(w http.ResponseWriter, r *http.Request, kin
 	}
 
 	ctx := r.Context()
-	result, err := s.fixItDoctor.Rollback(ctx, sessionID, operator, proposalID)
+	result, err := s.fixItDoctor.Rollback(ctx, sessionID, operator, proposalID, s.fixItAuthority(r))
 	data := FixItPanelData{Kind: kind, RefID: refID, SessionID: sessionID, ProjectID: projectID}
 	switch {
 	case err != nil:
@@ -512,8 +607,7 @@ func (s *Server) FixItDoctorRollback(w http.ResponseWriter, r *http.Request, kin
 	}
 	if s.fixItSessions != nil {
 		if row, gerr := s.fixItSessions.Get(ctx, sessionID); gerr == nil && row != nil {
-			data.Turns = decodeFixItTurns(row.Transcript)
-			data.RollbackID = latestRollbackID(row.AppliedActions)
+			s.showFixItSession(r, &data, row)
 		}
 	}
 	s.renderFixItTranscript(w, data)
@@ -535,7 +629,9 @@ type fixItTranscriptTurn struct {
 	Role      string `json:"role"`
 	Content   string `json:"content"`
 	CreatedAt string `json:"created_at"`
-	Envelope  *struct {
+	// ProposalID is on the turn that filed a draft (#1632).
+	ProposalID string `json:"proposal_id"`
+	Envelope   *struct {
 		Message  string `json:"message"`
 		Resolved bool   `json:"resolved"`
 		Actions  []struct {
@@ -575,8 +671,12 @@ func decodeFixItTurns(raw []byte) []fixItTurnView {
 	out := make([]fixItTurnView, 0, len(turns))
 	for i, t := range turns {
 		view := fixItTurnView{Role: t.Role, Content: t.Content}
+		if t.ProposalID != "" {
+			view.ProposalHref = cpProposalHref(t.ProposalID)
+		}
 		if t.Envelope != nil {
 			view.Resolved = t.Envelope.Resolved
+			view.ProposesNothing = len(t.Envelope.Actions) == 0 && !t.Envelope.Resolved
 			isLast := i == lastEnvelopeTurn
 			for ai, a := range t.Envelope.Actions {
 				out2 := fixItActionView{Kind: a.Kind, Label: a.Label, Params: a.Params}
@@ -589,6 +689,7 @@ func decodeFixItTurns(raw []byte) []fixItTurnView {
 					out2.Applyable = true
 					out2.ActionIndex = ai
 					out2.NeedsSecretValue = a.Kind == "set_secret"
+					out2.FilesDraft = a.Kind == "config_apply" || a.Kind == "role_setting"
 				}
 				view.Actions = append(view.Actions, out2)
 			}

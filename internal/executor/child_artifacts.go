@@ -2,7 +2,9 @@ package executor
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"vornik.io/vornik/internal/persistence"
@@ -14,7 +16,8 @@ import (
 // its output rather than silently proceeding.
 //
 //   - Expected: number of delegation-engine children considered.
-//   - Staged:   number of artifact entries emitted.
+//   - Staged:   number of artifact files; after countStaged, of those the
+//     step really got.
 //   - Missing:  child task IDs with NO COMPLETED execution.
 //   - Empty:    child task IDs whose latest COMPLETED execution contributed
 //     nothing stageable (the T-06b5 failure class — a child that
@@ -22,11 +25,16 @@ import (
 //     both zero artifacts and, when the consumer step sets
 //     stage_child_artifacts_include, zero artifacts MATCHING that
 //     glob — so an over-narrow glob is visible, not silent.
+//   - Unread:   child task IDs with at least one file the step did not get
+//     (GitHub #1443); set by countStaged.
 type childArtifactSummary struct {
-	Expected int
-	Staged   int
-	Missing  []string
-	Empty    []string
+	Expected int      `json:"expected"`
+	Staged   int      `json:"staged"`
+	Missing  []string `json:"missing"`
+	Empty    []string `json:"empty"`
+	Unread   []string `json:"unread"`
+
+	childOf map[string]string // staged name -> child task ID
 }
 
 // childShortIDLen is the number of trailing characters of a child task id
@@ -102,7 +110,7 @@ func (e *Executor) gatherChildArtifacts(ctx context.Context, resumeChildren []*p
 		return a.ID < b.ID
 	})
 
-	summary := childArtifactSummary{Expected: len(delegChildren)}
+	summary := childArtifactSummary{Expected: len(delegChildren), Missing: []string{}, Empty: []string{}, Unread: []string{}, childOf: map[string]string{}}
 	entries := make([]map[string]string, 0)
 
 	for _, child := range delegChildren {
@@ -134,14 +142,16 @@ func (e *Executor) gatherChildArtifacts(ctx context.Context, resumeChildren []*p
 
 		short := childShortID(child.ID)
 		for _, a := range arts {
+			name := short + "-" + a.Name
+			summary.childOf[name] = child.ID
 			entries = append(entries, map[string]string{
-				"name":       short + "-" + a.Name,
+				"name":       name,
 				"sourcePath": a.StoragePath,
 			})
 		}
 	}
 
-	summary.Staged = len(entries)
+	summary.Staged = len(summary.childOf)
 	if len(entries) == 0 {
 		// Normalize to nil so callers/tests see an empty (not zero-cap) slice
 		// only when there is genuinely nothing to stage.
@@ -226,4 +236,21 @@ func (e *Executor) completedExecutionArtifacts(ctx context.Context, execID strin
 		out = append(out, a)
 	}
 	return out
+}
+
+// countStaged corrects the summary once the files are staged: inputs is the
+// step's list after stageInputArtifacts, where a file that reached the step has
+// its path in the container. It counts from the start each time, because a step
+// that runs again no longer has the unread files in its list.
+func (s *childArtifactSummary) countStaged(inputs []map[string]string) {
+	unread := maps.Clone(s.childOf)
+	for _, in := range inputs {
+		if in["path"] != "" {
+			delete(unread, in["name"])
+		}
+	}
+	s.Staged = len(s.childOf) - len(unread)
+	s.Unread = slices.AppendSeq([]string{}, maps.Values(unread))
+	slices.Sort(s.Unread)
+	s.Unread = slices.Compact(s.Unread)
 }

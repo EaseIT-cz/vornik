@@ -28,7 +28,7 @@ check "every exported Go file is gofmt-clean (the published form, unlike pre-ver
 
 echo "== ce-tree-artifact.sh packages that commit, and its tarball rehashes the same"
 art="$TMP/art"
-aout="$(bash scripts/ce-tree-artifact.sh "$TMP/a" scripts/public-ce-templates/ci.yaml "$art" 2>&1)"; rc=$?
+aout="$(bash scripts/ce-tree-artifact.sh "$TMP/a" scripts/public-ce-templates/macos.yaml "$art" 2>&1)"; rc=$?
 check "exits 0" '[ "$rc" = 0 ]'
 check "tree.hash is the export hash" '[ "$(cat "$art/tree.hash")" = "$hash" ]'
 check "the self-test ran" 'printf "%s" "$aout" | grep -q "tarball self-test ok"'
@@ -37,7 +37,7 @@ check "ce-macos-native.sh accepts the unpacked tarball (hash only: no steps run 
 # An export-ignore attribute makes git archive drop a committed file: the
 # self-test must catch it on Linux.
 printf 'README.md export-ignore\n' >> "$TMP/a/.git/info/attributes"
-bash scripts/ce-tree-artifact.sh "$TMP/a" scripts/public-ce-templates/ci.yaml "$TMP/art2" > "$TMP/art2.out" 2>&1; rc=$?
+bash scripts/ce-tree-artifact.sh "$TMP/a" scripts/public-ce-templates/macos.yaml "$TMP/art2" > "$TMP/art2.out" 2>&1; rc=$?
 check "a tarball that drops a file fails the self-test" '[ "$rc" = 1 ] && grep -q "README.md" "$TMP/art2.out"'
 
 echo "== CE_EXPECT_TREE with pre-verify is refused"

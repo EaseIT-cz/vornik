@@ -14,11 +14,8 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "current_time"
-    - "file_read"
-    - "read_many_files"
-    - "memory_search"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 firewall:
   mode: ""  # inherit daemon default

@@ -196,7 +196,7 @@ func TestPlanCov_BuildAgentInput_PermissionsOverride(t *testing.T) {
 	task := &persistence.Task{ID: "tx", ProjectID: "p", Payload: []byte(`{"context":{"prompt":"x"}}`)}
 	opts := &agentInputOpts{
 		Permissions: &registry.SwarmRolePermissions{
-			DelegationAllowed: true,
+			DelegationAllowed: new(true),
 			AllowedTools:      []string{"memory_search"},
 		},
 	}

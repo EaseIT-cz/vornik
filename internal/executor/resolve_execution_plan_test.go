@@ -171,6 +171,33 @@ func TestResolveExecutionPlan_PlanStepLeadRoleSubstitution(t *testing.T) {
 		"plan step's role must be substituted to swarm.LeadRole")
 }
 
+// TestResolveExecutionPlan_LeavesTheLoadedWorkflowAlone_1373: the lead role was
+// written into the registry's own step map. The running workflow then differed
+// from its file, so every config reload saw a structural change nobody made and
+// waited for the workflow's runs (GitHub #1373).
+func TestResolveExecutionPlan_LeavesTheLoadedWorkflowAlone_1373(t *testing.T) {
+	loaded := &registry.Workflow{ID: "wf", Entrypoint: "lead_step", Steps: map[string]registry.WorkflowStep{
+		"lead_step": {Type: "plan", Role: "lead"},
+	}}
+	before := loaded.Hash()
+	e := &Executor{
+		config: &Config{},
+		workflows: &MockWorkflowResolver{
+			projects:  map[string]*registry.Project{"p": {ID: "p", SwarmID: "s", DefaultWorkflowID: "wf"}},
+			swarms:    map[string]*registry.Swarm{"s": {ID: "s", LeadRole: "coordinator", Roles: []registry.SwarmRole{{Name: "coordinator"}}}},
+			workflows: map[string]*registry.Workflow{"wf": loaded},
+		},
+		logger: zerolog.Nop(),
+	}
+	execution := &persistence.Execution{ID: "x"}
+	plan, err := e.resolveExecutionPlan(context.Background(), &persistence.Task{ID: "t", ProjectID: "p"}, execution)
+	require.NoError(t, err)
+	assert.Equal(t, "coordinator", plan.workflow.Steps["lead_step"].Role)
+	assert.Equal(t, "lead", loaded.Steps["lead_step"].Role, "the registry's workflow must stay as its file says")
+	assert.Equal(t, before, execution.WorkflowRevision,
+		"the revision is the loaded workflow's, which the resume check and the companion's progress compare it with")
+}
+
 // TestResolveExecutionPlan_TaskOverridesWorkflow — when the
 // task carries a WorkflowID, the executor uses that instead of
 // the project's DefaultWorkflowID. Used by the route-step

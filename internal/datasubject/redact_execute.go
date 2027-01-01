@@ -34,6 +34,9 @@ const (
 	RedactionCollision RedactionOutcome = "collision"
 )
 
+// ErrRowGone says that a planned row no longer exists.
+var ErrRowGone = errors.New("the row no longer exists")
+
 // ChunkRedactor is the store side of redaction.
 //
 // Deliberately narrow: the store owns hashing (so `memory.ContentHash` stays the one
@@ -42,7 +45,8 @@ const (
 // here re-implements those in the decision layer.
 type ChunkRedactor interface {
 	// LoadChunk returns the chunk's current text and content hash. The hash is the
-	// version token the subsequent write is guarded on.
+	// version token the subsequent write is guarded on. A chunk that no longer
+	// exists is ErrRowGone.
 	LoadChunk(ctx context.Context, chunkID string) (content, contentHash string, err error)
 
 	// RedactChunk replaces the chunk's content, guarded by expectedHash.
@@ -186,6 +190,11 @@ func (e *Executor) applyRedact(ctx context.Context, a Action, ids []string,
 	}
 	d := e.Redact
 	before, beforeHash, err := d.Redactor.LoadChunk(ctx, a.RowID)
+	if errors.Is(err, ErrRowGone) {
+		// Usually this run did it: erasing a file deletes the memory made from it.
+		res.Deleted = append(res.Deleted, DeletedRecord{Table: a.Table, RowID: a.RowID})
+		return nil
+	}
 	if err != nil {
 		res.Failed = append(res.Failed, FailedAction{Table: a.Table, RowID: a.RowID,
 			Err: fmt.Sprintf("load chunk for redaction: %v", err)})

@@ -19,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/taskanswer"
+	"vornik.io/vornik/internal/taskcancel"
 )
 
 // companionReplyMaxChars bounds reply's text: a spoken answer is a
@@ -35,7 +36,7 @@ func companionReplyToolDef() mcpToolDef {
 	return mcpToolDef{
 		Name: "reply",
 		Description: "Answer a question your own task asked (status shows it as open_question; an input-required push names it), " +
-			"and resume the task. Only for a task this key started with delegate and that is waiting for input; " +
+			"and resume the task; \"abort\" to a question that offers it ends the task. Only for a task this key started with delegate and that is waiting for input; " +
 			"approvals are given on the paired phone, not here. Pass checkpoint_id to make sure you answer the question you saw.",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -66,12 +67,13 @@ func (a *replyArgs) normalise() error {
 }
 
 // replyOpenCheckpoint reads the open checkpoint once (it serves the
-// identity check, the class check and the write) and returns its id, empty
-// for a park without a question. Only ever called for the key's own task.
-func (s *Server) replyOpenCheckpoint(ctx context.Context, taskID, want string) (string, error) {
+// identity check, the class check and the write) and returns its id and
+// metadata, empty for a park without a question. Only ever called for the
+// key's own task.
+func (s *Server) replyOpenCheckpoint(ctx context.Context, taskID, want string) (string, json.RawMessage, error) {
 	cp, err := s.taskMessageRepo.GetOpenCheckpoint(ctx, taskID)
 	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
-		return "", errors.New("the task's question could not be read")
+		return "", nil, errors.New("the task's question could not be read")
 	}
 	openID := ""
 	if cp != nil {
@@ -79,14 +81,17 @@ func (s *Server) replyOpenCheckpoint(ctx context.Context, taskID, want string) (
 	}
 	if want != "" && want != openID {
 		if openID == "" {
-			return "", errors.New("QUESTION_CHANGED: the task has no open question")
+			return "", nil, errors.New("QUESTION_CHANGED: the task has no open question")
 		}
-		return "", fmt.Errorf("QUESTION_CHANGED: the task's open question is %s", openID)
+		return "", nil, fmt.Errorf("QUESTION_CHANGED: the task's open question is %s", openID)
 	}
 	if cp != nil && (IsBudgetCheckpoint(cp.Metadata) || IsTaintReviewCheckpoint(cp.Metadata)) {
-		return "", errors.New("OPERATOR_DECISION: this question needs the operator; answer it in the console")
+		return "", nil, errors.New("OPERATOR_DECISION: this question needs the operator; answer it in the console")
 	}
-	return openID, nil
+	if cp == nil {
+		return "", nil, nil
+	}
+	return openID, cp.Metadata, nil
 }
 
 func (s *Server) companionToolReply(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
@@ -126,7 +131,7 @@ func (s *Server) companionToolReply(ctx context.Context, key *persistence.APIKey
 	default:
 		return "", fmt.Errorf("NOT_WAITING: the task is %s; there is no question to answer", task.Status)
 	}
-	openID, err := s.replyOpenCheckpoint(ctx, task.ID, args.CheckpointID)
+	openID, question, err := s.replyOpenCheckpoint(ctx, task.ID, args.CheckpointID)
 	if err != nil {
 		return "", err
 	}
@@ -134,17 +139,35 @@ func (s *Server) companionToolReply(ctx context.Context, key *persistence.APIKey
 		s.replyBeforeWrite1114()
 	}
 	meta, _ := json.Marshal(map[string]any{"via": "companion", "client_kind": key.ClientKind})
-	if _, err := taskanswer.Record(ctx, s.taskMessageRepo, taskanswer.Input{
-		TaskID: task.ID, CheckpointID: openID, Content: args.Text, Metadata: meta, Principal: RequestPrincipal(ctx)}); err != nil {
+	answerID, err := taskanswer.Record(ctx, s.taskMessageRepo, taskanswer.Input{
+		TaskID: task.ID, CheckpointID: openID, Content: args.Text, Metadata: meta, Principal: RequestPrincipal(ctx)})
+	if err != nil {
 		s.logger.Error().Err(err).Str("task_id", task.ID).Str("key_id", key.ID).Msg("companion reply: write failed")
 		if errors.Is(err, taskanswer.ErrResolve) {
 			return "", errors.New("the answer was recorded but the question could not be closed")
 		}
 		return "", errors.New("the answer could not be written")
 	}
-	ok, err := taskanswer.Resume(ctx, s.taskRepo, task.ID)
+	// The abort option of a recovery question ends the task (GitHub #1409).
+	_, aborts := taskanswer.Aborts(question, "", args.Text)
+	status := persistence.TaskStatusQueued
+	var ok bool
+	if aborts {
+		status = persistence.TaskStatusCancelled
+		var out taskcancel.Outcome
+		out, err = taskanswer.Abort(ctx, s.taskRepo, s.taskMessageRepo, s.cancelTeardown(), task.ID, question, "", answerID)
+		ok = out.Transitioned
+		if out.TeardownErr != nil {
+			s.logger.Error().Err(out.TeardownErr).Str("task_id", task.ID).Msg("companion reply: abort: container did not stop — it may still be running")
+		}
+	} else {
+		ok, err = taskanswer.Resume(ctx, s.taskRepo, task.ID)
+	}
 	if err != nil {
-		s.logger.Error().Err(err).Str("task_id", task.ID).Str("key_id", key.ID).Msg("companion reply: resume failed")
+		s.logger.Error().Err(err).Str("task_id", task.ID).Str("key_id", key.ID).Bool("aborts", aborts).Msg("companion reply: the task was not moved")
+		if aborts {
+			return "", errors.New("the answer was recorded but the task could not be stopped")
+		}
 		return "", errors.New("the answer was recorded but the task could not be resumed")
 	}
 	if !ok {
@@ -158,7 +181,7 @@ func (s *Server) companionToolReply(ctx context.Context, key *persistence.APIKey
 		}
 		return "", errors.New("NOT_WAITING: the task's current status could not be read")
 	}
-	if s.rescheduler != nil {
+	if !aborts && s.rescheduler != nil {
 		s.rescheduler.Wake()
 	}
 	s.logger.Info().Str("task_id", task.ID).Str("key_id", key.ID).Str("checkpoint_id", openID).Msg("companion reply")
@@ -166,7 +189,7 @@ func (s *Server) companionToolReply(ctx context.Context, key *persistence.APIKey
 	if openID != "" {
 		cpOut = openID
 	}
-	b, _ := json.MarshalIndent(map[string]any{"task_id": task.ID, "answered": true, "checkpoint_id": cpOut, "status": "QUEUED"}, "", "  ")
+	b, _ := json.MarshalIndent(map[string]any{"task_id": task.ID, "answered": true, "checkpoint_id": cpOut, "status": status}, "", "  ")
 	return string(b), nil
 }
 

@@ -294,16 +294,7 @@ func (e *ApplyEngine) autoRetireStale(ctx context.Context, id string) {
 
 // applyJournaled is the journaled continuation of Apply, entered after every
 // pre-write check of the legacy path has passed and still under e.mu.
-func (e *ApplyEngine) applyJournaled(ctx context.Context, p *persistence.ControlPlaneProposal, actor string, resolved []resolvedOp) error {
-	readSet := parseReadSet(p.Evidence)
-	// §4 pass 1: before PREPARED is committed. No row exists yet, so drift
-	// here is the plain ErrStaleBase auto-retire.
-	if drifted, cerr := e.checkReadSet(readSet); cerr != nil {
-		return cerr
-	} else if drifted != "" {
-		e.autoRetireStale(ctx, p.ID)
-		return fmt.Errorf("%w: read dependency %s changed", ErrStaleBase, drifted)
-	}
+func (e *ApplyEngine) applyJournaled(ctx context.Context, p *persistence.ControlPlaneProposal, actor string, resolved []resolvedOp, readSet map[string]string) error {
 	row := e.buildJournalRow(p, resolved, readSet)
 	if perr := e.Journal.Prepare(ctx, row); perr != nil {
 		if errors.Is(perr, persistence.ErrDuplicateKey) {

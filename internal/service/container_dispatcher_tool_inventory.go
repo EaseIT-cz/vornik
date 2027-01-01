@@ -30,7 +30,7 @@ func newDispatcherToolInventory(agent *dispatcher.Agent, projects projectLister)
 	return &dispatcherToolInventoryAdapter{agent: agent, projects: projects}
 }
 
-// memoryWriteGrantNote lists the channels each project lets remember write
+// memoryWriteGrantNote lists the channels each project lets write memory
 // from (memory.write_channels), so "available" on the admin page is not read as
 // "available everywhere" (2026-11-28: a Telegram chat was refused while only
 // email was granted). Empty when there is no project source.
@@ -78,7 +78,8 @@ func (a *dispatcherToolInventoryAdapter) DispatcherTools() []ui.AdminDispatcherT
 
 // note is the operator-facing qualifier for one tool's row.
 func (a *dispatcherToolInventoryAdapter) note(tool string) string {
-	if tool == "remember" {
+	switch tool {
+	case "remember", "memory_correct", "memory_forget": // one grant (GitHub #1703)
 		return memoryWriteGrantNote(a.projects)
 	}
 	return ""

@@ -72,14 +72,25 @@ func (l *claimLimiter) allow(keyID string) bool {
 	defer l.mu.Unlock()
 	now := l.nowFunc()
 	cutoff := now.Add(-l.window)
-	kept := l.hits[keyID][:0]
-	for _, t := range l.hits[keyID] {
-		if t.After(cutoff) {
-			kept = append(kept, t)
+	// Drop expired timestamps from every id and delete ids with none
+	// left, so a one-shot id does not stay in the map forever
+	// (GitHub #1641). The pass runs on every touch of the map, not
+	// only when the touched id itself is fully expired.
+	for id, hits := range l.hits {
+		live := hits[:0]
+		for _, ts := range hits {
+			if ts.After(cutoff) {
+				live = append(live, ts)
+			}
+		}
+		if len(live) == 0 {
+			delete(l.hits, id)
+		} else {
+			l.hits[id] = live
 		}
 	}
+	kept := l.hits[keyID]
 	if len(kept) >= l.limit {
-		l.hits[keyID] = kept
 		return false
 	}
 	l.hits[keyID] = append(kept, now)

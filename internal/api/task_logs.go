@@ -69,7 +69,7 @@ func (s *Server) taskLogs(ctx context.Context, held HeldTaskLog, projectID, task
 			return "", fmt.Errorf("task not found")
 		}
 		if task.ProjectID != projectID {
-			return "", fmt.Errorf("task does not belong to project")
+			return "", fmt.Errorf("task not found") // the words for a missing task (GitHub #1400)
 		}
 	}
 

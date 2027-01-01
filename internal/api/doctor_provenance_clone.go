@@ -42,6 +42,9 @@ func mirrorLine(c ProvenanceCloneStatus) (string, bool) {
 		parts = append(parts, fmt.Sprintf("%s %d", k, c.MirrorCounts[k]))
 	}
 	line := fmt.Sprintf("%s: mirrored %s (%s)", c.ProjectID, c.MirroredAt.UTC().Format(time.RFC3339), strings.Join(parts, ", "))
+	if n := c.MirrorCounts["kept_out"]; n > 0 {
+		line += fmt.Sprintf("; disclosure marks keep %d file(s) out of this project's memory: right for a project that answers customers, else set memory.mirror_marked_files", n)
+	}
 	return line, c.MirrorCounts["failed"] > 0 || c.MirrorCounts["no_clone"] > 0
 }
 

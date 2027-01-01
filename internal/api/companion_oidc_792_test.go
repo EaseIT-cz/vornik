@@ -14,9 +14,11 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,13 +60,17 @@ type oidc792 struct {
 	key *rsa.PrivateKey
 	cfg AuthConfig
 	now time.Time
+
+	fetches *atomic.Int64 // JWKS requests the issuer served
 }
 
 func newOIDC792(t *testing.T) *oidc792 {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
+	fetches := &atomic.Int64{}
 	iss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	}))
 	t.Cleanup(iss.Close)
@@ -73,7 +79,7 @@ func newOIDC792(t *testing.T) *oidc792 {
 	tr := &trusts792{rows: []persistence.CompanionOIDCTrust{{ID: "ktrust_1", KeyID: row.ID, Issuer: iss.URL,
 		Audience: apiAud792, RepositoryID: 4242, Repository: "acme/app", Ref: "refs/heads/main",
 		JobWorkflowRef: apiWF792, EventNames: []string{"push"}}}}
-	return &oidc792{f: f, iss: iss, key: key, now: time.Now(),
+	return &oidc792{f: f, iss: iss, key: key, now: time.Now(), fetches: fetches,
 		cfg: AuthConfig{Enabled: true, APIKeyLookup: f.keyRepo, OIDCTrusts: tr, APIKeyByID: f.keyRepo,
 			OIDCIssuer: iss.URL, OIDCJWKSURL: iss.URL, OIDCHTTPClient: iss.Client()}}
 }
@@ -87,7 +93,12 @@ func (o *oidc792) claims() map[string]any {
 
 func (o *oidc792) sign(t *testing.T, claims map[string]any) string {
 	t.Helper()
-	s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: o.key}, (&jose.SignerOptions{}).WithHeader("kid", "k1"))
+	return o.signKid(t, "k1", claims)
+}
+
+func (o *oidc792) signKid(t *testing.T, kid string, claims map[string]any) string {
+	t.Helper()
+	s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: o.key}, (&jose.SignerOptions{}).WithHeader("kid", kid))
 	require.NoError(t, err)
 	b, err := json.Marshal(claims)
 	require.NoError(t, err)
@@ -101,8 +112,12 @@ func (o *oidc792) sign(t *testing.T, claims map[string]any) string {
 // call sends one MCP request through the real AuthMiddleware and companion
 // handler, as a CI job would.
 func (o *oidc792) call(h http.Handler, bearer, body string) *httptest.ResponseRecorder {
+	return o.callFrom(h, "198.51.100.7:5000", bearer, body)
+}
+
+func (o *oidc792) callFrom(h http.Handler, addr, bearer, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/companion", strings.NewReader(body))
-	req.RemoteAddr = "198.51.100.7:5000"
+	req.RemoteAddr = addr
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -184,4 +199,23 @@ func TestCompanionOIDC792_LockoutAndPerKeyLimit(t *testing.T) {
 	}
 	allowed, _ := lock.Allowed("198.51.100.7")
 	assert.False(t, allowed, "refused tokens count toward the lockout")
+}
+
+// Design 27 §7, found at review 2026-12-23 (the #792 acceptance audit):
+// go-oidc fetches the key set again for every token no cached key verifies, so
+// a caller without a credential made the daemon send GitHub one request per
+// request it received. The per-address lockout does not bound many addresses.
+func TestCompanionOIDC792_UnknownKeyIDsCannotMakeTheDaemonFetchAtWill(t *testing.T) {
+	o := newOIDC792(t)
+	h := AuthMiddleware(o.cfg)(http.HandlerFunc(o.f.srv.CompanionMCPHandler))
+	good := o.sign(t, o.claims())
+	require.Equal(t, http.StatusOK, o.call(h, good, whoami792).Code)
+
+	for i := 1; i <= 20; i++ {
+		tok := o.signKid(t, fmt.Sprintf("made-up-%d", i), o.claims())
+		rec := o.callFrom(h, fmt.Sprintf("203.0.113.%d:5000", i), tok, whoami792)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+	}
+	assert.Equal(t, int64(1), o.fetches.Load(), "JWKS fetches")
+	assert.Equal(t, http.StatusOK, o.call(h, good, whoami792).Code, "the cached keys still serve a valid token")
 }

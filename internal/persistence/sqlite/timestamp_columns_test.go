@@ -17,6 +17,7 @@ var notTimestampColumns = map[string]string{
 	"control_plane_proposals.blast_radius":         "text",
 	"fixit_sessions.last_envelope":                 "JSON text",
 	"forge_pr_review_state.last_reviewed_head_sha": "a commit sha",
+	"missions.limit_notice_day":                    "a fixed-width YYYY-MM-DD key, compared for equality only (GitHub #1230)",
 	"project_ingest_queue.last_error":              "error text",
 	"task_scratchpads.last_execution_id":           "an id",
 	"tasks.last_error":                             "error text",

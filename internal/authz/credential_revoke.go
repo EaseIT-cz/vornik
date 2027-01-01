@@ -52,7 +52,10 @@ func (a *Accounts) RevokeCredential(ctx context.Context, keyID string, actor Act
 	if err := a.keys.Revoke(ctx, keyID); err != nil {
 		return fmt.Errorf("authz: revoke credential: %w", err)
 	}
-	// From here the key is dead whatever happens next.
+	// From here the key is dead whatever happens next, also the caller's
+	// deadline, which the wait for the disk may have used up.
+	ctx, cancel := afterChange(ctx)
+	defer cancel()
 	sessionErr := a.repo.RevokeSessionsForCredential(ctx, keyID)
 
 	// Audited before the session error is returned: the key revocation

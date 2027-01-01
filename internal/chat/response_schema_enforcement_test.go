@@ -415,7 +415,7 @@ func TestUnwrapEmitResultToolCall(t *testing.T) {
 				},
 			},
 		}
-		if !unwrapEmitResultToolCall(resp, "writer_result") {
+		if !unwrapAnswerCall(resp, "writer_result") {
 			t.Fatal("expected unwrap to fire on matching name")
 		}
 		got := resp.Choices[0]
@@ -447,7 +447,7 @@ func TestUnwrapEmitResultToolCall(t *testing.T) {
 				},
 			},
 		}
-		if unwrapEmitResultToolCall(resp, "writer_result") {
+		if unwrapAnswerCall(resp, "writer_result") {
 			t.Error("non-matching tool name must not unwrap")
 		}
 		if resp.Choices[0].Message.Content != "" {
@@ -480,27 +480,27 @@ func TestUnwrapEmitResultToolCall(t *testing.T) {
 				},
 			},
 		}
-		if unwrapEmitResultToolCall(resp, "writer_result") {
+		if unwrapAnswerCall(resp, "writer_result") {
 			t.Error("multi-tool-call response must not be unwrapped")
 		}
 	})
 
 	t.Run("empty name → no-op", func(t *testing.T) {
 		resp := &ChatResponse{}
-		if unwrapEmitResultToolCall(resp, "") {
+		if unwrapAnswerCall(resp, "") {
 			t.Error("empty name must short-circuit to no-op")
 		}
 	})
 
 	t.Run("nil response → no-op", func(t *testing.T) {
-		if unwrapEmitResultToolCall(nil, "writer_result") {
+		if unwrapAnswerCall(nil, "writer_result") {
 			t.Error("nil response must short-circuit to no-op")
 		}
 	})
 
 	t.Run("zero choices → no-op (defensive)", func(t *testing.T) {
 		resp := &ChatResponse{}
-		if unwrapEmitResultToolCall(resp, "writer_result") {
+		if unwrapAnswerCall(resp, "writer_result") {
 			t.Error("empty Choices must short-circuit to no-op")
 		}
 	})
@@ -520,7 +520,7 @@ func TestUnwrapEmitResultToolCall(t *testing.T) {
 				{Message: Message{Content: "alt"}},
 			},
 		}
-		if unwrapEmitResultToolCall(resp, "emit_result") {
+		if unwrapAnswerCall(resp, "emit_result") {
 			t.Error("multi-choice response must not be unwrapped (single-choice contract)")
 		}
 	})
@@ -544,44 +544,11 @@ func TestUnwrapEmitResultToolCall(t *testing.T) {
 				},
 			}},
 		}
-		if !unwrapEmitResultToolCall(resp, "emit_result") {
+		if !unwrapAnswerCall(resp, "emit_result") {
 			t.Fatal("empty-args unwrap should still fire")
 		}
 		if resp.Choices[0].Message.Content != "{}" {
 			t.Errorf("empty-args content = %q, want %q", resp.Choices[0].Message.Content, "{}")
-		}
-	})
-
-	t.Run("preserves coexisting text content", func(t *testing.T) {
-		// Anthropic spec allows a text block before tool_use.
-		// Preserve it as a suffix so the operator can still see
-		// model prose during debugging without breaking the JSON
-		// parser at the head of Content.
-		resp := &ChatResponse{
-			Choices: []struct {
-				Index        int     `json:"index"`
-				Message      Message `json:"message"`
-				FinishReason string  `json:"finish_reason"`
-			}{{
-				Message: Message{
-					Content: "I will emit my answer now.",
-					ToolCalls: []ToolCall{{
-						Function: FunctionCall{Name: "emit_result", Arguments: `{"ok":true}`},
-					}},
-				},
-			}},
-		}
-		if !unwrapEmitResultToolCall(resp, "emit_result") {
-			t.Fatal("unwrap should fire")
-		}
-		got := resp.Choices[0].Message.Content
-		// JSON must come first (jq parser tolerates trailing text
-		// when the leading char is `{`).
-		if !strings.HasPrefix(got, `{"ok":true}`) {
-			t.Errorf("content must lead with JSON; got: %q", got)
-		}
-		if !strings.Contains(got, "I will emit my answer now.") {
-			t.Errorf("pre-existing text must be preserved; got: %q", got)
 		}
 	})
 }
@@ -741,13 +708,8 @@ func TestClaudeSubscription_Complete_UnwrapsEmitResultEndToEnd(t *testing.T) {
 // TestClaudeSubscription_BuildRequestBody_JSONSchemaCoexistsWithCallerTools
 // — when the caller already passed tools (the agent harness's
 // file_read / file_write / run_shell), the synthetic emit_result tool
-// must coexist with them, not replace them. Tool_choice still pins
-// to emit_result so the model emits the final answer via the
-// synthetic tool while having access to the caller's tools for any
-// intermediate work the model decides to do. (Anthropic's tool_choice
-// = specific tool DOES allow other tools to be called too on
-// preceding turns; the forcing only constrains the final turn that
-// produces stop_reason=end_turn.)
+// must coexist with them, not replace them. It is not forced then
+// (TestClaude1266_TheCallersToolsStayUsable).
 func TestClaudeSubscription_BuildRequestBody_JSONSchemaCoexistsWithCallerTools(t *testing.T) {
 	c := NewClaudeSubscriptionClient("claude-sonnet-4-6")
 	callerTools := []Tool{{

@@ -19,19 +19,40 @@ const ClientSuppliedAuthorKey = "clientSuppliedAuthor"
 // metadata the label must join is not a JSON object.
 var ErrClientAuthorMetadata = errors.New("metadata must be a JSON object when an author label is given")
 
+// SessionUserID is the account of a person signed in in a browser, else "".
+func SessionUserID(ctx context.Context) string {
+	if id := IdentityFromContext(ctx); id != nil {
+		uid, _ := id.Extra[auth.ExtraSessionUserID].(string)
+		return uid
+	}
+	return ""
+}
+
 // RequestPrincipal names who the server authenticated for this request,
-// never with a bearer secret: "session:<users.id>" for a browser session,
+// never with a bearer secret: "console:<users.id>" for a browser session,
 // else "api_key_id:<id>" for a DB key, else "api_key_sha256:<16 hex>" for a
-// static key, else "" (auth off and no credential presented). It never
-// returns Identity.Subject, which for a static key IS the key.
+// static key, else "" (auth off and no credential presented). Every record of
+// who did or decided something asks this function: the ones that did not gave
+// all signed-in people one name (GitHub #1442).
 // Design: task-lifecycle-conversational-design.md §17 (GitHub #432).
 func RequestPrincipal(ctx context.Context) string {
-	if id := IdentityFromContext(ctx); id != nil && id.Extra != nil {
-		if uid, _ := id.Extra[auth.ExtraSessionUserID].(string); uid != "" {
-			return "session:" + uid
-		}
+	if uid := SessionUserID(ctx); uid != "" {
+		return ConsolePrincipal(uid)
 	}
 	return apiKeyPrincipalFromContext(ctx)
+}
+
+// ConsolePrincipal is the name RequestPrincipal gives the account of a person
+// signed in in a browser, for a caller that already holds the account's id.
+func ConsolePrincipal(userID string) string { return persistence.ConsolePrincipalPrefix + userID }
+
+// adminRecordName is RequestPrincipal for the audit row of an admin route,
+// where an installation without sign-in is "anonymous-admin".
+func adminRecordName(ctx context.Context) string {
+	if p := RequestPrincipal(ctx); p != "" {
+		return p
+	}
+	return "anonymous-admin"
 }
 
 // IsAgentKey reports whether the request authenticated with a credential the

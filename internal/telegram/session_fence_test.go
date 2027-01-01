@@ -99,3 +99,15 @@ func TestTelegramFence_SnapshotIsNeitherLoadedNorWrittenWithAPersister(t *testin
 		t.Fatal("a snapshot was written although the database holds the sessions")
 	}
 }
+
+// An erasure run by vornikctl takes a missing folder for another host and
+// leaves the request open, so the daemon makes the folder although it writes
+// no snapshot there. Found by test/e2e/journeys TestErase, GitHub #1381.
+func TestTelegramFence_TheSavesFolderExistsBeforeTheFirstSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "telegram")
+	b, _, _ := fencedBot(t, BotConfig{SessionPath: filepath.Join(dir, "sessions.json")})
+	b.restoreConversations()
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		t.Fatalf("the folder of telegram.session_path was not made: %v", err)
+	}
+}

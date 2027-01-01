@@ -124,6 +124,9 @@ type ParsedMessage struct {
 	// comparisons — the channel's allowlist is case-insensitive.
 	From string
 
+	// Recipients are the addresses in To and Cc, in lower case.
+	Recipients []string
+
 	// Subject is the decoded Subject: header. Empty when absent.
 	Subject string
 
@@ -160,7 +163,7 @@ type ParsedMessage struct {
 	// failure notice (GitHub #369), so two machines cannot reply forever.
 	AutoSubmitted bool
 	// AuthResults captures every "Authentication-Results:" header on
-	// the message (multi-hop relays each stamp one) so the slice-3
+	// the message, the topmost first (multi-hop relays each stamp one) so the slice-3
 	// HeaderAuthVerifier can inspect upstream MTA verdicts without
 	// re-doing the DKIM/SPF crypto in-process. Empty when the
 	// upstream relay didn't stamp the header.
@@ -215,6 +218,7 @@ func ParseRFC5322(raw []byte) (ParsedMessage, error) {
 			out.From = strings.ToLower(addr.Address)
 		}
 	}
+	out.Recipients = recipients(msg.Header)
 	if d, err := mail.ParseDate(msg.Header.Get("Date")); err == nil {
 		out.Date = d
 	}

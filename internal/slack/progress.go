@@ -75,13 +75,20 @@ func (c *Channel) beginProgressSignal(ctx context.Context, sessionID string) {
 	if c.progress == nil {
 		c.progress = make(map[string]*progressSignal)
 	}
-	// A second turn on the same session while one is pending: disarm the older signal
-	// so the map never holds an orphan whose placeholder nobody will delete.
-	if prev, ok := c.progress[sessionID]; ok {
-		c.finishProgressSignal(ctx, sessionID, prev)
+	// A second turn on the same session while one is pending: take the older
+	// signal out of the map so the map never holds an orphan whose placeholder
+	// nobody will delete, but do NOT disarm it here — finishProgressSignal
+	// deletes the old placeholder over the network, and holding progressMu
+	// for that would block every other session's progress signal.
+	var prev *progressSignal
+	if old, ok := c.progress[sessionID]; ok {
+		prev = old
 	}
 	c.progress[sessionID] = sig
 	c.progressMu.Unlock()
+	if prev != nil {
+		c.finishProgressSignal(ctx, sessionID, prev)
+	}
 
 	// Deliberately NOT counted in inFlight. The timer sleeps for the whole progress
 	// delay, so counting it would make Stop — and every test's waitInFlight — block for
@@ -143,8 +150,8 @@ func (c *Channel) clearProgressSignal(ctx context.Context, sessionID string) {
 }
 
 // finishProgressSignal disarms a signal and deletes its placeholder if one was posted.
-// Callers must have already removed it from the map (or be holding progressMu while
-// replacing it) so the cleanup runs exactly once.
+// Callers must have already removed it from the map, so the cleanup runs
+// exactly once and never runs while progressMu is held.
 func (c *Channel) finishProgressSignal(ctx context.Context, sessionID string, sig *progressSignal) {
 	sig.mu.Lock()
 	if sig.finished {

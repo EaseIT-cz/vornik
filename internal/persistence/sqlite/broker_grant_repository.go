@@ -224,21 +224,21 @@ func (r *BrokerGrantRepository) List(ctx context.Context, f persistence.BrokerGr
 
 // SetPaused implements persistence.BrokerGrantRepository.
 func (r *BrokerGrantRepository) SetPaused(ctx context.Context, id string, paused bool) error {
-	return grantTransitionErr(r.db.ExecContext(ctx,
-		`UPDATE broker_standing_grants SET paused = ? WHERE id = ? AND active = 1`, boolInt(paused), id))
+	return flushed(ctx, r.db, grantTransitionErr(r.db.ExecContext(ctx,
+		`UPDATE broker_standing_grants SET paused = ? WHERE id = ? AND active = 1`, boolInt(paused), id)))
 }
 
 // Revoke implements persistence.BrokerGrantRepository.
 func (r *BrokerGrantRepository) Revoke(ctx context.Context, id string, now time.Time) error {
-	return grantTransitionErr(r.db.ExecContext(ctx,
-		`UPDATE broker_standing_grants SET active = 0, revoked_at = ? WHERE id = ? AND active = 1`, sqliteTime(now), id))
+	return flushed(ctx, r.db, grantTransitionErr(r.db.ExecContext(ctx,
+		`UPDATE broker_standing_grants SET active = 0, revoked_at = ? WHERE id = ? AND active = 1`, sqliteTime(now), id)))
 }
 
 // Suspend implements persistence.BrokerGrantRepository.
 func (r *BrokerGrantRepository) Suspend(ctx context.Context, id string, now time.Time) (bool, error) {
 	n, err := rowsAffected(r.db.ExecContext(ctx,
 		`UPDATE broker_standing_grants SET suspended_at = ? WHERE id = ? AND active = 1 AND suspended_at IS NULL`, sqliteTime(now), id))
-	return n == 1, err
+	return n == 1, flushed(ctx, r.db, err)
 }
 
 // Confirm implements persistence.BrokerGrantRepository.

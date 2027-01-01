@@ -12,6 +12,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
+	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/quality"
 )
 
@@ -57,7 +58,7 @@ func (c *Container) initQualityCollector() {
 	}
 	// Read-only by query (two SELECTs); the guarantee is by-query, not a
 	// read-only connection — instrumentedDB is the shared handle writers use.
-	repo := postgres.NewQualityRepository(c.instrumentedDB())
+	repo := c.qualityRepository()
 	// swarmOf runs on the state-collector goroutine (refreshQualityMetrics).
 	// Registry.GetProject is RLock-guarded and returns a pointer to a Project
 	// that config hot-reload replaces (new map) rather than mutating in place
@@ -75,6 +76,22 @@ func (c *Container) initQualityCollector() {
 		TaskMinSample: qualityTaskMinSample,
 	})
 	c.Logger.Info().Msg("quality metrics collector started")
+}
+
+// qualityStore reads the quality aggregates and the percentiles of the
+// cost-tuning detector.
+type qualityStore interface {
+	quality.Repo
+	RolePercentiles(ctx context.Context, since time.Time, projectIDs, swarmIDs []string) ([]quality.SwarmRolePercentile, error)
+}
+
+// qualityRepository is the reader for the active database. It was the Postgres
+// one on every database until GitHub #1349.
+func (c *Container) qualityRepository() qualityStore {
+	if c.backend != nil && c.backend.Driver == "sqlite" {
+		return sqlite.NewQualityRepository(c.instrumentedDB())
+	}
+	return postgres.NewQualityRepository(c.instrumentedDB())
 }
 
 // refreshQualityMetrics recomputes both quality tiers over the rolling window

@@ -12,7 +12,7 @@ import (
 // TestComputeCacheSummary_HeadlineAndPerRowRatios — the spend dashboard's
 // headline cache surface (Cache Hit Ratio + $ saved tile) and per-row
 // cache columns flow from one helper so the math stays consistent across
-// the page. The ratio is cache_read / (cache_read + prompt_tokens); 0%
+// the page. The ratio is cache_read over all input, writes included; 0%
 // when no cache reads happened.
 func TestComputeCacheSummary_HeadlineAndPerRowRatios(t *testing.T) {
 	roleRows := []RoleModelSpendRow{
@@ -25,13 +25,13 @@ func TestComputeCacheSummary_HeadlineAndPerRowRatios(t *testing.T) {
 	rolesDecorated, totalCreation, totalRead, hitRatioPct := computeCacheHeadline(roleRows)
 
 	// 100 + 0 = 100 cache_creation; 800 + 0 = 800 cache_read.
-	// Hit ratio = 800 / (800 + 200 + 500) = 800 / 1500 = 53.33...%
+	// Hit ratio = 800 / (800 + 100 + 200 + 500) = 50%
 	assert.Equal(t, int64(100), totalCreation)
 	assert.Equal(t, int64(800), totalRead)
-	assert.InDelta(t, 53.333, hitRatioPct, 0.01)
+	assert.InDelta(t, 50.0, hitRatioPct, 0.01)
 
-	// First row hit ratio = 800 / (800 + 200) = 80%
-	assert.InDelta(t, 80.0, rolesDecorated[0].CacheHitRatioPct, 0.001)
+	// First row hit ratio = 800 / (800 + 100 + 200) = 72.7%
+	assert.InDelta(t, 72.727, rolesDecorated[0].CacheHitRatioPct, 0.001)
 	// Second row has no cache reads — must be 0%, not NaN.
 	assert.Equal(t, 0.0, rolesDecorated[1].CacheHitRatioPct)
 }
@@ -40,11 +40,11 @@ func TestComputeCacheSummary_HeadlineAndPerRowRatios(t *testing.T) {
 // that protects the per-source / per-project row decoration. Empty rows
 // must produce 0%, not NaN.
 func TestDecorateCacheRatioPct_BoundaryCases(t *testing.T) {
-	assert.Equal(t, 0.0, decorateCacheRatioPct(0, 0))
-	assert.Equal(t, 0.0, decorateCacheRatioPct(-1, -1))
-	assert.InDelta(t, 75.0, decorateCacheRatioPct(100, 300), 0.001)
-	assert.InDelta(t, 100.0, decorateCacheRatioPct(0, 500), 0.001)
-	assert.InDelta(t, 0.0, decorateCacheRatioPct(500, 0), 0.001)
+	assert.Equal(t, 0.0, decorateCacheRatioPct(0, 0, 0))
+	assert.Equal(t, 0.0, decorateCacheRatioPct(-1, 0, -1))
+	assert.InDelta(t, 75.0, decorateCacheRatioPct(50, 50, 300), 0.001)
+	assert.InDelta(t, 100.0, decorateCacheRatioPct(0, 0, 500), 0.001)
+	assert.InDelta(t, 0.0, decorateCacheRatioPct(500, 0, 0), 0.001)
 }
 
 // TestComputeCacheSummary_AllZeroNoNaN — guard against divide-by-zero.

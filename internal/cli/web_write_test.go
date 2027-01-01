@@ -129,3 +129,25 @@ func TestWebWriteResolve_NotResolvable(t *testing.T) {
 		t.Errorf("error should be friendly, not the raw sentinel: %s", msg)
 	}
 }
+
+type auditSpy1541 struct {
+	persistence.AdminAuditRepository
+	rows []*persistence.AdminAuditEntry
+}
+
+func (a *auditSpy1541) Insert(_ context.Context, e *persistence.AdminAuditEntry) error {
+	a.rows = append(a.rows, e)
+	return nil
+}
+
+// GitHub #1541: the help said "writes an audit row"; none was written.
+func TestWebWriteResolve1541_LeavesAnAuditRow(t *testing.T) {
+	audit := &auditSpy1541{}
+	if err := auditWebWriteResolve(context.Background(), audit, "sub-1", "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.rows) != 1 || audit.rows[0].Action != "web_write.resolve" || audit.rows[0].Target != "sub-1" ||
+		audit.rows[0].Principal == "" || audit.rows[0].After != `{"status":"failed"}` {
+		t.Fatalf("rows = %+v", audit.rows)
+	}
+}

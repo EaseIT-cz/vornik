@@ -27,6 +27,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -457,5 +459,5 @@ func truncateForLog(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return textutil.TruncateBytes(s, n-1) + "…"
 }

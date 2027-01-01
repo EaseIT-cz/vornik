@@ -98,7 +98,7 @@ models:
 		strings.NewReader(`{"model":"ollama/gpt-oss:120b","messages":[{"role":"user","content":"x"}]}`))
 	req.Header.Set("X-Vornik-Project-ID", "proj-ollama-cloud")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	// recordChatAPIAudit runs in a fire-and-forget goroutine after the

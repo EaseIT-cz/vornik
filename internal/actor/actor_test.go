@@ -83,7 +83,7 @@ func TestPromotable(t *testing.T) {
 			t.Errorf("%s must be promotable to a person", a)
 		}
 	}
-	never := []Actor{Autonomy, CrossProjectCall, Counterfactual, KGExtraction, Anonymous("install")}
+	never := []Actor{Autonomy, Mission, CrossProjectCall, Counterfactual, KGExtraction, Anonymous("install")}
 	for _, a := range never {
 		if a.Promotable() {
 			t.Errorf("%s must NEVER be promotable — §3.2 depends on it", a)
@@ -109,7 +109,7 @@ func TestSystemIsNotZero(t *testing.T) {
 // fail anywhere, it would silently mint a new leaderboard row.
 func TestWellKnownSystemActorsAreValid(t *testing.T) {
 	for _, a := range []Actor{
-		Autonomy, CrossProjectCall, Counterfactual,
+		Autonomy, Mission, CrossProjectCall, Counterfactual,
 		KGExtraction, MemoryTitler, TaskNarrator, MemoryNarrative,
 	} {
 		parsed, err := Parse(a.String())

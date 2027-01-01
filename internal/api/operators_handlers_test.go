@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // stubOperatorProfileRepo is the api-side counterpart of the
@@ -54,6 +55,9 @@ func (s *stubOperatorProfileRepo) Get(_ context.Context, id string) (*persistenc
 	}
 	cp := *row
 	return &cp, nil
+}
+func (s *stubOperatorProfileRepo) SetKey(ctx context.Context, id, key, value string) error {
+	return repotest.SetProfileKey(ctx, s, id, key, value)
 }
 func (s *stubOperatorProfileRepo) Upsert(_ context.Context, p *persistence.OperatorProfile) error {
 	s.mu.Lock()

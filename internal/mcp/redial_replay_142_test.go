@@ -84,6 +84,27 @@ func TestExecute_MutatingCallWithALostResponseIsNotReplayed(t *testing.T) {
 	require.Equal(t, int64(1), replays.Load())
 }
 
+// GitHub #1256 (2026-12-24): the replay decision uses the same verdict, so a
+// write whose name also holds a read verb was repeated after a lost response.
+func TestExecute_WriteWithAReadWordIsNotReplayed(t *testing.T) {
+	for _, tool := range []string{"delete_search_index", "execute_query"} {
+		t.Run(tool, func(t *testing.T) {
+			var replays atomic.Int64
+			swapDialSeams(t, func(_ context.Context, cfg ServerConfig, _ zerolog.Logger) (*Client, error) {
+				return countingClient(t, cfg.Name, &replays), nil
+			})
+			dead, delivered := lostResponseStdioClient(t, "db", []Tool{{Name: tool}})
+			mgr := NewManager(zerolog.Nop())
+			mgr.clients["proj"] = map[string]*Client{"db": dead}
+
+			_, err := mgr.Execute(context.Background(), "proj", "mcp__db__"+tool, `{}`)
+			<-delivered
+			require.Error(t, err)
+			require.Equal(t, int64(0), replays.Load(), "%s ran a second time after a lost response", tool)
+		})
+	}
+}
+
 // The read path keeps its replay: a read whose response was lost is safe to
 // ask again, and that is what the 2026-08-05 redial fix was for.
 func TestExecute_ReadCallWithALostResponseIsReplayed(t *testing.T) {

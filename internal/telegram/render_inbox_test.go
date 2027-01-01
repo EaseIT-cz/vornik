@@ -21,12 +21,13 @@ func makeBotWithTaskRepo(t *testing.T, repo persistence.TaskRepository) *Bot {
 		t.Fatalf("NewBot: %v", err)
 	}
 	bot.taskRepo = repo
+	bot.SetTaskTextScrubber(scrubber497(t))
 	return bot
 }
 
 func TestRenderInbox_NoRepo(t *testing.T) {
 	bot := makeBotWithTaskRepo(t, nil)
-	got, err := bot.renderInbox(context.Background(), 0)
+	got, err := bot.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -42,7 +43,7 @@ func TestRenderInbox_ListError(t *testing.T) {
 		},
 	}
 	bot := makeBotWithTaskRepo(t, repo)
-	if _, err := bot.renderInbox(context.Background(), 0); err == nil {
+	if _, err := bot.renderInbox(context.Background(), 0, 0); err == nil {
 		t.Errorf("expected error on list failure")
 	}
 }
@@ -54,7 +55,7 @@ func TestRenderInbox_Empty(t *testing.T) {
 		},
 	}
 	bot := makeBotWithTaskRepo(t, repo)
-	got, err := bot.renderInbox(context.Background(), 0)
+	got, err := bot.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestRenderInbox_WithTasks(t *testing.T) {
 		},
 	}
 	bot := makeBotWithTaskRepo(t, repo)
-	got, err := bot.renderInbox(context.Background(), 0)
+	got, err := bot.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

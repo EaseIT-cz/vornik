@@ -8,7 +8,7 @@ package reminders
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"sort"
 	"strings"
@@ -18,6 +18,7 @@ import (
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/deliverables"
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/report"
@@ -43,6 +44,12 @@ type CompletionNotifier struct {
 	artifactReader ReminderArtifactReader
 	fileResolver   ReminderFileSenderResolver
 	childLister    ReminderChildTaskLister
+
+	// tasks and executions tell ReleaseEnded how a task ended (#1258).
+	tasks      TaskReader
+	executions ExecutionReader
+	// lateSendTimeout is the constant of that name; a test shortens it.
+	lateSendTimeout time.Duration
 
 	// disclosure applies the Art 50 notice to the push (design 2026-07-28
 	// §11.4, GitHub #342). Nil discloses with the compiled defaults.
@@ -74,9 +81,9 @@ type ReminderFileSender interface {
 }
 
 // ReminderFileSenderResolver binds a durable reminder destination to its
-// channel-specific file sender.
+// channel-specific file sender. person is the reminder's operator.
 type ReminderFileSenderResolver interface {
-	ResolveReminderFileSender(channel, channelRef string) ReminderFileSender
+	ResolveReminderFileSender(channel, channelRef, person string) ReminderFileSender
 }
 
 // CompletionOption adds optional scheduled-output delivery without changing
@@ -113,7 +120,7 @@ func NewCompletionNotifier(repo persistence.ReminderRepository, resolver Channel
 	if clock == nil {
 		clock = time.Now
 	}
-	n := &CompletionNotifier{repo: repo, resolver: resolver, auditRepo: auditRepo, logger: logger, clock: clock}
+	n := &CompletionNotifier{repo: repo, resolver: resolver, auditRepo: auditRepo, logger: logger, clock: clock, lateSendTimeout: lateSendTimeout}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(n)
@@ -137,39 +144,90 @@ func (n *CompletionNotifier) NotifyTaskCompleted(ctx context.Context, task *pers
 	if !ok {
 		return // not ours, already delivered, or a duplicate/HA callback
 	}
+	n.deliverOutcome(ctx, rem, task, outcome{success: success, message: message})
+}
+
+// outcome is what a person is told about an ended task.
+type outcome struct {
+	success bool
+	message string
+	// unknown: the rows do not say whether the task succeeded, so the message
+	// is a fixed sentence that claims neither. success is then false.
+	unknown bool
+	// late: the task's own notice never came (ReleaseEnded). The message says
+	// so, each send has a time limit, and a recurring reminder whose next slot
+	// has passed waits for the following one, so that reminders released
+	// together do not all fire at once.
+	late bool
+}
+
+// lateSendTimeout bounds each send of a late outcome. The sweep sends one
+// after another inside the heartbeat, and a channel's client may have no limit
+// of its own.
+const lateSendTimeout = time.Minute
+
+func (n *CompletionNotifier) sendContext(ctx context.Context, late bool) (context.Context, context.CancelFunc) {
+	if !late {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, n.lateSendTimeout)
+}
+
+// deliverOutcome sends and finalizes the outcome of a task whose reminder the
+// caller has claimed, and reports whether it was sent.
+func (n *CompletionNotifier) deliverOutcome(ctx context.Context, rem *persistence.Reminder, task *persistence.Task, o outcome) bool {
+	success, message := o.success, o.message
 	if n.resolver == nil {
 		n.undeliverable(ctx, rem, task.ID, "no_resolver", "no channel resolver wired")
-		return
+		return false
 	}
 	ch := conversation.ResolveForSession(n.resolver, rem.Channel, rem.ChannelRef)
 	if ch == nil {
 		n.undeliverable(ctx, rem, task.ID, "channel_not_configured", "channel "+rem.Channel+" not configured")
-		return
+		return false
+	}
+	if !personMayRead(ch, rem) {
+		n.undeliverable(ctx, rem, task.ID, "no_access", noAccess)
+		return false
 	}
 	// A failure's message is the executor's error text: it takes the
 	// session's view (#497 L3). A success's is the deliverable (L4).
-	if !success {
+	if !success && !o.unknown {
 		message = chatview.ForSession(ctx, ch, rem.ChannelRef, n.taskTextScrub)(message)
 	}
 	body := scheduledUpdateBody(rem, task, success, message)
+	if o.unknown {
+		body = "About your scheduled update \"" + label(rem) + "\": " + message
+	}
 	if success {
-		if err := n.deliverOutputArtifacts(ctx, rem, task); err != nil {
+		fileCtx, cancel := n.sendContext(ctx, o.late)
+		note, err := n.deliverOutputArtifacts(fileCtx, rem, task)
+		cancel()
+		if note != "" {
+			body += "\n\n" + note
+		}
+		if err != nil {
 			// The completion itself is still useful and must not get stranded in
 			// `firing` merely because a file upload failed. Tell the operator
 			// plainly so they can ask send_artifact to retry.
-			body += "\n\n⚠️ The report file could not be attached: " + firstLine(err.Error())
+			body += "\n\n⚠️ Not every report file could be attached: " + firstLine(err.Error())
 			n.logger.Warn().Err(err).Str("reminder_id", rem.ID).Str("task_id", task.ID).
 				Msg("reminders: output artifact delivery failed")
 		}
 	}
+	if o.late {
+		body += lateNote(task)
+	}
 	// Art 50: footer on email, notice-first on per-session chats (GitHub #342).
-	if _, err := conversation.SendDisclosed(ctx, n.disclosure, ch, conversation.ChannelMessage{
-		SessionID: rem.ChannelRef, Text: body, Timestamp: n.clock(),
-	}, true); err != nil {
+	sendCtx, cancel := n.sendContext(ctx, o.late)
+	defer cancel()
+	msg := conversation.ChannelMessage{SessionID: rem.ChannelRef, Text: body, Timestamp: n.clock(), ChannelSpecific: addressTo(rem)}
+	msg.NameTask(task.ID)
+	if _, err := conversation.SendDisclosed(sendCtx, n.disclosure, ch, msg, true); err != nil {
 		metricTaskDeliverErrors.Inc()
 		n.markErrored(ctx, rem.ID, err.Error())
 		n.logger.Warn().Err(err).Str("reminder_id", rem.ID).Msg("reminders: task-kind send failed")
-		return
+		return false
 	}
 	terminal := !rem.IsRecurring()
 	if rem.IsRecurring() && rem.RecurrenceUntil != nil {
@@ -182,7 +240,14 @@ func (n *CompletionNotifier) NotifyTaskCompleted(ctx context.Context, task *pers
 			terminal = true
 		}
 	}
-	if ferr := n.repo.FinalizeDelivery(ctx, rem.ID, task.ID, terminal); ferr != nil {
+	var nextFireAt *time.Time
+	if o.late && !terminal && rem.FireAt.Before(n.clock()) {
+		// A corrupt cron keeps the past slot: the next fire expires the row.
+		if next, nerr := NextFireAt(rem.CronExpr, n.clock()); nerr == nil {
+			nextFireAt = &next
+		}
+	}
+	if ferr := n.repo.FinalizeDelivery(ctx, rem.ID, task.ID, terminal, nextFireAt); ferr != nil {
 		n.logger.Warn().Err(ferr).Str("reminder_id", rem.ID).Msg("reminders: finalize_delivery failed after send")
 	}
 	metricTaskDelivered.WithLabelValues(boolLabel(success)).Inc()
@@ -198,6 +263,7 @@ func (n *CompletionNotifier) NotifyTaskCompleted(ctx context.Context, task *pers
 			After: `{"task_id":"` + task.ID + `","success":` + boolLabel(success) + `}`,
 		})
 	}
+	return true
 }
 
 // undeliverable records a task-kind outcome that has nowhere to go: a Warn,
@@ -238,31 +304,40 @@ func (n *CompletionNotifier) markErrored(ctx context.Context, reminderID, msg st
 // shipped nine files instead of two.
 //
 // Input and intermediate artifacts stay private to the task; only OUTPUT is
-// ever forwarded.
-func (n *CompletionNotifier) deliverOutputArtifacts(ctx context.Context, rem *persistence.Reminder, task *persistence.Task) error {
+// ever forwarded. A workflow that names its deliverables sends only those; note
+// then says what stayed with the task (GitHub #401, design §12).
+func (n *CompletionNotifier) deliverOutputArtifacts(ctx context.Context, rem *persistence.Reminder, task *persistence.Task) (note string, err error) {
 	if n == nil || n.artifactRepo == nil || n.artifactReader == nil || n.fileResolver == nil || rem == nil || task == nil {
-		return nil
+		return "", nil
 	}
-	sender := n.fileResolver.ResolveReminderFileSender(rem.Channel, rem.ChannelRef)
+	sender := n.fileResolver.ResolveReminderFileSender(rem.Channel, rem.ChannelRef, rem.OperatorID)
 	if sender == nil {
 		// Not an error — a channel may have no attachment surface — but it is
 		// not nothing either. The operator gets the text body and never learns
 		// the report existed, so say so where an operator can find it.
 		n.logger.Info().Str("reminder_id", rem.ID).Str("channel", rem.Channel).
 			Msg("reminders: channel has no file sender; scheduled report not attached")
-		return nil
+		return "", nil
 	}
 
-	for _, artifact := range n.collectTreeOutputs(ctx, task) {
+	// One file that cannot be sent (over the mail size limit, say) must not
+	// hold back the others.
+	var failed []string
+	files, note := n.collectTreeOutputs(ctx, task)
+	for _, artifact := range files {
 		data, err := n.artifactReader.Retrieve(ctx, artifact.ID)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", artifact.Name, err)
+			failed = append(failed, "read "+artifact.Name+": "+firstLine(err.Error()))
+			continue
 		}
 		if err := sender.SendArtifactFile(ctx, artifact.Name, bytes.NewReader(data), "Scheduled report: "+artifact.Name); err != nil {
-			return fmt.Errorf("send %s: %w", artifact.Name, err)
+			failed = append(failed, "send "+artifact.Name+": "+firstLine(err.Error()))
 		}
 	}
-	return nil
+	if len(failed) > 0 {
+		return note, errors.New(strings.Join(failed, "; "))
+	}
+	return note, nil
 }
 
 // maxReminderTreeTasks bounds the descendant walk. A reminder that fans out
@@ -276,7 +351,9 @@ const maxReminderTreeTasks = 64
 // Best-effort by design: a failure to walk the tree or to list one task's
 // artifacts must not strand the completion notice, which is the useful part.
 // Anything skipped is logged rather than silently dropped.
-func (n *CompletionNotifier) collectTreeOutputs(ctx context.Context, root *persistence.Task) []*persistence.Artifact {
+func (n *CompletionNotifier) collectTreeOutputs(ctx context.Context, root *persistence.Task) ([]*persistence.Artifact, string) {
+	selector := deliverables.Selector{Tasks: n.tasks, Runs: n.executions, Files: n.artifactRepo, Logger: n.logger}
+	var tree deliverables.Tree
 	var out []*persistence.Artifact
 	seenArtifact := map[string]bool{}
 	seenTask := map[string]bool{}
@@ -291,12 +368,13 @@ func (n *CompletionNotifier) collectTreeOutputs(ctx context.Context, root *persi
 		seenTask[cur.ID] = true
 
 		taskID := cur.ID
-		artifacts, err := n.artifactRepo.List(ctx, persistence.ArtifactFilter{TaskID: &taskID, PageSize: 100})
+		selected, err := selector.ForTask(ctx, taskID, 100)
 		if err != nil {
 			n.logger.Warn().Err(err).Str("task_id", taskID).
 				Msg("reminders: listing output artifacts failed; continuing with the rest of the tree")
 		}
-		for _, a := range artifacts {
+		tree.Add(taskID, selected)
+		for _, a := range selected.Files {
 			if a == nil || a.ArtifactClass != persistence.ArtifactClassOutput {
 				continue
 			}
@@ -330,7 +408,7 @@ func (n *CompletionNotifier) collectTreeOutputs(ctx context.Context, root *persi
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out
+	return out, tree.Note()
 }
 
 // scheduledUpdateBody renders the delivery message. See design §4.4.

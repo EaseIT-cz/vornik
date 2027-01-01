@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 	"vornik.io/vornik/internal/aimark"
+	"vornik.io/vornik/internal/artifacts"
 
 	"github.com/rs/zerolog"
 
@@ -48,7 +49,6 @@ import (
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/report"
 )
 
 // channelName is the stable identifier surfaced as
@@ -170,13 +170,18 @@ type Config struct {
 	// supplies the daemon's ArtifactRepository.
 	ArtifactRepo persistence.ArtifactRepository
 
+	// ArtifactFiles finds an outbound attachment that is not on this disk
+	// (S3). Nil: local files only.
+	ArtifactFiles artifacts.FileSource
+
 	// AttachmentStoreDir is the on-disk directory under which
 	// per-message attachment files land. Empty disables attachment
 	// persistence (same effect as nil ArtifactRepo). Slice-2
 	// wiring sets this from the daemon's data directory.
 	AttachmentStoreDir string
 
-	// AttachmentProjectID scopes attachment Artifact rows. Slice-2
+	// AttachmentProjectID is the mailbox's one project: MayStillRead opens no
+	// other's results. It also scopes attachment Artifact rows. Slice-2
 	// wiring sets this to the email channel's pinned project ID
 	// (one project per daemon, mirroring GitHubApp); slice-3
 	// per-project routing rewires it per inbound.
@@ -302,9 +307,6 @@ type Channel struct {
 	// 25-MiB inbound through the rest of the pipeline.
 	attachmentCap int64
 
-	// taskTextScrub scrubs the follow-up's stored task text (#497).
-	taskTextScrub report.LineScrubber
-
 	recvMu sync.RWMutex
 	recv   conversation.Receiver
 
@@ -317,12 +319,12 @@ type Channel struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*sessionEntry
 
-	// followups tracks per-task auto-resume registrations created
-	// via RegisterFollowup. The executor's CompletionNotifier fan-
-	// out lands on NotifyTaskCompleted; this map is the filter
-	// gate so the channel only fires for tasks created via its
-	// own sessions.
-	followups *followupStore
+	// threadLookup answers who wrote in a thread, and its subject, from a
+	// durable record: sessions is empty after a restart. See SetThreadLookup.
+	threadLookup func(ctx context.Context, sessionID string) (to, subject string)
+	// threadMembers is the durable record of who wrote in a thread. See
+	// SetThreadMembers.
+	threadMembers func(ctx context.Context, sessionID, addr string) (known, member bool)
 
 	// stopCh is closed by Stop to break the poll loop. The Start
 	// goroutine selects on it as well as ctx.Done so callers can
@@ -365,6 +367,11 @@ type sessionEntry struct {
 	LastActivity     time.Time
 	ParticipantCount int
 	participants     map[string]struct{}
+	// lastSender wrote the newest message. A mailbox handles one message at a
+	// time, so during a turn it is the person the turn answers (GitHub #1750).
+	lastSender string
+	// addressed are the recipients of the thread's messages: they may join it.
+	addressed map[string]struct{}
 }
 
 // New constructs a Channel from the given Config. Returns an error
@@ -429,7 +436,6 @@ func New(cfg Config) (*Channel, error) {
 			Now:       clock,
 		},
 		attachmentCap: cfg.AttachmentSizeCapBytes,
-		followups:     newFollowupStore(),
 	}
 	return c, nil
 }
@@ -440,6 +446,25 @@ func (c *Channel) Name() string { return channelName }
 // CanDeliverLater reports true: a finished task reaches this channel through the chat-completion notifier (chatCompletionChannels)
 // (web-chat-design.md §4.2; the service's parity test checks the pairing).
 func (c *Channel) CanDeliverLater() bool { return true }
+
+// MayStillRead reports whether the mailbox still admits the person's address
+// (conversation.MayStillRead, GitHub #1417). A mailbox belongs to one project,
+// so its sender_allowlist is worth that project's results and no other's.
+func (c *Channel) MayStillRead(_, person, projectID string) bool {
+	return (projectID == "" || projectID == c.cfg.AttachmentProjectID) &&
+		c.senders.allows(strings.TrimPrefix(person, channelName+":"))
+}
+
+// senderDomain is what the log says of a sender: enough to correct an
+// allowlist, and not the person's address, which no erasure reaches in a log
+// (GitHub #1542).
+func senderDomain(from string) string {
+	at := strings.LastIndex(from, "@")
+	if at < 0 {
+		return ""
+	}
+	return strings.TrimRight(from[at+1:], "> ")
+}
 
 // Logger returns the channel's logger. Exposed so the wiring that
 // constructs the channel can assert it actually handed one over — a
@@ -485,7 +510,11 @@ func (c *Channel) Start(ctx context.Context, recv conversation.Receiver) error {
 		Password: c.cfg.IMAPPassword,
 		Mailbox:  c.mailbox,
 	}); err != nil {
-		return fmt.Errorf("email channel: IMAP connect: %w", err)
+		if !isTransportError(err) {
+			return fmt.Errorf("email channel: IMAP connect: %w", err)
+		}
+		// Each poll dials again (GitHub #1644).
+		c.logger.Warn().Err(err).Msg("email: the IMAP server cannot be reached; trying again at each poll")
 	}
 	defer func() {
 		if err := c.imap.Close(); err != nil {
@@ -500,7 +529,7 @@ func (c *Channel) Start(ctx context.Context, recv conversation.Receiver) error {
 	c.logger.Info().
 		Str("mailbox", c.mailbox).
 		Dur("poll_interval", c.pollInterval).
-		Msg("email: poll loop entering — IMAP connected, first cycle running")
+		Msg("email: poll loop entering — first cycle running")
 
 	// Run one poll cycle immediately so a test (or the first
 	// post-boot message) doesn't have to wait the full interval
@@ -608,7 +637,19 @@ func (c *Channel) runPollCycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.handleRawMessage(ctx, raw)
+		c.handleRawMessageGuarded(ctx, raw)
+	}
+}
+
+// handleRawMessageGuarded handles one message. One whose handling panicked is
+// marked seen, like one that cannot be parsed: a second look would end the same
+// way (GitHub #1635). A panic in the chat turn itself is that turn's error
+// (dispatcher.ChannelReceiver) and is retried within the bound below.
+func (c *Channel) handleRawMessageGuarded(ctx context.Context, raw RawMessage) {
+	if err := conversation.Guarded(func() error { c.handleRawMessage(ctx, raw); return nil }); err != nil {
+		c.logger.Error().Err(err).Str("uid", raw.UID).Msg("email: a program fault ended the handling of a message; dropping it")
+		c.forgetDeliveryFailure(raw.UID)
+		c.markSeenBestEffort(ctx, raw.UID)
 	}
 }
 
@@ -668,13 +709,13 @@ func (c *Channel) handleRawMessage(ctx context.Context, raw RawMessage) {
 	if !c.senders.allows(parsed.From) {
 		c.logger.Warn().
 			Str("uid", raw.UID).
-			Str("from", parsed.From).
+			Str("from_domain", senderDomain(parsed.From)).
 			Msg("email: sender not on allowlist; dropping")
 		c.markSeenBestEffort(ctx, raw.UID)
 		return
 	}
 	if err := c.verifier.Verify(ctx, parsed); err != nil {
-		c.logger.Warn().Err(err).Str("uid", raw.UID).Str("from", parsed.From).Msg("email: signature verification failed; dropping")
+		c.logger.Warn().Err(err).Str("uid", raw.UID).Str("from_domain", senderDomain(parsed.From)).Msg("email: signature verification failed; dropping")
 		c.markSeenBestEffort(ctx, raw.UID)
 		return
 	}
@@ -684,7 +725,7 @@ func (c *Channel) handleRawMessage(ctx context.Context, raw RawMessage) {
 	if err := enforceAttachmentCap(parsed.Attachments, c.attachmentCap); err != nil {
 		c.logger.Warn().Err(err).
 			Str("uid", raw.UID).
-			Str("from", parsed.From).
+			Str("from_domain", senderDomain(parsed.From)).
 			Int("attachment_count", len(parsed.Attachments)).
 			Msg("email: attachment cap exceeded; dropping")
 		c.markSeenBestEffort(ctx, raw.UID)
@@ -722,7 +763,8 @@ func (c *Channel) handleRawMessage(ctx context.Context, raw RawMessage) {
 	if title == "" {
 		title = "(no subject)"
 	}
-	c.recordSession(msg.SessionID, title, parsed.From, msg.Timestamp)
+	msg.SessionID = c.threadFor(ctx, parsed, raw.UID)
+	c.recordSession(msg.SessionID, title, parsed.From, parsed.Recipients, msg.Timestamp)
 
 	c.recvMu.RLock()
 	recv := c.recv
@@ -836,7 +878,9 @@ func (c *Channel) markSeenBestEffort(ctx context.Context, uid string) {
 //   - else the message's own Message-ID (a new thread)
 //
 // This makes sibling replies to the same root collapse into one
-// session, matching how mail clients display threads.
+// session, matching how mail clients display threads. handleRawMessage then
+// gives a sender who has no part in that thread a session of their own
+// (threadFor, GitHub #1750).
 //
 // Slice 2 addition: when persisted is non-empty, populate
 // ChannelMessage.Attachments with one entry per persisted file —
@@ -1044,15 +1088,25 @@ func threadSessionID(parsed ParsedMessage) string {
 // ChannelSpecific when the caller supplies them; otherwise the
 // thread root from SessionID is used as both.
 func (c *Channel) Send(ctx context.Context, msg conversation.ChannelMessage) (string, error) {
-	return c.sendOutbound(ctx, msg, c.buildOutboundAttachments(ctx, msg.Attachments))
+	files, leftOut := c.buildOutboundAttachments(ctx, msg.Attachments)
+	if len(leftOut) > 0 {
+		msg.Text = strings.TrimRight(msg.Text, "\n") + "\n\nNot attached: " + strings.Join(leftOut, "; ") + "."
+	}
+	return c.sendOutbound(ctx, msg, files)
 }
 
 // SendFile sends a one-off threaded email carrying a single attachment with
 // raw bytes (no artifact round-trip) — the outbound surface the dispatcher's
 // send_artifact tool uses to deliver a file to an email operator. sessionID is
-// the thread root; caption becomes the body. Returns the sent Message-ID.
-func (c *Channel) SendFile(ctx context.Context, sessionID, fileName string, content []byte, caption string) (string, error) {
-	msg := conversation.ChannelMessage{SessionID: sessionID, Text: caption}
+// the thread root; to is the person it is for, and empty means whoever wrote in
+// the thread (resolveOutboundEnvelope); caption becomes the body. Returns the
+// sent Message-ID.
+func (c *Channel) SendFile(ctx context.Context, sessionID, to, fileName string, content []byte, caption string) (string, error) {
+	// The same limit as a reply's attachments (#1277).
+	if size := int64(len(content)); c.attachmentCap > 0 && size > c.attachmentCap {
+		return "", fmt.Errorf("email channel: %s is %d bytes; this project's attachment limit is %d", fileName, size, c.attachmentCap)
+	}
+	msg := conversation.ChannelMessage{SessionID: sessionID, Text: caption, ChannelSpecific: map[string]string{"to": to}}
 	return c.sendOutbound(ctx, msg, []OutboundAttachment{{Filename: fileName, Content: content}})
 }
 
@@ -1063,7 +1117,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg conversation.ChannelMess
 	if c.smtp == nil || strings.TrimSpace(c.cfg.FromAddress) == "" {
 		return "", ErrOutboundNotConfigured
 	}
-	to, subject, err := c.resolveOutboundEnvelope(msg)
+	to, subject, err := c.resolveOutboundEnvelope(ctx, msg)
 	if err != nil {
 		return "", err
 	}
@@ -1112,30 +1166,46 @@ func (c *Channel) sendOutbound(ctx context.Context, msg conversation.ChannelMess
 }
 
 // buildOutboundAttachments resolves each outbound ChannelMessage attachment to
-// its on-disk bytes for multipart rendering. Only artifact-backed attachments
-// (ArtifactID set) are sendable — the bytes live in the artifact store the
-// channel already holds for inbound. Best-effort, mirroring inbound: a missing
-// repo, lookup miss, read error, or over-cap file is skipped + logged, and the
-// reply still goes out (body + any attachments that did resolve). The total is
-// bounded by the same per-message cap as inbound (0 = no cap).
-func (c *Channel) buildOutboundAttachments(ctx context.Context, atts []conversation.Attachment) []OutboundAttachment {
-	if len(atts) == 0 || c.attachmentDeps.Repo == nil {
-		return nil
-	}
-	var out []OutboundAttachment
+// its bytes, from the disk or from S3 (GitHub #1424). Only artifact-backed
+// attachments (ArtifactID set) are sendable. A file that cannot be attached is
+// logged and returned in leftOut as "name (reason)"; the reply still goes out
+// and says so. The total is bounded by the same per-message cap as inbound
+// (0 = no cap).
+func (c *Channel) buildOutboundAttachments(ctx context.Context, atts []conversation.Attachment) (out []OutboundAttachment, leftOut []string) {
 	var total int64
+	leave := func(name, reason string) {
+		if name == "" {
+			name = "a file"
+		}
+		// The name is a sender's or a model's text: keep it on one line.
+		leftOut = append(leftOut, strings.Join(strings.Fields(name), " ")+" ("+reason+")")
+	}
 	for _, a := range atts {
 		if a.ArtifactID == "" {
+			continue
+		}
+		if c.attachmentDeps.Repo == nil {
+			leave(a.Name, "this channel has no file storage")
 			continue
 		}
 		art, err := c.attachmentDeps.Repo.Get(ctx, a.ArtifactID)
 		if err != nil || art == nil || art.StoragePath == "" {
 			c.logger.Warn().Err(err).Str("artifact_id", a.ArtifactID).
 				Msg("email: outbound attachment lookup failed; skipping (body still sent)")
+			leave(a.Name, "the file was not found")
 			continue
 		}
-		data, err := os.ReadFile(art.StoragePath)
+		filename := a.Name
+		if filename == "" {
+			filename = art.Name
+		}
+		if c.attachmentCap > 0 && art.SizeBytes != nil && total+*art.SizeBytes > c.attachmentCap {
+			leave(filename, "it is over the attachment size limit")
+			continue // before the file is fetched
+		}
+		data, err := c.readArtifactFile(ctx, art)
 		if err != nil {
+			leave(filename, "the file could not be read")
 			c.logger.Warn().Err(err).Str("artifact_id", a.ArtifactID).Str("path", art.StoragePath).
 				Msg("email: outbound attachment read failed; skipping (body still sent)")
 			continue
@@ -1148,28 +1218,42 @@ func (c *Channel) buildOutboundAttachments(ctx context.Context, atts []conversat
 				Int64("running_total", total).
 				Int64("cap", c.attachmentCap).
 				Msg("email: outbound attachment would exceed size cap; skipping")
+			leave(filename, "it is over the attachment size limit")
 			continue
 		}
 		total += size
-		filename := a.Name
-		if filename == "" {
-			filename = art.Name
-		}
 		ct := a.MimeType
 		if ct == "" && art.MimeType != nil {
 			ct = *art.MimeType
 		}
 		out = append(out, OutboundAttachment{Filename: filename, ContentType: ct, Content: data})
 	}
-	return out
+	return out, leftOut
+}
+
+func (c *Channel) readArtifactFile(ctx context.Context, art *persistence.Artifact) ([]byte, error) {
+	path, done, err := artifacts.LocalFile(ctx, c.cfg.ArtifactFiles, art.ProjectID, art.StoragePath)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return os.ReadFile(path)
+}
+
+// SetThreadLookup gives the channel a durable source for the recipient and the
+// subject of a thread this process has not received a message in. Without it,
+// everything sent later into a thread (a task's outcome, a reminder) failed
+// with ErrUnknownSession after a restart (GitHub #1354). Call it at wiring.
+func (c *Channel) SetThreadLookup(f func(ctx context.Context, sessionID string) (to, subject string)) {
+	c.threadLookup = f
 }
 
 // resolveOutboundEnvelope figures out the To: and Subject: for an
 // outbound Send. Caller-supplied ChannelSpecific["to"] / ["subject"]
-// always win; otherwise we look up the session's last inbound to
-// recover them. Returns ErrUnknownSession when neither path yields
+// always win; otherwise we look up the session's last inbound, then
+// the durable thread lookup, to recover them. Returns ErrUnknownSession when neither path yields
 // a To: address.
-func (c *Channel) resolveOutboundEnvelope(msg conversation.ChannelMessage) (to, subject string, err error) {
+func (c *Channel) resolveOutboundEnvelope(ctx context.Context, msg conversation.ChannelMessage) (to, subject string, err error) {
 	if cs := msg.ChannelSpecific; cs != nil {
 		to = strings.TrimSpace(cs["to"])
 		subject = strings.TrimSpace(cs["subject"])
@@ -1179,18 +1263,28 @@ func (c *Channel) resolveOutboundEnvelope(msg conversation.ChannelMessage) (to, 
 	}
 	c.sessionsMu.Lock()
 	entry, ok := c.sessions[msg.SessionID]
+	var title, lastSender string
+	if ok {
+		title, lastSender = entry.Title, entry.lastSender
+	}
 	c.sessionsMu.Unlock()
 	if ok {
 		if subject == "" {
-			subject = "Re: " + entry.Title
+			subject = "Re: " + title
 		}
 		if to == "" {
-			// participants set is keyed by raw From: address;
-			// any one of them is a fine reply target for slice 1
-			// (one-on-one threading).
-			for p := range entry.participants {
-				to = p
-				break
+			to = lastSender
+		}
+	}
+	if !ok && c.threadLookup != nil {
+		knownTo, knownSubject := c.threadLookup(ctx, msg.SessionID)
+		if to == "" {
+			to = knownTo
+		}
+		if subject == "" && knownSubject != "" {
+			subject = knownSubject
+			if !strings.HasPrefix(strings.ToLower(subject), "re:") { // it may be a reply's
+				subject = "Re: " + subject
 			}
 		}
 	}
@@ -1228,13 +1322,14 @@ func (c *Channel) ListSessions(_ context.Context) ([]conversation.Session, error
 // recordSession upserts the in-memory session map. Mirrors the
 // GitHub channel's recordSession so both channels look the same to
 // the operator UI.
-func (c *Channel) recordSession(sessionID, title, participant string, when time.Time) {
+func (c *Channel) recordSession(sessionID, title, participant string, addressed []string, when time.Time) {
 	c.sessionsMu.Lock()
 	defer c.sessionsMu.Unlock()
 	e, ok := c.sessions[sessionID]
 	if !ok {
 		e = &sessionEntry{
 			participants: map[string]struct{}{},
+			addressed:    map[string]struct{}{},
 		}
 		c.sessions[sessionID] = e
 	}
@@ -1244,7 +1339,11 @@ func (c *Channel) recordSession(sessionID, title, participant string, when time.
 	if when.After(e.LastActivity) {
 		e.LastActivity = when
 	}
+	for _, a := range addressed {
+		e.addressed[a] = struct{}{}
+	}
 	if participant != "" {
+		e.lastSender = participant
 		if _, seen := e.participants[participant]; !seen {
 			e.participants[participant] = struct{}{}
 			e.ParticipantCount = len(e.participants)
@@ -1322,11 +1421,12 @@ func (s senderAllowlist) allows(from string) bool {
 	if _, ok := s.addresses[addr]; ok {
 		return true
 	}
-	at := strings.LastIndex(addr, "@")
-	if at < 0 {
+	// One plain address only: a list ("a@evil.example, b@allowed.example")
+	// would match by its last member (GitHub #1720).
+	domain := addressDomain(addr)
+	if domain == "" {
 		return false
 	}
-	domain := addr[at+1:]
 	_, ok := s.domains[domain]
 	return ok
 }

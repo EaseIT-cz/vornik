@@ -81,7 +81,7 @@ func TestRenderDeliverableLinks_SkipsNonOutputAndResponseDumps(t *testing.T) {
 		ListFunc: func(_ context.Context, _ persistence.ArtifactFilter) ([]*persistence.Artifact, error) {
 			return []*persistence.Artifact{
 				{Name: "internal.tmp", ArtifactClass: persistence.ArtifactClassIntermediate},
-				{Name: "writer-response.md", ArtifactClass: persistence.ArtifactClassOutput},
+				{Name: "writer-response-20261225-ab12.md", ArtifactClass: persistence.ArtifactClassOutput},
 				{Name: "deliverable.md", ArtifactClass: persistence.ArtifactClassOutput},
 			}, nil
 		},
@@ -90,7 +90,7 @@ func TestRenderDeliverableLinks_SkipsNonOutputAndResponseDumps(t *testing.T) {
 	got := bot.renderDeliverableLinks(context.Background(),
 		&persistence.Task{ID: "t1", ProjectID: "p"})
 	assert.Contains(t, got, "deliverable.md")
-	assert.NotContains(t, got, "writer-response.md")
+	assert.NotContains(t, got, "writer-response-20261225-ab12.md")
 	assert.NotContains(t, got, "internal.tmp")
 }
 

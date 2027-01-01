@@ -188,7 +188,7 @@ func TestCreateAPIKey_HappyPath(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys", strings.NewReader(`{"name":"ha-key"}`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -229,7 +229,7 @@ func TestCreateAPIKey_HappyPath(t *testing.T) {
 func TestCreateAPIKey_RejectsMissingName(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{})
 	for _, body := range []string{`{}`, `{"name":""}`, `{"name":"   "}`} {
-		req := httptest.NewRequest(http.MethodPost,
+		req := newAuthOffRequest(http.MethodPost,
 			"/api/v1/projects/assistant/keys", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		s.CreateAPIKey(rec, req)
@@ -251,7 +251,7 @@ func TestCreateAPIKey_RejectsReservedTaskKeyPrefix(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys",
 		strings.NewReader(`{"name":"agent:task_abc123"}`))
 	rec := httptest.NewRecorder()
@@ -291,7 +291,7 @@ func TestCreateAPIKey_RejectsOversizedBody(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys", strings.NewReader(strings.Repeat("x", 4097)))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -310,7 +310,7 @@ func TestCreateAPIKey_RejectsOversizedBody(t *testing.T) {
 // nowhere.
 func TestCreateAPIKey_RepoErrorMaps500(t *testing.T) {
 	s := newAPIKeyServer(&memAPIKeyRepo{failCre: true})
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys", strings.NewReader(`{"name":"x"}`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -329,7 +329,7 @@ func TestCreateAPIKey_RepoErrorMaps500(t *testing.T) {
 // "feature configured but broken".
 func TestCreateAPIKey_NotConfiguredReturns503(t *testing.T) {
 	s := newAPIKeyServer(nil)
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys", strings.NewReader(`{"name":"x"}`))
 	rec := httptest.NewRecorder()
 	s.CreateAPIKey(rec, req)
@@ -351,7 +351,7 @@ func TestListAPIKeys_NeverReturnsHashOrSecret(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/assistant/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/assistant/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusOK {
@@ -385,7 +385,7 @@ func TestRotateAPIKey_NewKeyLiveBeforeOldRevoked(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys/akey-old/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "akey-old")
@@ -442,7 +442,7 @@ func TestRotateAPIKey_PreservesCompanionScope(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys/akey-old/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "akey-old")
@@ -491,7 +491,7 @@ func TestRotateAPIKey_RejectsRevoked(t *testing.T) {
 		CreatedAt: when, RevokedAt: &when,
 	})
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/assistant/keys/akey-1/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "akey-1")
@@ -514,7 +514,7 @@ func TestRotateAPIKey_RejectsCrossProject(t *testing.T) {
 		CreatedAt: time.Now().UTC(),
 	})
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodPost,
+	req := newAuthOffRequest(http.MethodPost,
 		"/api/v1/projects/project-a/keys/akey-b/rotate", nil)
 	rec := httptest.NewRecorder()
 	s.RotateAPIKey(rec, req, "akey-b")
@@ -537,7 +537,7 @@ func TestRevokeAPIKey_HappyAndIdempotent(t *testing.T) {
 	s := newAPIKeyServer(repo)
 
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodDelete,
+		req := newAuthOffRequest(http.MethodDelete,
 			"/api/v1/projects/assistant/keys/akey-1", nil)
 		rec := httptest.NewRecorder()
 		s.RevokeAPIKey(rec, req, "akey-1")
@@ -561,7 +561,7 @@ func TestRevokeAPIKey_RejectsCrossProject(t *testing.T) {
 		CreatedAt: time.Now().UTC(),
 	})
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodDelete,
+	req := newAuthOffRequest(http.MethodDelete,
 		"/api/v1/projects/project-a/keys/akey-b", nil)
 	rec := httptest.NewRecorder()
 	s.RevokeAPIKey(rec, req, "akey-b")
@@ -590,7 +590,7 @@ func TestUpdateAPIKeyAllowedWorkflows_HappyPath(t *testing.T) {
 	s := newAPIKeyServer(repo)
 
 	body := `{"allowed_workflows":["companion-doc-review","companion-rag-ingest"]}`
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-1/workflows", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	s.UpdateAPIKeyAllowedWorkflows(rec, req, "akey-1")
@@ -630,7 +630,7 @@ func TestUpdateAPIKeyAllowedWorkflows_NormalizesEntries(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-1/workflows",
 		strings.NewReader(`{"allowed_workflows":[" companion-doc-review ","companion-rag-ingest"]}`))
 	rec := httptest.NewRecorder()
@@ -668,7 +668,7 @@ func TestUpdateAPIKeyAllowedWorkflows_RejectsMalformedEntries(t *testing.T) {
 			})
 			s := newAPIKeyServer(repo)
 
-			req := httptest.NewRequest(http.MethodPut,
+			req := newAuthOffRequest(http.MethodPut,
 				"/api/v1/projects/assistant/keys/akey-1/workflows",
 				strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
@@ -697,7 +697,7 @@ func TestUpdateAPIKeyAllowedWorkflows_RejectsCrossProject(t *testing.T) {
 		CreatedAt:        time.Now().UTC(),
 	})
 	s := newAPIKeyServer(repo)
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/project-a/keys/akey-b/workflows",
 		strings.NewReader(`{"allowed_workflows":["hijacked"]}`))
 	rec := httptest.NewRecorder()
@@ -724,7 +724,7 @@ func TestUpdateAPIKeyAllowedWorkflows_RejectsRevokedKey(t *testing.T) {
 	}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-1/workflows",
 		strings.NewReader(`{"allowed_workflows":["hijacked"]}`))
 	rec := httptest.NewRecorder()
@@ -744,7 +744,7 @@ func TestUpdateAPIKeyAllowedWorkflows_RejectsWrongMethod(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		req := httptest.NewRequest(m, "/api/v1/projects/p/keys/k/workflows", nil)
+		req := newAuthOffRequest(m, "/api/v1/projects/p/keys/k/workflows", nil)
 		rec := httptest.NewRecorder()
 		s.UpdateAPIKeyAllowedWorkflows(rec, req, "k")
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -782,7 +782,7 @@ func TestSplitKeyActionPath(t *testing.T) {
 // column carries its ID; static-keys path lands the literal
 // "static" sentinel so operators can grep for legacy traffic.
 func TestCallerForAudit(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req := newAuthOffRequest(http.MethodPost, "/", nil)
 	if got := callerForAudit(req); got != "static" {
 		t.Errorf("static path: callerForAudit = %q, want \"static\"", got)
 	}
@@ -805,7 +805,7 @@ func TestUpdateAllowPush_HappyPathTrue(t *testing.T) {
 	s := newAPIKeyServer(repo)
 
 	body := `{"allow_push":true}`
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-1/allow-push", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	s.UpdateAllowPushHandler(rec, req, "akey-1")
@@ -841,7 +841,7 @@ func TestUpdateAllowPush_HappyPathFalse(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-2/allow-push",
 		strings.NewReader(`{"allow_push":false}`))
 	rec := httptest.NewRecorder()
@@ -867,7 +867,7 @@ func TestUpdateAllowPush_RejectsCrossProject(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/project-a/keys/akey-b/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
@@ -894,7 +894,7 @@ func TestUpdateAllowPush_RejectsRevokedKey(t *testing.T) {
 	}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/assistant/keys/akey-1/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
@@ -914,7 +914,7 @@ func TestUpdateAllowPush_UnknownKey(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/p/keys/nonexistent/allow-push",
 		strings.NewReader(`{"allow_push":true}`))
 	rec := httptest.NewRecorder()
@@ -935,7 +935,7 @@ func TestUpdateAllowPush_MalformedBody(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodPut,
+	req := newAuthOffRequest(http.MethodPut,
 		"/api/v1/projects/p/keys/akey-1/allow-push",
 		strings.NewReader(`{not-json}`))
 	rec := httptest.NewRecorder()
@@ -951,7 +951,7 @@ func TestUpdateAllowPush_WrongMethod(t *testing.T) {
 	repo := &memAPIKeyRepo{}
 	s := newAPIKeyServer(repo)
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		req := httptest.NewRequest(m,
+		req := newAuthOffRequest(m,
 			"/api/v1/projects/p/keys/k/allow-push", strings.NewReader(`{"allow_push":true}`))
 		rec := httptest.NewRecorder()
 		s.UpdateAllowPushHandler(rec, req, "k")
@@ -973,7 +973,7 @@ func TestListAPIKeys_SurfacesAllowPush(t *testing.T) {
 	})
 	s := newAPIKeyServer(repo)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/assistant/keys", nil)
+	req := newAuthOffRequest(http.MethodGet, "/api/v1/projects/assistant/keys", nil)
 	rec := httptest.NewRecorder()
 	s.ListAPIKeys(rec, req)
 	if rec.Code != http.StatusOK {

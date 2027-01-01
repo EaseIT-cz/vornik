@@ -26,7 +26,7 @@ func (w *waitingLifecycle) Unarchive(context.Context, string) error { return nil
 func (w *waitingLifecycle) ScheduleDeleteNow(context.Context, string, bool) error {
 	return errors.New("the waiting path must be used")
 }
-func (w *waitingLifecycle) DeleteNowAndWait(context.Context, string, bool, time.Duration) (projectarchive.DeleteNowResult, error) {
+func (w *waitingLifecycle) DeleteNowAndWait(context.Context, string, bool, time.Duration, string) (projectarchive.DeleteNowResult, error) {
 	return w.res, nil
 }
 
@@ -41,7 +41,7 @@ func deleteNowVia(t *testing.T, lc ArchiveLifecycle) *httptest.ResponseRecorder 
 	t.Helper()
 	s := NewServer(WithProjectRegistry(archivedRegistry()), WithArchiveLifecycle(lc))
 	rec := httptest.NewRecorder()
-	s.projectRouter(rec, httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader("")))
+	s.projectRouter(rec, withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader(""))))
 	return rec
 }
 
@@ -80,7 +80,7 @@ func TestProjectLifecyclePanel_ShowsLastDeleteFailure(t *testing.T) {
 	reg := archivedRegistry()
 	s := NewServer(WithProjectRegistry(reg), WithArchiveSweeper(&reportingSweeper{out: projectarchive.DeleteOutcome{
 		Seq: 1, At: at, Err: errors.New("db wipe: no such table: memory_embed_queue")}}))
-	panel := s.projectLifecyclePanel(reg.GetProject("doomed"))
+	panel := s.projectLifecyclePanel(context.Background(), reg.GetProject("doomed"))
 	if !strings.Contains(panel.LastDeleteError, "memory_embed_queue") || panel.LastDeleteFailedAt == "" {
 		t.Fatalf("panel = %+v, want the last failure and its time", panel)
 	}
@@ -90,7 +90,7 @@ func TestProjectLifecyclePanel_ShowsLastDeleteFailure(t *testing.T) {
 
 	// A successful last outcome shows no failure.
 	s2 := NewServer(WithProjectRegistry(reg), WithArchiveSweeper(&reportingSweeper{out: projectarchive.DeleteOutcome{Seq: 2, At: at}}))
-	if p := s2.projectLifecyclePanel(reg.GetProject("doomed")); p.LastDeleteError != "" {
+	if p := s2.projectLifecyclePanel(context.Background(), reg.GetProject("doomed")); p.LastDeleteError != "" {
 		t.Errorf("success shown as failure: %+v", p)
 	}
 }

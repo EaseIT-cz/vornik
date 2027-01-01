@@ -71,13 +71,14 @@ type AbandonedPushLister interface {
 }
 
 type CompanionPushOutbox interface {
-	// DueTaskPushes lists companion tasks with a push config, terminal
-	// (COMPLETED, FAILED, CANCELLED) or waiting (AWAITING_INPUT,
-	// AWAITING_APPROVAL), whose pushed_state differs from their PushedName;
-	// waiting rows first, then oldest config first.
+	// DueTaskPushes lists companion and scheduled tasks with a push config,
+	// terminal (COMPLETED, FAILED, CANCELLED, CLOSED) or waiting
+	// (AWAITING_INPUT, AWAITING_APPROVAL), whose pushed_state is neither their
+	// PushedName nor its abandoned form; waiting rows first, then oldest config
+	// first. A task closed after its end was pushed or abandoned is not listed.
 	DueTaskPushes(ctx context.Context, limit int) ([]TaskPushDue, error)
 	// ClearResumedSteeringPushes sets pushed_state to NULL, sending nothing,
-	// for companion tasks whose pushed_state is a steering name and whose
+	// for companion and scheduled tasks whose pushed_state is a steering name and whose
 	// status is neither waiting nor terminal (they resumed), so a later park
 	// is pushed again (#1114, step 1b). Returns how many it cleared.
 	ClearResumedSteeringPushes(ctx context.Context) (int64, error)

@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +51,8 @@ type supportReportRequest struct {
 // doesn't supply one (mirrors the CLI default — 200 MiB).
 const defaultSupportMaxSize = 200 << 20
 
+var errSupportBundleCut = errors.New("the support archive was cut off")
+
 // SupportReport handles POST /api/v1/support-report.
 func (s *Server) SupportReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -86,6 +90,14 @@ func (s *Server) SupportReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	size, written, err := streamSupportBundle(w, res)
+	if errors.Is(err, errSupportBundleCut) {
+		// The answer has begun: an error body would end up in the archive. The
+		// client sees fewer bytes than Content-Length says (GitHub #1654).
+		s.logger.Warn().Err(err).Str("component", "support_report").Str("mode", res.Manifest.Mode).
+			Str("task_id", br.TaskID).Int64("bytes", written).Int64("size", size).
+			Msg("support report was cut off")
+		return
+	}
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
@@ -127,6 +139,10 @@ func (s *Server) resolveSupportRequest(w http.ResponseWriter, r *http.Request) (
 	maxSize := req.MaxSize
 	if maxSize <= 0 {
 		maxSize = defaultSupportMaxSize
+	} else if maxSize > defaultSupportMaxSize {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
+			fmt.Sprintf("max_size exceeds the %d byte ceiling", defaultSupportMaxSize))
+		return supportbundle.Request{}, false
 	}
 	br := supportbundle.Request{MaxSize: maxSize, IncludeRaw: req.IncludeRaw}
 
@@ -232,8 +248,11 @@ func streamSupportBundle(w http.ResponseWriter, res *supportbundle.Result) (size
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("X-Vornik-Support-Mode", res.Manifest.Mode)
 	w.Header().Set("X-Vornik-Support-Raw", fmt.Sprintf("%t", res.Manifest.Raw))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	written, _ = io.Copy(w, f)
+	if written, err = io.Copy(w, f); err != nil {
+		return size, written, fmt.Errorf("%w: %w", errSupportBundleCut, err)
+	}
 	return size, written, nil
 }
 

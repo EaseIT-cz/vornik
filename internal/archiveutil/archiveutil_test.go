@@ -206,7 +206,7 @@ func TestCopyDirSkipsSymlinks(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 	dst := t.TempDir()
-	if err := CopyDir(src, dst); err != nil {
+	if err := CopyDir(src, dst, nil); err != nil {
 		t.Fatalf("CopyDir: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dst, "link.txt")); !os.IsNotExist(err) {

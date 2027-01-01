@@ -115,6 +115,9 @@ func extractURLsFromText(text string) []string {
 	return out
 }
 
+// hallucinationRetryLead is how that message begins; opensTurn knows it by it.
+const hallucinationRetryLead = "Your previous reply contained the following unsupported claim(s) that did not match any tool output for this turn:"
+
 // formatHallucinationRetryPrompt builds the synthetic user-turn
 // message the dispatcher injects after detecting High signals on
 // its own reply. Phrased as feedback the model can act on:
@@ -123,7 +126,7 @@ func extractURLsFromText(text string) []string {
 // isn't dominated by the retry itself.
 func formatHallucinationRetryPrompt(signals []hallucination.Signal) string {
 	var b strings.Builder
-	b.WriteString("Your previous reply contained the following unsupported claim(s) that did not match any tool output for this turn:\n")
+	b.WriteString(hallucinationRetryLead + "\n")
 	count := 0
 	for _, s := range signals {
 		if !s.Severity.Block() {

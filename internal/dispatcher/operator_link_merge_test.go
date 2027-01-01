@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // fakeProfileRepo / fakeLinkRepo are in-memory stubs that
@@ -35,6 +36,9 @@ func (f *fakeProfileRepo) Get(_ context.Context, id string) (*persistence.Operat
 	}
 	clone := *p
 	return &clone, nil
+}
+func (f *fakeProfileRepo) SetKey(ctx context.Context, id, key, value string) error {
+	return repotest.SetProfileKey(ctx, f, id, key, value)
 }
 func (f *fakeProfileRepo) Upsert(_ context.Context, p *persistence.OperatorProfile) error {
 	if p == nil || p.OperatorID == "" {

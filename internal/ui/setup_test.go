@@ -11,6 +11,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/onboarding"
 	"vornik.io/vornik/internal/registry"
@@ -47,6 +48,7 @@ func (b setupAuthBackend) Authenticate(context.Context, auth.Credential) (*auth.
 func setupAuthRequest(method, target, role string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	var captured *http.Request
 	api.AuthMiddleware(api.AuthConfig{
@@ -344,7 +346,7 @@ func TestSetupPage_CompletedChatAndMemoryAdvanceToDispatcher(t *testing.T) {
 		`'/api/v1/setup/dispatcher'`,
 		`'/api/v1/setup/apply'`,
 	} {
-		if !strings.Contains(body, want) {
+		if !strings.Contains(body+setupJS1184(t), want) {
 			t.Errorf("setup page missing use-case marker %q", want)
 		}
 	}
@@ -500,7 +502,7 @@ func TestSetupPage_SayHelloWaitsOnStaleDispatcherProject(t *testing.T) {
 	if strings.Contains(body, "/ui/projects/ghost/chat") {
 		t.Error("say-hello step must not link to a project that is not loaded in the registry")
 	}
-	if !strings.Contains(body, "Finish the steps above") {
+	if !strings.Contains(body, "Opens when the steps above are done and working.") || !strings.Contains(body, `data-done="0"`) {
 		t.Error("say-hello step should fall back to the Waiting guidance for a stale dispatcher project")
 	}
 }

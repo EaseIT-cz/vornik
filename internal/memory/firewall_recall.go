@@ -150,10 +150,9 @@ func (s *Searcher) applyFirewall(
 	}
 	policies, err := s.repo.LoadChunkPolicies(ctx, ids)
 	if err != nil {
-		// Policy load failed — degrade to legacy behaviour
-		// rather than block all retrieval. The operator sees
-		// the failure in the daemon logs.
-		s.logger.Warn().Err(err).Msg("memoryfirewall: policy load failed, returning unfiltered results")
+		if s.withheldWithoutPolicies(fw, projectID, err) {
+			return nil
+		}
 		return results
 	}
 
@@ -219,6 +218,22 @@ func (s *Searcher) applyFirewall(
 	// per recall's firewall pass (covers the whole chunk set). Nil-safe.
 	fw.Metrics.ObserveEval(projectID, time.Since(evalStart))
 	return enforced
+}
+
+// withheldWithoutPolicies decides what happens to notes whose policies could not
+// be read, and logs it. In enforce mode they are withheld, because that mode
+// promises that a blocked note is never returned (GitHub #1457). The other modes
+// return blocked notes anyway, so there a failed read costs only the warning and
+// the audit row.
+func (s *Searcher) withheldWithoutPolicies(fw *FirewallDeps, projectID string, err error) bool {
+	if resolveMode(fw, projectID) == memoryfirewall.EnforcementEnforce {
+		s.logger.Error().Err(err).Str("project_id", projectID).
+			Msg("memoryfirewall: the notes' policies could not be read; enforce mode withholds them all")
+		return true
+	}
+	s.logger.Warn().Err(err).Str("project_id", projectID).
+		Msg("memoryfirewall: the notes' policies could not be read; returned without a policy check")
+	return false
 }
 
 // resolveMode resolves the effective enforcement mode for a
@@ -291,11 +306,9 @@ func (s *Searcher) firewallListedRows(ctx context.Context, projectID string, row
 	}
 	policies, perr := s.repo.LoadChunkPolicies(ctx, ids)
 	if perr != nil {
-		// Policy load failed — degrade to legacy behaviour rather
-		// than block the whole digest. Mirrors applyFirewall's
-		// fail-open-with-warning posture; the operator sees it in
-		// the daemon logs.
-		s.logger.Warn().Err(perr).Msg("memoryfirewall: recent-memory policy load failed, returning unfiltered digest")
+		if s.withheldWithoutPolicies(fw, projectID, perr) {
+			return nil
+		}
 		return rows
 	}
 

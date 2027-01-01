@@ -59,7 +59,8 @@ grep -q 'VORNIK_UPLOAD_END' "$tmp/block.sh"   || fail "block does not print an e
 
 # The end marker must be the LAST thing the block does, or it can print while
 # the work is still unfinished.
-last="$(grep -vE '^[[:space:]]*$' "$tmp/block.sh" | tail -1)"
+# After it come only the arguments, which are data (GitHub #1723).
+last="$(sed '/^fi$/,$d' "$tmp/block.sh" | tail -1)"
 case "$last" in
   *VORNIK_UPLOAD_END*) pass "the end marker is the block's last statement" ;;
   *) fail "the end marker is not last (last line: $last)" ;;
@@ -96,7 +97,7 @@ esac
 
 # --- the residual: a line of three backticks closes the fence early. The
 # marker must still catch it, which is the whole reason it is kept.
-head -3 "$tmp/block.sh" > "$tmp/cut.sh"
+sed '/^\$ARGUMENTS$/,$d' "$tmp/block.sh" > "$tmp/cut.sh"; echo 'some-workflow "half' >> "$tmp/cut.sh"
 out="$(env -u VORNIK_URL -u VORNIK_COMPANION_TOKEN bash "$tmp/cut.sh" 2>&1)"
 case "$out" in
   *VORNIK_UPLOAD_BEGIN*) pass "fence-cut run still prints the begin marker" ;;

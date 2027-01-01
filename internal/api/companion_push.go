@@ -98,6 +98,8 @@ func (s *Server) registerSchedulePush(ctx context.Context, taskID string, projec
 		switch {
 		case !containsString(trimmedAll(project.Permissions.Secrets), name):
 			log.Str("class", "not_granted").Str("token_from", ref).Msg("schedule push: the token is not in the project's permissions.secrets; pushing without a bearer")
+		case !companionpush.MaySendBearer(n.URL):
+			log.Str("class", "not_https").Str("token_from", ref).Msg("schedule push: the URL is not https; pushing without a bearer, define the schedule again with an https address")
 		case s.scheduleSecrets == nil:
 			log.Str("class", "unset").Str("token_from", ref).Msg("schedule push: no secret source; pushing without a bearer")
 		default:

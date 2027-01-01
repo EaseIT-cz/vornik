@@ -3,8 +3,10 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,10 +28,14 @@ func (f *fakeToolAuditRepo) List(_ context.Context, filter persistence.ToolAudit
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	if filter.PageSize > 0 && len(f.rows) > filter.PageSize {
-		return f.rows[:filter.PageSize], nil
+	if filter.Offset >= len(f.rows) {
+		return nil, nil
 	}
-	return f.rows, nil
+	end := len(f.rows)
+	if filter.PageSize > 0 && filter.Offset+filter.PageSize < end {
+		end = filter.Offset + filter.PageSize
+	}
+	return f.rows[filter.Offset:end], nil
 }
 func (f *fakeToolAuditRepo) ToolLatencyP95ByProjectTool(context.Context, time.Time) ([]persistence.ToolLatencyStat, error) {
 	return nil, nil
@@ -50,10 +56,14 @@ func (f *fakeWebhookEventRepo) List(_ context.Context, filter persistence.Webhoo
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	if filter.PageSize > 0 && len(f.rows) > filter.PageSize {
-		return f.rows[:filter.PageSize], nil
+	if filter.Offset >= len(f.rows) {
+		return nil, nil
 	}
-	return f.rows, nil
+	end := len(f.rows)
+	if filter.PageSize > 0 && filter.Offset+filter.PageSize < end {
+		end = filter.Offset + filter.PageSize
+	}
+	return f.rows[filter.Offset:end], nil
 }
 
 func TestAudit_NoReposRendersEmpty(t *testing.T) {
@@ -109,6 +119,123 @@ func TestAudit_RespectsLimitParam(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	// limit=10 → selector shows 10 selected.
 	assert.Contains(t, rec.Body.String(), `value="10" selected`)
+}
+
+func TestAudit_PaginatesToolEntries(t *testing.T) {
+	// Found at: issue #1598 — /ui/audit showed only the first limit rows.
+	rows := make([]*persistence.ToolAuditEntry, 11)
+	for i := range rows {
+		rows[i] = &persistence.ToolAuditEntry{ID: "tool-id", ToolName: fmt.Sprintf("tool-%d", i+1), ExecutionID: "exec-1", CreatedAt: time.Now()}
+	}
+	srv := NewServer(WithToolAuditRepository(&fakeToolAuditRepo{rows: rows}))
+
+	rec := httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, "tool-10")
+	assert.NotContains(t, body, "tool-11")
+	assert.Contains(t, body, `rel="next"`)
+	assert.Contains(t, body, "/ui/audit?limit=10&amp;page=2")
+
+	rec = httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10&page=2", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body = rec.Body.String()
+	assert.Contains(t, body, "tool-11")
+	assert.NotContains(t, body, `title="tool-1"`)
+	assert.NotContains(t, body, `rel="next"`)
+	assert.Contains(t, body, `rel="prev"`)
+	assert.Contains(t, body, "/ui/audit?limit=10&amp;page=1")
+}
+
+func TestAudit_PaginatesWebhookEvents(t *testing.T) {
+	rows := make([]*persistence.WebhookEvent, 11)
+	for i := range rows {
+		rows[i] = &persistence.WebhookEvent{ID: "wh-id", Source: fmt.Sprintf("source-%d", i+1), EventID: fmt.Sprintf("event-%d", i+1), Status: "accepted", CreatedAt: time.Now()}
+	}
+	srv := NewServer(WithWebhookEventRepository(&fakeWebhookEventRepo{rows: rows}))
+
+	rec := httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, "event-10")
+	assert.NotContains(t, body, "event-11")
+	assert.Contains(t, body, `rel="next"`)
+	assert.Contains(t, body, "/ui/audit?limit=10&amp;webhook_page=2")
+
+	rec = httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10&webhook_page=2", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body = rec.Body.String()
+	assert.Contains(t, body, "event-11")
+	assert.NotContains(t, body, `rel="next"`)
+}
+
+// Older pages of one list leave the other where it is: with one page number for
+// both, page 2 of the tool calls said there were no webhook events (#1598).
+func TestAudit_EachListHasItsOwnPage(t *testing.T) {
+	rows := make([]*persistence.ToolAuditEntry, 11)
+	for i := range rows {
+		rows[i] = &persistence.ToolAuditEntry{ID: "tool-id", ToolName: fmt.Sprintf("tool-%d", i+1), ExecutionID: "exec-1", CreatedAt: time.Now()}
+	}
+	events := []*persistence.WebhookEvent{{ID: "wh-id", Source: "forge", EventID: "event-1", Status: "accepted", CreatedAt: time.Now()}}
+	srv := NewServer(WithToolAuditRepository(&fakeToolAuditRepo{rows: rows}), WithWebhookEventRepository(&fakeWebhookEventRepo{rows: events}))
+	page := func(target string) string {
+		rec := httptest.NewRecorder()
+		srv.Audit(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		require.Equal(t, http.StatusOK, rec.Code, target)
+		return rec.Body.String()
+	}
+
+	body := page("/audit?limit=10&page=2")
+	assert.Contains(t, body, "tool-11")
+	assert.Contains(t, body, "event-1")
+
+	// Past the end the page says so, and leads back.
+	body = page("/audit?limit=10&page=2&webhook_page=2")
+	assert.Contains(t, body, "No webhook events on this page.")
+	assert.NotContains(t, body, "No webhook events found.")
+	assert.Contains(t, body, "/ui/audit?limit=10&amp;page=2&amp;webhook_page=1")
+
+	// One pager for the cards of a phone and the table: it follows both.
+	assert.Equal(t, 1, strings.Count(body, `aria-label="Tool audit log"`))
+	assert.Regexp(t, `(?s)</table>\s*</div>\s*</div>\s*<nav aria-label="Tool audit log"`, body)
+}
+
+func TestAudit_FullPageKeepsNextUntilShortPage(t *testing.T) {
+	// Unknown-total fallback: Next is offered while a page comes back
+	// full, so exactly 2*limit rows still show Next on page 2 and only
+	// the empty page 3 drops it.
+	rows := make([]*persistence.ToolAuditEntry, 20)
+	for i := range rows {
+		rows[i] = &persistence.ToolAuditEntry{ID: "tool-id", ToolName: fmt.Sprintf("tool-%d", i+1), ExecutionID: "exec-1", CreatedAt: time.Now()}
+	}
+	srv := NewServer(WithToolAuditRepository(&fakeToolAuditRepo{rows: rows}))
+
+	for _, target := range []string{"/audit?limit=10", "/audit?limit=10&page=2"} {
+		rec := httptest.NewRecorder()
+		srv.Audit(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		require.Equal(t, http.StatusOK, rec.Code, target)
+		assert.Contains(t, rec.Body.String(), `rel="next"`, target)
+	}
+	rec := httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10&page=3", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), `rel="next"`)
+}
+
+func TestAudit_PaginationPreservesQueryParams(t *testing.T) {
+	rows := make([]*persistence.ToolAuditEntry, 11)
+	for i := range rows {
+		rows[i] = &persistence.ToolAuditEntry{ID: "tool-id", ToolName: fmt.Sprintf("tool-%d", i+1), ExecutionID: "exec-1", CreatedAt: time.Now()}
+	}
+	srv := NewServer(WithToolAuditRepository(&fakeToolAuditRepo{rows: rows}))
+	rec := httptest.NewRecorder()
+	srv.Audit(rec, httptest.NewRequest(http.MethodGet, "/audit?limit=10&foo=bar", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "/ui/audit?foo=bar&amp;limit=10&amp;page=2")
 }
 
 func TestAudit_ListErrorsStillRender(t *testing.T) {

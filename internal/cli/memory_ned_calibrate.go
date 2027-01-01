@@ -25,7 +25,6 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/pricing"
-	"vornik.io/vornik/internal/storage"
 )
 
 // NED calibration harness (chat memory-write design §7). A one-shot MEASUREMENT
@@ -95,8 +94,9 @@ Sampling frame (§7):
     aggregate (review I4)
 
 Cost: each screened turn is 1 extractor LLM call + (for person-bearing turns) a
-resolver call that short-circuits ~70% without an LLM call. The measurement's own
-spend is BILLED to task_llm_usage under source=chat_remember_ned (design D6.4).
+resolver call, unless its match needs no model. The plan assumes that 70% need
+none; that is an estimate, never measured. The measurement's own spend is BILLED
+to task_llm_usage under source=chat_remember_ned (design D6.4).
 
 Use --dry-run FIRST: it prints the sampling plan, per-stratum counts, and a
 rough LLM-call estimate WITHOUT making a single LLM call, so cost is visible
@@ -498,7 +498,8 @@ type planJSON struct {
 func planEstimates(totalDraw int) (expected, worst int) {
 	// Worst case: 2 LLM calls per turn (extractor + resolver, no short-circuit).
 	// Expected: 1 extractor call per turn always, plus a resolver call on
-	// person-bearing turns of which ~70% short-circuit without an LLM call.
+	// person-bearing turns, of which 70% are assumed to need no LLM call (an
+	// estimate of the design, never measured).
 	// Without knowing the person-bearing fraction up front we conservatively
 	// bill the resolver on every turn at the 30% non-short-circuit rate.
 	worst = totalDraw * 2
@@ -560,7 +561,7 @@ func printPlan(out io.Writer, plan samplePlan, params calibrateParams, since tim
 	}
 
 	_, _ = fmt.Fprintf(out, "\nrough LLM-call estimate for the real run (%d turns):\n", plan.TotalDraw)
-	_, _ = fmt.Fprintf(out, "  expected: ~%d calls (1 extractor/turn + resolver on person-bearing turns, ~70%% short-circuit)\n", expected)
+	_, _ = fmt.Fprintf(out, "  expected: ~%d calls (1 extractor/turn + resolver on person-bearing turns, assuming 70%% of those need no model, which was never measured)\n", expected)
 	_, _ = fmt.Fprintf(out, "  worst:     %d calls (2/turn, no short-circuit)\n", worst)
 	_, _ = fmt.Fprintln(out, "\nspend lands in task_llm_usage under source=chat_remember_ned.")
 	_, _ = fmt.Fprintln(out, "re-run without --dry-run to execute the measurement.")
@@ -632,13 +633,13 @@ func runMemoryNEDCalibrate(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("--min-per-stratum must be >= 1")
 	}
 
-	cfg, cfgPath, err := config.Load()
+	cfg, cfgPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
 	ctx := context.Background()
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -791,6 +792,7 @@ func buildCalibrationEmbedConfig(cfg *config.Config) memory.Config {
 		EmbeddingModel:     cfg.Memory.EmbeddingModel,
 		BedrockRegion:      cfg.Memory.Bedrock.Region,
 		EmbeddingDimension: cfg.Memory.EmbeddingDimension,
+		EmbeddingShorten:   cfg.Memory.EmbeddingShorten,
 	}
 	if strings.EqualFold(strings.TrimSpace(mc.EmbeddingProvider), "bedrock") {
 		if mc.BedrockRegion == "" {

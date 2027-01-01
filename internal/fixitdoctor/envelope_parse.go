@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"vornik.io/vornik/internal/chat"
 )
 
 // ParseEnvelope unmarshals the LLM's emitted JSON into a FixItEnvelope,
@@ -23,7 +25,7 @@ func ParseEnvelope(raw string) (*FixItEnvelope, error) {
 	}
 	env, err := unmarshalEnvelope(raw)
 	if err != nil {
-		if obj, ok := firstJSONObject(raw); ok {
+		if obj, ok := chat.FirstJSONObject(raw); ok {
 			if env2, err2 := unmarshalEnvelope(obj); err2 == nil {
 				env, err = env2, nil
 			}
@@ -47,44 +49,4 @@ func unmarshalEnvelope(s string) (*FixItEnvelope, error) {
 		return nil, err
 	}
 	return &env, nil
-}
-
-// firstJSONObject returns the first balanced {...} object in s,
-// respecting string literals and escapes. Returns ("", false) when
-// there's no complete object. Mirrors projectwizard's helper of the
-// same name (wizard.go:639).
-func firstJSONObject(s string) (string, bool) {
-	start := strings.IndexByte(s, '{')
-	if start < 0 {
-		return "", false
-	}
-	depth := 0
-	inStr := false
-	escaped := false
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		if inStr {
-			switch {
-			case escaped:
-				escaped = false
-			case c == '\\':
-				escaped = true
-			case c == '"':
-				inStr = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inStr = true
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return s[start : i+1], true
-			}
-		}
-	}
-	return "", false
 }

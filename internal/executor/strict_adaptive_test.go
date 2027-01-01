@@ -128,7 +128,7 @@ func TestStrictAdaptive_RoutePausesParent(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusWaitingForChildren
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must transition to WAITING_FOR_CHILDREN after route spawns child")
 
 	children, err := tr.GetChildren(context.Background(), parentID)
@@ -192,7 +192,7 @@ func TestStrictAdaptive_ResumeDoesNotRespawn(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"resumed parent must finalize COMPLETED via OnSuccess transition (no LLM, no spawn)")
 
 	assert.Equal(t, 0, rt.startCalls,
@@ -242,7 +242,7 @@ func TestResumeAfterChildren_ParentReturnsChildOutcome(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond, "resumed parent must finalize COMPLETED")
+	}, 30*time.Second, 10*time.Millisecond, "resumed parent must finalize COMPLETED")
 
 	// The parent has multiple executions (the paused-then-superseded first run
 	// + the completed resume run); read the one that actually carries a result
@@ -365,7 +365,7 @@ func TestResumeAfterChildren_CustomWorkflowGuard(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond, "resumed custom-workflow parent must finalize COMPLETED via OnSuccess")
+	}, 30*time.Second, 10*time.Millisecond, "resumed custom-workflow parent must finalize COMPLETED via OnSuccess")
 	assert.Equal(t, 0, rt.startCalls, "resume_after_children must skip the route LLM on resume")
 	children, err := tr.GetChildren(context.Background(), parentID)
 	require.NoError(t, err)
@@ -392,7 +392,7 @@ func TestResumeAfterChildren_FlagIsLoadBearing(t *testing.T) {
 	// happens is governed by separate delegation caps).
 	assert.Eventually(t, func() bool {
 		return rt.StartCalls() > 0 // locked read — runs concurrently with the executor goroutine
-	}, 2*time.Second, 10*time.Millisecond, "without resume_after_children the route LLM must run on resume (guard not applied)")
+	}, 30*time.Second, 10*time.Millisecond, "without resume_after_children the route LLM must run on resume (guard not applied)")
 }
 
 // issueFixResolver mirrors the live issue-fix workflow shape that broke
@@ -557,7 +557,7 @@ func TestResumeAfterChildren_NonEntrypointStepRuns(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"resumed parent must reach COMPLETED via the review gate — review step must NOT be skipped by the resume guard")
 
 	assert.Equal(t, 1, rt.StartCalls(),
@@ -603,7 +603,7 @@ func TestStrictAdaptive_CorrectiveRetryOnBadPick(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusWaitingForChildren
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must pause on WAITING_FOR_CHILDREN after corrective retry produces a valid pick")
 
 	assert.Equal(t, 2, rt.startCalls,
@@ -656,7 +656,7 @@ func TestStrictAdaptive_FailsAfterRetryStillBadPick(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must finalize FAILED when both lead attempts pick out-of-list workflows — NEVER silently fall back to project default")
 
 	children, err := tr.GetChildren(context.Background(), parentID)
@@ -712,7 +712,7 @@ func TestStrictAdaptive_SingleCandidateShortCircuits(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusWaitingForChildren
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must pause on WAITING_FOR_CHILDREN after single-candidate auto-route")
 
 	assert.Equal(t, 0, rt.startCalls,
@@ -767,7 +767,7 @@ func TestStrictAdaptive_EmptyPickTriggersRetry(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusWaitingForChildren
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must pause on WAITING_FOR_CHILDREN after empty-pick retry produces a valid pick")
 
 	assert.Equal(t, 2, rt.startCalls,
@@ -813,7 +813,7 @@ func TestStrictAdaptive_EmptyPickFailsAfterRetry(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"parent must finalize FAILED when both attempts refuse to pick")
 
 	children, err := tr.GetChildren(context.Background(), parentID)

@@ -301,6 +301,11 @@ func mergeInputsIntoContext(raw json.RawMessage, results []inputArtifactResult) 
 			return nil, fmt.Errorf("context is not a JSON object: %w", err)
 		}
 	}
+	if ctx == nil {
+		// "context": null unmarshals to a nil map without error;
+		// treat it as an empty context (GitHub #1651).
+		ctx = map[string]any{}
+	}
 	files := make([]string, 0, len(results))
 	ids := make([]string, 0, len(results))
 	extractions := make([]map[string]any, 0, len(results))

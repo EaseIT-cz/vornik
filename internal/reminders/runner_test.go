@@ -41,6 +41,10 @@ type stubRepo struct {
 	claim             *persistence.Reminder
 	finalized         bool
 	finalizedTerminal bool
+	finalizedNext     *time.Time
+
+	// awaitingEnded backs ListAwaitingEnded (GitHub #1258).
+	awaitingEnded []*persistence.Reminder
 
 	// stuckQueue backs ReclaimStuckFiring — the Task 14 crash-recovery
 	// sweep. Consumed once per call (drained to nil) so a test can
@@ -72,6 +76,8 @@ func (s *stubRepo) MarkAttemptFailed(_ context.Context, id, msg string, o persis
 	s.attempts[id] = o
 	return nil
 }
+
+func (s *stubRepo) MarkSendStarted(context.Context, string) error { return nil }
 
 func (s *stubRepo) Insert(_ context.Context, _ *persistence.Reminder) error { panic("not used") }
 func (s *stubRepo) Get(_ context.Context, _ string) (*persistence.Reminder, error) {
@@ -142,11 +148,17 @@ func (s *stubRepo) ClaimDelivery(_ context.Context, _ string) (*persistence.Remi
 	s.claim = nil
 	return c, true, nil
 }
-func (s *stubRepo) FinalizeDelivery(_ context.Context, _, _ string, terminal bool) error {
+func (s *stubRepo) FinalizeDelivery(_ context.Context, _, _ string, terminal bool, next *time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.finalized, s.finalizedTerminal = true, terminal
+	s.finalized, s.finalizedTerminal, s.finalizedNext = true, terminal, next
 	return nil
+}
+func (s *stubRepo) ClaimEnded(ctx context.Context, taskID string, _ persistence.TaskStatus, _ time.Time) (*persistence.Reminder, bool, error) {
+	return s.ClaimDelivery(ctx, taskID)
+}
+func (s *stubRepo) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return s.awaitingEnded, nil
 }
 func (s *stubRepo) CountTaskByOperator(_ context.Context, _ string) (int, error) {
 	panic("not used")

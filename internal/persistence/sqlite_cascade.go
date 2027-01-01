@@ -69,6 +69,8 @@ var SQLiteCascadeGraph = []FKEdge{
 	// api_keys (GitHub #1115, migration 281): a key's event subscription
 	// holds a target URL and a bearer, so it goes with the key.
 	{Child: "companion_subscriptions", Column: "api_key_id", Parent: "api_keys", Action: FKCascade},
+	// api_keys (GitHub #1155, migration 296): a key's schedules go with it.
+	{Child: "broker_key_schedules", Column: "api_key_id", Parent: "api_keys", Action: FKCascade},
 	// tasks
 	{Child: "tasks", Column: "parent_task_id", Parent: "tasks", Action: FKSetNull},
 	{Child: "executions", Column: "task_id", Parent: "tasks", Action: FKCascade},
@@ -80,6 +82,8 @@ var SQLiteCascadeGraph = []FKEdge{
 	{Child: "task_post_mortems", Column: "task_id", Parent: "tasks", Action: FKCascade},
 	{Child: "task_messages", Column: "task_id", Parent: "tasks", Action: FKCascade},
 	{Child: "task_scratchpad", Column: "task_id", Parent: "tasks", Action: FKCascade, PostgresOnly: true},
+	{Child: "task_chat_messages", Column: "task_id", Parent: "tasks", Action: FKCascade},
+	{Child: "task_end_notices", Column: "task_id", Parent: "tasks", Action: FKCascade},
 	{Child: "telegram_task_threads", Column: "task_id", Parent: "tasks", Action: FKCascade},
 	{Child: "task_credentials", Column: "task_id", Parent: "tasks", Action: FKCascade},
 	// Declared by the baseline schema (deployments/postgres/schema/
@@ -134,6 +138,20 @@ var SQLiteCascadeGraph = []FKEdge{
 	{Child: "instinct_applications", Column: "instinct_id", Parent: "instincts", Action: FKCascade},
 	{Child: "instinct_action_history", Column: "instinct_id", Parent: "instincts", Action: FKCascade},
 	{Child: "instinct_lift", Column: "instinct_id", Parent: "instincts", Action: FKCascade},
+
+	// missions (GitHub #1230, migration 289): a parent the project wipe
+	// deletes from; its inbox and transcript go with it.
+	{Child: "mission_chat_messages", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_chat_replies", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_chats", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_events", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_messages", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_reports", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "mission_sources", Column: "mission_id", Parent: "missions", Action: FKCascade},
+	{Child: "task_inherited_sources", Column: "task_id", Parent: "tasks", Action: FKCascade},
+	{Child: "task_observed_sources", Column: "task_id", Parent: "tasks", Action: FKCascade},
+	{Child: "task_outside_texts", Column: "task_id", Parent: "tasks", Action: FKCascade},
+	{Child: "write_decisions", Column: "task_id", Parent: "tasks", Action: FKCascade},
 }
 
 // SQLiteCascadeParent reports whether deleting from table has children in

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	forgeapi "vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/spawn"
 )
 
@@ -79,4 +80,25 @@ func patchFromBase(ctx context.Context, gitDir, base, sha string) ([]byte, error
 		}
 	}
 	return nil, fmt.Errorf("forge: could not produce a patch for %s..%s in %s", base, sha, gitDir)
+}
+
+// describeChangeRequest is everything opening the change request makes public:
+// its title, text and target, and each commit after since with its message and diff. It
+// reports false when part of that cannot be shown, such as a binary file.
+func describeChangeRequest(ctx context.Context, job forgeapi.ForgeJob, title, body, gitDir, base, since, sha, branch string) (string, bool) {
+	for _, ref := range []string{"origin/" + since, since} {
+		// --cc: what a merge commit adds beyond its parents is shown too.
+		out, err := gitOutput(ctx, gitDir, "log", "--reverse", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--format=fuller", ref+".."+sha)
+		if err != nil {
+			continue
+		}
+		head := fmt.Sprintf("Open a change request in %s: branch %s into %s, commit %s\nTitle: %s\nLabels: %s\nText:\n%s\n\nCommits:\n",
+			job.Repo, branch, base, sha, title, strings.Join(job.Labels, ", "), body)
+		if job.IsRound() {
+			head = fmt.Sprintf("Add commits to the draft change request #%d in %s: branch %s, from commit %s to %s, and post one comment there\nComment:\n%s\n\nCommits:\n",
+				job.Number, job.Repo, branch, since, sha, body)
+		}
+		return head + string(out), len(out) > 0 && !strings.Contains(string(out), "\nBinary files ")
+	}
+	return "", false
 }

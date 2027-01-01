@@ -284,7 +284,7 @@ func (s *agentAdminService) recordTestConnEvent(ctx context.Context, pid, name s
 
 // connectionCheckOf reads the newest probe of a connection: one indexed
 // LIMIT 1 per connection (a grouped read would need new SQL, design §6.2).
-// tool_audit_log keeps 30 days, so "never" means none on record.
+// tool_audit_log keeps at least 180 days, so "never" means none on record.
 func (s *agentAdminService) connectionCheckOf(ctx context.Context, pid, name string) connectionCheck {
 	never := connectionCheck{LastResult: "never", CheckNote: neverCheckedNote}
 	if s.c.repos == nil || s.c.repos.ToolAudit == nil {

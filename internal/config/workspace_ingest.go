@@ -51,7 +51,7 @@ type WorkspaceSource struct {
 // that is one person designating one document with a human in the loop, and it
 // needs no standing permission. Everything below is about the unattended path.
 type WorkspaceIngestConfig struct {
-	Enabled bool              `yaml:"enabled" json:"enabled" doc:"Turn on automatic ingestion of Workspace documents. Off by default; ingest-on-request works regardless."`
+	Enabled bool              `yaml:"enabled" json:"enabled" doc:"Not built yet: these rules are checked when the configuration loads, and nothing reads them. It will turn on automatic ingestion of Workspace documents. Ingesting a document you name works without it."`
 	Sources []WorkspaceSource `yaml:"sources" json:"sources" doc:"Explicit source rules. No rules means nothing is ingested automatically."`
 }
 

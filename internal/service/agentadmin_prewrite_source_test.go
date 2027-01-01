@@ -26,6 +26,7 @@ func TestSource_PreWriteApplyErrorsReturnBeforeTheFirstWrite(t *testing.T) {
 		controlplane.ErrDaemonAckRequired: "ErrDaemonAckRequired", controlplane.ErrReviewOnly: "ErrReviewOnly",
 		controlplane.ErrTooManyOps: "ErrTooManyOps", controlplane.ErrContentTooLarge: "ErrContentTooLarge",
 		controlplane.ErrScaffoldConflict: "ErrScaffoldConflict",
+		controlplane.ErrNothingWritten:   "ErrNothingWritten",
 	}
 	names := map[string]bool{}
 	for _, e := range preWriteApplyErrors {

@@ -42,6 +42,15 @@ func TestRenderEnablePlan_NoChanges(t *testing.T) {
 	}
 }
 
+// GitHub #1486: the daemon says "restart-required"; the command compared with
+// "restart_required", so it promised a reload for a change that needs a restart.
+func TestRenderEnablePlan_SaysRestart1486(t *testing.T) {
+	out := renderEnablePlan(enablePlanDTO{FeatureID: "composer", Apply: "restart-required"})
+	if !strings.Contains(out, "restart will be required") || strings.Contains(out, "reload the daemon") {
+		t.Errorf("a change that needs a restart is announced as: %s", out)
+	}
+}
+
 func TestRenderEnableResult_OK(t *testing.T) {
 	result := enableResultDTO{
 		FeatureID: "auth",

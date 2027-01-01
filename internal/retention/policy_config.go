@@ -17,7 +17,7 @@ import (
 // DefaultsFromConfig is the daemon-wide default Policy from the
 // `retention:` block. toolAuditFloorDays is the floor the caller resolved
 // with ResolveToolAuditFloor (the caller owns logging its warning).
-func DefaultsFromConfig(rc config.RetentionConfig, toolAuditFloorDays int, artifactsRoot string) Policy {
+func DefaultsFromConfig(rc config.RetentionConfig, toolAuditFloorDays int) Policy {
 	return Policy{
 		TaskLLMUsageDays:          rc.TaskLLMUsageDays,
 		ToolAuditDays:             rc.ToolAuditDays,
@@ -33,7 +33,6 @@ func DefaultsFromConfig(rc config.RetentionConfig, toolAuditFloorDays int, artif
 		MemoryPolicyEvalAllowDays: rc.MemoryPolicyEvalAllowDays,
 		MemoryPolicyEvalBlockDays: rc.MemoryPolicyEvalBlockDays,
 		MemoryEvictionAuditDays:   rc.MemoryEvictionAuditDays,
-		ArtifactsRoot:             artifactsRoot,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"vornik.io/vornik/internal/executor/livepubsub"
+	"vornik.io/vornik/internal/persistence/postgres"
 )
 
 // wrapLivePublisherCrossReplica composes the existing in-process
@@ -64,42 +65,13 @@ func (c *Container) wrapLivePublisherCrossReplica(ctx context.Context) (livepubs
 	})
 }
 
-// postgresDSNFromConfig builds a libpq-style DSN from the daemon's
-// DatabaseConfig fields. Mirrors the format used by
-// internal/persistence/postgres.Config.DSN — repeated here to
-// avoid pulling internal/persistence/postgres into the executor
-// dependency chain through the livepubsub listener.
-//
-// sslmode defaults to "disable" when blank, matching the rest of
-// the daemon's "no surprise SSL upgrade" stance.
+// postgresDSNFromConfig builds the address of the two LISTEN connections, by
+// the same rule as the daemon's own pool. An empty sslmode means "disable".
 func postgresDSNFromConfig(host string, port int, user, password, database, sslmode string) string {
 	if sslmode == "" {
 		sslmode = "disable"
 	}
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		escapeDSN(host), port, escapeDSN(user), escapeDSN(password),
-		escapeDSN(database), escapeDSN(sslmode))
-}
-
-// escapeDSN wraps values that contain whitespace or single quotes
-// in single quotes; bare alphanumeric/safe values pass through
-// unchanged. Mirrors the postgres.Config.escapeDSNValue helper.
-func escapeDSN(v string) string {
-	for i := 0; i < len(v); i++ {
-		c := v[i]
-		if c == ' ' || c == '\'' || c == '\\' {
-			// Quote + escape inner single-quotes/backslashes.
-			esc := make([]byte, 0, len(v)+4)
-			esc = append(esc, '\'')
-			for j := 0; j < len(v); j++ {
-				if v[j] == '\'' || v[j] == '\\' {
-					esc = append(esc, '\\')
-				}
-				esc = append(esc, v[j])
-			}
-			esc = append(esc, '\'')
-			return string(esc)
-		}
-	}
-	return v
+	return postgres.Config{
+		Host: host, Port: port, User: user, Password: password, Database: database, SSLMode: sslmode,
+	}.DSN()
 }

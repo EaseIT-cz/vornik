@@ -12,12 +12,13 @@
                     <h1 class="text-xl font-semibold text-ink-100">Project setup</h1>
                     <p class="text-ink-500 text-xs font-mono mt-0.5">{{.ProjectID}}</p>
                 </div>
-                <div class="flex items-center gap-3">
+                <div class="flex items-center gap-3 flex-wrap">
                     {{if .Report.Complete}}
                     <span class="pill pill-nodot pill-ok">{{template "iconCheck"}}Setup complete</span>
                     {{else}}
                     <span class="pill pill-nodot pill-danger">{{template "iconX"}}Setup incomplete</span>
                     {{end}}
+                    {{if .StartMission}}<a href="/ui/missions/new?project={{.ProjectID}}" class="v-btn v-btn--secondary">Start a mission in it</a>{{end}}
                     <a href="/ui/projects/{{.ProjectID}}" class="flex items-center gap-1 text-ink-500 hover:text-ink-300 text-sm transition-colors">
                         <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
                         Project
@@ -34,7 +35,7 @@
                  project_setup_check.html), so it fires exactly once. */}}
             {{range .Report.Checks}}
             <div hx-get="/ui/projects/{{$.ProjectID}}/setup/checks/{{.Key}}" hx-trigger="load" hx-swap="outerHTML">
-                {{template "project_setup_check.html" (dict "ProjectID" $.ProjectID "Check" .)}}
+                {{template "project_setup_check.html" (dict "ProjectID" $.ProjectID "Check" . "MayEnterSecrets" $.MayEnterSecrets)}}
             </div>
             {{end}}
         </div>

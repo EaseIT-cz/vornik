@@ -3,7 +3,7 @@
 //
 // A "source" tool's oversized result is stashed under a short handle in a
 // per-task store, and the agent receives only the handle plus metadata. When
-// the agent later calls a "sink" tool (e.g. PageDrop's publish), the stashed
+// the agent later calls a "sink" tool (e.g. a publishing tool), the stashed
 // payloads referenced by <img src="cid:HANDLE"> in the sink's HTML argument
 // are injected into the sink's images argument — so the base64 travels
 // daemon→daemon and never crosses into the agent, which would otherwise
@@ -28,7 +28,7 @@ import (
 // Sink describes a tool whose HTML argument carries cid: references that must
 // be expanded into an images argument before the call is forwarded upstream.
 type Sink struct {
-	Tool      string // fully-qualified, e.g. mcp__pagedrop__pagedrop_publish_page
+	Tool      string // fully-qualified, e.g. mcp__pages__pages_publish_page
 	HTMLArg   string // arg holding the HTML to scan, e.g. "html"
 	ImagesArg string // arg to inject [{id,dataUri}] into, e.g. "images"
 }
@@ -50,7 +50,7 @@ const (
 
 // RE2 has no backreferences, so we accept either quote on each side. We only
 // extract the handle (never rewrite the HTML), so quote-matching precision is
-// irrelevant; the {1,64} bound matches PageDrop's accepted id shape.
+// irrelevant; the {1,64} bound matches the publishing service's accepted id shape.
 var cidRefRE = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']cid:([a-z0-9-]{1,64})["']`)
 
 // imgTagRE matches a whole <img …> tag; imgSrcRE pulls its src value (either
@@ -291,7 +291,7 @@ func (s *Store) ExpandSinkArgs(taskID, tool, argsJSON string) (string, error) {
 // removed srcs (nil when nothing was stripped). Only images routed through
 // encode_image→cid are self-contained and subject-verified; a raw external URL
 // (e.g. https://picsum.photos/…), a data: URI, a relative path, or a src-less tag
-// both breaks PageDrop's single-file self-containment and lets random/placeholder
+// both breaks the publishing service's single-file self-containment and lets random/placeholder
 // images slip past the prompt rules. This is the deterministic backstop for that
 // (task_20260705152851): prompts alone did not hold, so the gate guarantees no
 // non-cid image can ship regardless of what the agent emits.
@@ -393,7 +393,7 @@ func toolError(msg string) string {
 }
 
 // newHandle returns a fresh 16-hex-char handle not present in existing. The
-// alphabet ([0-9a-f]) satisfies PageDrop's accepted id shape.
+// alphabet ([0-9a-f]) satisfies the publishing service's accepted id shape.
 func newHandle(existing map[string]image) string {
 	buf := make([]byte, 8)
 	for {

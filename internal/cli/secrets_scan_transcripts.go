@@ -48,6 +48,8 @@ type scanEnv struct {
 	// (jsonb text on Postgres, a BLOB on SQLite).
 	bindJSON func([]byte) any
 	audit    persistence.SecretRedactionAuditRepository
+	// progress reports how far the run is; nil reports nothing.
+	progress *scanProgress
 }
 
 func postgresScanEnv(db *sql.DB) scanEnv {
@@ -156,6 +158,7 @@ func scanChatAuditHistory(ctx context.Context, env scanEnv, detector secrets.Det
 				return
 			}
 			res.RowsScanned++
+			env.progress.scanned("chat_audit_log", res.RowsScanned)
 			if h, ok := scanChatRow(&res, detector, sel, salt, sampled, sampleN,
 				id, projectID, chatID, userID, userMsg, response, toolCalls, sigs); ok {
 				hits = append(hits, h)
@@ -169,7 +172,8 @@ func scanChatAuditHistory(ctx context.Context, env scanEnv, detector secrets.Det
 	if !apply {
 		return res, nil
 	}
-	return res, applyChatAuditRedactions(ctx, env, hits)
+	err = redactRows(ctx, env, "chat_audit_log", &res, hits, env.redactChatAuditRow)
+	return res, err
 }
 
 // scanChatRow scans one chat_audit_log row and returns the rewrite it needs.
@@ -240,32 +244,30 @@ func scanChatRow(res *scanHistoryResult, detector secrets.Detector, sel ruleSele
 	return h, len(h.cols) > 0
 }
 
-// applyChatAuditRedactions rewrites each matched row in place and records its
-// per-type counts to secret_redaction_audit (source="scan").
-func applyChatAuditRedactions(ctx context.Context, env scanEnv, hits []chatAuditHit) error {
-	for _, h := range hits {
-		// COALESCE keeps a column that had nothing selected exactly as it is,
-		// so one statement covers every combination.
-		if _, err := env.db.ExecContext(ctx, `
-			UPDATE chat_audit_log
-			   SET user_message               = COALESCE($1, user_message),
-			       response                   = COALESCE($2, response),
-			       tool_calls_json            = COALESCE($3, tool_calls_json),
-			       hallucination_signals_json = COALESCE($4, hallucination_signals_json),
-			       chat_id                    = COALESCE($5, chat_id),
-			       user_id                    = COALESCE($6, user_id)
-			 WHERE id = $7`,
-			nullableCol(h.cols["user_message"]), nullableCol(h.cols["response"]),
-			nullableCol(h.cols["tool_calls_json"]), nullableCol(h.cols["hallucination_signals_json"]),
-			nullableCol(h.cols["chat_id"]), nullableCol(h.cols["user_id"]),
-			h.id); err != nil {
-			return fmt.Errorf("redact chat_audit_log row %s: %w", h.id, err)
-		}
-		if err := recordScanEvents(ctx, env, h.projectID, "", h.counts); err != nil {
-			return fmt.Errorf("record audit for chat row %s: %w", h.id, err)
-		}
+// redactChatAuditRow rewrites one matched row in place and records its per-type
+// counts to secret_redaction_audit (source="scan").
+func (e scanEnv) redactChatAuditRow(ctx context.Context, h chatAuditHit) (rewritten bool, err error) {
+	// COALESCE keeps a column that had nothing selected exactly as it is,
+	// so one statement covers every combination.
+	if _, err := e.db.ExecContext(ctx, `
+		UPDATE chat_audit_log
+		   SET user_message               = COALESCE($1, user_message),
+		       response                   = COALESCE($2, response),
+		       tool_calls_json            = COALESCE($3, tool_calls_json),
+		       hallucination_signals_json = COALESCE($4, hallucination_signals_json),
+		       chat_id                    = COALESCE($5, chat_id),
+		       user_id                    = COALESCE($6, user_id)
+		 WHERE id = $7`,
+		nullableCol(h.cols["user_message"]), nullableCol(h.cols["response"]),
+		nullableCol(h.cols["tool_calls_json"]), nullableCol(h.cols["hallucination_signals_json"]),
+		nullableCol(h.cols["chat_id"]), nullableCol(h.cols["user_id"]),
+		h.id); err != nil {
+		return false, fmt.Errorf("redact chat_audit_log row %s: %w", h.id, err)
 	}
-	return nil
+	if err := recordScanEvents(ctx, e, h.projectID, "", h.counts); err != nil {
+		return true, fmt.Errorf("record audit for chat row %s: %w", h.id, err)
+	}
+	return true, nil
 }
 
 // taskMessageHit is one task_messages row queued for in-place redaction.
@@ -315,6 +317,7 @@ func scanTaskMessagesHistory(ctx context.Context, env scanEnv, detector secrets.
 				return
 			}
 			res.RowsScanned++
+			env.progress.scanned("task_messages", res.RowsScanned)
 			if h, ok := scanTaskMessageRow(&res, detector, sel, salt, sampled, sampleN,
 				id, taskID, projectID, content, author, meta); ok {
 				hits = append(hits, h)
@@ -328,7 +331,8 @@ func scanTaskMessagesHistory(ctx context.Context, env scanEnv, detector secrets.
 	if !apply {
 		return res, nil
 	}
-	return res, applyTaskMessageRedactions(ctx, env, hits)
+	err = redactRows(ctx, env, "task_messages", &res, hits, env.redactTaskMessageRow)
+	return res, err
 }
 
 func scanTaskMessageRow(res *scanHistoryResult, detector secrets.Detector, sel ruleSelection, salt []byte, sampled map[string]int, sampleN int,
@@ -382,26 +386,24 @@ func scanTaskMessageRow(res *scanHistoryResult, detector secrets.Detector, sel r
 	return h, h.content != nil || h.author != nil || h.metadata != nil
 }
 
-func applyTaskMessageRedactions(ctx context.Context, env scanEnv, hits []taskMessageHit) error {
-	for _, h := range hits {
-		var meta any
-		if h.metadata != nil {
-			meta = env.bindJSON(h.metadata)
-		}
-		if _, err := env.db.ExecContext(ctx, `
-			UPDATE task_messages
-			   SET content   = COALESCE($1, content),
-			       author_id = COALESCE($2, author_id),
-			       metadata  = COALESCE($3, metadata)
-			 WHERE id = $4`,
-			nullableCol(h.content), nullableCol(h.author), meta, h.id); err != nil {
-			return fmt.Errorf("redact task_messages row %s: %w", h.id, err)
-		}
-		if err := recordScanEvents(ctx, env, h.projectID, h.taskID, h.counts); err != nil {
-			return fmt.Errorf("record audit for task message %s: %w", h.id, err)
-		}
+func (e scanEnv) redactTaskMessageRow(ctx context.Context, h taskMessageHit) (rewritten bool, err error) {
+	var meta any
+	if h.metadata != nil {
+		meta = e.bindJSON(h.metadata)
 	}
-	return nil
+	if _, err := e.db.ExecContext(ctx, `
+		UPDATE task_messages
+		   SET content   = COALESCE($1, content),
+		       author_id = COALESCE($2, author_id),
+		       metadata  = COALESCE($3, metadata)
+		 WHERE id = $4`,
+		nullableCol(h.content), nullableCol(h.author), meta, h.id); err != nil {
+		return false, fmt.Errorf("redact task_messages row %s: %w", h.id, err)
+	}
+	if err := recordScanEvents(ctx, e, h.projectID, h.taskID, h.counts); err != nil {
+		return true, fmt.Errorf("record audit for task message %s: %w", h.id, err)
+	}
+	return true, nil
 }
 
 // stepOutcomeColumns is the one column of execution_step_outcomes that quotes
@@ -451,6 +453,7 @@ func scanStepOutcomesHistory(ctx context.Context, env scanEnv, detector secrets.
 				return
 			}
 			res.RowsScanned++
+			env.progress.scanned("execution_step_outcomes", res.RowsScanned)
 			raw := string(sigs)
 			if !holdsValue(raw) {
 				continue
@@ -479,16 +482,19 @@ func scanStepOutcomesHistory(ctx context.Context, env scanEnv, detector secrets.
 	if !apply {
 		return res, nil
 	}
-	for _, h := range hits {
-		if _, err := env.db.ExecContext(ctx, `UPDATE execution_step_outcomes SET hallucination_signals = $1 WHERE id = $2`,
-			env.bindJSON(h.signals), h.id); err != nil {
-			return res, fmt.Errorf("redact execution_step_outcomes row %s: %w", h.id, err)
-		}
-		if err := recordScanEvents(ctx, env, h.projectID, h.taskID, h.counts); err != nil {
-			return res, fmt.Errorf("record audit for step outcome %s: %w", h.id, err)
-		}
+	err = redactRows(ctx, env, "execution_step_outcomes", &res, hits, env.redactStepOutcomeRow)
+	return res, err
+}
+
+func (e scanEnv) redactStepOutcomeRow(ctx context.Context, h stepOutcomeHit) (rewritten bool, err error) {
+	if _, err := e.db.ExecContext(ctx, `UPDATE execution_step_outcomes SET hallucination_signals = $1 WHERE id = $2`,
+		e.bindJSON(h.signals), h.id); err != nil {
+		return false, fmt.Errorf("redact execution_step_outcomes row %s: %w", h.id, err)
 	}
-	return res, nil
+	if err := recordScanEvents(ctx, e, h.projectID, h.taskID, h.counts); err != nil {
+		return true, fmt.Errorf("record audit for step outcome %s: %w", h.id, err)
+	}
+	return true, nil
 }
 
 // recordScanEvents writes one secret_redaction_audit row per finding type with

@@ -674,7 +674,7 @@ func (r *ExecutionRepository) List(ctx context.Context, filter persistence.Execu
 	if filter.NewestCompletedFirst {
 		query += " ORDER BY completed_at DESC NULLS LAST"
 	} else {
-		query += " ORDER BY created_at DESC"
+		query += " ORDER BY created_at DESC, id DESC"
 	}
 
 	if filter.PageSize > 0 {

@@ -59,6 +59,18 @@ type UserIdentityRef struct {
 	Channel    string
 	ExternalID string
 	Display    string
+	// Email is the address the provider sent at the last sign-in ("" = none);
+	// EmailVerified is the provider's word for it (GitHub #1187).
+	Email         string
+	EmailVerified bool
+}
+
+// IdentityLabel is what a sign-in provider says about a person: text for an
+// admin to read, never a key to match an account by (GitHub #1187).
+type IdentityLabel struct {
+	Display       string
+	Email         string
+	EmailVerified bool
 }
 
 // PrincipalRow is one row of the resolver's joined query. A user
@@ -175,6 +187,14 @@ type IdentityRepository interface {
 	// TouchIdentityLastUsed is fired async by the resolver's
 	// callers; failures are non-fatal (column goes stale).
 	TouchIdentityLastUsed(ctx context.Context, channel, externalID string) error
+
+	// RefreshIdentityLabel replaces the label of the ACTIVE binding for
+	// (channel, external_id), and the user's display name only while it
+	// still equals the binding's previous display (the provider's value; a
+	// name an operator typed stays). Nothing else changes: no grant, session
+	// or disabled state. ErrIdentityNotFound when there is no active binding.
+	// BindIdentity and RebindIdentity clear the stored address.
+	RefreshIdentityLabel(ctx context.Context, channel, externalID string, label IdentityLabel) error
 
 	// ResolvePrincipalRows returns the joined identity→user→groups
 	// →projects rows for an ACTIVE binding. Empty slice = no active

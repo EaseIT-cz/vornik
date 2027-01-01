@@ -253,12 +253,12 @@ func TestIndexer_AdminMethodsDelegateToRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Supersede now passes (project, class, task, artifact, legacy_exact, like_pattern)
+	// Supersede now passes (project, class, task, artifact, legacy_exact, pattern)
 	// after the 2026-05-16 disambig-aware match update. For source_name="s"
 	// (un-disambig'd), stem="s", ext="", so legacy_exact="s" and
-	// like_pattern="s-________-____".
+	// pattern=`^s-[0-9]{8}-[0-9a-f]{4}$`.
 	mock.ExpectExec("UPDATE project_memory_chunks").
-		WithArgs("p", "c", "t", "a", "s", "s-________-____", "epoch-1").
+		WithArgs("p", "c", "t", "a", "s", `^s-[0-9]{8}-[0-9a-f]{4}$`, "epoch-1").
 		WillReturnResult(sqlmock.NewResult(0, 5))
 	n, err := idx.SupersedeBySameSource(context.Background(), "p", "c", "s", "t", "a", "epoch-1")
 	if err != nil || n != 5 {

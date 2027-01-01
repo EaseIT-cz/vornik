@@ -182,6 +182,7 @@ func fetchBrokerOrdersByTag(ctx context.Context, brokerURL string) (map[string]r
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
+			IsError bool `json:"isError"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
@@ -189,6 +190,11 @@ func fetchBrokerOrdersByTag(ctx context.Context, brokerURL string) (map[string]r
 	}
 	if len(envelope.Result.Content) == 0 {
 		return nil, fmt.Errorf("empty broker response")
+	}
+	// An error is no list of orders. Read as an empty one, it wrote off every
+	// open order as orphaned (GitHub #1668).
+	if envelope.Result.IsError {
+		return nil, fmt.Errorf("broker get_orders failed: %.200s", envelope.Result.Content[0].Text)
 	}
 	var ordersResp struct {
 		Open   []reconcileBrokerOrder `json:"open"`

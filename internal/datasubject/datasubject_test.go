@@ -135,9 +135,7 @@ func TestExclusivity_UnknownIsTreatedAsShared(t *testing.T) {
 func TestDefaultConfidence(t *testing.T) {
 	for src, want := range map[Source]Confidence{
 		SourceAuthenticated:    ConfidenceCertain,
-		SourceOperatorLink:     ConfidenceCertain,
 		SourceOperatorAsserted: ConfidenceCertain,
-		SourceEmailEnvelope:    ConfidenceProbable,
 		SourceKGExtraction:     ConfidencePossible,
 	} {
 		got, err := DefaultConfidence(src)
@@ -163,8 +161,8 @@ func TestLinkableTablesIsSorted(t *testing.T) {
 	}
 }
 
-// The public product page must not imply the project holds deployment data or
-// can action a request — it cannot, and saying otherwise would suggest a
+// The public product page must not imply that the project decides on a request
+// or holds the data of a deployment that others run: that would suggest a
 // controller relationship that does not exist.
 func TestPublicPageDisclaimsVendorControllership(t *testing.T) {
 	path := filepath.Join("..", "..", "docs", "public", "ai-transparency.md")
@@ -175,8 +173,16 @@ func TestPublicPageDisclaimsVendorControllership(t *testing.T) {
 	// Markdown hard-wraps prose, so collapse whitespace before matching —
 	// otherwise any multi-word probe is hostage to where the line broke.
 	body := strings.Join(strings.Fields(string(data)), " ")
-	if !strings.Contains(body, "does not hold, store, or have access to any data from a customer's deployment") {
-		t.Error("the public page must state plainly that the project holds no deployment data")
+	for _, must := range []string{
+		"The organisation running the deployment is the data controller",
+		"From a deployment that an organisation runs itself, the Vornik project holds no data",
+		// An instance at vornik.cloud is hosted, so there "holds no data" is false.
+		"hosted by EaseIT Labs s.r.o. as a processor for the organisation that uses it",
+		"A request still goes to that organisation",
+	} {
+		if !strings.Contains(body, must) {
+			t.Errorf("the public page must state plainly: %q", must)
+		}
 	}
 	if !strings.Contains(body, "art14-notice-template.md") {
 		t.Error("the public page should point operators at the template they must publish")

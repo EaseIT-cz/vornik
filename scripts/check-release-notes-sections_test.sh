@@ -228,6 +228,14 @@ mkdir -p "$tmp/inst-missing"
 d="$(fixture inst-missing-notes 2026-01-09 'A release.')"
 expect 1 "a missing installer is an error, never a skip" --installers "$tmp/inst-missing" "$d/notes" "$d/index.md"
 
+# --- a text GitHub would refuse as a release body (2027.1.0 rehearsal, 2026-12-27) ---
+d="$(fixture long-section 2026-01-09 "$(printf 'word %.0s' $(seq 200))")"
+RELEASE_BODY_MAX=900 expect 1 "a public section over the limit is refused" "$d/notes" "$d/index.md"
+RELEASE_BODY_MAX=1500 expect 0 "a section under the limit passes" "$d/notes" "$d/index.md"
+d="$(fixture long-notes 2026-01-09 'A release.')"
+printf 'word %.0s' $(seq 200) >>"$d/notes/2026.1.1.md"
+RELEASE_BODY_MAX=900 expect 1 "release notes over the limit are refused" "$d/notes" "$d/index.md"
+
 # --- every configuration key decided before a release (#1118) ---
 # With a docs-gen in the tree, --release runs `go run ./cmd/docs-gen coverage
 # --release` there and refuses the release when it fails. A fake go records
@@ -253,6 +261,19 @@ for want in 1 0; do
 		fail "--release coverage (go exit $want): rc=$rc log=$(cat "$log") $out"
 	fi
 done
+
+# --- a release is named in the benchmark history (#1589) ---
+# 2026.12.3 to 2026.12.7 shipped without a measurement and without a word about
+# it, though RELEASE.md asks for a row or the reason.
+d="$(fixture bench 2026-01-09 'A release.')"; inst "$d/i" 2026.1.1 2026.1.1
+bt=$'\x60'; h="$d/i/docs/public/benchmarks/results-history.md"; mkdir -p "${h%/*}"
+printf '| %s2026.1.0%s | none | No run was taken. |\n' "$bt" "$bt" >"$h"
+out="$("$script" --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -q "2026.1.1 is not named in .*results-history.md" <<<"$out"; then pass "a dated release without a line in the benchmark history fails"; else fail "benchmark history: rc=$rc $out"; fi
+expect 1 "--release refuses it too" --release 2026.1.1 --installers "$d/i" "$d/notes" "$d/index.md"
+printf '| %s2026.1.1%s | none | No run was taken. |\n' "$bt" "$bt" >>"$h"
+expect 0 "a line that gives the reason passes" --installers "$d/i" "$d/notes" "$d/index.md"
+expect 0 "--release passes with the line" --release 2026.1.1 --installers "$d/i" "$d/notes" "$d/index.md"
 
 if [ "$fails" -gt 0 ]; then
 	echo "check-release-notes-sections_test: $fails failure(s)"

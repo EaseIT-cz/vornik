@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/fieldguard"
 	"vornik.io/vornik/internal/persistence"
@@ -66,6 +67,9 @@ type ArchiveGracePreset struct {
 func (s *Server) ProjectArchive(w http.ResponseWriter, r *http.Request, projectID string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requireOwnerSurface(w, r, api.SurfaceProjectLifecycle, api.LifecycleRefusal) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -123,6 +127,7 @@ func (s *Server) ProjectArchive(w http.ResponseWriter, r *http.Request, projectI
 		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: deleteAt.Format(time.RFC3339)},
 		{Path: []string{"lifecycle", "reason"}, Value: reason, RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "archivedBy"}, Value: principal, RemoveIfEmpty: true},
+		{Path: []string{"lifecycle", "restrictedDeletionConfirmedBy"}, Value: "", RemoveIfEmpty: true},
 	}); err != nil {
 		http.Error(w, "failed to archive project: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -147,6 +152,9 @@ func (s *Server) ProjectUnarchive(w http.ResponseWriter, r *http.Request, projec
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.requireOwnerSurface(w, r, api.SurfaceProjectLifecycle, api.LifecycleRefusal) {
+		return
+	}
 	if s.archiveLifecycle != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -164,6 +172,7 @@ func (s *Server) ProjectUnarchive(w http.ResponseWriter, r *http.Request, projec
 		{Path: []string{"lifecycle", "scheduledDeleteAt"}, Value: "", RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "reason"}, Value: "", RemoveIfEmpty: true},
 		{Path: []string{"lifecycle", "archivedBy"}, Value: "", RemoveIfEmpty: true},
+		{Path: []string{"lifecycle", "restrictedDeletionConfirmedBy"}, Value: "", RemoveIfEmpty: true},
 	}); err != nil {
 		http.Error(w, "failed to unarchive project: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -192,6 +201,9 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.requireOwnerSurface(w, r, api.SurfaceProjectLifecycle, api.LifecycleRefusal) {
+		return
+	}
 	if s.projectReg == nil {
 		http.Error(w, "registry not wired", http.StatusServiceUnavailable)
 		return
@@ -213,7 +225,19 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 		wait := projectarchive.DefaultDeleteNowWait
 		ctx, cancel := context.WithTimeout(r.Context(), wait+5*time.Second)
 		defer cancel()
-		res, err := waiter.DeleteNowAndWait(ctx, projectID, p.IsArchived(), wait)
+		confirmedBy := ""
+		if r.FormValue("confirm_restricted") == "true" {
+			confirmedBy = lifecyclePrincipal(r)
+		}
+		res, err := waiter.DeleteNowAndWait(ctx, projectID, p.IsArchived(), wait, confirmedBy)
+		if held := projectarchive.Restricted(err, res.Err); held != nil {
+			// The archived banner says how many and offers the confirmation.
+			s.writeProjectLifecycleAudit(r, "project.delete-now", projectID, map[string]any{
+				"outcome": "restricted", "restricted_people": held.People, "restricted_records": held.Records,
+			})
+			http.Redirect(w, r, "/ui/projects/"+projectID+"?delete_restricted=1", http.StatusSeeOther)
+			return
+		}
 		if err != nil {
 			http.Error(w, "failed to shorten grace: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -221,6 +245,7 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 		s.writeProjectLifecycleAudit(r, "project.delete-now", projectID, map[string]any{
 			"scheduled_delete_at": time.Now().UTC().Format(time.RFC3339),
 			"outcome":             string(res.State),
+			"confirm_restricted":  confirmedBy != "",
 		})
 		switch res.State {
 		case projectarchive.DeleteNowFailed:
@@ -290,12 +315,34 @@ func (s *Server) applyLifecyclePatches(ctx context.Context, projectID string, pa
 // caller passes lifecyclePatchGuard, the git toggle passes gitPatchGuard —
 // so a stray patch can never ride one path into another path's fields.
 func (s *Server) applyProjectPatches(ctx context.Context, projectID string, guard *fieldguard.Guard, patches []yamlPatch) error {
-	// The read, write and reload hold the process's config-write lock
-	// (operations design §6.9, GitHub #676). A caller must not hold it:
-	// configlock is a plain mutex, and a second Lock would deadlock.
-	unlock, err := configlock.LockAsWriter(ctx) // refused on a non-writer daemon (#681)
+	// Field-allowlist guard: refuse before touching the file so a stray
+	// patch can't corrupt a protected field.
+	if err := guard.Check(topLevelPatchKeys(patches)); err != nil {
+		return fmt.Errorf("project patch refused: %w", err)
+	}
+	res, err := s.rewriteProjectYAML(ctx, projectID, "project "+projectID+" lifecycle", func(existing []byte) ([]byte, error) {
+		return applyYAMLPatches(existing, patches)
+	})
 	if err != nil {
 		return err
+	}
+	if res.Level == "error" {
+		return fmt.Errorf("reload registry: %s", res.Message)
+	}
+	return nil
+}
+
+// rewriteProjectYAML changes one project file: it reads it, lets edit return the
+// new text, backs the old one up, writes and reloads, all under the process's
+// config-write lock (operations design §6.9, GitHub #676). What edit reads is
+// therefore what gets replaced. A caller must not hold the lock: configlock is a
+// plain mutex, and a second Lock would deadlock. After an error nothing was
+// written; a failed reload is in the result.
+func (s *Server) rewriteProjectYAML(ctx context.Context, projectID, reason string, edit func(existing []byte) ([]byte, error)) (reloadResult, error) {
+	var none reloadResult
+	unlock, err := configlock.LockAsWriter(ctx) // refused on a non-writer daemon (#681)
+	if err != nil {
+		return none, err
 	}
 	defer unlock()
 	// CodeQL go/path-injection (2026-07-18): confine the user-supplied id under
@@ -304,36 +351,28 @@ func (s *Server) applyProjectPatches(ctx context.Context, projectID string, guar
 	// backslash / ".." cases).
 	cleanID, err := safepath.CleanPathComponent(projectID)
 	if err != nil {
-		return fmt.Errorf("invalid project id")
+		return none, fmt.Errorf("invalid project id")
 	}
 	configDir := s.configDir()
 	if configDir == "" {
-		return fmt.Errorf("registry config directory not configured")
+		return none, fmt.Errorf("registry config directory not configured")
 	}
-	// Field-allowlist guard: refuse before touching the file so a stray
-	// patch can't corrupt a protected field.
-	if err := guard.Check(topLevelPatchKeys(patches)); err != nil {
-		return fmt.Errorf("project patch refused: %w", err)
-	}
-	path, err := safepath.JoinUnder(configDir, "projects", cleanID+".yaml")
+	path, err := projectFilePath(configDir, cleanID)
 	if err != nil {
-		return fmt.Errorf("invalid project id")
+		return none, err
 	}
 	existing, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read project yaml: %w", err)
+		return none, fmt.Errorf("read project yaml: %w", err)
 	}
-	patched, err := applyYAMLPatches(existing, patches)
+	next, err := edit(existing)
 	if err != nil {
-		return fmt.Errorf("apply patches: %w", err)
+		return none, fmt.Errorf("apply patches: %w", err)
 	}
-	if _, err := writeProjectConfigAtomic(path, patched); err != nil {
-		return fmt.Errorf("write project yaml: %w", err)
+	if _, err := writeProjectConfigAtomic(path, next); err != nil {
+		return none, fmt.Errorf("write project yaml: %w", err)
 	}
-	if res := s.applyConfigEdit("project " + projectID + " lifecycle"); res.Level == "error" {
-		return fmt.Errorf("reload registry: %s", res.Message)
-	}
-	return nil
+	return s.applyConfigEdit(reason), nil
 }
 
 // removeEmptyLifecycleMap deletes a `lifecycle:` key with no
@@ -357,7 +396,7 @@ func (s *Server) removeEmptyLifecycleMap(ctx context.Context, projectID string) 
 		return fmt.Errorf("invalid project id")
 	}
 	configDir := s.configDir()
-	path, err := safepath.JoinUnder(configDir, "projects", cleanID+".yaml")
+	path, err := projectFilePath(configDir, cleanID)
 	if err != nil {
 		return err
 	}
@@ -387,6 +426,14 @@ func (s *Server) removeEmptyLifecycleMap(ctx context.Context, projectID string) 
 	return nil
 }
 
+// lifecyclePrincipal names who archives or deletes, for the audit log.
+func lifecyclePrincipal(r *http.Request) string {
+	if p := adminPrincipal(r); p != "" && p != "unknown" {
+		return p
+	}
+	return "ui-admin"
+}
+
 // writeProjectLifecycleAudit best-effort writes an admin-audit row
 // for archive / unarchive / delete-now. Nil-safe when the audit
 // repo isn't wired.
@@ -394,10 +441,7 @@ func (s *Server) writeProjectLifecycleAudit(r *http.Request, action, projectID s
 	if s.adminAuditRepo == nil {
 		return
 	}
-	principal := adminPrincipal(r)
-	if principal == "" || principal == "unknown" {
-		principal = "ui-admin"
-	}
+	principal := lifecyclePrincipal(r)
 	after := `{"project_id":"` + projectID + `"`
 	for k, v := range extras {
 		after += `,"` + k + `":` + strconv.Quote(fmt.Sprint(v))

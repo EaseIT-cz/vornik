@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"vornik.io/vornik/internal/apikey"
 )
 
 // fakeBackend is a programmable Backend for chain tests.
@@ -165,11 +167,10 @@ func TestStaticKeysBackend_AcceptsValid(t *testing.T) {
 	if !strings.HasPrefix(id.Subject, "static:") {
 		t.Errorf("Subject = %q, want static:* prefix", id.Subject)
 	}
-	// Subject MUST NOT contain the raw secret — leaking it
-	// into audit rows would defeat the point of the
-	// fingerprint helper.
-	if strings.Contains(id.Subject, "secret-key-1234567890") {
-		t.Errorf("Subject leaked raw secret: %q", id.Subject)
+	// GitHub #1431: the subject is stored. It held the first six and the last
+	// four characters of the key, and all of a key of four.
+	if want := "static:" + apikey.Hash("secret-key-1234567890")[:16]; id.Subject != want || id.DisplayName != want {
+		t.Errorf("Subject, DisplayName = %q, %q, want %q", id.Subject, id.DisplayName, want)
 	}
 }
 
@@ -272,33 +273,5 @@ func TestStaticKeysBackend_HashedCompare(t *testing.T) {
 				t.Fatalf("expected no match, got identity %+v", id)
 			}
 		})
-	}
-}
-
-// TestFingerprintForLog_Shapes — pin the audit-row identifier
-// format. Long tokens collapse to "head…tail"; short tokens
-// land "short:*" so it's obvious in logs that something
-// misconfigured.
-func TestFingerprintForLog_Shapes(t *testing.T) {
-	cases := map[string]string{
-		"":                      "empty",
-		"abc":                   "short:abc",
-		"abcd":                  "short:abcd",
-		"abcdefghij":            "short:ab…", // 10 chars → short
-		"abcdefghijkl":          "abcdef…ijkl",
-		"sk-acme-assistant-XYZ": "sk-acm…0XYZ"[:6] + "…" + "0XYZ"[len("0XYZ")-4:],
-	}
-	// Last case computed: "sk-acme-assistant-XYZ" — first 6 "sk-swa", last 4 "-XYZ" → "sk-acm…-XYZ"
-	got := fingerprintForLog("sk-acme-assistant-XYZ")
-	if got != "sk-acm…-XYZ" {
-		t.Errorf("fingerprint = %q, want sk-acm…-XYZ", got)
-	}
-	for in, want := range cases {
-		if want == "" || in == "sk-acme-assistant-XYZ" {
-			continue
-		}
-		if got := fingerprintForLog(in); got != want {
-			t.Errorf("fingerprintForLog(%q) = %q, want %q", in, got, want)
-		}
 	}
 }

@@ -10,6 +10,10 @@ package assetschema
 // IsEnum reports whether the field renders as a dropdown.
 func (f Field) IsEnum() bool { return f.Kind == KindEnum }
 
+// Offers reports whether v is on the dropdown's list. The page shows a file's
+// value that is not, so that a save cannot drop it unseen (GitHub #1497).
+func (f Field) Offers(v string) bool { return containsStr(f.Enum, v) }
+
 // IsBool reports whether the field renders as a true/false select.
 func (f Field) IsBool() bool { return f.Kind == KindBool }
 

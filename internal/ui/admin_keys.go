@@ -23,6 +23,10 @@ import (
 	"vornik.io/vornik/internal/persistence"
 )
 
+// adminKeysFlash is every value of ?done= this page writes; a link's own words
+// show nothing (GitHub #1735).
+var adminKeysFlash = map[string]string{"error": "error", "caps-updated": "caps-updated"}
+
 // AdminKeysData backs the /ui/admin/keys template.
 type AdminKeysData struct {
 	adminCommonData
@@ -120,7 +124,7 @@ func (s *Server) AdminKeys(w http.ResponseWriter, r *http.Request) {
 		FilterStatus:  filterStatus,
 		FilterProject: strings.TrimSpace(q.Get("project")),
 		StatusOptions: []string{"", "active", "revoked", "expired"},
-		Flash:         strings.TrimSpace(q.Get("done")),
+		Flash:         adminKeysFlash[q.Get("done")],
 	}
 	if !data.Available {
 		s.render(w, "admin_keys.html", data)
@@ -224,7 +228,7 @@ func adminKeyToRow(k *persistence.APIKey, now time.Time) AdminKeyRow {
 		ProjectID:   k.ProjectID,
 		Name:        k.Name,
 		KeyPrefix:   k.KeyPrefix,
-		CreatedAt:   k.CreatedAt.Format("2006-01-02 15:04:05"),
+		CreatedAt:   k.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"),
 		CreatedBy:   k.CreatedBy,
 		ClientKind:  k.ClientKind,
 		MemoryRead:  k.MemoryRead,
@@ -238,20 +242,20 @@ func adminKeyToRow(k *persistence.APIKey, now time.Time) AdminKeyRow {
 	case k.RevokedAt != nil:
 		row.Status = "revoked"
 		row.StatusBadge = "pill pill-danger"
-		row.RevokedAt = k.RevokedAt.Format("2006-01-02 15:04:05")
+		row.RevokedAt = k.RevokedAt.UTC().Format("2006-01-02 15:04:05 MST")
 	case k.ExpiresAt != nil && k.ExpiresAt.Before(now):
 		row.Status = "expired"
 		row.StatusBadge = "pill pill-warn"
-		row.ExpiresAt = k.ExpiresAt.Format("2006-01-02 15:04:05")
+		row.ExpiresAt = k.ExpiresAt.UTC().Format("2006-01-02 15:04:05 MST")
 	default:
 		row.Status = "active"
 		row.StatusBadge = "pill pill-ok"
 		if k.ExpiresAt != nil {
-			row.ExpiresAt = k.ExpiresAt.Format("2006-01-02 15:04:05")
+			row.ExpiresAt = k.ExpiresAt.UTC().Format("2006-01-02 15:04:05 MST")
 		}
 	}
 	if k.LastUsedAt != nil {
-		row.LastUsedAt = k.LastUsedAt.Format("2006-01-02 15:04:05")
+		row.LastUsedAt = k.LastUsedAt.UTC().Format("2006-01-02 15:04:05 MST")
 		row.LastUsedAgo = humanDuration(now.Sub(*k.LastUsedAt)) + " ago"
 	} else {
 		row.LastUsedAgo = "never"

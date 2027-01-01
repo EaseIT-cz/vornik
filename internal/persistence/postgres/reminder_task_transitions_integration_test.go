@@ -75,7 +75,7 @@ func TestMarkTaskSpawnedThenClaimAndFinalizeRecurring(t *testing.T) {
 	}
 
 	// Recurring finalize -> pending.
-	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false); err != nil {
+	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false, nil); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
 	got, err = repo.Get(ctx, rem.ID)
@@ -111,7 +111,7 @@ func TestClaimDeliveryIsAtMostOnce(t *testing.T) {
 	if err1 != nil {
 		t.Fatalf("claim1 err: %v", err1)
 	}
-	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false); err != nil {
+	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false, nil); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
 	// A duplicate completion callback for the same task must NOT re-claim.
@@ -146,7 +146,7 @@ func TestFinalizeDeliveryOneShotGoesFired(t *testing.T) {
 	if _, ok, err := repo.ClaimDelivery(ctx, "task_1"); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", true); err != nil {
+	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.Get(ctx, rem.ID)
@@ -202,11 +202,11 @@ func TestFinalizeDelivery_RefusesNonFiring(t *testing.T) {
 	if _, ok, err := repo.ClaimDelivery(ctx, "task_1"); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false); err != nil {
+	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false, nil); err != nil {
 		t.Fatalf("first finalize: %v", err)
 	}
 	// Row is now 'pending' — a retried finalize call must be refused.
-	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false); !errors.Is(err, persistence.ErrNotFound) {
+	if err := repo.FinalizeDelivery(ctx, rem.ID, "task_1", false, nil); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("second finalize: want ErrNotFound, got %v", err)
 	}
 }

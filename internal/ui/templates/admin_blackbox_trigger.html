@@ -38,7 +38,7 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Metadata</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Metadata</h2>
                     <dl class="grid grid-cols-3 gap-y-1.5 text-xs">
                         <dt class="text-gray-500">ID</dt><dd class="text-gray-200 font-mono col-span-2 break-all">{{.Trigger.ID}}</dd>
                         <dt class="text-gray-500">Project</dt>
@@ -64,7 +64,7 @@
                 </div>
 
                 <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Regression</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Regression</h2>
                     <dl class="grid grid-cols-3 gap-y-1.5 text-xs">
                         <dt class="text-gray-500">Metric</dt><dd class="text-gray-200 font-mono col-span-2">{{.Trigger.MetricName}}</dd>
                         <dt class="text-gray-500">Baseline</dt>
@@ -89,7 +89,7 @@
             </div>
 
             <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Evidence ({{len .Evidence}} executions)</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Evidence ({{len .Evidence}} executions)</h2>
                 {{if .Evidence}}
                 <p class="text-xs text-gray-500">Bottom-N runs the detector captured. The architect re-fetches its own evidence from workflow telemetry — these IDs are for operator triage.</p>
                 <ul class="space-y-0.5 text-xs font-mono text-gray-300">
@@ -108,7 +108,7 @@
             {{if .History}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-4 py-2.5 border-b border-dark-700/60 flex items-center gap-3">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Firing history</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Firing history</h2>
                     <span class="text-xs text-gray-500">past triggers for {{.Trigger.ProjectID}} / {{.Trigger.WorkflowID}} — newest first</span>
                 </div>
                 <div class="overflow-x-auto">
@@ -157,7 +157,7 @@
                 <form method="post" action="/ui/admin/blackbox/triggers/{{.Trigger.ID}}/dismiss"
                       class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3"
                       data-confirm="Dismiss this trigger? The detector will re-open a new row if the regression persists.">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Dismiss</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Dismiss</h2>
                     <p class="text-xs text-gray-500">
                         Mark the regression as expected (deploy under load, A/B test, intentional cost lift). The row transitions to <code class="font-mono text-gray-400">dismissed</code> and the detector becomes free to fire a new trigger for the same workflow.
                     </p>
@@ -171,7 +171,7 @@
                 <form method="post" action="/ui/admin/blackbox/triggers/{{.Trigger.ID}}/generate-candidate"
                       class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-3"
                       data-confirm="Generate a workflow candidate from this trigger? Runs synchronously — this can take 10-30s if the assistant is called.">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Generate candidate</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Generate candidate</h2>
                     <p class="text-xs text-gray-500">
                         One click — nothing to type. The project, the workflow, the evidence executions and the intent (which metric regressed, against which baseline and threshold) all come off this trigger. A deterministic structural recipe is tried first; the config assistant handles what recipes cannot. On success the trigger transitions to <code class="font-mono text-gray-400">generated_candidate</code> with the proposal ID stamped, and you're taken to the proposal to approve / reject.
                     </p>
@@ -182,7 +182,7 @@
                 </form>
                 {{else if not .HasArchitect}}
                 <div class="glass rounded-xl border border-dark-700 px-5 py-4 text-xs text-gray-500 space-y-1">
-                    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">Generate candidate</h2>
+                    <h2 class="text-sm font-semibold text-gray-400">Generate candidate</h2>
                     <p>No healing candidate producer is wired on this deployment, so there is nothing to generate with. Dismiss the trigger, or wire the config assistant.</p>
                 </div>
                 {{end}}

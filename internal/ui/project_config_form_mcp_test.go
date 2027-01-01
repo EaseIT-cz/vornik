@@ -772,7 +772,7 @@ func min(a, b int) int {
 //
 // An sse/http server survived by accident because `url` was copied too, making
 // that entry self-sufficient. Every STDIO server broke — observed when saving the
-// MCP form silently killed both `pagedrop` and `google-workspace` on a live
+// MCP form silently killed both a publishing server and `google-workspace` on a live
 // project.
 func TestBuildMCPServersValue_SubscriptionOmitsTransportSoDaemonDetailsAreInherited(t *testing.T) {
 	data := &ProjectConfigFormData{

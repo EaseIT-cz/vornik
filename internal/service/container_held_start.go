@@ -58,12 +58,13 @@ func (c *Container) held() bool {
 }
 
 // startConstructedWork starts the loops NewContainer constructs but no
-// longer starts (GitHub #586): autonomy (in #903's order), retention and
-// erasure escalation. startWork calls it first.
+// longer starts (GitHub #586): autonomy (in #903's order), retention,
+// erasure escalation and missions. startWork calls it first.
 func (c *Container) startConstructedWork(ctx context.Context) {
 	c.startAutonomy(ctx)
 	c.startRetention()
 	c.startErasureEscalation()
+	c.startMissions()
 }
 
 // apiHoldOptions holds the API server when the marker said so.

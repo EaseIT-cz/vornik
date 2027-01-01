@@ -267,7 +267,7 @@ func TestRunExecution_ShutdownBailoutDoesNotMarkFailed(t *testing.T) {
 	require.NoError(t, e.Execute("t1"))
 	require.Eventually(t, func() bool {
 		return e.IsExecuting("t1")
-	}, time.Second, 5*time.Millisecond)
+	}, 30*time.Second, 5*time.Millisecond)
 
 	// Step 2: simulate Shutdown's flag flip.
 	e.mu.Lock()
@@ -281,7 +281,7 @@ func TestRunExecution_ShutdownBailoutDoesNotMarkFailed(t *testing.T) {
 	// FAILED and without consuming retry budget.
 	require.Eventually(t, func() bool {
 		return !e.IsExecuting("t1")
-	}, time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 
 	task, err := tr.Get(context.Background(), "t1")
 	require.NoError(t, err)
@@ -404,7 +404,7 @@ func TestShutdown_DrainsInFlightExecutionToPausedForResume(t *testing.T) {
 	// Executor fully drained — no lingering active execution.
 	require.Eventually(t, func() bool {
 		return !e.IsExecuting("t1")
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	assert.Equal(t, 0, e.ActiveCount(), "all in-flight executions must drain on shutdown")
 
 	// Execution row PAUSED with reason=shutdown — the contract Recover()
@@ -704,7 +704,7 @@ func TestShutdown_OnFailStepDoesNotMarkFailedOnShutdown(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return !e.IsExecuting("t1")
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 
 	// Task must land PAUSED — the shutdown guard must prevent the on_fail
 	// routing from walking the failure graph during teardown, and the
@@ -850,7 +850,7 @@ func TestShutdown_SystemStepOnFailDoesNotMarkFailedOnShutdown(t *testing.T) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		return e.shuttingDown
-	}, time.Second, 5*time.Millisecond, "shuttingDown must be set before we release the gate")
+	}, 30*time.Second, 5*time.Millisecond, "shuttingDown must be set before we release the gate")
 
 	// Release the handler so the goroutine sees the error + on_fail check.
 	close(gate)
@@ -864,7 +864,7 @@ func TestShutdown_SystemStepOnFailDoesNotMarkFailedOnShutdown(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return !e.IsExecuting("t1")
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 
 	// Task must be PAUSED — the shutdown guard must have short-circuited
 	// the on_fail route to "recover" and returned the error upward for

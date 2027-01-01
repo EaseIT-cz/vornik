@@ -3,6 +3,8 @@ package swarmenv
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // A faithful fixture: two roles, each with runtime.envVars (matching the real
@@ -68,5 +70,54 @@ func TestSetRoleEnvInsertsAbsentKey(t *testing.T) {
 func TestSetRoleEnvErrorsOnUnknownRole(t *testing.T) {
 	if _, err := SetRoleEnv(fixture, "ghost", "K", "v"); err == nil {
 		t.Errorf("expected error for unknown role")
+	}
+}
+
+// Production log, 2026-12-26: the cost/quality worker failed every hour with
+// "role has no envVars block". The block is optional, so the edit writes it.
+func TestSetRoleEnvAddsTheMissingBlock(t *testing.T) {
+	const tail = "      permissions:\n        allowedTools: [\"file_read\"]\n    - name: \"other\"\n      model: \"m\"\n"
+	for name, role := range map[string]string{
+		"runtime without envVars": "    - name: \"hunter-a\"\n      model: \"m\"\n      runtime: # kept\n        # note\n        image: \"i\"\n",
+		"no runtime":              "    - name: \"hunter-a\"\n      model: \"m\"\n",
+		"four-space fields":       "    - name: \"hunter-a\"\n      runtime:\n          image: \"i\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := "roles:\n" + role + tail
+			out, err := SetRoleEnv(in, "hunter-a", "K", "900")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Roles []struct {
+					Name    string
+					Runtime struct {
+						Image   string
+						EnvVars map[string]string `yaml:"envVars"`
+					}
+					Permissions struct {
+						AllowedTools []string `yaml:"allowedTools"`
+					}
+				}
+			}
+			if err := yaml.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			a, b := got.Roles[0], got.Roles[1]
+			if a.Runtime.EnvVars["K"] != "900" || len(a.Permissions.AllowedTools) != 1 || len(b.Runtime.EnvVars) != 0 {
+				t.Errorf("got %+v\n%s", got.Roles, out)
+			}
+			if strings.Contains(role, "image") && a.Runtime.Image != "i" {
+				t.Errorf("the image is lost:\n%s", out)
+			}
+			for _, l := range strings.Split(strings.TrimSpace(in), "\n") {
+				if !strings.Contains(out, l+"\n") {
+					t.Errorf("line %q is lost:\n%s", l, out)
+				}
+			}
+		})
+	}
+	if _, err := SetRoleEnv("roles:\n    - name: \"a\"\n      runtime: {image: i}\n", "a", "K", "v"); err == nil {
+		t.Error("an inline runtime must be refused, not doubled")
 	}
 }

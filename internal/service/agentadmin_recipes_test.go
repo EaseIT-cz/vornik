@@ -110,7 +110,7 @@ func TestAgentAdmin_InstallRecipeEndToEnd(t *testing.T) {
 	}
 
 	req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, slots["MAIL_TOKEN"])
-	if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	tools := pendingToolsRequest(t, f)
@@ -176,7 +176,7 @@ func TestAgentAdmin_InstallRecipeOneHostMailAndCalendar(t *testing.T) {
 	// TestAgentAdmin_BothKeysFirstThenToolsApprovals (GitHub #409, §19.15).
 	for _, server := range []struct{ cred, name string }{{"MAIL_TOKEN", "mail"}, {"CALENDAR_TOKEN", "calendar"}} {
 		req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, slots[server.cred])
-		if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+		if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 			t.Fatal(err)
 		}
 		f.svc.bg.Wait()
@@ -388,7 +388,7 @@ func TestAgentAdmin_RecipeToolsGapIsShown(t *testing.T) {
 	f.do(agentadmin.VerbCreateProject, agentadmin.CreateProjectInput{Slug: "personal", Purpose: "Personal automations"})
 	f.approve(f.do(agentadmin.VerbInstallRecipe, installInput("inbox-digest", map[string]string{"mail_server_url": mail.srv.URL})))
 	req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, f.pendingSlots()["MAIL_TOKEN"])
-	if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

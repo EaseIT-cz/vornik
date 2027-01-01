@@ -18,7 +18,7 @@ type Metrics struct {
 
 	// GuardrailHitsTotal counts every proposed action the server
 	// dropped from an envelope before rendering it, by reason
-	// (GuardrailReason* — unknown_kind / params_invalid). Operators
+	// (GuardrailReason* — unknown_kind / params_invalid / not_allowed). Operators
 	// watch this to catch a model regression that starts proposing
 	// out-of-vocabulary or malformed actions.
 	GuardrailHitsTotal *prometheus.CounterVec

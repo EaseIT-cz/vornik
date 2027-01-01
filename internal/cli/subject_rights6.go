@@ -18,7 +18,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/persistence/subjectstore"
@@ -60,10 +59,14 @@ see), from memory listings and exports, from the knowledge-graph chunk lookup, a
 from every model pass over memory (consolidation, titling, classification,
 embedding, graph extraction).
 
-WHAT IT DOES NOT REACH, and the report lists each with its row count: linked rows
-of other tables (transcripts, the operator profile, identities, sessions, uploaded
-files, extracted documents, knowledge-graph entities), and anything about the
-subject that was never linked to them. Restrict those by other means. Operator
+The messages the subject wrote in tasks, before the restriction and while it is in
+force, are withheld from agents and models too. A task that waits for their answer
+does not see it. So are their chats, and the notes the assistant keeps about them:
+it answers them without the earlier conversation. In a group chat in which they
+wrote, it does so for everybody until the restriction is lifted.
+
+WHAT IT DOES NOT REACH, and the report lists each with its row count: identities
+and uploaded files, and anything about the subject that was never linked to them. Restrict those by other means. Operator
 administration and the subject's own access, portability and erasure requests
 still see restricted records.
 
@@ -174,11 +177,11 @@ func openSubjectDB(ctx context.Context, verb, pgOnly string) (*subjectstore.Repo
 // openSubjectBackend is openSubjectDB returning the whole backend, for a verb
 // that also needs another repository (the lift's search audit, #991).
 func openSubjectBackend(ctx context.Context, verb, pgOnly string) (*subjectstore.Repository, *storage.Backend, error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}
@@ -262,16 +265,10 @@ func runSubjectRestrict(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	links, err := repo.ListLinks(ctx, req.SubjectID)
+	rep, err := restrictionReport(ctx, repo, res)
 	if err != nil {
 		return err
 	}
-	rep := datasubject.BuildRestrictionReport(res, links)
-	reach, err := repo.Reach(ctx, req.SubjectID)
-	if err != nil {
-		return fmt.Errorf("recipients the subject's rows reached: %w", err)
-	}
-	rep.ReceivedBy = &reach
 	printRestrictionReport(rep)
 	// The knowledge-graph route covers chunks that mention an entity linked to
 	// this subject (design §4.16.6). If no entity is bound — or the person's
@@ -298,11 +295,33 @@ func runSubjectRestrict(_ *cobra.Command, args []string) error {
 	// the data is still protected. A re-run cannot store the report while the
 	// restriction stands (ErrRestrictionActive), so the error says what holds
 	// (GDPR design §4.16.8).
-	if err := storeRequestReport(ctx, repo, &req, rep, true); err != nil {
+	// The stored report counts what is linked now: a message may have come in
+	// since the preview.
+	rep, err = restrictionReport(ctx, repo, res)
+	if err == nil {
+		err = storeRequestReport(ctx, repo, &req, rep, true)
+	}
+	if err != nil {
 		return fmt.Errorf("restriction %s is in force, but its report was not stored and request %s is not actioned: %w",
 			res.ID, req.ID, err)
 	}
 	return nil
+}
+
+// restrictionReport says what the restriction covers: the stored links and the
+// records that name the person as their writer, which it links (GitHub #1464, #1484).
+func restrictionReport(ctx context.Context, repo *subjectstore.Repository, res datasubject.Restriction) (datasubject.RestrictionReport, error) {
+	links, err := repo.LinksWithAuthored(ctx, res.SubjectID, datasubject.SharedRow)
+	if err != nil {
+		return datasubject.RestrictionReport{}, err
+	}
+	rep := datasubject.BuildRestrictionReport(res, links)
+	reach, err := repo.Reach(ctx, res.SubjectID)
+	if err != nil {
+		return datasubject.RestrictionReport{}, fmt.Errorf("recipients the subject's rows reached: %w", err)
+	}
+	rep.ReceivedBy = &reach
+	return rep, nil
 }
 
 func printRestrictionReport(rep datasubject.RestrictionReport) {

@@ -117,3 +117,25 @@ func TestSetCredentialPatternsRejectsBadRegex(t *testing.T) {
 		t.Error("a failed swap must leave the existing rules intact")
 	}
 }
+
+// GitHub #1404: a tool that prints a Telegram token must not hand it to the
+// model. The rule comes from the shared corpus, so this proves the wiring.
+func TestCredentialRulesRedactATelegramToken_1404(t *testing.T) {
+	const token = "123456789:AAFakeTokenForTestsOnly_0123456-abc" // made up
+	body := "GET https://api.telegram.org/bot" + token + "/getMe: 401"
+	out := Redact(body, ScanWithProvenance(body, ProvenanceThirdParty))
+	if want := "GET https://api.telegram.org/bot[REDACTED:telegram_bot_token]/getMe: 401"; out != want {
+		t.Errorf("got %q, want %q", out, want)
+	}
+}
+
+// GitHub #1433: Vornik's own key, printed by a tool, must not reach the model.
+func TestCredentialRulesRedactAVornikKey_1433(t *testing.T) {
+	const key = "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" // made up
+	for _, p := range []Provenance{ProvenanceThirdParty, ProvenanceFirstParty} {
+		body := "env: VORNIK=" + key + " end"
+		if out, want := Redact(body, ScanWithProvenance(body, p)), "env: VORNIK=[REDACTED:vornik_api_key] end"; out != want {
+			t.Errorf("provenance %v: got %q, want %q", p, out, want)
+		}
+	}
+}

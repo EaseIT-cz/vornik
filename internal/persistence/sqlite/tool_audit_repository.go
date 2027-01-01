@@ -73,7 +73,7 @@ func (r *ToolAuditRepository) List(ctx context.Context, filter persistence.ToolA
 		args = append(args, *filter.ToolName)
 	}
 
-	b.WriteString(" ORDER BY created_at DESC")
+	b.WriteString(" ORDER BY created_at DESC, id DESC")
 	if filter.PageSize > 0 {
 		b.WriteString(" LIMIT ?")
 		args = append(args, filter.PageSize)
@@ -119,7 +119,11 @@ func (r *ToolAuditRepository) ReplaceOutputValue(ctx context.Context, executionI
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if n == 0 {
+		return 0, err
+	}
+	return n, flushed(ctx, r.db, err) // a credential was erased
 }
 
 // CountByTool groups invocation counts by tool name for one execution.

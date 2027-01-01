@@ -110,10 +110,7 @@ func (s *Server) operatorAccountRecover(w http.ResponseWriter, r *http.Request) 
 	}
 	// As journal resolve: an auth-off install has no key principal; the
 	// audit row records it as anonymous-admin with the caller's address.
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	// The request is audited before anything changes, and a recovery whose
 	// request cannot be audited does not run: an epoch never advances with
 	// no record of who asked (code review 7546 F2).

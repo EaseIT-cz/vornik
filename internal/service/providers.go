@@ -228,8 +228,8 @@ type ProviderSet struct {
 	// Group C — Phase-1c contract interfaces (nil in Community; EE wires real impls in Task 5).
 	//
 	// ReplaySafety is the deny-by-default replay-safety classifier injected from
-	// EE. Nil in Community — CE callers fail closed on nil (all tools blocked
-	// during replay). Real impl: *blackbox.ReplaySafetyClassifier (EE).
+	// EE. Nil in Community, which has no replay engine: the gate then lets every
+	// tool pass. Real impl: *blackbox.ReplaySafetyClassifier (EE).
 	ReplaySafety contracts.ReplaySafetyClassifier
 	// InstinctBudget is the learned tool-budget tier resolver injected from EE.
 	// Nil in Community — CE callers interpret nil as "no learned tier" (no-tier
@@ -403,6 +403,14 @@ func WithRestartRequest(fn func()) ContainerOption {
 // start (GitHub #799, operations-API design §6.13).
 func WithRestartGeneration(g *restartgen.File, loaded int64, ok bool) ContainerOption {
 	return func(c *Container) { c.restartGen, c.restartGenLoaded, c.restartGenLoadedOK = g, loaded, ok }
+}
+
+// WithBuild gives the container the daemon's version and build date before it
+// builds anything. Until 2027.1.0 Run set them afterwards, and what the
+// constructor copied was empty: the cluster's heartbeats sent no version, so
+// nodes of different versions were never reported (GitHub #1568).
+func WithBuild(version, date string) ContainerOption {
+	return func(c *Container) { c.SetVersion(version); c.SetBuildDate(date) }
 }
 
 func WithEdition(e string) ContainerOption {

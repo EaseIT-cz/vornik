@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/api"
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/projectarchive"
 	"vornik.io/vornik/internal/registry"
 )
@@ -24,6 +25,10 @@ type ProjectsData struct {
 	// template stays declarative — no method calls / time math
 	// inline.
 	Rows []ProjectsListRow
+
+	// MayCreate shows the ways to /ui/projects/new; ProjectsNew refuses the
+	// others.
+	MayCreate bool
 
 	// Wizard drafts banner (Feature #2 Phase C). When the wizard
 	// sessions repo is wired AND the current operator has any
@@ -42,6 +47,7 @@ type ProjectsData struct {
 	// ?delete_pending=<id>. DeleteResidue is the sweeper's residue text,
 	// shown only to a caller allowed to see that project.
 	DeletedID       string
+	DeletedUnused   []string // definitions kept that no project uses now (#1156)
 	DeleteResidueID string
 	DeleteResidue   string
 	// DeleteResidueArtifacts / DeleteResidueReload say which steps the
@@ -101,6 +107,7 @@ func (s *Server) Projects(w http.ResponseWriter, r *http.Request) {
 		Title:         "Projects",
 		CurrentPage:   "projects",
 		Rows:          rows,
+		MayCreate:     mayCreate(r, "/projects/new"),
 		ArchivedCount: archivedCount,
 	}
 
@@ -130,7 +137,7 @@ func (s *Server) populateWizardDraftsBanner(r *http.Request, data *ProjectsData)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	rows, err := s.wizardSessions.ListByOperator(ctx, operator, 50)
+	rows, err := s.wizardDrafts(ctx, r, operator, 50)
 	if err != nil {
 		return
 	}
@@ -155,18 +162,25 @@ func (s *Server) populateWizardDraftsBanner(r *http.Request, data *ProjectsData)
 	}
 }
 
+// wizardDrafts lists the person's drafts, and for a signed-in person also those
+// from before #1442, which are stored under the shared name.
+func (s *Server) wizardDrafts(ctx context.Context, r *http.Request, operator string, limit int) ([]*persistence.ProjectWizardSession, error) {
+	rows, err := s.wizardSessions.ListByOperator(ctx, operator, limit)
+	shared := api.SharedOwnerName(r, s.singleTenantOperatorID)
+	if err != nil || shared == "" {
+		return rows, err
+	}
+	old, err := s.wizardSessions.ListByOperator(ctx, shared, limit)
+	return append(rows, old...), err
+}
+
 type wizardDraftSummary struct {
 	ID        string
 	UpdatedAt time.Time
 }
 
-// operatorIDForRequest mirrors the api package's
-// requestOperatorID heuristic, with one addition: when auth is off
-// the configured single-tenant fallback fills in for an absent
-// principal. Without that the drafts banner suppresses itself on
-// every fresh local install (the CLI doesn't send X-Operator-Id).
-// Auth-enabled deployments still get the verified principal only —
-// no spoofable fallback.
+// operatorIDForRequest names the person of the request, the key, or without
+// sign-in the installation's single-user name; "" when nobody was authenticated.
 func (s *Server) operatorIDForRequest(r *http.Request) string {
 	return api.RequestOperatorIDOrSingleTenant(r, s.singleTenantOperatorID)
 }
@@ -183,6 +197,11 @@ func (s *Server) populateDeleteOutcomeBanner(r *http.Request, data *ProjectsData
 	}
 	if q.Get("residue") == "" {
 		data.DeletedID = id
+		if rep, ok := s.archiveSweeper.(archiveOutcomeReporter); ok && api.RequestAllowsProject(r, id) {
+			if o, ok := rep.LastOutcome(id); ok {
+				data.DeletedUnused = o.Unused
+			}
+		}
 		return
 	}
 	data.DeleteResidueID = id

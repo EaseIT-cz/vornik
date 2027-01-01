@@ -156,3 +156,24 @@ func testutilCounterTotal(t *testing.T, cv *prometheus.CounterVec, labelValue st
 	}
 	return testutil.ToFloat64(c)
 }
+
+// GitHub #1503: only turning one of the two features on is left to the terminal.
+func TestTerminalOnlyNote(t *testing.T) {
+	for _, tc := range []struct {
+		kind       ActionKind
+		key, value string
+		noted      bool
+	}{
+		{ActionKindConfigApplyGate, "config_assistant.enabled", "", true},
+		{ActionKindConfigApply, " config_assistant.consult.enabled", "yes", true},
+		{ActionKindConfigApply, "config_assistant.enabled", "false", false},
+		{ActionKindConfigApply, "config_assistant.model", "true", false},
+		{ActionKindConfigApplyGate, "memory.enabled", "", false},
+		{ActionKindSetSecret, "config_assistant.enabled", "", false},
+	} {
+		a := ProposedAction{Kind: tc.kind, Params: map[string]string{"key": tc.key, "value": tc.value}}
+		if got := terminalOnlyNote(a) != ""; got != tc.noted {
+			t.Errorf("%s %q=%q: noted %v, want %v", tc.kind, tc.key, tc.value, got, tc.noted)
+		}
+	}
+}

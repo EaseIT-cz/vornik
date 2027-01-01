@@ -22,12 +22,12 @@ type holdingExec struct {
 func (e *holdingExec) ExecuteWithContext(context.Context, string) error { return nil }
 func (e *holdingExec) IsExecuting(string) bool                          { return false }
 func (e *holdingExec) Cancel(string) error                              { return nil }
-func (e *holdingExec) RetryNotBefore(taskID string) (time.Time, bool) {
+func (e *holdingExec) RetryNotBefore(taskID string) (time.Time, string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t, ok := e.holds[taskID]
 	delete(e.holds, taskID)
-	return t, ok
+	return t, "test", ok
 }
 
 // plainExec does not implement RetryHoldSource.

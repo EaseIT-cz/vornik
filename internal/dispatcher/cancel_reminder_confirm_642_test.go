@@ -37,7 +37,7 @@ func cancelReminderCall(id string) chat.ToolCall {
 func TestCancelReminder_ProposesFirst_642(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	te, repo := reminderConfirmExecutor(confirms)
-	res := te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", nil, 0, "", nil)
+	res := te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", []string{"*"}, 0, "", nil)
 	if len(repo.cancels) != 0 {
 		t.Fatalf("the reminder was cancelled on the model's word: %v", repo.cancels)
 	}
@@ -55,16 +55,16 @@ func TestCancelReminder_AcknowledgedActsOnceForThatReminder_642(t *testing.T) {
 	seedTaskAck(confirms, scopeCancelReminder, "rem_1", testMemOperator, time.Now().Add(10*time.Minute))
 	te, repo := reminderConfirmExecutor(confirms)
 	// An acknowledgement for rem_1 cannot cancel rem_2.
-	te.Execute(sharedCtx(), cancelReminderCall("rem_2"), "", nil, 0, "", nil)
+	te.Execute(sharedCtx(), cancelReminderCall("rem_2"), "", []string{"*"}, 0, "", nil)
 	if len(repo.cancels) != 0 {
 		t.Fatalf("an acknowledgement for rem_1 cancelled %v", repo.cancels)
 	}
 	seedTaskAck(confirms, scopeCancelReminder, "rem_1", testMemOperator, time.Now().Add(10*time.Minute))
-	te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", nil, 0, "", nil)
+	te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", []string{"*"}, 0, "", nil)
 	if len(repo.cancels) != 1 || repo.cancels[0] != "rem_1" {
 		t.Fatalf("the acknowledged cancel did not act once: %v", repo.cancels)
 	}
-	te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", nil, 0, "", nil)
+	te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", []string{"*"}, 0, "", nil)
 	if len(repo.cancels) != 1 {
 		t.Fatalf("a second call acted without a new acknowledgement: %v", repo.cancels)
 	}
@@ -77,7 +77,7 @@ func TestCancelReminder_OtherScopesDoNotCount_642(t *testing.T) {
 		confirms := newFakeConfirmRepo(nil)
 		seedTaskAck(confirms, scope, "rem_1", testMemOperator, time.Now().Add(10*time.Minute))
 		te, repo := reminderConfirmExecutor(confirms)
-		te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", nil, 0, "", nil)
+		te.Execute(sharedCtx(), cancelReminderCall("rem_1"), "", []string{"*"}, 0, "", nil)
 		if len(repo.cancels) != 0 {
 			t.Fatalf("a %s acknowledgement cancelled a reminder", scope)
 		}
@@ -90,7 +90,7 @@ func TestCancelReminder_OtherOperatorGetsNoProposal_642(t *testing.T) {
 	confirms := newFakeConfirmRepo(nil)
 	te, repo := reminderConfirmExecutor(confirms)
 	repo.rows["rem_other"] = &persistence.Reminder{ID: "rem_other", OperatorID: "telegram:99", ChannelRef: "99", Status: persistence.ReminderStatusPending}
-	res := te.Execute(sharedCtx(), cancelReminderCall("rem_other"), "", nil, 0, "", nil)
+	res := te.Execute(sharedCtx(), cancelReminderCall("rem_other"), "", []string{"*"}, 0, "", nil)
 	if len(repo.cancels) != 0 {
 		t.Fatal("another operator's reminder was cancelled")
 	}

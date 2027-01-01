@@ -47,7 +47,7 @@ func toolNames(in []chat.Tool) []string {
 func TestAdvertisedTools_FiltersToTheRoleAllowlist(t *testing.T) {
 	all := tools("mcp__broker__quote", "mcp__broker__place_order", "mcp__scraper__web_fetch")
 
-	got := toolNames(advertisedTools(all, []string{"mcp__broker__quote"}))
+	got := toolNames(advertisedTools(all, agenttools.Allowlist{Role: []string{"mcp__broker__quote"}}))
 
 	if len(got) != 1 || got[0] != "mcp__broker__quote" {
 		t.Errorf("advertised %v, want only the allowlisted tool — every extra schema is "+
@@ -61,11 +61,11 @@ func TestAdvertisedTools_FiltersToTheRoleAllowlist(t *testing.T) {
 func TestAdvertisedTools_EmptyAllowlistIsPassthrough(t *testing.T) {
 	all := tools("a", "b", "c")
 
-	if got := advertisedTools(all, nil); len(got) != 3 {
+	if got := advertisedTools(all, agenttools.Allowlist{}); len(got) != 3 {
 		t.Errorf("advertised %v for a role declaring no allowlist; fail-open is what lets "+
 			"this ship without reconfiguring every swarm first", toolNames(got))
 	}
-	if got := advertisedTools(all, []string{}); len(got) != 3 {
+	if got := advertisedTools(all, agenttools.Allowlist{Role: []string{}}); len(got) != 3 {
 		t.Error("an empty (non-nil) allowlist must also pass through")
 	}
 }
@@ -76,7 +76,7 @@ func TestAdvertisedTools_EmptyAllowlistIsPassthrough(t *testing.T) {
 func TestAdvertisedTools_HonoursWildcards(t *testing.T) {
 	all := tools("mcp__scraper__web_fetch", "mcp__scraper__ical_events", "mcp__broker__place_order")
 
-	got := toolNames(advertisedTools(all, []string{"mcp__scraper__*"}))
+	got := toolNames(advertisedTools(all, agenttools.Allowlist{Role: []string{"mcp__scraper__*"}}))
 
 	if len(got) != 2 {
 		t.Errorf("advertised %v, want both scraper tools and not the broker one", got)
@@ -104,7 +104,7 @@ func TestAdvertisedTools_NeverExceedsInvokePermission(t *testing.T) {
 		{"file_read", "grep", "mcp__vornik__recall"},
 	}
 	for _, allowed := range allowlists {
-		for _, adv := range advertisedTools(all, allowed) {
+		for _, adv := range advertisedTools(all, agenttools.Allowlist{Role: allowed}) {
 			name := adv.Function.Name
 			if !agenttools.RoleAllowsTool(allowed, name) {
 				t.Errorf("allowlist %v advertises %q but the invoke gate refuses it — an "+
@@ -117,7 +117,7 @@ func TestAdvertisedTools_NeverExceedsInvokePermission(t *testing.T) {
 // TestAdvertisedTools_NilToolsIsSafe: a project with no MCP servers must not
 // panic through the new filter.
 func TestAdvertisedTools_NilToolsIsSafe(t *testing.T) {
-	if got := advertisedTools(nil, []string{"anything"}); len(got) != 0 {
+	if got := advertisedTools(nil, agenttools.Allowlist{Role: []string{"anything"}}); len(got) != 0 {
 		t.Errorf("expected no tools, got %v", toolNames(got))
 	}
 }

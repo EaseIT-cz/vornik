@@ -116,7 +116,7 @@ func runObtain(images []imagemanifest.Image, o obtainOpts) (build []imagemanifes
 				Tag: img.Tag, Method: imagemanifest.MethodPulled, Reference: ref,
 				// What we resolved THROUGH, kept beside what we got, so a
 				// moved tag is detectable afterwards rather than absorbed.
-				ResolvedFrom: imagemanifest.CommitTag(img.Tag, o.head), At: o.obtainedAt,
+				ResolvedFrom: target.ResolvedFrom, At: o.obtainedAt,
 			})
 
 		case imagemanifest.ActionBuild:

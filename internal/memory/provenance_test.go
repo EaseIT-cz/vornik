@@ -356,6 +356,7 @@ func TestIsProvenanceEligiblePath(t *testing.T) {
 		ProvenanceTenetsFile:             true,
 		"CLAUDE.md":                      true,
 		"AGENTS.md":                      true,
+		"AGENTS-SETUP.md":                true,
 		ProvenanceLLDDir + "/plans/a.md": true,
 		"docs/public/guide.md":           true,
 		ProvenanceTenetsFile + ".bak":    true,

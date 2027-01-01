@@ -197,11 +197,13 @@ func cosine(a, b []float32) float64 {
 }
 
 // skillsAreEmbeddingComparable reports whether two rows can be compared by
-// cosine. Both must carry a vector AND the SAME embedding model: vectors from
-// different models occupy different spaces, and comparing them produces a
-// confident number that means nothing — worse than no score at all.
+// cosine. Both must carry a vector of the SAME length from the SAME embedding
+// model: vectors from different models occupy different spaces, and comparing
+// them produces a confident number that means nothing — worse than no score at
+// all. One model gives two lengths when memory.embedding_shorten changes
+// (GitHub #1191); such a pair is compared by words.
 func skillsAreEmbeddingComparable(a, b *persistence.Skill) bool {
-	return len(a.Embedding) > 0 && len(b.Embedding) > 0 &&
+	return len(a.Embedding) > 0 && len(a.Embedding) == len(b.Embedding) &&
 		a.EmbeddingModel != "" && a.EmbeddingModel == b.EmbeddingModel
 }
 

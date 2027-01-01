@@ -58,8 +58,8 @@ as untrusted text. It cannot grant tools or make a proposal apply itself.
 
 Each attempt is written to the admin audit log before any network call. If
 the log is not wired, or the write fails, no call is made. The log holds:
-turning the feature on and off, changes of destination, each request's
-attempt and outcome, and each project's first attempted and first
+turning the feature on and off and changes of the configured peer (each noted
+when the daemon starts or reloads its configuration), each request's attempt and outcome, and each project's first attempted and first
 successful use. That record is the evidence the contract rests on. Counters
 add to the log; they do not replace it.
 

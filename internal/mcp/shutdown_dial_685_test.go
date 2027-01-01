@@ -25,7 +25,7 @@ func failingDials685(t *testing.T) {
 	orig := connectFn
 	t.Cleanup(func() { connectFn = orig })
 	connectFn = func(context.Context, ServerConfig, zerolog.Logger) (*Client, error) {
-		return nil, errors.New("mcp server pagedrop closed stdout before responding")
+		return nil, errors.New("mcp server pages closed stdout before responding")
 	}
 }
 
@@ -46,7 +46,7 @@ func errorLines685(log string) int {
 
 func TestShutdownDial685_StartForProject(t *testing.T) {
 	failingDials685(t)
-	cfg := []ServerConfig{{Name: "pagedrop", Transport: "stdio"}}
+	cfg := []ServerConfig{{Name: "pages", Transport: "stdio"}}
 
 	m, buf := managerWithLog685()
 	m.StartForProject(context.Background(), "assistant", cfg)
@@ -73,7 +73,7 @@ func TestShutdownDial685_StartForProject(t *testing.T) {
 
 func TestShutdownDial685_SyncProjects(t *testing.T) {
 	failingDials685(t)
-	desired := map[string][]ServerConfig{"assistant": {{Name: "pagedrop", Transport: "stdio"}}}
+	desired := map[string][]ServerConfig{"assistant": {{Name: "pages", Transport: "stdio"}}}
 
 	m, buf := managerWithLog685()
 	m.SyncProjects(context.Background(), desired)

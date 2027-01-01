@@ -51,7 +51,7 @@ func TestProjectDeleteNow_ResidueRedirectsToListWithBanner(t *testing.T) {
 	s := NewServer(WithProjectRegistry(reg), WithArchiveLifecycle(&LifecycleServiceAdapter{Service: lc}), WithArchiveSweeper(sw))
 
 	rec := httptest.NewRecorder()
-	s.projectRouter(rec, httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader("")))
+	s.projectRouter(rec, withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader(""))))
 	loc := rec.Header().Get("Location")
 	if rec.Code != http.StatusSeeOther || loc != "/ui/projects?deleted=doomed&residue=artifacts" {
 		t.Fatalf("status %d Location %q, want 303 to /ui/projects?deleted=doomed&residue=artifacts", rec.Code, loc)
@@ -99,7 +99,7 @@ func TestProjectDeleteNow_ReloadOnlyResidueBannerNamesTheReload(t *testing.T) {
 	s := NewServer(WithProjectRegistry(reg), WithArchiveLifecycle(&LifecycleServiceAdapter{Service: lc}), WithArchiveSweeper(sw))
 
 	rec := httptest.NewRecorder()
-	s.projectRouter(rec, httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader("")))
+	s.projectRouter(rec, withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader(""))))
 	loc := rec.Header().Get("Location")
 	if rec.Code != http.StatusSeeOther || loc != "/ui/projects?deleted=doomed&residue=reload" {
 		t.Fatalf("status %d Location %q, want 303 to /ui/projects?deleted=doomed&residue=reload", rec.Code, loc)

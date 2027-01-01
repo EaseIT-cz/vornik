@@ -3,6 +3,8 @@ package taskcancel
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"vornik.io/vornik/internal/persistence"
@@ -54,7 +56,7 @@ func TestCancel_TransitionThenTeardownInOrder(t *testing.T) {
 		t.Fatalf("outcome = %+v, want transitioned and torn down", out)
 	}
 	order = append(order, td.calls...)
-	want := []string{"transition", "CancelIfActive:t1", "NotifyChildTerminal:t1", "CancelChildren:t1"}
+	want := []string{"transition", "ClaimEndNotice:t1", "CancelIfActive:t1", "NotifyChildTerminal:t1", "CancelChildren:t1", "tell:Task cancelled"}
 	if len(order) != len(want) {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
@@ -118,7 +120,7 @@ func TestCancel_TeardownFailureIsReportedNotReturned(t *testing.T) {
 	if out.TornDown || !errors.Is(out.TeardownErr, stopErr) {
 		t.Fatalf("outcome = %+v, want TornDown=false and the stop error", out)
 	}
-	if len(td.calls) != 3 {
+	if len(td.calls) != 5 {
 		t.Fatalf("the cascade still runs after a failed stop; got %v", td.calls)
 	}
 }
@@ -195,5 +197,53 @@ func TestCancel_NilFromSetNeedsTransitionToCancelled(t *testing.T) {
 	}
 	if len(td.calls) != 0 {
 		t.Fatalf("no teardown without a write; got %v", td.calls)
+	}
+}
+
+func (s *spyTeardown) ClaimEndNotice(id string) func(string) {
+	s.calls = append(s.calls, "ClaimEndNotice:"+id)
+	return func(reason string) { s.calls = append(s.calls, "tell:"+reason) }
+}
+
+// GitHub #1250: the notice is claimed before the teardown, so the execution
+// it stops stays silent, and sent after the cascade. A close tells people only
+// when the task still waited.
+func TestEndNotice_1250_WhoIsTold(t *testing.T) {
+	repoAt := func(at persistence.TaskStatus) *mocks.MockTaskRepository {
+		return &mocks.MockTaskRepository{TransitionConditionalFunc: func(_ context.Context, _ string, from []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			return slices.Contains(from, at), nil
+		}}
+	}
+	from := []persistence.TaskStatus{persistence.TaskStatusCompleted, persistence.TaskStatusAwaitingInput, persistence.TaskStatusFailed}
+	why := "the approval timed out"
+	for _, tc := range []struct {
+		name string
+		at   persistence.TaskStatus
+		do   func(*spyTeardown, Repo) (bool, error)
+		want string
+	}{
+		{"cancel", persistence.TaskStatusAwaitingInput, func(td *spyTeardown, r Repo) (bool, error) {
+			out, err := CancelWith(context.Background(), r, td, "t", from, persistence.TransitionOpts{LastError: &why})
+			return out.Transitioned, err
+		}, "ClaimEndNotice:t CancelIfActive:t NotifyChildTerminal:t CancelChildren:t tell:" + why},
+		{"close a waiting task", persistence.TaskStatusAwaitingInput, func(td *spyTeardown, r Repo) (bool, error) {
+			return Close(context.Background(), r, td, "t", from, persistence.TransitionOpts{})
+		}, "ClaimEndNotice:t NotifyChildTerminal:t tell:Task closed before it finished"},
+		{"close a finished task", persistence.TaskStatusFailed, func(td *spyTeardown, r Repo) (bool, error) {
+			return Close(context.Background(), r, td, "t", from, persistence.TransitionOpts{})
+		}, "NotifyChildTerminal:t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := &spyTeardown{}
+			if moved, err := tc.do(td, repoAt(tc.at)); err != nil || !moved {
+				t.Fatalf("moved=%v err=%v", moved, err)
+			}
+			if got := strings.Join(td.calls, " "); got != tc.want {
+				t.Errorf("calls\n got %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+	if moved, err := Close(context.Background(), repoAt(persistence.TaskStatusRunning), nil, "t", from, persistence.TransitionOpts{}); moved || err != nil {
+		t.Errorf("a running task was closed: %v %v", moved, err)
 	}
 }

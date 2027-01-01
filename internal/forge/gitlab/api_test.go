@@ -65,6 +65,8 @@ func newFake(t *testing.T, routes map[string]func(w http.ResponseWriter, r *http
 			http.Error(w, `{"message":"404 Not Found"}`, http.StatusNotFound)
 			return
 		}
+		// GitLab sends the header on every list, empty on the last page.
+		w.Header().Set("X-Next-Page", "")
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)

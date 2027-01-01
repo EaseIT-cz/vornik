@@ -59,23 +59,6 @@ func TestTB_ApplyStepTimeout_NilRoleIsPassthrough(t *testing.T) {
 	}
 }
 
-func TestTB_ApplyStepTimeout_WarmRoleStaysStatic(t *testing.T) {
-	cfg := tbTimeoutCfg()
-	native := 45 * time.Minute
-	// Warm role: the timeout MUST stay native even for an up-scaling tier
-	// (open_ended 2.0x). Scaling a warm role's time while its iterations stay
-	// static (per resolveRoleToolBudget) would manufacture timeouts. This is the
-	// timeout half of the warm-role coupling guard.
-	if got := applyStepTimeoutBudget(native, tbRole("warm", "250"), "open_ended", false, cfg); got != native {
-		t.Errorf("warm-role applyStepTimeoutBudget = %s; want native %s (static)", got, native)
-	}
-	// Sanity: an ephemeral role with the SAME inputs DOES scale up, proving the
-	// guard keys on the policy, not a blanket disable.
-	if got := applyStepTimeoutBudget(native, tbRole("ephemeral", "250"), "open_ended", false, cfg); got != 90*time.Minute {
-		t.Errorf("ephemeral open_ended applyStepTimeoutBudget = %s; want 90m (45m*2.0)", got)
-	}
-}
-
 // ---- applyStepTimeoutBudget scaling by tier ----
 
 func TestTB_ApplyStepTimeout_ScalesByTier(t *testing.T) {
@@ -147,25 +130,6 @@ func TestTB_Coupling_IterationsAndTimeoutMoveTogether(t *testing.T) {
 					tier, autonomous, iterRatio, timeRatio)
 			}
 		}
-	}
-}
-
-// TestTB_Coupling_WarmKeepsBothStatic asserts the warm exemption holds on BOTH
-// budgets simultaneously: no iteration injection AND a native (unscaled)
-// timeout, for the up-scaling tier where a mismatch would bite hardest.
-func TestTB_Coupling_WarmKeepsBothStatic(t *testing.T) {
-	cfg := tbTimeoutCfg()
-	warm := tbRole("warm", "250")
-	native := 45 * time.Minute
-
-	_, inject := resolveRoleToolBudget(warm, toolbudget.TierOpenEnded, false, cfg)
-	gotTimeout := applyStepTimeoutBudget(native, warm, "open_ended", false, cfg)
-
-	if inject {
-		t.Errorf("warm role: iteration budget must stay static (inject=false)")
-	}
-	if gotTimeout != native {
-		t.Errorf("warm role: timeout must stay native %s, got %s", native, gotTimeout)
 	}
 }
 

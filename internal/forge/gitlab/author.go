@@ -30,26 +30,9 @@ func (p *Provider) CheckAuthor(ctx context.Context, repo string, authorID int64)
 	if authorID == self {
 		return false, true, nil
 	}
-	path := fmt.Sprintf("%s/members/all/%d", projectPath(repo), authorID)
-	resp, body, err := p.call(ctx, http.MethodGet, path, nil, nil)
-	if err != nil {
+	level, err := p.accessLevel(ctx, repo, authorID)
+	if err != nil || level < developerAccess {
 		return false, false, err
-	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return false, false, nil
-	default:
-		return false, false, forge.NewStatusError(who+": check author", resp.StatusCode, resp.Header, excerpt(body))
-	}
-	var m struct {
-		AccessLevel int `json:"access_level"`
-	}
-	if err := json.Unmarshal(body, &m); err != nil {
-		return false, false, fmt.Errorf("%s: parse member: %w", who, err)
-	}
-	if m.AccessLevel < developerAccess {
-		return false, false, nil
 	}
 	var u struct {
 		Username string `json:"username"`
@@ -59,6 +42,30 @@ func (p *Provider) CheckAuthor(ctx context.Context, repo string, authorID int64)
 		return false, false, err
 	}
 	return true, u.Bot || isProjectBotName(u.Username), nil
+}
+
+// accessLevel is a user's role in repo, inherited membership included; 0 for
+// who is not a member.
+func (p *Provider) accessLevel(ctx context.Context, repo string, user int64) (int, error) {
+	path := fmt.Sprintf("%s/members/all/%d", projectPath(repo), user)
+	resp, body, err := p.call(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return 0, nil
+	default:
+		return 0, forge.NewStatusError(who+": check author", resp.StatusCode, resp.Header, excerpt(body))
+	}
+	var m struct {
+		AccessLevel int `json:"access_level"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return 0, fmt.Errorf("%s: parse member: %w", who, err)
+	}
+	return m.AccessLevel, nil
 }
 
 // selfID is the token's own user id, read once from GET /user. Only a

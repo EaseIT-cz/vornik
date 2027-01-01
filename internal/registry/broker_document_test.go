@@ -1,8 +1,11 @@
 package registry
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Broker design §18 (a document input, GREEN at review 7514): a broker
@@ -174,6 +177,193 @@ func TestBrokerDocument_CompiledSchemaAcceptsTheString(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 }
+
+// §18.2: CheckDocumentJSON judges the raw literal before decoding, because
+// Go's decoder would silently replace invalid UTF-8 and lone surrogate
+// escapes with U+FFFD. Raw bytes are hand-built here: json.Marshal would
+// repair the invalid shapes before the call.
+func TestBrokerDocument_CheckJSON(t *testing.T) {
+	b := inputBroker(obj(map[string]any{"design": docProp(float64(32), "text/markdown")}))
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	invalidByte := append(append([]byte(`{"design":"bad `), 0xff), []byte(`"}`)...)
+	cases := []struct {
+		name    string
+		raw     []byte
+		wantErr string // substring of the refusal; "" means it must pass
+	}{
+		{"a plain document", []byte(`{"design":"# fine"}`), ""},
+		{"a plain document with a space after the colon", []byte(`{"design": "# fine"}`), ""},
+		{"a valid surrogate pair", []byte(`{"design":"\ud83d\ude00"}`), ""},
+		{"an escaped backslash before u is not an escape", []byte(`{"design":"\\ud800"}`), ""},
+		{"a non-surrogate escape", []byte(`{"design":"a\nb"}`), ""},
+		{"an absent document", []byte(`{}`), ""},
+		{"an absent document with other inputs", []byte(`{"topic":"x"}`), ""},
+		{"a lone high surrogate", []byte(`{"design":"\ud800"}`), "not valid UTF-8 text"},
+		{"a high half followed by a plain character", []byte(`{"design":"\ud800x"}`), "not valid UTF-8 text"},
+		{"a high half followed by a non-u escape", []byte(`{"design":"\ud800\n"}`), "not valid UTF-8 text"},
+		{"a high half followed by another high half", []byte(`{"design":"\ud800\ud800"}`), "not valid UTF-8 text"},
+		{"a lone low surrogate", []byte(`{"design":"\udc00"}`), "not valid UTF-8 text"},
+		{"a reversed pair", []byte(`{"design":"\ude00\ud800"}`), "not valid UTF-8 text"},
+		{"a truncated escape", []byte(`{"design":"\ud8"}`), ""},
+		{"a bare backslash-u", []byte(`{"design":"\u"}`), ""},
+		{"a raw invalid UTF-8 byte", invalidByte, "not valid UTF-8 text"},
+		{"a number value", []byte(`{"design":42}`), "must be a string of text"},
+		{"a null value", []byte(`{"design":null}`), "must be a string of text"},
+		{"an array value", []byte(`{"design":["x"]}`), "must be a string of text"},
+		{"a boolean value", []byte(`{"design":true}`), "must be a string of text"},
+		{"an object value", []byte(`{"design":{}}`), "must be a string of text"},
+		{"not JSON", []byte(`not json`), "inputs must be a JSON object"},
+		{"a top-level array", []byte(`[]`), "inputs must be a JSON object"},
+		{"a top-level string", []byte(`"x"`), "inputs must be a JSON object"},
+		{"a top-level number", []byte(`42`), "inputs must be a JSON object"},
+		{"a top-level null", []byte(`null`), "inputs must be a JSON object"},
+		{"an unterminated object", []byte(`{"design":`), "inputs must be a JSON object"},
+		{"over max_bytes through the JSON path", []byte(`{"design":"` + strings.Repeat("x", 33) + `"}`), "above the 32-byte limit"},
+		{"a NUL escape through the JSON path", []byte(`{"design":"a\u0000b"}`), "NUL"},
+	}
+	for _, c := range cases {
+		// A truncated \u escape is not valid JSON at all, so the refusal
+		// comes from the top-level unmarshal; pin the refusal, not the text.
+		if c.name == "a truncated escape" || c.name == "a bare backslash-u" {
+			if err := b.CheckDocumentJSON(c.raw); err == nil {
+				t.Errorf("%s: accepted", c.name)
+			}
+			continue
+		}
+		err := b.CheckDocumentJSON(c.raw)
+		if c.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: refused: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: accepted", c.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.wantErr) {
+			t.Errorf("%s: refusal %q lacks %q", c.name, err, c.wantErr)
+		}
+		if c.wantErr != "inputs must be a JSON object" && !strings.Contains(err.Error(), "inputs/design") {
+			t.Errorf("%s: refusal %q does not name inputs/design", c.name, err)
+		}
+	}
+	// A broker declaring no documents passes any well-formed input.
+	bare := inputBroker(obj(map[string]any{"topic": map[string]any{"type": "string"}}))
+	if err := bare.CheckDocumentJSON([]byte(`{"topic":"x"}`)); err != nil {
+		t.Errorf("a broker with no documents refused inputs: %v", err)
+	}
+}
+
+// surrogatesPaired directly: the truncated and non-hex shapes never reach
+// the scanner through CheckDocumentJSON (the top-level unmarshal refuses
+// them first), so they are pinned here.
+func TestBrokerDocument_SurrogatesPaired(t *testing.T) {
+	cases := map[string]struct {
+		lit  string
+		want bool
+	}{
+		"empty literal":                   {`""`, true},
+		"plain text":                      {`"abc"`, true},
+		"a non-u escape":                  {`"a\nb"`, true},
+		"a unicode escape":                {`"\u0041"`, true},
+		"an escaped backslash":            {`"\\"`, true},
+		"escaped backslash before u":      {`"\\ud800"`, true},
+		"a valid pair":                    {`"\ud83d\ude00"`, true},
+		"a pair then text":                {`"\ud83d\ude00x"`, true},
+		"the boundary pair":               {`"\ud800\udc00"`, true},
+		"the top pair":                    {`"\udbff\udfff"`, true},
+		"a lone high half":                {`"\ud800"`, false},
+		"a lone low half":                 {`"\udc00"`, false},
+		"a high half then text":           {`"\ud800x"`, false},
+		"a high half then an escape":      {`"\ud800\n"`, false},
+		"a high half then a high half":    {`"\ud800\ud800"`, false},
+		"a high half then a plain escape": {`"\ud800\u0041"`, false},
+		"a reversed pair":                 {`"\ude00\ud800"`, false},
+		"a truncated escape":              {`"\ud8"`, false},
+		"a bare backslash-u":              {`"\u"`, false},
+		"non-hex digits":                  {`"\uZZZZ"`, false},
+		"a trailing backslash":            {`"abc\`, false},
+		"an escape after a pair":          {`"\ud83d\ude00\ud800"`, false},
+	}
+	for name, c := range cases {
+		if got := surrogatesPaired([]byte(c.lit)); got != c.want {
+			t.Errorf("%s: surrogatesPaired(%s) = %v, want %v", name, c.lit, got, c.want)
+		}
+	}
+}
+
+// FuzzSurrogatesPaired checks the hand-written scanner against the Go
+// decoder on literals whose UTF-8 is valid and that decode as strings:
+// the decoder substitutes U+FFFD for a lone surrogate, and the scanner
+// must reject exactly those literals. Explicit U+FFFD encodings (a
+// \ufffd escape or the raw bytes) decode to U+FFFD by design and are
+// counted independently, so they do not count as substitution.
+func FuzzSurrogatesPaired(f *testing.F) {
+	for _, seed := range []string{
+		`""`, `"abc"`, `"\ud83d\ude00"`, `"\\ud800"`, `"\ud800"`, `"\udc00"`,
+		`"\ude00\ud800"`, `"\ud8"`, `"\u"`, `"\uZZZZ"`, `"a\nb"`, `"\ud800\ud800"`,
+		`"\ufffd"`, `"é"`, `"😀"`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, lit []byte) {
+		if !utf8.Valid(lit) {
+			return // raw invalid bytes are CheckDocumentJSON's utf8.Valid check, not the scanner's
+		}
+		var decoded string
+		if err := json.Unmarshal(lit, &decoded); err != nil {
+			return // malformed JSON is refused before the scanner runs
+		}
+		explicit := 0
+		for i := 0; i < len(lit); {
+			switch {
+			case lit[i] == '\\' && i+1 < len(lit) && lit[i+1] == 'u' && i+6 <= len(lit):
+				if v, err := jsonHex4(lit[i+2 : i+6]); err == nil && v == 0xFFFD {
+					explicit++
+				}
+				i += 6
+			case lit[i] == '\\' && i+1 < len(lit):
+				i += 2 // \\ included: the next byte is not an escape start
+			case lit[i] == 0xEF && i+3 <= len(lit) && lit[i+1] == 0xBF && lit[i+2] == 0xBD:
+				explicit++
+				i += 3
+			default:
+				i++
+			}
+		}
+		substituted := strings.Count(decoded, "\uFFFD") != explicit
+		if paired := surrogatesPaired(lit); paired == substituted {
+			t.Errorf("surrogatesPaired(%q) = %v, but decoding substituted U+FFFD: %v (decoded %q, explicit %d)",
+				lit, paired, substituted, decoded, explicit)
+		}
+	})
+}
+
+func jsonHex4(s []byte) (int, error) {
+	if len(s) != 4 {
+		return 0, errBadHex
+	}
+	v := 0
+	for _, c := range s {
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= int(c - '0')
+		case c >= 'a' && c <= 'f':
+			v |= int(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v |= int(c-'A') + 10
+		default:
+			return 0, errBadHex
+		}
+	}
+	return v, nil
+}
+
+var errBadHex = errors.New("not a hex digit")
 
 // §18.1: a schedule's fixed inputs obey the document bounds too.
 func TestBrokerDocument_ScheduleInputsChecked(t *testing.T) {

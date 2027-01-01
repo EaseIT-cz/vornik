@@ -439,3 +439,40 @@ func TestSubscriptionPass1150_StoreFailureIsCounted(t *testing.T) {
 		t.Fatalf("the cursor must not move: %d", row.Cursor)
 	}
 }
+
+// GitHub #1175 C3-F6 (found at review, the 2026.12.5 audit): a failed cursor
+// write past events the key may not see was counted under "none", the gap's
+// kind, so it read as a failed gap.
+func TestSubscriptionPass1175_SkipAheadStoreFailureHasItsOwnKind(t *testing.T) {
+	e := newSubEnv(t)
+	e.subscribe(e.key, 0, "approval") // a run event is not visible to it
+	e.record("run", "completed", "task-1", e.key.ProjectID, "")
+	p := e.pusher()
+	p.cfg.Subscriptions.Subs = failingCursor{e.subs}
+	p.Pass(context.Background())
+	if e.counts["skipped/store_failed"] != 1 || e.counts["none/store_failed"] != 0 {
+		t.Fatalf("counts = %v, want skipped/store_failed 1 and no none/store_failed", e.counts)
+	}
+	if got := len(e.rx.delivered()); got != 0 {
+		t.Fatalf("%d bodies sent, want none", got)
+	}
+}
+
+// GitHub #1539: every node of a cluster polls the events, and each sent them.
+func TestSubscriptionPass1539_OnlyTheLeaderSends(t *testing.T) {
+	e := newSubEnv(t)
+	e.subscribe(e.key, 0, "approval")
+	id := e.record("approval", "approved", "apr-1", "", "alpha")
+	leads := false
+	p := e.pusher()
+	p.cfg.Subscriptions.Leader = func() bool { return leads }
+	p.Pass(context.Background())
+	if got := e.rx.delivered(); len(got) != 0 {
+		t.Fatalf("a node that does not lead sent %v", got)
+	}
+	leads = true
+	p.Pass(context.Background())
+	if got := ids(e.rx.delivered()); !equalIDs(got, []int64{id}) {
+		t.Fatalf("the leader sent %v, want [%d]", got, id)
+	}
+}

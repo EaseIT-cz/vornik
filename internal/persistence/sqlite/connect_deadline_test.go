@@ -21,11 +21,13 @@ func TestConnectContext_TheCallersBudgetWins(t *testing.T) {
 	}
 	near := func(got, want time.Duration) bool { return got <= want && got > want-500*time.Millisecond }
 
-	t.Run("no timeout, no caller deadline: the 5s default", func(t *testing.T) {
+	t.Run("no timeout, no caller deadline: the daemon's 60s", func(t *testing.T) {
 		ctx, cancel, bound := connectContext(context.Background(), 0)
 		defer cancel()
-		if got := remaining(ctx); !near(got, 5*time.Second) {
-			t.Errorf("bound = %v, want ~5s", got)
+		// GitHub #1441: at 5 s the daemon gave up on a busy disk and did not
+		// start (TestBoot898, 2026-12-26). PostgreSQL gets 60 s too.
+		if got := remaining(ctx); !near(got, 60*time.Second) {
+			t.Errorf("bound = %v, want ~60s", got)
 		}
 		if !strings.Contains(bound, "default") {
 			t.Errorf("bound label %q does not say default", bound)

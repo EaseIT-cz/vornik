@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmjudge"
 )
 
 // completeWithRetry calls Complete up to maxAttempts times with
-// capped exponential backoff on transient gateway errors. Mirrors
-// the helper in internal/hallucination — kept narrow and
-// duplicated rather than exported so each consumer owns its own
-// retry policy without cross-package coupling.
+// capped exponential backoff on transient gateway errors. The
+// classifier is llmjudge.IsRetryableErr, shared with the judges
+// (GitHub #1602); this loop keeps its own backoff, labelling and
+// truncation handling.
 //
 // Backoff schedule: 500ms, 2s, 8s. Permanent errors (4xx ≠ 429,
 // auth failures) bail immediately; ctx cancellation interrupts
@@ -103,7 +104,7 @@ func completeWithRetry(ctx context.Context, client chat.Provider, msgs []chat.Me
 		if attempt == maxAttempts {
 			break
 		}
-		if !isRetryableLLMErr(err) {
+		if !llmjudge.IsRetryableErr(err) {
 			break
 		}
 		backoff := 500 * time.Millisecond
@@ -119,46 +120,17 @@ func completeWithRetry(ctx context.Context, client chat.Provider, msgs []chat.Me
 	return nil, lastErr
 }
 
-// isRetryableLLMErr classifies LLM errors. Typed gateway errors
-// expose Retryable() (5xx + 429); connection-drop shapes are
-// matched by message substring because the chat layer doesn't
-// always wrap them as typed errors.
-func isRetryableLLMErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if ge, ok := err.(*chat.GatewayError); ok {
-		return ge.Retryable()
-	}
-	msg := err.Error()
-	for _, hint := range []string{
-		"unexpected EOF",
-		"connection reset",
-		"connection refused",
-		"broken pipe",
-		"i/o timeout",
-		"context deadline exceeded",
-		"RESOURCE_EXHAUSTED",
-		"queue is full",
-	} {
-		if strings.Contains(msg, hint) {
-			return true
-		}
-	}
-	return false
-}
-
 // isTransientProviderErr reports whether a pipeline error is a provider
 // AVAILABILITY failure — throttling, overload, an unreachable endpoint — as
 // opposed to a failure the chunk itself can cause. The worker does not count
 // such a failure toward the chunk's quarantine bound (knowledge-graph LLD
 // §3.3c; GitHub #419, and with no ceiling since #369).
 //
-// Deliberately narrower than isRetryableLLMErr, which answers a different
-// question (is it worth another try inside this call?) and so also retries
-// EOF, i/o timeouts and deadlines. Those, and a 500, can be caused by the
-// request: a chunk too large for the per-chunk timeout fails the same way
-// every time and must still reach quarantine.
+// Deliberately narrower than llmjudge.IsRetryableErr, which answers a
+// different question (is it worth another try inside this call?) and so
+// also retries EOF, i/o timeouts and deadlines. Those, and a 500, can be
+// caused by the request: a chunk too large for the per-chunk timeout
+// fails the same way every time and must still reach quarantine.
 func isTransientProviderErr(err error) bool {
 	if err == nil {
 		return false

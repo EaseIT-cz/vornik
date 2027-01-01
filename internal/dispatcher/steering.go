@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"vornik.io/vornik/internal/chat"
@@ -14,6 +15,9 @@ import (
 
 // steerPrefix marks a steered message for the model.
 const steerPrefix = "[Sent while you were working] "
+
+// WithoutSteerPrefix is a stored user message without the mark of a steered one.
+func WithoutSteerPrefix(content string) string { return strings.TrimPrefix(content, steerPrefix) }
 
 // SteerInbox holds the messages sent to one running turn. The channel offers
 // into it; the turn drains it; Close ends it and returns what was never read.

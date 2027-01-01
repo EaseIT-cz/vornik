@@ -44,8 +44,8 @@ func TestGetExecutionStepIO_ServesTheStoredBytes(t *testing.T) {
 }
 
 // Not recorded (404, with a code that says whether a container ran at all),
-// pruned (410), unknown execution (404) and another project (403) are four
-// different answers.
+// and pruned (410) are different answers. An unknown execution and one of
+// another project get one (404, GitHub #1400).
 func TestGetExecutionStepIO_NotRecordedPrunedUnknownAndScoped(t *testing.T) {
 	s, _, outcomes := promptServer(t)
 	get := func(path string) *httptest.ResponseRecorder {
@@ -78,5 +78,5 @@ func TestGetExecutionStepIO_NotRecordedPrunedUnknownAndScoped(t *testing.T) {
 	req = req.WithContext(ContextWithProjectScope(req.Context(), "other-project"))
 	rec = httptest.NewRecorder()
 	s.apiV1ExecutionsHandler(rec, req)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusNotFound, rec.Code) // as for a missing id (GitHub #1400)
 }

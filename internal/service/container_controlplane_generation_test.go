@@ -53,7 +53,7 @@ func TestProposalApplier_DeleteWorkflowCommitsJournal(t *testing.T) {
 	c.repos.ApplyJournal = sqlite.NewApplyJournalRepository(db.DB)
 	c.Registry = registry.New()
 	dir := filepath.Dir(c.ConfigPath)
-	pid := "hermes--pagedrop-publish"
+	pid := "hermes--pages-publish"
 	wid := pid + "--publish-page"
 	projectOp := writeOp(t, dir, "configs/projects/"+pid+".yaml", "old project")
 	swarmOp := writeOp(t, dir, "configs/swarms/"+pid+".md", "old swarm")
@@ -71,7 +71,7 @@ func TestProposalApplier_DeleteWorkflowCommitsJournal(t *testing.T) {
 		},
 	}
 	change, err := (&agentadmin.Renderer{}).Render(st, agentadmin.VerbRemove,
-		json.RawMessage(`{"kind":"project","id":"pagedrop-publish"}`))
+		json.RawMessage(`{"kind":"project","id":"pages-publish"}`))
 	if err != nil || change.Class != agentadmin.Inert {
 		t.Fatalf("remove plan: %+v %v", change, err)
 	}

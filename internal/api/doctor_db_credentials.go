@@ -85,6 +85,7 @@ func (h *DoctorHandlers) snapshotDBCredentials(cfg *config.Config) {
 	refs = append(refs,
 		secretRef{"chat.api_key", "LLM provider", cfg.Chat.APIKey},
 		secretRef{"chat.router.http.api_key", "LLM provider", cfg.Chat.Router.HTTP.APIKey},
+		secretRef{"chat.router.anthropic.api_key", "LLM provider", cfg.Chat.Router.Anthropic.APIKey},
 		secretRef{"runtime.agent_llm.api_key", "LLM provider", cfg.Runtime.AgentLLM.APIKey},
 		secretRef{"memory.embedding_api_key", "LLM provider", cfg.Memory.EmbeddingAPIKey},
 		secretRef{"telegram.bot_token", "Telegram", cfg.Telegram.BotToken},
@@ -93,6 +94,9 @@ func (h *DoctorHandlers) snapshotDBCredentials(cfg *config.Config) {
 	)
 	if s, err := cfg.Web.ResolvedSubmitSecret(); err == nil {
 		refs = append(refs, secretRef{"web.submit_secret", "scraper submit", s})
+	}
+	for _, name := range cfg.Chat.Router.EndpointNames() { // GitHub #819
+		refs = append(refs, secretRef{config.EndpointPath(name) + ".api_key", "LLM provider", cfg.Chat.Router.Endpoints[name].APIKey})
 	}
 	peers := make([]string, 0, len(cfg.A2A.Peers))
 	for k := range cfg.A2A.Peers {

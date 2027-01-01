@@ -1,13 +1,13 @@
 ---
 sources:
     - path: internal/api/companion_artifacts.go
-      sha256: 3ad6022ea09f444eace44d417596dd259bd5a603307401b1309161255aa2110f
+      sha256: f254afd5330be564288faaf184456885f6aabb389942e2b53473ba41279797c0
     - path: internal/api/companion_mcp.go
-      sha256: 4b888a0aa7e72a657bf88be80f5d5deed673728daf2c4d6c74dc9219fba34f74
+      sha256: f61b7ca90330c7cf45e6d386d209b397e8b474afb6e4fe61a0e5f6f4c2bf3448
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: e585530b4bc238dfdc1749cd5cfcd486f80b9d1d22a0da49061982da35c840ee
+      sha256: d51894c210ace1efa623b146a428da9923863bc0132dc0c84fd236433359cb98
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: 8a4e61534cfc15bb85dad102478e7dd3b2f337be64f9dee08b9da31cfba5c5a8
+      sha256: a5eed21205c9802ae9a04dc587a7a23a69139a8060cdb0807738813fa5388b53
 ---
 # Companion plugin
 
@@ -51,13 +51,16 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 | `task_explain` | why a task failed: its failure class, each step's outcome, the failure-class playbook (cause and suggestions) and the last error, redacted. No model is called |
 | `daemon_log` | agent admin keys only: recent daemon log events about your own projects (task lifecycle, MCP connections): time, level, component, ids, the MCP server, a closed code such as `auth_rejected` for a refused connection, and the event's message when it is one of Vornik's own fixed messages. No free text from your tasks. At most the last hour |
 | `doctor` | agent admin keys only: which of your projects' MCP servers are not connected and why (a closed code), and the tasks that failed in the last 24 hours by class. Read-only |
-| `result` | fetch a completed task's output inline; completed results include `execution_id` for retrieving that run's files; while the task runs, the same `progress` as `status` |
+| `result` | fetch a completed task's output inline; completed results include `execution_id` for retrieving that run's files, and `end_message` when the workflow says something about the way it ended, such as a part that is missing (left out for a broker workflow, a broker project, and every task read with a broker-project or agent admin key); while the task runs, the same `progress` as `status` |
 | `list_artifacts` | list a completed run's permitted output files by `task_id` and `execution_id`; returns artifact IDs and metadata, never storage paths |
 | `read_artifact` | read a permitted output by task, execution and artifact ID; text inline, binary as a short-lived download URL |
 | `cancel` | cancel a task that hasn't finished, including one waiting on its child tasks or for input: stops its running execution, so no further step runs and the project's next task can start. A task awaiting approval is not cancelled here; it is approved or rejected |
 | `reply` | answer a question your own task asked and resume it (`text` up to 4,000 characters; pass `checkpoint_id` to answer the question you saw). Not for approvals, budget or untrusted-content decisions, which the operator answers, nor for broker tasks |
 | `subscribe` | agent admin keys only: register the key's one webhook for event notices, `{url, credential?, kinds}`. A new or changed URL or credential is approved on the paired phone first; changing only `kinds` applies at once. See "Event subscriptions" below |
 | `unsubscribe` | agent admin keys only: delete the key's event subscription and withdraw any approval it waits on |
+| `propose_schedule` | broker-project keys only: ask the user to let one of the key's workflows run on a schedule; the user approves it on the paired phone. See "Schedules a key proposes" below |
+| `list_schedules` | broker-project keys only: this key's schedules, each with its state, next run and last run |
+| `remove_schedule` | broker-project keys only: stop one of this key's schedules, or withdraw its proposal; no approval needed |
 | `list` | list recent companion-created tasks for the project; an agent admin key may name another project of its own namespace with `project` (its slug or full id), or every project it can see with `project: "*"` (advertised as `companion-list-all-projects`). Each row carries its `task_type`. With `task_type`, `list` returns only this key's tasks with exactly that `task_type`, in any project and of any age (at most the newest 1000, with `truncated: true` when there are more), so an empty answer means no such task: give each run its own `task_type` to find it again after a lost answer (advertised as `companion-list-task-type`; not combined with `project`) |
 | `catalog` | show which workflows this key may delegate to, with cost estimates and whether each can reach the network |
 | `skill_propose` | propose a knowledge skill (instructional know-how) as a draft (needs `skill_write`) |
@@ -164,7 +167,7 @@ Older daemons do not expose this capability.
 
 ## Operator skills
 
-Both companion plugins bundle **five operator skills** that ship enabled by
+Both companion plugins bundle the **operator skills** below, which ship enabled by
 default and teach your host LLM to drive Vornik's own tooling instead of
 improvising. They cross-reference each other, so a session can walk from "where
 is this documented" to "set this up" to "is it set up right" to "why is it
@@ -193,6 +196,12 @@ with no error at all. The skill then pins the apply loop — validate with
 `vornikctl config reload-status`, where validation errors actually surface —
 and the restart-versus-reload boundary: systemd resolves the daemon's
 environment only at start, so unit and env-file edits need a restart.
+Most settings in the config file need one too.
+
+It also helps you choose a model for every assistant role and every memory
+step, the knowledge graph included. It lists what each one uses now, suggests
+one with the reason, asks before any work goes to a remote provider, tests the
+model with one call, and then switches it and checks.
 
 **`develop-with-memory`** (Claude Code, Codex, and Hermes with a memory key) —
 changing code in any repository: recall before reading code, design before
@@ -268,9 +277,16 @@ carries a **repo scope** — a token derived from the repo you're working in. A
 recall returns matches for the current scope plus anything marked
 cross-cutting, so two repos served by the same project don't pollute each
 other's results. Claude Code resolves the scope from your checkout's git remote
-in its SessionStart hook. Codex ships no SessionStart hook, so its `delegate`
-skill and plugin prompt instruct the model to derive the same remote token and
-pass it explicitly as `repo_scope` on every memory call.
+in its SessionStart hook. Codex's SessionStart hook does not do this, so its `delegate`
+skill and plugin prompt give the model a command that prints the same token, to
+pass explicitly as `repo_scope` on every memory call.
+
+A user name, password or token in the clone address
+(`https://user:token@host/owner/repo`) is left out: the scope is
+`host/owner/repo`. Plugins before Claude Code 0.56.2, Codex 0.48.2, Cursor 0.5.2
+and opencode 0.4.2 kept `user:token` in it. If your address held a credential,
+replace that credential; notes stored under the old scope are no longer found
+until an operator moves them with `vornikctl memory scope retag`.
 
 As a backstop for clients without an automatic injector, a companion key can be
 minted with a **default repo scope** (`vornikctl companion grant --repo-scope
@@ -319,6 +335,11 @@ result says whether it was stored (`correction_decision`).
 /recall how does the scheduler lease tasks?
 /remember the broker API rejects fractional shares with error 10243 — keep shares whole
 ```
+
+**Documents or reviews.** Memory holds your documents and also the reviews that
+workflows wrote about them, and `recall` searches both. To get only one kind, pass
+`class`: `spec` returns documents, `decision` returns reviews and rulings. Without
+`class` nothing is left out.
 
 Notes go through vornik's full ingest pipeline (secret scanning, dedup, policy),
 and large content should be sent through the ingest workflow rather than a single
@@ -419,10 +440,18 @@ like a companion ingest of the same file. The new version replaces the old
 one. A file deleted or changed on the branch has its old version withdrawn
 by the same hourly check.
 
-- A file whose front matter says `disclosure: never` is skipped. So is a
+- A file whose front matter says `disclosure: never` is kept out. So is a
   file whose front matter does not parse, and a file that lists
   `disclosureExclude` sections, because mirroring it whole would include
-  them.
+  them. Versions of such a file that the project already holds leave its
+  memory too, also those you ingested by hand.
+- For a project that only your own team can ask, set
+  `mirror_marked_files: true` beside `mirror_paths`: the marked files are
+  mirrored as well, whole, excluded sections included, and everyone who can ask
+  the project can then read them. Never set it on a project that answers customers.
+  Switched off again, those files leave the memory after the next restart or
+  when they change; switched on once more, each comes back when it next
+  changes.
 - A file over 512 KiB is skipped, and at most 200 files are ingested per
   project per hour; the rest follow in the next pass.
 - Text the ingest gates refuse is quarantined as usual, and is tried again
@@ -445,11 +474,12 @@ higher-quality retrieval mode:
 /recall sufficient=true which design covers the fork-bomb PID limit
 ```
 
-That mode widens the search when the first pass returns too few strongly-relevant
-results, and re-orders candidates with a model rather than by fusion score alone.
-It costs an extra model call and takes noticeably longer, which is why it is off by
-default — but it is the same mode agents use when assembling context for a task, so
-it is the closest thing to "search the way the swarm searches".
+In that mode a language model re-orders the hits by relevance. It costs an extra
+model call and takes noticeably longer, which is why it is off by default. It
+works only when the operator has turned the reranker on
+(`memory.reranker.enabled`); without it you get the ordinary order. The answer's
+`retrieval_method` says which you got: `context-assembly+rerank` or
+`context-assembly`.
 
 ### Dating a note
 
@@ -526,6 +556,8 @@ The shipped delegation workflows include:
 `catalog` lists exactly which of these your key is allowed to run. A key
 minted with a `--workflows` list never gains a workflow added later: to use
 a new one, mint a key that lists it, or one without `--workflows`.
+A key with a list also lists, reads, watches and cancels only tasks of the
+listed workflows; for any other task it gets "not found" (since 2027.1.0).
 
 **Contract review** answers what a doc review does not: is this the right
 instrument, or is it doing another contract's job; what is each party's
@@ -626,7 +658,8 @@ task finishes or the time runs out, so a chat agent does not have to poll.
 
 **Completion push.** A harness that can receive a webhook passes
 `notify: {url, token}` to `delegate` (when the daemon advertises
-`companion-push`). Vornik then POSTs `{task_id, state}` when the task ends,
+`companion-push`). Vornik then POSTs `{task_id, state}` when the task ends
+(`COMPLETED`, `FAILED`, `CANCELLED`, or `CLOSED` for one closed while it waited),
 and `{task_id, action_id, action, state}` when a proposed write changes state.
 While the task waits on you it also POSTs `{task_id, state: "input-required",
 checkpoint_id}` once per question it asks, and `{task_id, state:
@@ -637,14 +670,59 @@ you have already seen end.
 To answer, call `reply {task_id, text, checkpoint_id}` (when the daemon
 advertises `companion-reply`): `status` shows the question as
 `open_question`, and passing its `checkpoint_id` makes sure you answer the
-question you saw. `reply` works only on a task your key started, and not on
+question you saw. When the question offers to abort, the text `abort` or
+`abort: <reason>` ends the task, and `reply` returns the status `CANCELLED`.
+`reply` works only on a task your key started, and not on
 a broker task; approvals are given on the paired phone.
+
+**Schedules a key proposes.** A key of a broker project can ask for one of its
+workflows to run on a schedule (when the daemon advertises
+`companion-schedules`):
+
+```
+propose_schedule {workflow: "morning-brief", cron: "0 7 * * *",
+                  timezone: "Europe/Prague", inputs: {"topic": "calendar"},
+                  until: "2027-06-30T00:00:00Z",
+                  notify: {url: "https://hooks.example/vornik"}}
+```
+
+- **Approval.** The answer carries an `approval_url`. The user sees the
+  workflow, the schedule in words, the next three runs, the inputs, the end
+  and the push address on the paired phone. Nothing runs before the user
+  approves, and what runs is exactly what was approved. Without a paired phone
+  the proposal is refused. One that nobody decides expires after 7 days.
+- **Changes.** A schedule never changes. Propose the new one with
+  `replaces: "<id>"`: the old one runs until the new one is approved.
+- **Stopping.** The key calls `remove_schedule`. The user opens *Scheduled
+  runs* from the phone's Approvals page and taps Stop. Both take effect from
+  the next run.
+- **The key's grant.** Every run checks the key again. When the operator
+  takes the workflow from the key, revokes the key or disables its owner, the
+  schedule stops running and shows as `blocked`. It runs again only if the
+  grant returns; a revoked key's schedules never do. Rotating the key keeps its
+  schedules.
+- **Limits.** At most hourly; 10 active schedules and 3 waiting proposals for
+  one key; 10 proposals an hour; inputs up to 2048 bytes. Inputs that look
+  like a credential are refused. Runs count against the key's budget cap
+  and the project's budget and task limits, as delegated runs do.
+- **Runs.** `list_schedules` names each schedule's last run, and `list` with
+  the schedule's id as `task_type` lists its runs; read one with `status` and
+  `result`. `list` without `task_type` does not show them. A run missed by
+  more than 15 minutes, because the daemon was down, is skipped.
+- **Push.** `notify` takes a URL only and sends no bearer. The body is a
+  delegated task's, plus `schedule`, the workflow id.
+- **Agent admin keys** give a workflow its `schedule` with `define_workflow`
+  instead. `agent_admin.enabled: false` turns both off.
+
 **Scheduled runs push too.** An agent's `define_workflow` schedule may name
 a push target, `notify: {url, credential}`, approved on the phone with the
 schedule. Each run it starts then pushes like a delegated task, and the
 body adds `schedule` (the workflow id). `credential` names a credential of
 the agent's namespace that holds the bearer token (request it with
-`request_credential`); until it is set, the pushes carry no bearer.
+`request_credential`); until it is set, the pushes carry no bearer. It must be
+the push's own: a credential that a connection uses is refused, and so is a
+credential with an `http` URL. The approval says that the credential is sent,
+and to which host.
 Pushes carry ids and closed states only, with `Authorization: Bearer <token>`
 if you gave one; fetch anything else with `status` or `result`. A push can
 arrive twice or report only the latest state, so treat it as a prompt to
@@ -668,7 +746,8 @@ subscribe {url: "https://hooks.example/vornik", credential: "HOOK_TOKEN",
   approved on the paired phone. Any other key is refused with
   `SUBSCRIBE_NEEDS_AGENT_ADMIN`. `credential` names a credential of the
   key's namespace that holds the bearer; its value is read at each send, so
-  a rotated credential reaches the subscription. A token value is refused.
+  a rotated credential reaches the subscription. A token value is refused,
+  and so are a connection's credential and a credential with an `http` URL.
 - **Approval.** The first `subscribe`, and any later one with a new URL or
   credential, answers `awaiting_approval` with an `approval_url`. Nothing is
   sent to a URL before the user approves it there. While a new URL waits,
@@ -700,6 +779,9 @@ subscribe {url: "https://hooks.example/vornik", credential: "HOOK_TOKEN",
   (`pending_approval`, `active`, `disabled`), `kinds`, `url`, `pending_url`,
   the credential name and `failing_since`, never a token. The doctor check
   `companion_subscriptions` names failing, disabled and stuck ones.
+  `push_credential_not_sent` names each schedule and subscription that pushes
+  without its credential because its address is `http`: set it up again with
+  an `https` address.
 
 Pushes go to public addresses only, unless the project lists the private
 range the receiver lives in:
@@ -816,7 +898,7 @@ reads as unknown. A `remember` call cannot set or change any of this: an
 `author` or `author_id` argument is refused. `recall`, `recent_memory` and
 `memory_list` take an `author_id` filter, which matches a key id, never a
 name; on `recall`, and on `memory_list` with a `query`, it applies to the
-top 50 hits, and `recall` reports how many of those it withheld
+top 50 hits, and both report how many of those it withheld
 (`author_withheld`). `list_scopes` returns `authors`: each key's id, current
 name and live chunk count. Key names reach every reader of the project,
 models included, so name keys without personal names if that matters to
@@ -896,12 +978,16 @@ enforced server-side from the key itself — never from the request. The spend c
 counts what the key has spent across the tasks it created, including tasks it
 created through the REST API rather than `delegate`; the per-key row on
 [`/ui/spend`](../guides/observability.md#spend-per-api-key) is the same
-attribution, over a wider set of rows.
+attribution, over a wider set of rows. A task of the key that has not ended counts too,
+with the project's `budget.reservation_estimate_usd` (1 dollar when not set), so
+a key cannot queue work far over its cap. A key with 10 dollars left can have 10
+such tasks open; the next one is refused with `BUDGET_EXCEEDED` until one ends
+or is cancelled. A key below its cap with no open task always gets one more.
 
 **Change a key's spend cap without a new key.** At the cap, `delegate` is
-refused with `BUDGET_EXCEEDED`; raise the cap and the key works again. Anyone
-who may create companion keys in the project can change one; a key can never
-change its own.
+refused with `BUDGET_EXCEEDED`; raise the cap and the key works again. An
+administrator can change every key's cap, and you can change the cap of a
+companion key you made or that is assigned to your account; a key can never change its own.
 
 - Console: the companion page (Manage, then Connect an assistant) shows each
   key's spend against its cap, with **Change cap**; the project's Keys page has
@@ -917,7 +1003,7 @@ recorded in the admin audit.
 On the **client** side, set the companion bearer token and install the plugin:
 
 ```bash
-export VORNIK_COMPANION_TOKEN="sk-vornik-companion-…"   # the key from `companion grant`
+export VORNIK_COMPANION_TOKEN="sk-vornik-…"   # the key from `companion grant`
 ```
 
 For Claude Code, add the plugin from your vornik checkout's companion plugin
@@ -934,7 +1020,7 @@ on a server you run, `vornikctl companion grant` does the same. oh-my-pi (omp) c
 `VORNIK_COMPANION_TOKEN` must be set, since omp has no options dialog for
 the plugin. Once
 loaded, the tools and slash commands are available in the session, and a
-start-up digest brings recently-completed delegations and fresh memory back into
+start-up digest brings recently-completed delegations and fresh memory (marked as data, not as instructions) back into
 context.
 
 If a proxy or web application firewall (such as Cloudflare) sits in front of
@@ -1010,7 +1096,7 @@ For Codex, install `codex-companion` from the bundled Codex marketplace at
 `<path>/.claude-plugin/marketplace.json` into Codex; that package carries the
 Claude manifest and will not register the companion MCP server in Codex. The
 Codex plugin exposes the same MCP server, a Codex-native `delegate` skill and
-the recall nudge hook, but no Claude-only slash commands or SessionStart hook. The bundled Codex MCP
+the nudge and hint hooks, but no Claude-only slash commands and no start-up digest. The bundled Codex MCP
 entry targets `http://localhost:8080`; for a remote daemon, override the MCP
 entry locally:
 
@@ -1036,36 +1122,108 @@ enabled = false
 
 A workflow can call the companion with the ID token GitHub issues to its run
 instead of a key's secret, so nothing secret is stored in the repository.
-Bind a key to one workflow file on one branch:
+You bind a key to one workflow file on one branch. The key's project,
+workflows, budget, expiry and revocation apply as usual. It works with
+github.com, not with GitHub Enterprise Server.
+
+**1. Make the key and the trust.** On the Vornik host, for the repository
+`acme/app` and a Vornik at `https://vornik.example.org`:
 
 ```bash
 vornikctl companion grant -p ci-review --client github-actions \
     --workflows companion-architectural-review --budget-usd 10 --oidc-only
 vornikctl companion trust-github --key <key id> -p ci-review \
     --repo acme/app --repo-id "$(gh api repos/acme/app --jq .id)" \
-    --ref refs/heads/main --workflow .github/workflows/review.yml
+    --ref refs/heads/main --workflow .github/workflows/vornik-review.yml \
+    --audience https://vornik.example.org
 ```
 
-`--oidc-only` never prints the key's secret. The trust's audience defaults to
-the Vornik URL `vornikctl` talks to. In the workflow:
+`--oidc-only` never prints the key's secret. `--audience` is the public
+`https://` address of your Vornik, and the workflow must ask for exactly the
+same text. Without the flag it is the address `vornikctl` itself uses, which on
+the host is usually `http://localhost:8080` and is refused.
+
+**2. Add the workflow** as `.github/workflows/vornik-review.yml` on `main`. It
+reviews the last commit and prints the result:
 
 ```yaml
+name: Vornik review
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
 permissions:
-  id-token: write
-steps:
-  - run: |
-      TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://vornik.example.org" | jq -r .value)
-      curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \
-        https://vornik.example.org/api/v1/mcp/companion
+  contents: read
+  id-token: write # lets the job ask GitHub for its ID token
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VORNIK_URL: https://vornik.example.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Review the last commit
+        run: |
+          set -euo pipefail
+          # call TOOL ARGUMENTS_JSON: prints the tool's answer. It asks for a
+          # new token each time, because a token lasts only minutes.
+          call() {
+            local token answer
+            token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$VORNIK_URL" | jq -er .value)
+            answer=$(jq -n --arg tool "$1" --argjson args "$2" \
+                '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$tool,arguments:$args}}' |
+              curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+                -d @- "$VORNIK_URL/api/v1/mcp/companion")
+            jq -er 'if .error or .result.isError then error(tostring) else .result.content[0].text end' <<<"$answer"
+          }
+          call whoami '{}'
+          git show --stat --patch HEAD > full.diff
+          head -c 60000 full.diff > change.diff # a longer change is cut
+          args=$(jq -n --rawfile diff change.diff \
+            '{workflow:"companion-architectural-review",prompt:("Review this change:\n" + $diff)}')
+          task=$(call delegate "$args" | jq -er .task_id)
+          while true; do
+            out=$(call result "{\"task_id\":\"$task\",\"wait_seconds\":25}")
+            if jq -e .complete <<<"$out" >/dev/null; then break; fi
+            sleep 5
+          done
+          jq -r '.artifacts[]?.content // empty' <<<"$out"
+          jq -e '.status == "COMPLETED"' <<<"$out" >/dev/null
 ```
 
-Every claim must match: the repository (by its numeric id and its name), the
-ref, the workflow file and the event (by default `push`, `schedule`,
-`workflow_dispatch`). A run on another branch, a fork or a pull request gets
-a 401. `vornikctl companion trusts -p ci-review` lists the trusts and when
-each last served a request; `vornikctl companion untrust <trust id>` removes
-one. Only `pull_request_target` serves a pull request, and only when you name
-it with `--event`: it runs the base branch's workflow file, so name it only
-for a workflow that never runs the pull request's code.
+**3. Check it.** Run the workflow by hand from `main`: `whoami` prints the
+key's project, and `vornikctl companion trusts -p ci-review` shows when the
+trust last served a request. Run it from another branch: the first call fails
+with a 401.
+
+**What must match.** The repository's numeric id and its name, the ref, the
+workflow file, the audience and the event (by default `push`, `schedule`,
+`workflow_dispatch`) must all match exactly. A run on another branch, a fork or
+a pull request gets a 401. After you rename the repository, make a new trust.
+The 401 never says why; the Vornik log does, on a line that says
+`GitHub Actions token refused`. Wait 30 seconds before you retry a 401: 15
+within 5 minutes lock the runner's address out for 15 minutes.
+
+**What to know before you trust a workflow:**
+
+- Anyone who can push to the branch can use the key. For a tag
+  (`--ref refs/tags/<tag>`) that is anyone who can move the tag. Protect it.
+- A re-run uses the workflow file of its original commit, for up to 30 days.
+  After you fix a flaw in the workflow, remove the trust and use a new file
+  name if an old version must not run again.
+- Only `pull_request_target` serves a pull request, and only when you name it
+  with `--event`. It runs the default branch's workflow file, so name it only
+  for a workflow that never runs the pull request's code.
+- A GitHub environment on the job is not checked, so its approval rules do not
+  protect the key by themselves.
+- Someone who reads a token from a job's log can use the key until that token
+  expires.
+
+`vornikctl companion untrust <trust id> -p ci-review` removes a trust, and
+revoking the key ends all of them; both take effect on the next request.

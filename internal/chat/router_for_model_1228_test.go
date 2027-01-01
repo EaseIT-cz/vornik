@@ -149,6 +149,11 @@ func TestForModel1228_TheCatalogueIsReadOnceAndKeptOnFailure(t *testing.T) {
 	g.oc.fail.Store(true)
 	p := ForModel(context.Background(), g.r, "mimo-v2.6-flash")
 	assert.Equal(t, "mimo-v2.6-flash", pinnedModel(p))
+	require.Eventually(t, func() bool { // the refresh runs beside the answer (#1231)
+		g.r.catalogue.mu.Lock()
+		defer g.r.catalogue.mu.Unlock()
+		return !g.r.catalogue.failedAt.IsZero()
+	}, time.Second, time.Millisecond)
 	assert.Equal(t, int32(2), g.ocPins.Load(), "a failed refresh dropped the previous catalogue")
 	ForModel(context.Background(), g.r, "mimo-v2.6-flash")
 	assert.Equal(t, int32(2), g.oc.lists.Load(), "a failed refresh was retried at once")
@@ -177,6 +182,23 @@ func TestForModel1228_ARefreshThatHangsReleasesCallersAtTheLimit(t *testing.T) {
 	assert.Less(t, time.Since(start), time.Second, "a hung upstream stalled the call past the limit")
 	assert.Equal(t, "mimo-v2.6-flash", pinnedModel(p), "today's path, the model passed through")
 	assert.Equal(t, int32(0), g.ocPins.Load())
+}
+
+// GitHub #1231 item 3 (found at review): the refresh held the mutex, so one
+// slow upstream stalled every call, also those the stale catalogue answers.
+func TestForModel1231_AStaleCatalogueAnswersWhileTheRefreshRuns(t *testing.T) {
+	g := newRig1228(t)
+	ForModel(context.Background(), g.r, "mimo-v2.6-flash") // fills the catalogue
+	g.r.catalogue.expire()
+	g.oc.blockCh = make(chan struct{})
+	t.Cleanup(func() { close(g.oc.blockCh) })
+	start := time.Now()
+	for range 3 {
+		ForModel(context.Background(), g.r, "mimo-v2.6-flash")
+	}
+	assert.Less(t, time.Since(start), catalogueRefreshLimit/2, "a known model waited for the refresh")
+	assert.Equal(t, int32(4), g.ocPins.Load(), "a known model left its provider")
+	require.Eventually(t, func() bool { return g.oc.lists.Load() == 2 }, time.Second, time.Millisecond, "one refresh, not one per call")
 }
 
 func TestForModel1228_AListRequestStoresTheCatalogue(t *testing.T) {

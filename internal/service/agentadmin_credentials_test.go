@@ -56,7 +56,7 @@ func TestAgentAdmin_CredentialSlotEndToEnd(t *testing.T) {
 	if err != nil || req.Kind != persistence.ApprovalKindCredentialSlot {
 		t.Fatalf("request: %+v %v", req, err)
 	}
-	if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatalf("enter: %v", err)
 	}
 	st := f.c.currentSecretSource().Store
@@ -83,7 +83,7 @@ func TestAgentAdmin_CredentialSlotEndToEnd(t *testing.T) {
 	// value stays.
 	rot := f.do(agentadmin.VerbRequestCredential, ask)
 	rreq, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(rot))
-	err = f.svc.enterCredential(ctx, f.device, *rreq, "stale", []byte("NEW-VALUE"))
+	_, err = f.svc.enterCredential(ctx, f.device, *rreq, "stale", []byte("NEW-VALUE"))
 	if err != approverdevice.ErrNotDecidable {
 		t.Fatalf("a stale hash: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestAgentAdmin_CredentialSlotRejectsBlankOrInvisibleValue(t *testing.T) {
 				URL: "https://bank.invalid/mcp", Auth: agentadmin.MCPAuthInput{Mode: "static", Credential: "FIO"}}))
 			res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "read balances", Kind: "secret"})
 			req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
-			if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != approverdevice.ErrNotDecidable {
+			if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != approverdevice.ErrNotDecidable {
 				t.Fatalf("blank value error = %v, want ErrNotDecidable", err)
 			}
 			after, _ := f.c.repos.ApproverDevices.GetRequest(ctx, req.ID)
@@ -169,7 +169,7 @@ func TestAgentAdmin_CredentialSlotValueSizeBoundary(t *testing.T) {
 		res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "read balances", Kind: "secret"})
 		req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
 		value := bytes.Repeat([]byte("x"), approverdevice.MaxValueBytes)
-		if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != nil {
+		if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != nil {
 			t.Fatalf("exact cap: %v", err)
 		}
 		got, err := f.c.currentSecretSource().Store.Get(ctx, "hermes", "FIO")
@@ -186,7 +186,7 @@ func TestAgentAdmin_CredentialSlotValueSizeBoundary(t *testing.T) {
 		res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "read balances", Kind: "secret"})
 		req, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
 		value := bytes.Repeat([]byte("x"), approverdevice.MaxValueBytes+1)
-		if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != approverdevice.ErrNotDecidable {
+		if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, value); err != approverdevice.ErrNotDecidable {
 			t.Fatalf("over cap error = %v, want ErrNotDecidable", err)
 		}
 		after, _ := f.c.repos.ApproverDevices.GetRequest(ctx, req.ID)

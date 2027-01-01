@@ -78,7 +78,7 @@ func (r *UISessionRepository) TouchSession(ctx context.Context, id, ip string) e
 func (r *UISessionRepository) RevokeSession(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE ui_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nowText(), id)
-	return revokeResult(res, err)
+	return flushed(ctx, r.db, revokeResult(res, err))
 }
 
 // RevokeSessionForUser revokes an active session only when it belongs to
@@ -88,7 +88,7 @@ func (r *UISessionRepository) RevokeSessionForUser(ctx context.Context, userID, 
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE ui_sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
 		nowText(), sessionID, userID)
-	return revokeResult(res, err)
+	return flushed(ctx, r.db, revokeResult(res, err))
 }
 
 func revokeResult(res sql.Result, err error) error {

@@ -95,6 +95,7 @@ func newGitHubSessionStoreWithResolver(reg *registry.Registry, resolver projectR
 // concurrent Append on a different SessionID doesn't race the
 // dispatcher's read of this Session's slice.
 func (s *githubSessionStore) Load(ctx context.Context, msg conversation.ChannelMessage) (dispatcher.Session, error) {
+	projectID := s.resolver.ProjectForSession(msg.SessionID)
 	s.mu.Lock()
 	history := append([]chat.Message(nil), s.history[msg.SessionID]...)
 	s.mu.Unlock()
@@ -107,7 +108,7 @@ func (s *githubSessionStore) Load(ctx context.Context, msg conversation.ChannelM
 	}
 
 	if len(history) == 0 && s.persister != nil {
-		if persisted, _, found, err := s.persister.Load(ctx, msg.SessionID); err == nil && found && len(persisted) > 0 {
+		if persisted, found, err := s.persister.LoadFor(ctx, msg.SessionID, projectID); err == nil && found && len(persisted) > 0 {
 			history = persisted
 			s.mu.Lock()
 			s.history[msg.SessionID] = append([]chat.Message(nil), persisted...)
@@ -115,10 +116,11 @@ func (s *githubSessionStore) Load(ctx context.Context, msg conversation.ChannelM
 		}
 	}
 
-	projectID := s.resolver.ProjectForSession(msg.SessionID)
 	sess := dispatcher.Session{
 		History:       history,
 		ActiveProject: projectID,
+		// One repository is one project: an @-mention reaches no other.
+		AllowedProjects: onlyProject(projectID),
 	}
 	if s.registry == nil || projectID == "" {
 		return sess, nil
@@ -129,17 +131,21 @@ func (s *githubSessionStore) Load(ctx context.Context, msg conversation.ChannelM
 		return sess, nil
 	}
 	sess.AvailableProjects = s.registry.ListProjects()
-	// GitHub session is pinned to one project — restrict the
-	// dispatcher's project-scoped tools to that project so an
-	// `@vornik` mention can't accidentally route create_task into
-	// an unrelated project.
-	sess.AllowedProjects = []string{projectID}
 
 	if leadPrompt, _ := dispatcher.ResolveLeadPrompt(s.registry, projectID); leadPrompt != "" {
 		swarm := s.registry.GetSwarm(project.SwarmID)
 		sess.LeadSystemPrompt = dispatcher.BuildLeadSystemPrompt(project, swarm, leadPrompt, sess.AvailableProjects)
 	}
 	return sess, nil
+}
+
+// onlyProject is the scope of a channel that belongs to one project, and no
+// project for a session that belongs to none.
+func onlyProject(projectID string) []string {
+	if projectID == "" {
+		return nil
+	}
+	return []string{projectID}
 }
 
 // Append replaces the session's history with the dispatcher's

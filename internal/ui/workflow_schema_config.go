@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 
 // WorkflowSchemaConfigData backs the schema-driven workflow editor.
 type WorkflowSchemaConfigData struct {
+	BaseVersion  string // the file's version this page shows (form_version_1542.go)
 	Title        string
 	CurrentPage  string
 	WorkflowID   string
@@ -92,6 +94,7 @@ func (s *Server) WorkflowSchemaConfigSave(w http.ResponseWriter, r *http.Request
 		collPath:     "steps",
 		bindKeyValue: true, // the step id is a synthetic map key, bound separately
 		assetPath:    data.WorkflowPath,
+		version:      &data.BaseVersion,
 		assetNoun:    "workflow",
 		split:        registry.SplitWorkflowContent,
 		join:         registry.JoinWorkflowContent,
@@ -121,7 +124,7 @@ func (s *Server) WorkflowSchemaConfigSave(w http.ResponseWriter, r *http.Request
 				data.Success += " Backup: " + backupPath
 			}
 			if wf := s.projectReg.GetWorkflow(workflowID); wf != nil {
-				s.populateWorkflowSchemaData(&data, wf)
+				s.populateWorkflowSchemaData(&data, workflowOnDisk(data.WorkflowPath, wf))
 			}
 			s.render(w, "workflow_schema_config.html", data)
 		},
@@ -179,12 +182,26 @@ func (s *Server) workflowSchemaConfigData(workflowID string) WorkflowSchemaConfi
 		return data
 	}
 	data.WorkflowPath = workflowPath
+	data.BaseVersion = fileVersion(workflowPath)
 	if _, err := os.Stat(data.WorkflowPath); err != nil {
 		data.Error = "Workflow file not found: " + err.Error()
 		return data
 	}
-	s.populateWorkflowSchemaData(&data, wf)
+	s.populateWorkflowSchemaData(&data, workflowOnDisk(workflowPath, wf))
 	return data
+}
+
+// workflowOnDisk is the workflow as its file states it; see swarmOnDisk.
+func workflowOnDisk(path string, loaded *registry.Workflow) *registry.Workflow {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return loaded
+	}
+	wf, err := registry.ParseWorkflowMarkdown(raw, filepath.Base(path))
+	if err != nil {
+		return loaded
+	}
+	return wf
 }
 
 func (s *Server) populateWorkflowSchemaData(data *WorkflowSchemaConfigData, wf *registry.Workflow) {
@@ -211,6 +228,7 @@ func (s *Server) populateWorkflowSchemaData(data *WorkflowSchemaConfigData, wf *
 	for i, id := range ids {
 		prefix := fmt.Sprintf("steps[%d]", i)
 		values[prefix+"."+coll.IDField] = id
+		values[prefix+"."+wasField] = id
 		step := wf.Steps[id]
 		for rel, val := range structToValues(coll.ItemSchema, step) {
 			values[prefix+"."+rel] = val
@@ -236,6 +254,8 @@ func stepCard(coll assetschema.Collection, index int, values, errs map[string]st
 		Index:    index,
 		Name:     values[prefix+"."+coll.IDField],
 		Sections: sections,
+		WasName:  prefix + "." + wasField,
+		Was:      values[prefix+"."+wasField],
 	}
 }
 
@@ -310,7 +330,7 @@ func stepReconcile(coll assetschema.Collection, items []boundRoleItem) ([]mappin
 			sval, _ := fv.Value.(string)
 			prompts[it.ID] = sval
 		}
-		reconcile = append(reconcile, mappingItem{Key: it.ID, Patches: patches})
+		reconcile = append(reconcile, mappingItem{Key: it.ID, Was: it.Was, Patches: patches})
 	}
 	return reconcile, prompts
 }

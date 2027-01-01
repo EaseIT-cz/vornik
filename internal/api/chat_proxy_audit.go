@@ -14,7 +14,7 @@ import (
 // recordChatAPIAudit writes one chat_audit_log row per external
 // chat-proxy / ollama-proxy call so the operator-visible audit
 // surface covers external API traffic. Mirrors recordChatAPIUsage's
-// shape (same X-Vornik-Task-ID skip, same User-Agent fallback for
+// shape (same agent skip, same User-Agent fallback for
 // session attribution) but persists conversational content rather
 // than token / cost telemetry.
 //
@@ -45,7 +45,7 @@ func (s *Server) recordChatAPIAudit(
 	}
 	// Skip internal agent calls — they're already audited at step
 	// granularity via tool_audit_log + task_llm_usage.
-	if r.Header.Get("X-Vornik-Task-ID") != "" || r.Header.Get("X-Vornik-Execution-ID") != "" {
+	if isInternalAgentRequest(r) {
 		return
 	}
 
@@ -108,7 +108,7 @@ func (s *Server) recordChatAPIAudit(
 		ProjectID:        projectID,
 		RoleUsed:         "external_api",
 		Model:            effectiveModel,
-		Recipient:        chat.RecipientFor(s.chatProvider, effectiveModel),
+		Recipient:        s.recipientOf(resp, requestedModel),
 		SystemPromptHash: systemPromptHash,
 		// Capped at the scan WINDOW, not the stored limit: the redaction seam
 		// scans the window and then cuts to auditredact.ChatTextLimit, so a
@@ -143,7 +143,7 @@ func extractAuditContent(messages []chat.Message) (systemPrompt, userMessage str
 			systemPrompt = m.Content
 		}
 		if strings.EqualFold(m.Role, "user") {
-			userMessage = m.Content
+			userMessage = m.EffectiveText() // an image message holds blocks (GitHub #1351)
 		}
 	}
 	return systemPrompt, userMessage

@@ -1,12 +1,8 @@
 package api
 
 import (
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
-
-	"vornik.io/vornik/internal/persistence"
 )
 
 // ExchangeRow is one recorded model exchange as the API returns it
@@ -75,17 +71,7 @@ func (s *Server) GetExecutionStepExchanges(w http.ResponseWriter, r *http.Reques
 		respondError(w, http.StatusServiceUnavailable, "EXCHANGE_STORE_UNAVAILABLE", "exchange store not wired into API server")
 		return
 	}
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get execution")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	if _, ok := s.executionForCaller(w, r, executionID); !ok {
 		return
 	}
 	rows, err := s.llmExchangeRepo.ListByStep(r.Context(), executionID, stepID)

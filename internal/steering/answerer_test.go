@@ -45,6 +45,10 @@ func (f *fakeCheckpointStore) MarkCheckpointResolved(_ context.Context, _, check
 	return nil
 }
 
+func (f *fakeCheckpointStore) List(context.Context, persistence.TaskMessageFilter) ([]*persistence.TaskMessage, error) {
+	return f.inserted, nil
+}
+
 type fakeTransitioner struct {
 	ok     bool
 	err    error
@@ -80,7 +84,7 @@ func newAnswerer(cp *persistence.TaskMessage, transitionOK bool) (*Answerer, *fa
 	store := &fakeCheckpointStore{cp: cp}
 	tr := &fakeTransitioner{ok: transitionOK}
 	w := &fakeWaker{}
-	return NewAnswerer(store, tr, w), store, tr, w
+	return NewAnswerer(store, tr, w, nil), store, tr, w
 }
 
 // The happy path IS the five-step sequence the three call sites each
@@ -267,5 +271,21 @@ func TestAnswerer_RefusesBlankFreeText(t *testing.T) {
 	}
 	if len(store.inserted) != 0 || tr.called != 0 {
 		t.Fatal("a blank answer must not resolve and requeue the task")
+	}
+}
+
+// GitHub #1586: the question was closed before the task moved. When the move
+// failed, the question was gone and the task went on waiting.
+func TestAnswerer_1586_AFailedMoveKeepsTheQuestionOpen(t *testing.T) {
+	a, store, tr, _ := newAnswerer(plainDecisionCP("cp1"), false)
+	tr.err = errors.New("database is down")
+
+	if _, err := a.Answer(context.Background(), AnswerRequest{
+		TaskID: "task_1", CheckpointID: "cp1", OptionID: "roller", AuthorID: "slack:U_alice",
+	}); err == nil {
+		t.Fatal("a failed move must be reported")
+	}
+	if len(store.resolved) != 0 {
+		t.Errorf("resolved = %v; the question must stay open, so that it can be answered again", store.resolved)
 	}
 }

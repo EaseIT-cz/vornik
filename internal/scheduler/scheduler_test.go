@@ -204,7 +204,9 @@ func (m *MockTaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID s
 		return persistence.ErrLeaseNotFound
 	}
 
-	task.Status = newStatus
+	if !opts.KeepStatus || task.Status == persistence.TaskStatusLeased || task.Status == persistence.TaskStatusRunning {
+		task.Status = newStatus
+	}
 	task.LeaseID = nil
 	task.LeasedAt = nil
 	task.LeasedBy = nil

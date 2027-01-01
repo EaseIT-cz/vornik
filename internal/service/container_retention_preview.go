@@ -18,21 +18,19 @@ import (
 // stateless (db handle + logger only), so this is safe alongside
 // the background sweeper goroutine started in container_autonomy.go.
 type retentionPreviewAdapter struct {
-	sweeper       *retention.Sweeper
-	defaults      config.RetentionConfig
-	artifactsRoot string
-	registry      *registry.Registry
+	sweeper  *retention.Sweeper
+	defaults config.RetentionConfig
+	registry *registry.Registry
 }
 
-func newRetentionPreviewAdapter(sweeper *retention.Sweeper, cfg config.RetentionConfig, artifactsRoot string, reg *registry.Registry) ui.RetentionPreviewer {
+func newRetentionPreviewAdapter(sweeper *retention.Sweeper, cfg config.RetentionConfig, reg *registry.Registry) ui.RetentionPreviewer {
 	if sweeper == nil {
 		return nil
 	}
 	return &retentionPreviewAdapter{
-		sweeper:       sweeper,
-		defaults:      cfg,
-		artifactsRoot: artifactsRoot,
-		registry:      reg,
+		sweeper:  sweeper,
+		defaults: cfg,
+		registry: reg,
 	}
 }
 
@@ -55,8 +53,10 @@ func (a *retentionPreviewAdapter) Preview(ctx context.Context, projectID string)
 		Executions:    counts.Executions,
 		Artifacts:     counts.Artifacts,
 		ArtifactFiles: counts.ArtifactFiles,
+		FilesUnknown:  counts.ArtifactFilesUncounted,
 		TaskMessages:  counts.TaskMessages,
 		MemoryChunks:  counts.MemoryChunks,
+		Restricted:    counts.Restricted,
 	}, nil
 }
 
@@ -72,7 +72,7 @@ func (a *retentionPreviewAdapter) Preview(ctx context.Context, projectID string)
 func (a *retentionPreviewAdapter) resolvePolicy(projectID string) retention.Policy {
 	d := a.defaults
 	floor, _ := retention.ResolveToolAuditFloor(d.ToolAuditFloorDays, d.ToolAuditFloorOverride, d.ToolAuditFloorOverrideBasis)
-	defaults := retention.DefaultsFromConfig(d, floor, a.artifactsRoot)
+	defaults := retention.DefaultsFromConfig(d, floor)
 	var per retention.Policy
 	if a.registry != nil {
 		if p := a.registry.GetProject(projectID); p != nil {

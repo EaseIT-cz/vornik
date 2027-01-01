@@ -231,6 +231,10 @@ func TestEmbeddingComparabilityRequiresSameModel(t *testing.T) {
 	if skillsAreEmbeddingComparable(a, unset) {
 		t.Error("row with no recorded model reported comparable")
 	}
+	// #1191: one model at two lengths, after memory.embedding_shorten changed.
+	if skillsAreEmbeddingComparable(a, &persistence.Skill{Embedding: []float32{1, 0, 0}, EmbeddingModel: "model-a"}) {
+		t.Error("vectors of different lengths reported comparable")
+	}
 	if !skillsAreEmbeddingComparable(a, same) {
 		t.Error("same model reported not comparable")
 	}

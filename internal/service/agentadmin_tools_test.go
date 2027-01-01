@@ -123,7 +123,7 @@ func TestAgentAdmin_ServerToolsApprovedOnceConnected(t *testing.T) {
 
 	res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "balances", Kind: "secret"})
 	slot, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
-	if err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	req := pendingToolsRequest(t, f)
@@ -312,7 +312,7 @@ func TestAgentAdmin_CredentialStoreFailsAfterDecision(t *testing.T) {
 	f.c.secretStoreMu.Lock()
 	f.c.secretStore, f.c.secretStoreLoaded, f.c.secretStoreErr = nil, true, errors.New("the key is unreadable")
 	f.c.secretStoreMu.Unlock()
-	err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte("v"))
+	_, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte("v"))
 	if !errors.Is(err, approverdevice.ErrValueNotStored) {
 		t.Fatalf("err = %v, want ErrValueNotStored", err)
 	}

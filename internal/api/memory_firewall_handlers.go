@@ -356,10 +356,7 @@ func (s *Server) AdminMemoryFirewallChunkPolicy(w http.ResponseWriter, r *http.R
 	// compliance trail, not the action).
 	auditID := ""
 	if s.adminAuditRepo != nil {
-		principal := apiKeyPrincipalFromContext(r.Context())
-		if principal == "" {
-			principal = "anonymous-admin"
-		}
+		principal := adminRecordName(r.Context())
 		entry := &persistence.AdminAuditEntry{
 			Principal: principal,
 			Source:    "api",

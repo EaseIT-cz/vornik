@@ -26,7 +26,8 @@ type HandOverFirer interface {
 }
 
 // HandOverRefusal is a rule saying no (§24.3 B3): Reason is a fixed code
-// (depth, missing_document, inputs, budget, setup, not_delegable), never a
+// (depth, missing_document, inputs, budget, setup, not_delegable; the
+// executor itself reports mission), never a
 // value.
 type HandOverRefusal struct{ Reason, Detail string }
 
@@ -63,6 +64,12 @@ func (e *Executor) handOver(ctx context.Context, task *persistence.Task, executi
 	if e.handOverFirer == nil {
 		HandOvers.WithLabelValues(ns, "failed").Inc()
 		log.Warn().Msg("hand-over: not wired on this daemon; the target was not started")
+		return
+	}
+	if err := refuseInMission(task, "hand_over", target); err != nil { // GitHub #1230
+		HandOvers.WithLabelValues(ns, "refused").Inc()
+		log.Warn().Err(err).Msg("hand-over: refused; the target was not started")
+		e.emitLive(ctx, execution.ID, livepubsub.KindHandOverRefused, map[string]any{"target_workflow": target, "reason": "mission"})
 		return
 	}
 	id, err := e.handOverFirer.FireHandover(ctx, task, execution, wf)

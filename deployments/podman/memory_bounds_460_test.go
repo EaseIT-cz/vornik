@@ -20,9 +20,9 @@ func TestCompose_EveryServiceHasANoSwapMemoryBound_460(t *testing.T) {
 	// them (the 2026.11.3 release CI failed the CE export on this test
 	// reading scraper.compose.yaml, which the export removes).
 	n := requireNoSwapMemoryBounds(t, []string{"deps.compose.yaml", "gateway.compose.yaml",
-		"pagedrop.compose.yaml", "cluster.compose.yaml"}, []string{"../../contrib/systemd/vornik-gateway.service"})
-	if n < 7 {
-		t.Fatalf("examined %d services, want the 7 of the census in the shared stacks", n)
+		"cluster.compose.yaml"}, []string{"../../contrib/systemd/vornik-gateway.service"})
+	if n < 6 {
+		t.Fatalf("examined %d services, want the 6 of the census in the shared stacks", n)
 	}
 }
 

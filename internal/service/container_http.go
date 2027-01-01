@@ -23,7 +23,10 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/mcpauth"
+	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/version"
 
 	"vornik.io/vornik/internal/egressscan"
@@ -143,6 +146,7 @@ func (c *Container) initHTTPServer() error {
 	// building two independent instances that could drift.
 	projectWizard := buildProjectWizard(c)
 
+	c.applyReplaySafeTools()
 	apiOpts := []api.ServerOption{
 		api.WithLogger(c.Logger),
 		api.WithTaskRepository(c.repos.Tasks),
@@ -184,7 +188,8 @@ func (c *Container) initHTTPServer() error {
 			return api.WithSetupSessions(sessions)
 		}(),
 		api.WithSetupValidator(onboarding.NewChatValidator()),
-		api.WithSetupMemoryValidator(onboarding.NewMemoryValidator()),
+		api.WithSetupMemoryValidator(c.withColumnWidth(onboarding.NewMemoryValidator())),
+		api.WithSetupEmbeddedProjects(c.projectsWithVectors),
 		api.WithSetupConfigPath(c.ConfigPath),
 		// The owner export (GitHub #581 D5): managed, with a backup bucket.
 		c.ownerExportOption(),
@@ -246,7 +251,7 @@ func (c *Container) initHTTPServer() error {
 		// Inter-project orchestration Phase D follow-on — wire
 		// the CPC ledger so /api/v1/admin/cpc endpoints work.
 		api.WithCrossProjectCallRepository(c.crossProjectCallRepo()),
-		api.WithReminderRepository(c.repos.Reminders),
+		api.WithReminderRepository(c.reminderRepo()),
 		// Autonomy Black Box — assembles per-task unified traces from the nine
 		// audit tables for the admin/SOC2 surface. Wired off Postgres only via the
 		// EE BBTraceServiceFactory (Task 6 seam). SQLite deployments leave the
@@ -257,7 +262,7 @@ func (c *Container) initHTTPServer() error {
 		// engine is now built via the EE BBReplayEngineFactory (Task 6 seam).
 		api.WithBlackBoxEngine(c.buildBBReplayEngine(taskCreator)),
 		// ReplaySafety: c.providers.ReplaySafety is set by enterprise.Providers()
-		// (non-nil) or CommunityProviders() (nil). CE fails closed on nil.
+		// (non-nil) or CommunityProviders() (nil: no replay engine, no gate).
 		api.WithBlackBoxReplaySafety(c.providers.ReplaySafety),
 		// Memory Firewall Phase C admin endpoints — read the
 		// audit table + report current enforcement mode.
@@ -269,8 +274,8 @@ func (c *Container) initHTTPServer() error {
 		api.WithBenchLearning(c.benchLearningForAPI()),
 		api.WithBenchInstinctTicker(c.benchInstinctTick), // #1062 E
 		// Workflow-healing trigger admin endpoints (Phase B).
-		api.WithHealingTriggerRepository(c.repos.HealingTriggers),
-		api.WithHealingOverrideRepository(c.repos.HealingOverrides),
+		api.WithHealingTriggerRepository(c.healingTriggerRepo()),
+		api.WithHealingOverrideRepository(c.healingOverrideRepo()),
 		// Self-Healing Workflow Genome v1 — candidate ledger (migration
 		// 87). generate-candidate persists a candidate linked to the
 		// architect proposal when this repo is wired.
@@ -280,6 +285,8 @@ func (c *Container) initHTTPServer() error {
 		// trigger's evidence executions to pick the offending step, trying
 		// a structural recipe before the LLM architect.
 		api.WithExecutionStepOutcomeRepository(c.repos.StepOutcomes),
+		api.WithObservedSources(c.repos.ObservedSources),
+		api.WithOutsideTexts(c.repos.WriteJudgments),
 		api.WithArchiveService(c.archiveLifecycle),
 		api.WithLLMUsageRepository(c.repos.LLMUsage),
 		// Lets companion whoami report the real write target, so a destructive tool
@@ -401,7 +408,7 @@ func (c *Container) initHTTPServer() error {
 		if c.backend != nil {
 			durability = storageDurabilityProber{backend: c.backend}
 		}
-		apiOpts = append(apiOpts, api.WithFeatureIdentityDeps(identity, durability, api.ConfigA2APeerLister(c.Config)))
+		apiOpts = append(apiOpts, api.WithFeatureIdentityDeps(identity, durability, api.ConfigA2APeerLister(c.liveConfig)))
 		// The OAuth consent page identifies members by the console session
 		// in Enterprise only; Community asks for a companion key (LLD 25
 		// F2.4, GitHub #673 slice 3b).
@@ -463,6 +470,9 @@ func (c *Container) initHTTPServer() error {
 		// dispatcher's per-turn audit write hits.
 		apiOpts = append(apiOpts, api.WithProfileUseAuditRepository(c.repos.ProfileUseAudit))
 	}
+	if c.missions != nil {
+		apiOpts = append(apiOpts, api.WithMissions(c.missions.service))
+	}
 	if c.secretsDetector != nil {
 		apiOpts = append(apiOpts, api.WithSecrets(c.secretsDetector, c.secretsActions))
 	}
@@ -500,6 +510,11 @@ func (c *Container) initHTTPServer() error {
 		apiOpts = append(apiOpts, api.WithAgentAdmin(agentAdminProxy{c: c}, func() bool {
 			return c.Config != nil && c.Config.AgentAdmin.IsEnabled() && c.agentAdmin() != nil
 		}))
+	}
+	// Schedules a broker key proposes (GitHub #1155; design §17.8).
+	if c.keySchedulesWired() {
+		apiOpts = append(apiOpts, api.WithKeySchedules(api.KeyScheduleConfig{Repo: c.repos.BrokerKeySchedules,
+			Approvals: c.approverDeviceService(), Origin: c.Config.PublicOrigin(), Enabled: c.keySchedulesEnabled}))
 	}
 	apiOpts = append(apiOpts, api.WithDaemonHost(c.daemonHost()))
 	if c.repos != nil && c.repos.ApproverDevices != nil {
@@ -565,6 +580,7 @@ func (c *Container) initHTTPServer() error {
 	}
 	// Agent projects call their own approved APIs directly, never Kong
 	// (agent-administered Vornik plan P4.5).
+	apiOpts = append(apiOpts, api.WithPreviewHandler(func(id string) http.Handler { return c.workflowPreviews().handler(id) })) // #992
 	apiOpts = append(apiOpts, api.WithAgentAPIClients(c.agentAPIReader), api.WithEgressScan(c.egressScanner()))
 	// gateway.agent_writes (off|user|all): the daemon-wide policy for query_api
 	// writes from task-executing agents (LLD 2026-07-22). Value was validated at
@@ -585,6 +601,9 @@ func (c *Container) initHTTPServer() error {
 	// Validated at config load; the api server resolves per-project overrides via
 	// the project registry wired below.
 	apiOpts = append(apiOpts, api.WithTaintEnforcementMode(c.taintDefaultMode()))
+	if j := c.newWriteJudge(); j != nil {
+		apiOpts = append(apiOpts, api.WithWriteJudge(c.Config.TaintLineage.JudgeModel, j))
+	}
 	if c.Registry != nil {
 		apiOpts = append(apiOpts, api.WithProjectRegistry(c.Registry))
 		apiOpts = append(apiOpts, api.WithForgeIssueResolver(c.newForgeResolver()))
@@ -858,10 +877,10 @@ func (c *Container) initHTTPServer() error {
 		// registry exists. This counter IS the removal gate ("14 consecutive
 		// days at zero"), so registering it on DefaultRegisterer would not
 		// make the gate unavailable — it would make it read zero forever.
-		// nil-safe by contract, and the nil is the NORMAL case: chatAuthMetrics
-		// is created inside chatAuthShim(), which returns early when there is
-		// no identity repository — so on every deployment without the identity
-		// core this field is nil when we get here. Attach checks m == nil
+		// nil-safe by contract, and the nil is a NORMAL case: chatAuthMetrics
+		// is created inside chatAuthShim(), which only a chat channel asks for
+		// — so on a deployment without Telegram or Slack this field is nil when
+		// we get here. Attach checks m == nil
 		// first. Said out loud because a startup panic on the majority
 		// configuration would be the worst possible way to learn it
 		// (review-20260914-a786, minor).
@@ -947,7 +966,8 @@ func (c *Container) initHTTPServer() error {
 			c.memoryManager.Repository(),
 			c.Config.Memory.MinRefuteScore,
 		); adapter != nil {
-			apiOpts = append(apiOpts, api.WithMemoryCompanionAdapter(adapter))
+			apiOpts = append(apiOpts, api.WithMemoryCompanionAdapter(adapter),
+				api.WithRecallHintWithoutReranker(c.Config.Memory.RecallHintWithoutReranker))
 		}
 		// memory_list's export_url (LLD 22, GitHub #119 item 6) is absolute
 		// when the daemon has a public origin; read per call so a reload
@@ -1047,7 +1067,7 @@ func (c *Container) initHTTPServer() error {
 	workflowApplier := newWorkflowApplier(
 		proposalsRepo, c.ConfigReloader,
 		resolveRegistryConfigDir(c.ConfigPath), &c.Logger,
-		c.workflowWriterGate(),
+		c.workflowWriterGate(), c.Registry,
 	)
 	if workflowApplier != nil {
 		apiOpts = append(apiOpts, api.WithWorkflowApplier(&workflowApplierAdapter{a: workflowApplier}))
@@ -1401,6 +1421,9 @@ func (c *Container) initHTTPServer() error {
 		apiOpts = append(apiOpts, api.WithExternalAPIBillingProjectID(pid))
 	}
 	if mode := strings.TrimSpace(c.Config.Chat.PromptCacheMode); mode != "" {
+		if strings.EqualFold(mode, "prefix") {
+			c.Logger.Info().Msg("chat.prompt_cache_mode: prefix is an old name for auto; set auto")
+		}
 		apiOpts = append(apiOpts, api.WithPromptCacheMode(mode))
 	}
 	// Budget breach → the #1115 budget_near_cap event, then Telegram alerts
@@ -1419,15 +1442,11 @@ func (c *Container) initHTTPServer() error {
 	// This block runs BEFORE the readiness-check section below so the
 	// client is populated when the probe closure is registered.
 	caps := c.capabilities()
-	// Phase 2c: the relay client is built by the EE ClusteringProvider (it owns
-	// the webhookrelay package now). A RelayMode CE build has no clustering
-	// provider, so it constructs no relay client — but a relay node is an EE
-	// deployment by definition (clustering feature), so cp is non-nil there.
-	if caps.RelayMode && c.providers.Clustering != nil {
-		relayClient, err := c.providers.Clustering.NewWebhookRelayClient(c.Config.Node.Relay)
-		if err != nil {
-			return fmt.Errorf("build webhook relay client: %w", err)
-		}
+	relayClient, err := c.newWebhookRelay()
+	if err != nil {
+		return err
+	}
+	if relayClient != nil {
 		c.webhookRelayClient = relayClient // stored for the readiness probe (Task 8)
 		apiOpts = append(apiOpts, api.WithWebhookRelay(relayClient))
 	}
@@ -1462,7 +1481,7 @@ func (c *Container) initHTTPServer() error {
 		}))
 	}
 	if check := chatReadinessCheck(c.Config.Chat.Enabled, c.ChatClient, c.chatInitErr); check != nil {
-		apiOpts = append(apiOpts, api.WithReadinessCheck("chat_provider", check))
+		apiOpts = append(apiOpts, api.WithProviderReadinessCheck("chat_provider", check))
 	}
 	if caps.RunWorkers && c.retentionDone != nil {
 		doneCh := c.retentionDone
@@ -1533,7 +1552,7 @@ func (c *Container) initHTTPServer() error {
 		c.Logger,
 		ghReg,
 	)
-	if err != nil {
+	if err := c.channelsOff("github_app", err); err != nil {
 		return fmt.Errorf("github-app channel: %w", err)
 	}
 	if c.githubApps != nil {
@@ -1617,17 +1636,21 @@ func (c *Container) initHTTPServer() error {
 			c.Logger.With().Str("component", "email-extractor").Logger(),
 		)
 	}
-	emChannels, emProjects, err := buildEmailChannels(emailProjects, artifactRepoForEmail, c.emailAttachmentDir(), emailAutoExtractor, c.Logger)
-	if err != nil {
+	var emailFiles artifacts.FileSource // a nil *Store must stay a nil interface
+	if c.artifactStore != nil {
+		emailFiles = c.artifactStore
+	}
+	emChannels, emProjects, err := buildEmailChannels(emailProjects, artifactRepoForEmail, c.emailAttachmentDir(), emailAutoExtractor, emailFiles, c.Logger)
+	if err := c.channelsOff("email", err); err != nil {
 		return fmt.Errorf("email channel: %w", err)
 	}
 	if len(emChannels) > 0 {
 		c.EmailChannels = emChannels
 		c.EmailProjects = emProjects
-		scrub := c.taskTextScrubber() // #497: the follow-up's stored task text
 		for i, ch := range emChannels {
 			p := emProjects[i]
-			ch.SetTaskTextScrubber(scrub)
+			ch.SetThreadLookup(c.emailThread) // #1354: a thread from before the restart
+			ch.SetThreadMembers(c.emailThreadMembers(p.ID))
 			ch.SetAIMarker(c.aiMarker()) // EU AI Act Art 50(2), rows 8-10 (GitHub #117)
 			c.Logger.Info().
 				Str("project_id", p.ID).
@@ -1661,19 +1684,16 @@ func (c *Container) initHTTPServer() error {
 		slackProjects = c.Registry.ListProjects()
 	}
 	skChannels, skProjects, err := buildSlackChannels(slackProjects, slack.VoiceProviders{STT: c.voiceSTT, TTS: c.voiceTTS, SyntheticReplies: c.syntheticVoice}, c.Logger)
-	if err != nil {
+	if err := c.channelsOff("slack", err); err != nil {
 		return fmt.Errorf("slack channel: %w", err)
 	}
 	if len(skChannels) > 0 {
 		// Phase 4 (§5.1/§5.3): every Slack channel shares the ONE shim
 		// instance Telegram uses, so the two cannot drift on the OR-matrix —
 		// and so the legacy-grant metric counts one population rather than
-		// one per channel. Nil when no identity repository is wired, leaving
-		// the sender allowlists as the sole authority.
-		if shim := c.chatAuthShim(); shim != nil {
-			for _, ch := range skChannels {
-				ch.SetIdentityShim(shim)
-			}
+		// one per channel.
+		for _, ch := range skChannels {
+			ch.SetIdentityShim(c.chatAuthShim())
 		}
 		// §5.2 redemption, on the same instance for the same reason. Wired
 		// independently of the shim: redemption is what CREATES the bindings
@@ -1705,6 +1725,12 @@ func (c *Container) initHTTPServer() error {
 		apiOpts = append(apiOpts, api.WithSlackInteractionParser(
 			slack.NewInteractionParserMux(skChannels),
 		))
+		if c.repos.Messages != nil {
+			apiOpts = append(apiOpts, api.WithSlackQuestions(persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)))
+		}
+		if c.missionTalk != nil {
+			apiOpts = append(apiOpts, api.WithSlackMissionPress(c.pressSlackMission))
+		}
 		for i, ch := range skChannels {
 			p := skProjects[i]
 			_ = ch
@@ -1749,6 +1775,11 @@ func (c *Container) initHTTPServer() error {
 	// LOUD: a silent omission here would present as "login returns 204 and
 	// then nothing works", which is the hardest shape to diagnose.
 	credentialSession := c.buildCredentialSession()
+	// browserSession authenticates the session cookie wherever a browser goes:
+	// the API, the console and the OAuth callback. nil when no sign-in is
+	// configured. The console and the callback once got only the login flow's
+	// backend, so a Community session was refused on every page (#1381).
+	var browserSession auth.Backend
 	switch {
 	case credentialSession == nil:
 		// Not enabled, or a gate declined — buildCredentialSession logs why.
@@ -1759,11 +1790,15 @@ func (c *Container) initHTTPServer() error {
 				"deployment and cannot apply the credential capping rule, so the exchange would " +
 				"mint cookies that every subsequent request refuses. Use one or the other.")
 	default:
+		browserSession = credentialSession.backend
 		apiOpts = append(apiOpts, api.WithServerSessionBackend(credentialSession.backend))
 		apiOpts = append(apiOpts, credentialSession.options...)
 		c.Logger.Info().
 			Bool("allow_insecure", c.Config.Auth.Session.AllowInsecureExchange).
 			Msg("credential session exchange enabled: POST /api/v1/auth/session")
+	}
+	if sessionLogin != nil {
+		browserSession = sessionLogin.backend
 	}
 
 	// GitHub #794 (operations-API design §6.12 R1/R2): setup/status reads the
@@ -1833,6 +1868,10 @@ func (c *Container) initHTTPServer() error {
 		if c.Registry != nil {
 			dh.SetConfigDir(c.Registry.GetConfigDir())
 		}
+		if c.Registry != nil {
+			dh.SetLiveRegistry(c.Registry, func() string { return c.Config.ResolvedAgentLLM().Model })
+			dh.SetWriteJudge(func() api.WriteJudgeState { return c.writeJudgeState(c.Registry.ListProjects(), c.Registry.GetSwarm) })
+		}
 		// healing_judge_family (GitHub #891): the engine is wired as the
 		// healing producer whenever it exists, so its presence is the wiring.
 		dh.SetHealingJudge(func() (bool, string) {
@@ -1842,10 +1881,19 @@ func (c *Container) initHTTPServer() error {
 			}
 			return true, eng.JudgePairProblem()
 		})
+		if c.repos != nil && c.repos.HealingTriggers != nil {
+			dh.SetHealingTriggers(func(ctx context.Context) (bool, error) {
+				open, err := c.repos.HealingTriggers.List(ctx, persistence.HealingTriggerListFilter{Status: persistence.HealingTriggerStatusOpen, PageSize: 1})
+				return len(open) > 0, err
+			})
+		}
 		// config_template_drift explains hunks an applied remove/reorder
 		// deleted, from the proposal ledger (drift design, slice E).
 		if c.repos != nil && c.repos.WorkflowProposals != nil {
 			dh.SetWorkflowProposals(c.repos.WorkflowProposals)
+		}
+		if c.agentImage != nil {
+			dh.SetAgentImageStatus(c.agentImage.Status)
 		}
 		dh.SetServerConfig(c.Config)
 		dh.SetAIMarker(c.aiMarker())
@@ -1875,8 +1923,10 @@ func (c *Container) initHTTPServer() error {
 				WorkspaceRoot:  c.Config.Runtime.ProjectWorkspacePath,
 				SecretSnapshot: dh.SecretFieldsSnapshot,
 				Slots:          c.classESlotStore(),
-				Usage: func(ctx context.Context, projectID, _ string, model string, prompt, completion int) {
-					spend.Record(ctx, llmspend.Input{ProjectID: projectID, Model: model, PromptTokens: prompt, CompletionTokens: completion})
+				Usage: func(ctx context.Context, projectID, _ string, model string, prompt, completion, cacheCreation, cacheRead int, reported llmspend.Reported) {
+					spend.Record(ctx, llmspend.Input{ProjectID: projectID, Model: model, PromptTokens: prompt, CompletionTokens: completion,
+						CacheCreationTokens: cacheCreation, CacheReadTokens: cacheRead,
+						ProviderCostUSD: reported.CostUSD, Unreported: reported.Unreported, Recipient: reported.Recipient})
 				},
 			})
 		}
@@ -1897,10 +1947,18 @@ func (c *Container) initHTTPServer() error {
 		dh.SetChatCallStats(c.ChatCallStats)
 		// Keys config.yaml carries that this daemon does not read (#869).
 		dh.SetUndeclaredConfigKeys(c.Config.UndeclaredKeys())
+		dh.SetConfigWarnings(func() []string { return c.liveConfig().Identity.Warnings() })
 		// Slack slash-command reconciliation (2026-09-15 incident): the
 		// reporter reads c.SlackChannels at call time, so a reload that
 		// rebuilds a channel needs no re-wiring here.
 		dh.SetSlashCommandReporter(slashCommandReporter{c: c})
+		dh.SetProjectChannels(c.projectChannels)
+		dh.SetEmailStrictAuthUntrusted(func() []string {
+			if c.Registry == nil {
+				return nil
+			}
+			return registry.StrictAuthUntrustedProjects(c.Registry.ListProjects())
+		})
 		// Role-library doctor check (composer task 1.1b concern-2): a
 		// role-library entry's tool may legitimately name a system-step
 		// handler (e.g. "rag.extract") instead of a built-in/mcp__ tool;
@@ -1927,6 +1985,8 @@ func (c *Container) initHTTPServer() error {
 			if l, ok := c.repos.CompanionPushOutbox.(persistence.AbandonedPushLister); ok {
 				dh.SetAbandonedPushes(l)
 			}
+			// push_credential_not_sent (GitHub #1759).
+			dh.SetSchedulePushes(c.approvedSchedulePushes)
 		}
 		// companion_subscriptions (GitHub #1115 stage 3).
 		if c.subscriptionsWired() {
@@ -1949,6 +2009,9 @@ func (c *Container) initHTTPServer() error {
 		// SKIPPED merely because an unrelated repository is absent.
 		if c.repos != nil && c.repos.AgentSecrets != nil {
 			dh.SetAgentSecretStore(c.repos.AgentSecrets, c.storeKeyPath())
+			if c.repos.MCPOAuthTokens != nil {
+				dh.SetSignInsOpened(c.signInsOpened)
+			}
 		}
 		if c.repos != nil && c.repos.MemoryRetrievalAudit != nil {
 			// a2a_corpus_walk (federation design, #617 slice 2).
@@ -1956,9 +2019,12 @@ func (c *Container) initHTTPServer() error {
 		}
 		// control_plane_restore_reload (control-plane design, #859).
 		dh.SetUnconfirmedReload(c.controlPlaneReloadGuard().Unconfirmed)
-		if c.repos != nil && c.repos.Reminders != nil {
+		if c.repos != nil && c.repos.Identity != nil {
+			dh.SetChatAllowlistSenders(c.chatAllowlistSenders)
+		}
+		if list := c.reminderLister(); list != nil {
 			// reminders_undelivered (scheduled-reminders design §11, #861).
-			dh.SetReminderLister(c.repos.Reminders.List)
+			dh.SetReminderLister(list)
 		}
 		if c.memoryManager != nil && c.memoryManager.Repository() != nil && c.Registry != nil {
 			// memory_sensitivity_cap (#618 C4).
@@ -2012,6 +2078,7 @@ func (c *Container) initHTTPServer() error {
 			}
 			return names
 		})
+		dh.SetScraperEntry(c.scraperEntryForDoctor) // scraper_token (GitHub #1711)
 		// mcp_call_failures (GitHub #1010): read c.mcpManager at call time.
 		dh.SetMCPCallHealthSource(func() []mcp.CallHealth {
 			if c.mcpManager == nil {
@@ -2019,6 +2086,7 @@ func (c *Container) initHTTPServer() error {
 			}
 			return c.mcpManager.CallHealth()
 		})
+		dh.SetToolCredentialSource(c.toolCredentialNames) // tool_credential_names (GitHub #1383)
 		// agent_read_tools_rejudged (agent-administered design §6.5, GitHub
 		// #413): read c.mcpManager at call time, as above.
 		dh.SetAgentReadVerdicts(func() ([]mcp.ReadEntryVerdict, []string) {
@@ -2040,6 +2108,9 @@ func (c *Container) initHTTPServer() error {
 		}
 		if c.repos != nil && c.repos.LeaderLocks != nil {
 			dh.SetLeaderLockRepository(c.repos.LeaderLocks)
+			if c.repos.ClusterNodes != nil && c.Config.Database.Driver != "sqlite" {
+				dh.SetClusterNodeRepository(c.repos.ClusterNodes)
+			}
 			// Passed as a closure, evaluated per doctor run: the elector set
 			// is only complete after RegisterExtraElector, which happens after
 			// this wiring. Issue #60.
@@ -2069,6 +2140,7 @@ func (c *Container) initHTTPServer() error {
 	// the doctor section to degrade gracefully (best-effort, §7).
 	// See https://docs.vornik.io
 	c.wireSupportReportCollectors(apiServer, doctorH)
+	c.wireTelegramHealth(apiServer)
 	mux.Handle("/", apiServer.Routes())
 	// APIMetrics is constructed inside Routes() — after that call
 	// the server pointer has the registered counter set, so the
@@ -2136,6 +2208,7 @@ func (c *Container) initHTTPServer() error {
 		// Connected apps (GitHub #673 slice 4b2): shown while the API's
 		// companion OAuth surface is live, read per request.
 		ui.WithCompanionOAuth(c.repos.CompanionOAuth, c.apiServer.CompanionOAuthOn),
+		ui.WithCompanionOAuthAccounts(c.apiServer.CompanionOAuthAccounts),
 		ui.WithLLMUsageRepository(c.repos.LLMUsage),
 		ui.WithStepOutcomeRepository(c.repos.StepOutcomes),
 		ui.WithLLMExchangeRepository(c.repos.LLMExchanges),
@@ -2159,9 +2232,12 @@ func (c *Container) initHTTPServer() error {
 		ui.WithInboxMetrics(c.inboxMetrics),
 		ui.WithUserSaveMetrics(c.userSaveMetrics),
 		ui.WithJudgeVerdictRepository(c.repos.JudgeVerdicts),
+		ui.WithWriteDecisions(c.repos.WriteJudgments),
+		ui.WithTaintDefaults(taintlineage.Setting{Mode: c.taintDefaultMode(), JudgeModel: c.Config.TaintLineage.JudgeModel}),
 		ui.WithRecoveryEventRepository(c.repos.RecoveryEvents),
 		ui.WithSkillRepository(c.repos.Skills),
 		ui.WithProposalStore(c.repos.Proposals),
+		ui.WithCostCanaries(c.repos.CostTuningCanaries),
 		ui.WithProposalApplier(c.newProposalApplier()),
 		ui.WithDiagnoser(c.newDiagnoser()),
 		ui.WithControlPlaneConfigPath(c.ConfigPath),
@@ -2192,7 +2268,7 @@ func (c *Container) initHTTPServer() error {
 		ui.WithInstinctLiftRepository(c.repos.InstinctLift),
 		// Phase C — multi-hop replay tree dependencies.
 		ui.WithCrossProjectCallRepository(c.crossProjectCallRepo()),
-		ui.WithReminderRepository(c.repos.Reminders),
+		ui.WithReminderRepository(c.reminderRepo()),
 		// Autonomy Black Box read-side service — built via the EE BBTraceServiceFactory
 		// (Task 6 seam); nil in Community/SQLite (UI page hides the section).
 		ui.WithBlackBoxService(c.buildBBTraceService()),
@@ -2310,6 +2386,14 @@ func (c *Container) initHTTPServer() error {
 	if c.doctorHandlers != nil {
 		uiOpts = append(uiOpts, ui.WithLastDoctorErrors(c.doctorHandlers.LastReportErrors))
 	}
+	// The missions page and the inbox's mission questions (GitHub #1295).
+	if c.missions != nil {
+		uiOpts = append(uiOpts, ui.WithMissions(c.missions.service), ui.WithMissionDaemon(c.missionFacts()))
+	}
+	// Home's "What happened" (GitHub #250).
+	if c.repos.Activity != nil {
+		uiOpts = append(uiOpts, ui.WithActivity(c.repos.Activity))
+	}
 	// /ui/admin/agents (agent-administered Vornik plan P6.5).
 	if v := c.agentsView(); v != nil {
 		uiOpts = append(uiOpts, ui.WithAgents(v))
@@ -2416,11 +2500,10 @@ func (c *Container) initHTTPServer() error {
 		// forever. One adapter serves both channels so neither package grows
 		// its own rendering of classes and refusals.
 		//
-		// Gated on config_assistant.chat_entrypoint: the engine's own check
-		// refuses a chat request when it is off, but leaving the surface
-		// advertised and refusing every call is a worse shape than not
-		// advertising it — the person is told a feature exists and then that
-		// it does not work.
+		// Both doors are wired always and ask their setting at each use, so
+		// that a reload opens and closes them (GitHub #1486). Closed, neither
+		// is advertised: a person told that a feature exists and then that it
+		// does not work is worse off than one never told.
 		// The AGENT entrypoint (design §6.3.2a): a fourth built-in provider on
 		// the composed executor agents already reach, not a server. Gated
 		// separately from chat because it is a different exposure — an
@@ -2431,7 +2514,7 @@ func (c *Container) initHTTPServer() error {
 		// ComposedMCPExecutor.Execute nor the MCP handler above it writes a
 		// tool-audit row, so a provider assuming otherwise would leave the
 		// most exposed entrypoint with no record of what it refused.
-		if c.Config.ConfigAssistant.AgentEntrypoint && c.composedMCP != nil {
+		if c.composedMCP != nil {
 			if ap := configassist.NewAgentProvider(eng, c.repos.ToolAudit); ap != nil {
 				c.composedMCP.Assistant = ap
 			}
@@ -2445,17 +2528,14 @@ func (c *Container) initHTTPServer() error {
 		// a config key, it is the only producer for what the deterministic
 		// recipes do not handle.
 		apiServer.SetHealingAssistant(&healingComparisonAdapter{engine: eng})
-		if msg := healingJudgeWarning(eng.JudgePairProblem()); msg != "" {
-			c.Logger.Warn().Msg(msg)
+		c.configAssist = eng
+		c.checkConfigAssistant()
+		adapter := configassist.NewChatAdapter(eng)
+		for _, ch := range c.SlackChannels {
+			ch.SetConfigAssistant(adapter)
 		}
-		if c.Config.ConfigAssistant.ChatEntrypoint {
-			adapter := configassist.NewChatAdapter(eng)
-			for _, ch := range c.SlackChannels {
-				ch.SetConfigAssistant(adapter)
-			}
-			if c.TelegramBot != nil {
-				c.TelegramBot.SetConfigAssistant(adapter)
-			}
+		if c.TelegramBot != nil {
+			c.TelegramBot.SetConfigAssistant(adapter)
 		}
 	}
 	if c.archiveSweeper != nil {
@@ -2525,9 +2605,8 @@ func (c *Container) initHTTPServer() error {
 	// the same policy + tables as the next real sweep.
 	if c.DB != nil {
 		uiOpts = append(uiOpts, ui.WithRetentionPreviewer(newRetentionPreviewAdapter(
-			retention.New(c.DB, c.Logger.With().Str("component", "retention-preview").Logger()),
+			retention.New(c.DB, c.Logger.With().Str("component", "retention-preview").Logger(), c.retentionFiles()...),
 			c.Config.Retention,
-			c.Config.Storage.ArtifactsPath,
 			c.Registry,
 		)))
 	}
@@ -2750,6 +2829,9 @@ func (c *Container) initHTTPServer() error {
 	if c.repos != nil && c.repos.OperatorProfiles != nil {
 		uiOpts = append(uiOpts, ui.WithOperatorProfileSource(c.repos.OperatorProfiles))
 	}
+	if c.repos != nil && c.repos.OperatorIdentityLinks != nil {
+		uiOpts = append(uiOpts, ui.WithOperatorIdentityLinks(c.repos.OperatorIdentityLinks))
+	}
 	if c.repos != nil && c.repos.AdminAudit != nil {
 		uiOpts = append(uiOpts, ui.WithOperatorProfileAuditSource(c.repos.AdminAudit))
 	}
@@ -2781,6 +2863,8 @@ func (c *Container) initHTTPServer() error {
 			ui.WithLoginProviders(sessionLogin.providerNames),
 			ui.WithLogoutHandler(sessionLogin.logoutHandler),
 		)
+	} else if browserSession != nil {
+		uiOpts = append(uiOpts, ui.WithLogoutHandler(credentialSession.logout))
 	}
 
 	// GitHub #560 (M1c D3): the key login is offered on the operations
@@ -2790,7 +2874,8 @@ func (c *Container) initHTTPServer() error {
 	// model-provider probe dials under managed mode's rule for models.
 	if c.Config.Hosting.Managed() {
 		uiOpts = append(uiOpts, ui.WithOwnerModelProbe(onboarding.NewManagedChatValidator(c.Config.Hosting.ModelHosts)))
-		uiOpts = append(uiOpts, ui.WithOwnerMemoryProbe(onboarding.NewManagedMemoryValidator(c.Config.Hosting.ModelHosts))) // #807
+		uiOpts = append(uiOpts, ui.WithOwnerMemoryProbe(c.withColumnWidth(onboarding.NewManagedMemoryValidator(c.Config.Hosting.ModelHosts)))) // #807
+		uiOpts = append(uiOpts, ui.WithOwnerEmbeddedProjects(c.projectsWithVectors))
 	}
 	if c.capabilities().ServeUI {
 		uiServer := ui.NewServer(uiOpts...)
@@ -2842,8 +2927,8 @@ func (c *Container) initHTTPServer() error {
 		// Share the SAME session backend instance with the UI subtree so
 		// a cookie minted at login authenticates the browser on /ui pages
 		// (the redirect-to-login + CSRF gate live in AuthMiddleware).
-		if sessionLogin != nil {
-			uiAuthOpts = append(uiAuthOpts, api.WithSessionBackend(sessionLogin.backend))
+		if browserSession != nil {
+			uiAuthOpts = append(uiAuthOpts, api.WithSessionBackend(browserSession))
 		}
 		uiHandler = api.AuthMiddleware(api.BuildAuthConfig(c.Config, uiAuthOpts...))(uiHandler)
 
@@ -2902,8 +2987,8 @@ func (c *Container) initHTTPServer() error {
 	if conn := c.mcpConnector(); conn != nil {
 		cbHandler := conn.CallbackHandler()
 		cbAuthOpts := c.apiKeyAuthOptions(c.repos.APIKeys)
-		if sessionLogin != nil {
-			cbAuthOpts = append(cbAuthOpts, api.WithSessionBackend(sessionLogin.backend))
+		if browserSession != nil {
+			cbAuthOpts = append(cbAuthOpts, api.WithSessionBackend(browserSession))
 		}
 		wrapped := api.AuthMiddleware(api.BuildAuthConfig(c.Config, cbAuthOpts...))(cbHandler)
 		// An agent's sign-in started on an approver device comes back here
@@ -3526,6 +3611,7 @@ func (c *Container) newAccountsService(identity persistence.IdentityRepository) 
 	acc := authz.NewAccounts(identity, c.repos.AdminAudit)
 	if c.repos.LinkCodes != nil {
 		acc.WithLinkCodes(c.repos.LinkCodes)
+		acc.WithLinkCodeTTL(func() time.Duration { return c.liveConfig().Identity.EffectiveLinkCodeTTL() })
 	}
 	if c.repos.APIKeys != nil {
 		acc.WithAPIKeys(c.repos.APIKeys)

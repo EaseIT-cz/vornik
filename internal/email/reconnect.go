@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +30,12 @@ type IMAPReconnector interface {
 	Reconnect(ctx context.Context) error
 }
 
+// errIMAPNotConnected: the client has no connection. After a failed redial that
+// is its state, so it counts as a lost connection (GitHub #1644).
+var errIMAPNotConnected = errors.New("IMAP client: not connected")
+
 // isTransportError reports whether err indicates a TCP/TLS-level
-// drop that warrants a reconnect attempt, vs. an application-level
+// drop, a failed dial or a client without a connection that warrants a reconnect attempt, vs. an application-level
 // error (bad search criteria, mailbox not found) where a reconnect
 // won't help.
 //
@@ -44,7 +49,8 @@ func isTransportError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	var netErr net.Error // a failed dial, a name that does not resolve
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errIMAPNotConnected) || errors.As(err, &netErr) {
 		return true
 	}
 	// Network-error matching by message substring. Go's net package

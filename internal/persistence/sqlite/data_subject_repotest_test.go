@@ -174,3 +174,66 @@ func TestProfileRedact_Contract(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunProfileRedactSuite(t, sqlite.NewDataSubjectRepository(db.DB), sqlite.NewOperatorProfileRepository(db.DB))
 }
+
+// GitHub #1346: an erasure left the person's name on the account row.
+func TestDataSubjectAccountName_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunDataSubjectAccountNameSuite(t, sqlite.NewDataSubjectRepository(db.DB),
+		func(ctx context.Context, q string, args ...any) error {
+			_, err := db.ExecContext(ctx, q, args...)
+			return err
+		},
+		func(ctx context.Context, q string, args ...any) (s string, err error) {
+			err = db.QueryRowContext(ctx, q, args...).Scan(&s)
+			return s, err
+		})
+}
+
+func TestEveryPersonNameColumnIsDecided(t *testing.T) {
+	rows, err := newTestDB(t).QueryContext(context.Background(), `SELECT m.name || '.' || c.name
+		FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var columns []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	repotest.CheckPersonNameColumnsDecided(t, columns)
+}
+
+// GitHub #1456: the messages a person wrote in tasks. Same suite as Postgres.
+func TestAuthoredMessages_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunAuthoredMessagesSuite(t, sqlite.NewDataSubjectRepository(db.DB),
+		repotest.DBExec{DB: db.DB, BindTime: sqlite.SubjectStoreDialect().BindTime})
+}
+
+// GitHub #1464: a restriction covers the messages a person wrote in tasks.
+// Same suite as Postgres.
+func TestRestrictedMessages_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunRestrictedMessagesSuite(t, sqlite.NewDataSubjectRepository(db.DB), sqlite.NewTaskMessageRepository(db.DB),
+		repotest.DBExec{DB: db.DB, BindTime: sqlite.SubjectStoreDialect().BindTime})
+}
+
+// GitHub #1484: a person's own chats, without a link. Same suites as Postgres.
+func TestOwnTurns_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunOwnTurnsSuite(t, sqlite.NewDataSubjectRepository(db.DB),
+		repotest.DBExec{DB: db.DB, BindTime: sqlite.SubjectStoreDialect().BindTime}, false)
+}
+
+func TestRestrictedTurns_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunRestrictedTurnsSuite(t, sqlite.NewDataSubjectRepository(db.DB), sqlite.NewChatAuditRepository(db.DB),
+		repotest.DBExec{DB: db.DB, BindTime: sqlite.SubjectStoreDialect().BindTime}, false)
+}

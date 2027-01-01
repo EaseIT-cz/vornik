@@ -105,19 +105,17 @@ func createAPIKey(ctx context.Context, q persistence.DBTX, k *persistence.APIKey
 // CreateRotated implements persistence.APIKeyRotationCreator (GitHub #1115
 // stage 3); the SQLite mirror of the Postgres transaction.
 func (r *APIKeyRepository) CreateRotated(ctx context.Context, fresh *persistence.APIKey, priorID string) error {
-	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
-		if fresh.AgentAdmin {
-			if _, err := q.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ?
-				WHERE id = ? AND agent_admin = 1 AND revoked_at IS NULL`, sqliteTime(time.Now().UTC()), priorID); err != nil {
-				return err
-			}
+	return flushed(ctx, r.db, persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+		// See the Postgres repository: the old key ends in this transaction.
+		if _, err := q.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ?
+			WHERE id = ? AND revoked_at IS NULL`, sqliteTime(time.Now().UTC()), priorID); err != nil {
+			return err
 		}
 		if err := createAPIKey(ctx, q, fresh); err != nil {
 			return err
 		}
-		_, err := q.ExecContext(ctx, `UPDATE companion_subscriptions SET api_key_id = ? WHERE api_key_id = ?`, fresh.ID, priorID)
-		return err
-	})
+		return persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(int) string { return "?" })
+	}))
 }
 
 // boolToInt maps Go bools to SQLite's 0/1 storage. INTEGER 0/1 keeps
@@ -283,7 +281,7 @@ func (r *APIKeyRepository) TouchLastUsed(ctx context.Context, keyID string) erro
 // (a target URL and a bearer) is deleted in the same transaction (GitHub
 // #1115, design section D): a revoked key's webhook must not outlive it.
 func (r *APIKeyRepository) Revoke(ctx context.Context, keyID string) error {
-	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+	return flushed(ctx, r.db, persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
 		if _, err := q.ExecContext(ctx,
 			`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
 			sqliteTime(time.Now().UTC()), keyID); err != nil {
@@ -291,7 +289,7 @@ func (r *APIKeyRepository) Revoke(ctx context.Context, keyID string) error {
 		}
 		_, err := q.ExecContext(ctx, `DELETE FROM companion_subscriptions WHERE api_key_id = ?`, keyID)
 		return err
-	})
+	}))
 }
 
 // DeleteRetired implements persistence.APIKeyRepository (GitHub #489). The
@@ -305,7 +303,7 @@ func (r *APIKeyRepository) DeleteRetired(ctx context.Context, projectID, keyID s
 		   AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?))`,
 		keyID, projectID, sqliteTime(now.UTC()))
 	if err != nil || n == 1 {
-		return err
+		return flushed(ctx, r.db, err)
 	}
 	var one int
 	err = r.db.QueryRowContext(ctx, `SELECT 1 FROM api_keys WHERE id = ? AND project_id = ?`, keyID, projectID).Scan(&one)
@@ -324,7 +322,7 @@ func (r *APIKeyRepository) DeleteRetired(ctx context.Context, projectID, keyID s
 // The keys' event subscriptions are deleted in the same transaction (GitHub
 // #1115), as Revoke does.
 func (r *APIKeyRepository) RevokeByName(ctx context.Context, name string) error {
-	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+	return flushed(ctx, r.db, persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
 		if _, err := q.ExecContext(ctx,
 			`UPDATE api_keys SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL`,
 			sqliteTime(time.Now().UTC()), name); err != nil {
@@ -333,7 +331,7 @@ func (r *APIKeyRepository) RevokeByName(ctx context.Context, name string) error 
 		_, err := q.ExecContext(ctx,
 			`DELETE FROM companion_subscriptions WHERE api_key_id IN (SELECT id FROM api_keys WHERE name = ?)`, name)
 		return err
-	})
+	}))
 }
 
 // UpdateAllowedWorkflows replaces the allowed_workflows JSON-encoded
@@ -355,7 +353,7 @@ func (r *APIKeyRepository) UpdateAllowedWorkflows(ctx context.Context, keyID str
 	if n == 0 {
 		return persistence.ErrAPIKeyNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 func scanAPIKey(scanner interface{ Scan(dest ...any) error }) (*persistence.APIKey, error) {
@@ -464,7 +462,7 @@ func (r *APIKeyRepository) UpdateAllowPush(ctx context.Context, keyID string, al
 	if n == 0 {
 		return persistence.ErrAPIKeyNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // UpdateDefaultRepoScope implements the interface (GitHub #1032). An empty
@@ -509,7 +507,7 @@ func (r *APIKeyRepository) UpdateCapabilities(ctx context.Context, keyID string,
 	if n == 0 {
 		return persistence.ErrAPIKeyNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // UpdateBudgetCap implements the interface (GitHub #1222). A nil cap is
@@ -533,5 +531,5 @@ func (r *APIKeyRepository) UpdateBudgetCap(ctx context.Context, keyID string, ca
 	if n == 0 {
 		return persistence.ErrAPIKeyNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }

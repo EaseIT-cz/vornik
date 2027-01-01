@@ -3,15 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/configlock"
-	"vornik.io/vornik/internal/featuredoctor"
 	"vornik.io/vornik/internal/onboarding"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -46,7 +43,10 @@ func (s *Server) SetupMemoryValidate(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "BAD_BODY", err.Error())
 		return
 	}
+	keySource := s.resolveSetupEmbeddingKey(&proposal)
+	proposal.MayShorten = true // the commit saves the setting it needs
 	result := s.setupMemoryValidator.Validate(r.Context(), proposal)
+	result.EmbeddingKeySource = keySource
 	sess.CurrentStep = "configure-memory"
 	sess.ProposedConfig = setupMemoryProposalJSON(proposal)
 	sess.ValidationResults = setupMemoryResultJSON(result)
@@ -82,10 +82,14 @@ func (s *Server) SetupMemoryCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	keySource := s.resolveSetupEmbeddingKey(&proposal)
+	proposal.MayShorten = true // the commit saves the setting it needs
 	result := s.setupMemoryValidator.Validate(r.Context(), proposal)
-	// keyword_only with an embedding field is a contradiction in the
-	// request, not a probe that failed: force does not pass it (#940).
-	if hasMemoryFailure(result, "keyword_only_with_embedding") {
+	result.EmbeddingKeySource = keySource
+	// Neither is a probe that failed, so force does not pass them:
+	// keyword_only with an embedding field contradicts itself (#940), and a
+	// width the column cannot store fails on every write (#1191).
+	if hasMemoryFailure(result, "keyword_only_with_embedding") || hasMemoryFailure(result, onboarding.FailureEmbeddingWidth) {
 		respondJSON(w, http.StatusBadRequest, result)
 		return
 	}
@@ -93,9 +97,18 @@ func (s *Server) SetupMemoryCommit(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusBadRequest, result)
 		return
 	}
-	// Use the model's actual dimension when the operator left it unset.
-	if proposal.Enabled && proposal.EmbeddingDimension == 0 && result.ReturnedDimension > 0 {
-		proposal.EmbeddingDimension = result.ReturnedDimension
+	content, err := os.ReadFile(s.setupConfigPath)
+	if err != nil && !os.IsNotExist(err) {
+		respondError(w, http.StatusInternalServerError, "CONFIG_READ", err.Error())
+		return
+	}
+	shorten := false
+	if proposal.Enabled {
+		proposal.EmbeddingDimension, shorten = EmbeddingWidthToSave(content, proposal.EmbeddingModel, proposal.EmbeddingDimension, result)
+	}
+	runningModel := ""
+	if s.config != nil {
+		runningModel = s.config.Memory.EmbeddingModel
 	}
 
 	secretPath := ""
@@ -107,20 +120,18 @@ func (s *Server) SetupMemoryCommit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := writeMemoryConfig(r.Context(), s.setupConfigPath, secretPath, proposal); err != nil {
-		if respondNotConfigWriter(w, err) {
-			return
-		}
-		var pe *configPatchError
-		if errors.As(err, &pe) {
-			respondError(w, http.StatusInternalServerError, pe.Code, pe.Msg)
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "CONFIG_PATCH", err.Error())
+	if err := writeMemoryConfig(r.Context(), s.setupConfigPath, secretPath, proposal, shorten); err != nil {
+		respondSetupWriteError(w, err)
 		return
 	}
 
-	sess.CurrentStep = "complete"
+	// Turning memory off needs the restart too, when the running daemon has
+	// it on (GitHub #1183).
+	restart := proposal.Enabled || (s.config != nil && s.config.Memory.Enabled)
+	if restart {
+		s.setupSaved.Store(true)
+	}
+	sess.CurrentStep = onboarding.StepComplete
 	sess.ProposedConfig = setupMemoryProposalJSON(proposal)
 	sess.ValidationResults = setupMemoryResultJSON(result)
 	if err := s.setupSessions.Update(r.Context(), sess); err != nil {
@@ -129,88 +140,43 @@ func (s *Server) SetupMemoryCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	notice := ""
+	if proposal.Enabled && !proposal.KeywordOnly {
+		notice = ReembedNotice(r.Context(), s.setupEmbeddedProjects, runningModel, proposal.EmbeddingModel, ReembedYourself)
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
-		"committed":        true,
-		"restart_required": proposal.Enabled,
-		"memory_enabled":   proposal.Enabled,
-		"secret_path":      secretPath,
+		"committed":            true,
+		"reembed_notice":       notice,
+		"restart_required":     restart,
+		"memory_enabled":       proposal.Enabled,
+		"secret_path":          secretPath,
+		"embedding_key_source": keySource,
 	})
 }
 
 // writeMemoryConfig patches memory.* into config.yaml via the comment-
 // preserving writer with backup/restore on failure. When memory is disabled
 // it writes only memory.enabled=false. When enabled it writes endpoint,
-// model, dimension, and (when a key was provided) the env-placeholder
+// model, dimension, shortening and (when a key was provided) the env-placeholder
 // api_key. The secret is never rolled back (reused on retry).
-func writeMemoryConfig(ctx context.Context, configPath, secretPath string, p onboarding.MemoryConfigProposal) error {
-	// The process's one config-write lock (GitHub #584, operations-api-contract-design.md §6.6).
-	unlock, err := configlock.LockAsWriter(ctx) // refused on a non-writer daemon (#681)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	writer := &featuredoctor.FileConfigWriter{Path: configPath}
-	backup, err := writer.Backup()
-	if err != nil {
-		return &configPatchError{Code: "CONFIG_BACKUP", Msg: fmt.Sprintf("config backup failed: %v", err)}
-	}
-	content, err := writer.Read()
-	if err != nil {
-		return &configPatchError{Code: "CONFIG_READ", Msg: fmt.Sprintf("config read failed: %v (config unchanged)", err)}
-	}
-
-	patches := []struct {
-		key string
-		val any
-	}{{"memory.enabled", p.Enabled}}
+func writeMemoryConfig(ctx context.Context, configPath, secretPath string, p onboarding.MemoryConfigProposal, shorten bool) error {
+	patches := []configPatch{{"memory.enabled", p.Enabled}}
 	// Keyword-only memory writes no embedding keys (GitHub #940).
 	if p.Enabled && !p.KeywordOnly {
 		patches = append(patches,
-			struct {
-				key string
-				val any
-			}{"memory.embedding_provider", p.EmbeddingProvider},
-			struct {
-				key string
-				val any
-			}{"memory.embedding_endpoint", p.EmbeddingEndpoint},
-			struct {
-				key string
-				val any
-			}{"memory.embedding_model", p.EmbeddingModel},
-			struct {
-				key string
-				val any
-			}{"memory.embedding_dimension", p.EmbeddingDimension},
-			struct {
-				key string
-				val any
-			}{"memory.bedrock.region", p.BedrockRegion},
+			configPatch{"memory.embedding_provider", p.EmbeddingProvider},
+			configPatch{"memory.embedding_endpoint", p.EmbeddingEndpoint},
+			configPatch{"memory.embedding_model", p.EmbeddingModel},
+			configPatch{"memory.embedding_dimension", p.EmbeddingDimension},
+			// Written false too, so a model that needs no shortening clears it.
+			configPatch{"memory.embedding_shorten", shorten},
+			configPatch{"memory.bedrock.region", p.BedrockRegion},
 		)
 		if strings.TrimSpace(secretPath) != "" {
-			patches = append(patches, struct {
-				key string
-				val any
-			}{"memory.embedding_api_key", "${" + memoryEmbeddingKeyEnv + "}"})
+			patches = append(patches, configPatch{"memory.embedding_api_key", "${" + memoryEmbeddingKeyEnv + "}"})
 		}
 	}
-
-	for _, patch := range patches {
-		content, _, err = config.SetYAMLKey(content, patch.key, patch.val)
-		if err != nil {
-			_ = writer.Restore(backup)
-			return &configPatchError{Code: "CONFIG_PATCH", Msg: fmt.Sprintf("config patch failed and was rolled back: %v", err)}
-		}
-	}
-	if err := writer.Write(content); err != nil {
-		_ = writer.Restore(backup)
-		return &configPatchError{Code: "CONFIG_WRITE", Msg: fmt.Sprintf("config write failed and was rolled back: %v", err)}
-	}
-	if err := writer.Validate(); err != nil {
-		_ = writer.Restore(backup)
-		return &configPatchError{Code: "CONFIG_INVALID", Msg: fmt.Sprintf("written config did not validate and was rolled back: %v", err)}
-	}
-	return nil
+	return patchSetupConfig(ctx, configPath, patches)
 }
 
 // loadOwnedSetupSession resolves the session id from the path, loads it, and
@@ -255,7 +221,7 @@ func decodeSetupMemoryProposal(r *http.Request) (onboarding.MemoryConfigProposal
 			onboarding.MemoryConfigProposal
 			Force bool `json:"force"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit)).Decode(&body); err != nil {
 			return onboarding.MemoryConfigProposal{}, false, fmt.Errorf("invalid JSON body")
 		}
 		return body.MemoryConfigProposal, body.Force, nil
@@ -279,7 +245,10 @@ func decodeSetupMemoryProposal(r *http.Request) (onboarding.MemoryConfigProposal
 	}, force, nil
 }
 
+// setupMemoryProposalJSON is the proposal as the session row keeps it: never
+// the key (GitHub #1232).
 func setupMemoryProposalJSON(p onboarding.MemoryConfigProposal) []byte {
+	p.EmbeddingAPIKey = ""
 	b, _ := json.Marshal(p)
 	return b
 }

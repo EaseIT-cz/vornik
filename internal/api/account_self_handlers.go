@@ -122,7 +122,7 @@ func (s *Server) selfIssueLinkCode(ctx context.Context, w http.ResponseWriter, r
 	respondJSON(w, http.StatusCreated, map[string]any{
 		"code":      code,
 		"codeId":    authz.LinkCodeID(code),
-		"expiresIn": linkCodeTTLSeconds,
+		"expiresIn": int(s.accounts.LinkCodeTTL().Seconds()),
 	})
 }
 
@@ -174,7 +174,7 @@ func decodeSelfBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 // selfActor names the caller for the audit row as the session's own user.
 func selfActor(r *http.Request, userID string) authz.Actor {
 	return authz.Actor{
-		Principal: "session:" + userID,
+		Principal: ConsolePrincipal(userID),
 		Source:    "api",
 		IP:        clientIPFromRequest(r),
 		UserAgent: r.UserAgent(),

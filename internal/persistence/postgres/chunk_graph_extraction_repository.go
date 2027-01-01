@@ -29,6 +29,7 @@ func (r *ChunkGraphExtractionRepository) FetchUnextracted(ctx context.Context, l
 		SELECT id, project_id, content
 		FROM project_memory_chunks
 		WHERE needs_graph_extraction = TRUE
+		  AND NOT `+persistence.ReplacedChunkSQL+`
 		  AND `+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id")+`
 		ORDER BY created_at ASC
 		LIMIT $1`, limit)
@@ -127,7 +128,8 @@ func (r *ChunkGraphExtractionRepository) PendingCount(ctx context.Context) (int,
 	var n int
 	err := r.db.QueryRowContext(ctx, `
 		SELECT count(*) FROM project_memory_chunks
-		WHERE needs_graph_extraction = TRUE`).Scan(&n)
+		WHERE needs_graph_extraction = TRUE AND NOT `+persistence.ReplacedChunkSQL+
+		` AND `+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id")).Scan(&n)
 	if err != nil {
 		return 0, mapDBError(err)
 	}
@@ -145,8 +147,10 @@ func (r *ChunkGraphExtractionRepository) Stats(ctx context.Context) (*persistenc
 
 	if err := r.db.QueryRowContext(ctx, `
 		SELECT count(*) FILTER (WHERE needs_graph_extraction = TRUE),
-		       count(*) FILTER (WHERE needs_graph_extraction = FALSE)
-		FROM project_memory_chunks`).Scan(&out.ChunksPending, &out.ChunksDone); err != nil {
+		       count(*) FILTER (WHERE needs_graph_extraction = FALSE),
+		       count(*) FILTER (WHERE needs_graph_extraction = TRUE AND `+persistence.ReplacedChunkSQL+`),
+		       count(*) FILTER (WHERE needs_graph_extraction = FALSE AND `+persistence.ReplacedChunkSQL+`)
+		FROM project_memory_chunks`).Scan(&out.ChunksPending, &out.ChunksDone, &out.ReplacedPending, &out.ReplacedDone); err != nil {
 		return nil, mapDBError(err)
 	}
 	if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM knowledge_entities`).Scan(&out.Entities); err != nil {
@@ -198,6 +202,7 @@ func (r *ChunkGraphExtractionRepository) ReflagChunksMissingEdges(ctx context.Co
 		FROM project_memory_chunks c
 		WHERE c.project_id = $1
 		  AND c.needs_graph_extraction = FALSE
+		  AND NOT ` + persistence.ReplacedChunkSQL + `
 		  AND NOT EXISTS (
 		    SELECT 1
 		    FROM knowledge_edges e

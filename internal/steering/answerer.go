@@ -10,6 +10,8 @@ import (
 
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/taskanswer"
+	"vornik.io/vornik/internal/taskcancel"
 )
 
 // Answerer records an operator's answer to an open steering checkpoint and
@@ -27,9 +29,10 @@ import (
 // wrong-answer-recorded bug. Each adapter maps its own numbering to an id
 // first, so there is no index arithmetic here to get wrong.
 type Answerer struct {
-	msgs  CheckpointStore
-	tasks TaskTransitioner
-	waker Waker
+	msgs     CheckpointStore
+	tasks    TaskTransitioner
+	waker    Waker
+	teardown taskcancel.Teardown
 }
 
 // CheckpointStore is the task_messages surface the Answerer needs.
@@ -37,6 +40,7 @@ type CheckpointStore interface {
 	GetOpenCheckpoint(ctx context.Context, taskID string) (*persistence.TaskMessage, error)
 	Insert(ctx context.Context, msg *persistence.TaskMessage) error
 	MarkCheckpointResolved(ctx context.Context, taskID, checkpointID string) error
+	taskanswer.Messages
 }
 
 // TaskTransitioner is the guarded status flip. The conditional update IS the
@@ -68,9 +72,11 @@ var (
 	ErrEmptyAnswer = errors.New("steering: answer is empty")
 )
 
-// NewAnswerer wires the primitive. waker may be nil.
-func NewAnswerer(msgs CheckpointStore, tasks TaskTransitioner, waker Waker) *Answerer {
-	return &Answerer{msgs: msgs, tasks: tasks, waker: waker}
+// NewAnswerer wires the primitive. waker may be nil. teardown is the executor,
+// which an aborted task's parent, children and watchers hear from; nil when the
+// daemon has none.
+func NewAnswerer(msgs CheckpointStore, tasks TaskTransitioner, waker Waker, teardown taskcancel.Teardown) *Answerer {
+	return &Answerer{msgs: msgs, tasks: tasks, waker: waker, teardown: teardown}
 }
 
 // AnswerRequest is one operator answer. Exactly one of OptionID (a decision
@@ -83,14 +89,29 @@ type AnswerRequest struct {
 	FreeText     string // free-text checkpoints
 	AuthorID     string // channel-prefixed operator id, e.g. "slack:U123"
 	Source       string // provenance tag recorded on the message, e.g. "slack_slash"
+	// Choice is the option a free text was matched to. It is recorded beside the
+	// words and changes nothing else: the words are the answer.
+	Choice string
+	// Details are channel facts for the audit trail (a chat id, a thread id).
+	Details map[string]any
 }
 
 // AnswerResult reports what was recorded. AlreadyHandled means the answer was
 // written but the task had already left AWAITING_INPUT — someone answered
-// first. The caller should tell the operator rather than claim success.
+// first. The caller should tell the operator rather than claim success. Aborted
+// means that the answer ended the task instead of resuming it (GitHub #1409).
 type AnswerResult struct {
 	RecordedLabel  string
 	AlreadyHandled bool
+	Aborted        bool
+}
+
+// Recorded is what a button's prompt says once the answer is recorded.
+func (r AnswerResult) Recorded() string {
+	if r.Aborted {
+		return "✓ Recorded: " + r.RecordedLabel + ". The task is stopped."
+	}
+	return "✓ Recorded: " + r.RecordedLabel
 }
 
 // checkpointMeta covers BOTH metadata shapes in the wild:
@@ -125,7 +146,8 @@ type checkpointMeta struct {
 // channel's sender allowlist admits.
 //
 // Positive, not negative, so a future gated kind is refused by default instead
-// of silently inheriting chat access. And it lives HERE rather than in each
+// of silently inheriting chat access. That also refuses "restricted", the kind of
+// a question withheld under Art 18 (persistence.RestrictedCheckpoints). And it lives HERE rather than in each
 // adapter, so a new channel cannot forget it.
 func chatAnswerableKind(m checkpointMeta) bool {
 	if m.Decision.Kind != "" {
@@ -139,6 +161,20 @@ func chatAnswerableKind(m checkpointMeta) bool {
 	default:
 		return false
 	}
+}
+
+// ChatAnswerable reports whether a question with this metadata may be answered
+// from a chat. Metadata that cannot be read says no.
+func ChatAnswerable(metadata []byte) bool {
+	_, ok := chatAnswerable(metadata)
+	return ok
+}
+
+func chatAnswerable(metadata []byte) (meta checkpointMeta, ok bool) {
+	if len(metadata) > 0 && json.Unmarshal(metadata, &meta) != nil {
+		return meta, false
+	}
+	return meta, chatAnswerableKind(meta)
 }
 
 func answerLabel(req AnswerRequest, meta checkpointMeta) (string, error) {
@@ -162,7 +198,8 @@ func answerLabel(req AnswerRequest, meta checkpointMeta) (string, error) {
 }
 
 // Answer records the operator's reply to the open checkpoint and re-queues the
-// task. Errors are sentinels (see above); a nil error with
+// task, or ends it when the reply is the abort option of a recovery question.
+// Errors are sentinels (see above); a nil error with
 // AlreadyHandled=true means the answer landed but somebody beat us to the
 // transition.
 func (a *Answerer) Answer(ctx context.Context, req AnswerRequest) (AnswerResult, error) {
@@ -187,15 +224,8 @@ func (a *Answerer) Answer(ctx context.Context, req AnswerRequest) (AnswerResult,
 		return AnswerResult{}, ErrNoOpenCheckpoint
 	}
 
-	var meta checkpointMeta
-	if len(cp.Metadata) > 0 {
-		// A checkpoint whose metadata will not parse is treated as unparseable
-		// rather than plain — fail closed, same direction as the allowlist.
-		if err := json.Unmarshal(cp.Metadata, &meta); err != nil {
-			return AnswerResult{}, ErrCheckpointNotChatAnswerable
-		}
-	}
-	if !chatAnswerableKind(meta) {
+	meta, ok := chatAnswerable(cp.Metadata)
+	if !ok {
 		return AnswerResult{}, ErrCheckpointNotChatAnswerable
 	}
 
@@ -211,10 +241,15 @@ func (a *Answerer) Answer(ctx context.Context, req AnswerRequest) (AnswerResult,
 		checkpointID = cp.ID
 	}
 	authorID := auditredact.BoundIdentity(req.AuthorID) // bounded here, scanned by the seam (GitHub #414)
-	metaBytes, _ := json.Marshal(map[string]any{
-		"source": req.Source,
-		"choice": req.OptionID,
-	})
+	record := map[string]any{}
+	for k, v := range req.Details {
+		record[k] = v
+	}
+	record["source"], record["choice"] = req.Source, req.OptionID
+	if req.OptionID == "" {
+		record["choice"] = req.Choice
+	}
+	metaBytes, _ := json.Marshal(record)
 	msg := &persistence.TaskMessage{
 		TaskID:      req.TaskID,
 		MessageKind: persistence.TaskMessageKindAnswer,
@@ -228,18 +263,30 @@ func (a *Answerer) Answer(ctx context.Context, req AnswerRequest) (AnswerResult,
 	if err := a.msgs.Insert(ctx, msg); err != nil {
 		return AnswerResult{}, fmt.Errorf("record answer: %w", err)
 	}
-	// Best-effort, matching the pre-extraction call sites: the answer row is
-	// the durable record; a failed resolve leaves the checkpoint open but the
-	// transition below is what actually unblocks the task.
-	_ = a.msgs.MarkCheckpointResolved(ctx, req.TaskID, checkpointID)
+	// The question closes after the task has moved: when the move fails, it
+	// stays open and can be answered again (GitHub #1586). Best-effort: the
+	// answer row is the durable record, and the move is what unblocks the task.
+	resolve := func() { _ = a.msgs.MarkCheckpointResolved(ctx, req.TaskID, checkpointID) }
 
-	ok, err := a.tasks.TransitionConditional(ctx, req.TaskID,
+	if _, aborts := taskanswer.Aborts(cp.Metadata, req.OptionID, req.FreeText); aborts {
+		out, err := taskanswer.Abort(ctx, a.tasks, a.msgs, a.teardown, req.TaskID, cp.Metadata, req.OptionID, msg.ID)
+		// out.TeardownErr is not repeated here: the executor logs a container
+		// that did not stop, with the task's id (Executor.Cancel).
+		if err != nil {
+			return AnswerResult{RecordedLabel: label}, fmt.Errorf("abort: %w", err)
+		}
+		resolve()
+		return AnswerResult{RecordedLabel: label, Aborted: out.Transitioned, AlreadyHandled: !out.Transitioned}, nil
+	}
+
+	ok, err = a.tasks.TransitionConditional(ctx, req.TaskID,
 		[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput},
 		persistence.TaskStatusQueued,
 		persistence.TransitionOpts{ClearLease: true})
 	if err != nil {
 		return AnswerResult{RecordedLabel: label}, fmt.Errorf("requeue: %w", err)
 	}
+	resolve()
 	if !ok {
 		return AnswerResult{RecordedLabel: label, AlreadyHandled: true}, nil
 	}

@@ -3,6 +3,9 @@ package ui
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -79,4 +82,28 @@ func TestWorkflowGraphNodeDelete_CleansInboundEdges(t *testing.T) {
 	wf := reloader.reg.GetWorkflow("gw")
 	assert.Empty(t, wf.Steps["a"].OnFail, "a.on_fail (was c) cleaned")
 	assert.Empty(t, wf.Steps["b"].OnFail, "b.on_fail (was c) cleaned")
+}
+
+// GitHub #1497 (found at review): a deletion wrote the steps back in random
+// order and without a step that was on disk but not loaded yet.
+func TestWorkflowGraphNodeDelete_1497_KeepsTheOtherStepsOfTheFile(t *testing.T) {
+	root := writeGraphEditFixture(t)
+	server, _ := workflowEditServer(t, root)
+	path := filepath.Join(root, "workflows", "gw.md")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	text := strings.Replace(string(raw), "    on_success: a\n    on_fail: c\n",
+		"    on_success: a\n    on_fail: later\n  later:\n    type: agent\n    role: lead\n    on_success: done\n    on_fail: c\n", 1)
+	text = strings.Replace(text, "### c\n", "### later\n\nStep later.\n\n### c\n", 1)
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+
+	rec := postGraph(server, "/workflows/gw/graph/node/delete", url.Values{"id": {"c"}})
+	require.Equal(t, http.StatusSeeOther, rec.Code, "body: %s", rec.Body.String())
+	raw, err = os.ReadFile(path)
+	require.NoError(t, err)
+	want := "  a:\n    type: agent\n    role: lead\n    on_success: b\n" +
+		"  b:\n    type: agent\n    role: lead\n    on_success: a\n    on_fail: later\n" +
+		"  later:\n    type: agent\n    role: lead\n    on_success: done\n"
+	require.Contains(t, string(raw), want)
+	require.Contains(t, string(raw), "Step later.")
 }

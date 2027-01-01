@@ -16,11 +16,13 @@ package ui
 // mutations.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,10 +70,19 @@ type RemindersListData struct {
 	// at-a-glance "12 pending, 4 fired, 1 cancelled" without
 	// having to scroll.
 	Counts ReminderListCounts
+	// More says that a later page exists. It is computed on the rows this
+	// person may see, so it says nothing about the others.
+	More bool
+	// Paginator is the shared page control.
+	Paginator Paginator
+	// ReadFailed says that a query failed, so the list is not complete.
+	ReadFailed bool
 }
 
-// ReminderListCounts mirrors a small group-by query over the
-// rows the handler loaded — keeps the template declarative.
+// remindersPageSize is the number of rows one page shows.
+const remindersPageSize = 200
+
+// ReminderListCounts counts the rows shown, by status.
 type ReminderListCounts struct {
 	Total     int
 	Pending   int
@@ -106,6 +117,82 @@ type ReminderListRow struct {
 	CanResume       bool   // Status == paused — drives the Resume button
 }
 
+// readReminders walks one ordered read in chunks and returns its first need
+// rows that keep accepts. An offset is safe here because this is one ordered
+// query; it is not safe on the joined view (#1613). When a chunk fails, the
+// rows read before it are returned with the error.
+func (s *Server) readReminders(ctx context.Context, filter persistence.ReminderListFilter, need int, keep func(*persistence.Reminder) bool) ([]*persistence.Reminder, error) {
+	filter.PageSize = min(need, 500) // ReminderRepository.List caps a page at 500
+	var kept []*persistence.Reminder
+	for {
+		chunk, err := s.reminderRepo.List(ctx, filter)
+		if err != nil {
+			return kept, err
+		}
+		for _, rem := range chunk {
+			if rem != nil && keep(rem) {
+				kept = append(kept, rem)
+			}
+		}
+		if len(kept) >= need || len(chunk) < filter.PageSize {
+			return kept, nil
+		}
+		filter.Offset += filter.PageSize
+	}
+}
+
+// remindersForRequest returns at least the first need rows of the view that
+// keep accepts, or all of them when there are fewer, ordered by fire_at and
+// id. A caller with some projects only gets one read per project plus one for
+// their own reminders, which may have no project. The first need rows of the
+// joined view are among the first need accepted rows of each read, so a read
+// stops there. Past reminders are never deleted, and reading them all for
+// every page would run into the page's time limit. A read whose rows keep
+// refuses goes on until it has enough or the time limit ends it.
+func (s *Server) remindersForRequest(ctx context.Context, r *http.Request, base persistence.ReminderListFilter, need int, keep func(*persistence.Reminder) bool) (merged []*persistence.Reminder, failed bool) {
+	if base.ProjectID != "" && !reminderVisibleToUIRequest(r, &persistence.Reminder{ProjectID: base.ProjectID}) {
+		// Every row would be refused. Reading them would cost time, and a
+		// time limit reached would tell the caller that there are some.
+		return nil, false
+	}
+	reads := []persistence.ReminderListFilter{base}
+	if scoped, isScoped := api.RequestScopedProjects(r); isScoped && base.ProjectID == "" {
+		reads = nil
+		for _, project := range scoped {
+			f := base
+			f.ProjectID = project
+			reads = append(reads, f)
+		}
+		if op := api.RequestOperatorID(r); op != "" {
+			f := base
+			f.OperatorID = op
+			reads = append(reads, f)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, f := range reads {
+		rows, err := s.readReminders(ctx, f, need, keep)
+		if err != nil {
+			s.logger.Warn().Err(err).Str("project_id", f.ProjectID).Bool("own", f.OperatorID != "").Msg("ui: reminders could not be listed")
+			failed = true
+		}
+		for _, rem := range rows {
+			if !seen[rem.ID] {
+				seen[rem.ID] = true
+				merged = append(merged, rem)
+			}
+		}
+	}
+	slices.SortFunc(merged, func(a, b *persistence.Reminder) int {
+		order := cmp.Or(a.FireAt.Compare(b.FireAt), strings.Compare(a.ID, b.ID))
+		if base.NewestFirst {
+			return -order
+		}
+		return order
+	})
+	return merged, failed
+}
+
 // Reminders renders /ui/reminders — the per-operator dashboard
 // listing every reminder across the daemon. Filters: status,
 // project.
@@ -121,7 +208,7 @@ func (s *Server) Reminders(w http.ResponseWriter, r *http.Request) {
 		Available:     s.reminderRepo != nil,
 		FilterStatus:  strings.TrimSpace(q.Get("status")),
 		FilterProject: strings.TrimSpace(q.Get("project")),
-		StatusOptions: []string{"", "pending", "firing", "fired", "cancelled", "expired"},
+		StatusOptions: []string{"", "pending", "paused", "firing", "awaiting_task", "fired", "cancelled", "expired"},
 	}
 	if !data.Available {
 		s.render(w, "reminders.html", data)
@@ -130,12 +217,52 @@ func (s *Server) Reminders(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	page := parsePageParam(q)
+	start := (page - 1) * remindersPageSize
+	need := start + remindersPageSize + 1 // one more row says that a later page exists
+
+	// Every page is cut from one fixed order of the rows this person may see.
+	// An offset on the reads themselves would skip or repeat rows (#1613).
 	filter := persistence.ReminderListFilter{
-		Status:    persistence.ReminderStatus(data.FilterStatus),
-		ProjectID: data.FilterProject,
-		PageSize:  200,
+		Status:      persistence.ReminderStatus(data.FilterStatus),
+		ProjectID:   data.FilterProject,
+		NewestFirst: data.FilterStatus != string(persistence.ReminderStatusPending),
 	}
-	rows := s.listRemindersForRequest(ctx, r, filter)
+	keep := func(rem *persistence.Reminder) bool { return reminderVisibleToUIRequest(r, rem) }
+	var ordered []*persistence.Reminder
+	if data.FilterStatus == "" {
+		// What is still to come first, the soonest on top: past reminders are
+		// never deleted, and 200 of them hid it (#1499).
+		pending := filter
+		pending.Status = persistence.ReminderStatusPending
+		pending.NewestFirst = false
+		ordered, data.ReadFailed = s.remindersForRequest(ctx, r, pending, need, keep)
+		// The rest leaves out what is pending, and what was pending a moment
+		// ago: a reminder that fires between the two reads is listed once.
+		listed := make(map[string]bool, len(ordered))
+		for _, rem := range ordered {
+			listed[rem.ID] = true
+		}
+		keep = func(rem *persistence.Reminder) bool {
+			return rem.Status != persistence.ReminderStatusPending && !listed[rem.ID] && reminderVisibleToUIRequest(r, rem)
+		}
+	}
+	if len(ordered) < need {
+		rest, failed := s.remindersForRequest(ctx, r, filter, need-len(ordered), keep)
+		ordered = append(ordered, rest...)
+		data.ReadFailed = data.ReadFailed || failed
+	}
+	data.More = len(ordered) >= need
+	var rows []*persistence.Reminder
+	if data.More || data.ReadFailed {
+		rows = ordered[min(start, len(ordered)):min(start+remindersPageSize, len(ordered))]
+		data.Paginator = NewUnknownTotalPaginator(page, remindersPageSize, len(rows), uiPathPrefix+"/reminders", q)
+	} else {
+		// Every row was read, so the total is known; a page past the end shows the last one.
+		data.Paginator = NewPaginator(len(ordered), page, remindersPageSize, uiPathPrefix+"/reminders", q)
+		rows = pageWindow(ordered, data.Paginator.Page, remindersPageSize)
+	}
+	data.Paginator.Label, data.Paginator.Noun = "Reminders", "reminders"
 	now := time.Now()
 	for _, rem := range rows {
 		if rem == nil {
@@ -163,7 +290,7 @@ func (s *Server) Reminders(w http.ResponseWriter, r *http.Request) {
 			IsTaskKind:  rem.IsTaskKind(),
 			LastTaskID:  rem.LastTaskID,
 			CanPause:    rem.Status == persistence.ReminderStatusPending,
-			CanResume:   rem.Status == persistence.ReminderStatusPaused,
+			CanResume:   reminderCanResume(rem, now),
 		}
 		if rem.RecurrenceUntil != nil {
 			row.RecurrenceUntil = rem.RecurrenceUntil.Local().Format("2006-01-02 15:04 MST")
@@ -182,63 +309,6 @@ func (s *Server) Reminders(w http.ResponseWriter, r *http.Request) {
 		data.Rows = append(data.Rows, row)
 	}
 	s.render(w, "reminders.html", data)
-}
-
-// listRemindersForRequest returns the reminder sample honouring the
-// caller's scope. An admin / all-access caller (and any explicit
-// ?project filter) gets a single global query — the
-// reminderVisibleToUIRequest post-filter remains the authoritative scope
-// gate either way. A project-scoped caller with no explicit project gets
-// a per-project merge plus their own operator-owned rows, so reminders
-// past the global page cap aren't silently dropped (the
-// global-page-then-post-filter under-display flagged by the
-// cross-project visibility scope audit).
-func (s *Server) listRemindersForRequest(ctx context.Context, r *http.Request, base persistence.ReminderListFilter) []*persistence.Reminder {
-	scoped, isScoped := api.RequestScopedProjects(r)
-	if !isScoped || base.ProjectID != "" {
-		rows, err := s.reminderRepo.List(ctx, base)
-		if err != nil {
-			s.logger.Warn().Err(err).Msg("ui: reminders dashboard list failed")
-			return nil
-		}
-		return rows
-	}
-
-	seen := make(map[string]bool)
-	var merged []*persistence.Reminder
-	collect := func(rows []*persistence.Reminder) {
-		for _, rem := range rows {
-			if rem == nil || seen[rem.ID] {
-				continue
-			}
-			seen[rem.ID] = true
-			merged = append(merged, rem)
-		}
-	}
-	for _, p := range scoped {
-		f := base
-		f.ProjectID = p
-		rows, err := s.reminderRepo.List(ctx, f)
-		if err != nil {
-			s.logger.Warn().Err(err).Str("project_id", p).Msg("ui: scoped reminder list failed")
-			continue
-		}
-		collect(rows)
-	}
-	// Project-less, operator-owned reminders (e.g. telegram:… one-shots
-	// with no project) are visible to their owner; the per-project sweep
-	// above can't reach them, so fetch by the caller's operator id.
-	if op := api.RequestOperatorID(r); op != "" {
-		f := base
-		f.OperatorID = op
-		if rows, err := s.reminderRepo.List(ctx, f); err == nil {
-			collect(rows)
-		}
-	}
-	if base.PageSize > 0 && len(merged) > base.PageSize {
-		merged = merged[:base.PageSize]
-	}
-	return merged
 }
 
 // reminderStatusBadge returns theme-aware semantic pill classes (see the .pill
@@ -316,13 +386,11 @@ func (s *Server) ReminderCancel(w http.ResponseWriter, r *http.Request, id strin
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	rem, err := s.reminderRepo.Get(ctx, id)
-	if err != nil {
-		s.logger.Warn().Err(err).Str("reminder_id", id).Msg("ui: load reminder before cancel failed")
-		http.Error(w, "reminder not found", http.StatusNotFound)
+	if s.storeFailed(w, err, "load reminder before cancel", id) {
 		return
 	}
-	if !reminderVisibleToUIRequest(r, rem) {
-		http.Error(w, "access denied to reminder", http.StatusForbidden)
+	if err != nil || !reminderVisibleToUIRequest(r, rem) {
+		http.Error(w, "reminder not found", http.StatusNotFound) // one answer (GitHub #1400)
 		return
 	}
 	if err := s.reminderRepo.Cancel(ctx, id); err != nil {
@@ -375,13 +443,11 @@ func (s *Server) ReminderPause(w http.ResponseWriter, r *http.Request, id string
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	rem, err := s.reminderRepo.Get(ctx, id)
-	if err != nil {
-		s.logger.Warn().Err(err).Str("reminder_id", id).Msg("ui: load reminder before pause failed")
-		http.Error(w, "reminder not found", http.StatusNotFound)
+	if s.storeFailed(w, err, "load reminder before pause", id) {
 		return
 	}
-	if !reminderVisibleToUIRequest(r, rem) {
-		http.Error(w, "access denied to reminder", http.StatusForbidden)
+	if err != nil || !reminderVisibleToUIRequest(r, rem) {
+		http.Error(w, "reminder not found", http.StatusNotFound) // one answer (GitHub #1400)
 		return
 	}
 	if err := s.reminderRepo.Pause(ctx, id); err != nil {
@@ -413,10 +479,8 @@ func (s *Server) ReminderPause(w http.ResponseWriter, r *http.Request, id string
 }
 
 // ReminderResume re-arms a paused reminder and redirects back. POST
-// /ui/reminders/{id}/resume. One-shot reminders (no cron_expr) have
-// no recurrence rule to re-derive fire_at from, so they're refused
-// with a friendly error rather than attempting NextFireAt on an
-// empty expression.
+// /ui/reminders/{id}/resume. reminders.ResumeAt says when it fires; the page
+// offers no Resume for a one-shot reminder whose time has passed.
 func (s *Server) ReminderResume(w http.ResponseWriter, r *http.Request, id string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -433,20 +497,18 @@ func (s *Server) ReminderResume(w http.ResponseWriter, r *http.Request, id strin
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	rem, err := s.reminderRepo.Get(ctx, id)
-	if err != nil {
-		s.logger.Warn().Err(err).Str("reminder_id", id).Msg("ui: load reminder before resume failed")
-		http.Error(w, "reminder not found", http.StatusNotFound)
+	if s.storeFailed(w, err, "load reminder before resume", id) {
 		return
 	}
-	if !reminderVisibleToUIRequest(r, rem) {
-		http.Error(w, "access denied to reminder", http.StatusForbidden)
+	if err != nil || !reminderVisibleToUIRequest(r, rem) {
+		http.Error(w, "reminder not found", http.StatusNotFound) // one answer (GitHub #1400)
 		return
 	}
-	if rem.CronExpr == "" {
-		http.Error(w, "one-shot can't be resumed", http.StatusBadRequest)
+	next, err := reminders.ResumeAt(rem, time.Now())
+	if errors.Is(err, reminders.ErrTimePassed) {
+		http.Error(w, "This reminder can't be resumed: "+err.Error()+".", http.StatusConflict)
 		return
 	}
-	next, err := reminders.NextFireAt(rem.CronExpr, time.Now())
 	if err != nil {
 		http.Error(w, "cannot compute next fire time: "+err.Error(), http.StatusBadRequest)
 		return
@@ -506,7 +568,10 @@ func (s *Server) ReminderDelete(w http.ResponseWriter, r *http.Request, id strin
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	rem, err := s.reminderRepo.Get(ctx, id)
-	if err != nil {
+	if s.storeFailed(w, err, "load reminder before delete", id) {
+		return
+	}
+	if err != nil || !reminderVisibleToUIRequest(r, rem) {
 		// Idempotent on 404 — operator likely clicked Delete twice
 		// or another tab already removed it. Redirect rather than
 		// surfacing an error; the row will be gone from the list
@@ -516,10 +581,6 @@ func (s *Server) ReminderDelete(w http.ResponseWriter, r *http.Request, id strin
 			return
 		}
 		http.Error(w, "reminder not found", http.StatusNotFound)
-		return
-	}
-	if !reminderVisibleToUIRequest(r, rem) {
-		http.Error(w, "access denied to reminder", http.StatusForbidden)
 		return
 	}
 	if err := s.reminderRepo.Delete(ctx, id); err != nil {
@@ -556,6 +617,11 @@ func (s *Server) ReminderDelete(w http.ResponseWriter, r *http.Request, id strin
 		})
 	}
 	http.Redirect(w, r, uiRefererDest(r, "/ui/projects"), http.StatusSeeOther)
+}
+
+func reminderCanResume(rem *persistence.Reminder, now time.Time) bool {
+	_, err := reminders.ResumeAt(rem, now)
+	return rem.Status == persistence.ReminderStatusPaused && !errors.Is(err, reminders.ErrTimePassed)
 }
 
 func reminderVisibleToUIRequest(r *http.Request, rem *persistence.Reminder) bool {

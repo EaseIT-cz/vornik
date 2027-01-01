@@ -14,7 +14,7 @@ import (
 
 // Knowledge-skill approval surface over Telegram (LLD 2026-07-07-
 // knowledge-skill-learning-loop-design). Proposed skills are DRAFTS
-// until an allowed operator taps Approve/Reject on a batched review
+// until an administrator taps Approve/Reject on a batched review
 // digest. Buttons ride the standard "skill" callback namespace; the
 // decision itself flows through the channel-neutral skills.ApplyDecision
 // so Telegram, Slack, and the Web UI can't diverge.
@@ -45,23 +45,14 @@ func (n *notifiedSkillDrafts) freshOnly(ids []string) []string {
 	return fresh
 }
 
-// isSkillApprover reports whether a Telegram user may approve/reject
-// skills. Any allowed operator qualifies — the daemon treats an allowed
-// operator as SkillAdmin for skill moderation so non-technical staff
-// just tap a button (no key handling).
-func (b *Bot) isSkillApprover(userID int64) bool {
-	ua, ok := b.config.AllowedUsers[userID]
-	return ok && ua.Allowed
-}
-
 // handleSkillCallback applies an approve/reject button tap. action is
 // "approve" or "reject"; payload is the skill id.
 func (b *Bot) handleSkillCallback(ctx context.Context, callbackID string, userID int64, action, payload string) error {
 	if b.skillRepo == nil {
 		return b.answerCallbackQuery(ctx, callbackID, "Skill review isn't available on this daemon.", true)
 	}
-	if !b.isSkillApprover(userID) {
-		return b.answerCallbackQuery(ctx, callbackID, "You're not authorized to approve skills.", true)
+	if !b.mayAdminister(ctx, userID) { // GitHub #1702: anybody the bot admitted could
+		return b.answerCallbackQuery(ctx, callbackID, "Only an administrator may approve or reject a skill.", true)
 	}
 	var d skills.Decision
 	switch action {
@@ -120,9 +111,9 @@ func buildSkillReviewDigest(drafts []*persistence.Skill, ratingLines map[string]
 	return text.String(), KeyboardGrid(2, buttons...)
 }
 
-// sendSkillReviewDigest surfaces fresh draft skills to every allowed
-// operator as one batched message. No-op when nothing is new. Called on
-// a periodic (leader-gated) tick.
+// sendSkillReviewDigest surfaces fresh draft skills to every administrator
+// of the allowlist as one batched message: the drafts are of every project.
+// No-op when nothing is new. Called on a periodic (leader-gated) tick.
 func (b *Bot) sendSkillReviewDigest(ctx context.Context) {
 	if b.skillRepo == nil {
 		return
@@ -135,14 +126,20 @@ func (b *Bot) sendSkillReviewDigest(ctx context.Context) {
 	for _, s := range drafts {
 		ids = append(ids, skills.ReviewToken(s.ID, s.Version))
 	}
+	var readers []int64
+	for chatID := range b.config.AllowedUsers {
+		if b.mayAdminister(ctx, chatID) {
+			readers = append(readers, chatID)
+		}
+	}
+	if len(readers) == 0 {
+		return // the drafts stay new, for when there is somebody to tell
+	}
 	if len(b.skillDigestSeen.freshOnly(ids)) == 0 {
 		return // nothing new since last digest
 	}
 	text, markup := buildSkillReviewDigest(drafts, b.skillRatingLines(ctx, drafts))
-	for chatID, ua := range b.config.AllowedUsers {
-		if !ua.Allowed {
-			continue
-		}
+	for _, chatID := range readers {
 		// Art 50 (GitHub #342): draft skills are agent-proposed text.
 		if err := b.discloseChat(ctx, chatID); err != nil {
 			b.logger.Warn().Err(err).Int64("chat_id", chatID).Msg("skill review: AI notice could not be delivered; digest withheld")

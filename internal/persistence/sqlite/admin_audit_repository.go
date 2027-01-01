@@ -40,6 +40,8 @@ func (r *AdminAuditRepository) Insert(ctx context.Context, entry *persistence.Ad
 	beforeArg := nullableString(entry.Before)
 	afterArg := nullableString(entry.After)
 
+	ctx, cancel := persistence.AuditContext(ctx)
+	defer cancel()
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO admin_audit (
 			id, ts, principal, source, action, target,
@@ -70,8 +72,11 @@ func (r *AdminAuditRepository) List(ctx context.Context, filter persistence.Admi
 		args = append(args, filter.Action)
 	}
 	if filter.Principal != "" {
-		b.WriteString(" AND principal = ?")
-		args = append(args, filter.Principal)
+		names := persistence.AuditPrincipalNames(filter.Principal)
+		b.WriteString(" AND principal IN (?" + strings.Repeat(", ?", len(names)-1) + ")")
+		for _, n := range names {
+			args = append(args, n)
+		}
 	}
 	if filter.TargetPrefix != "" {
 		// ESCAPE clause needed in SQLite — the default LIKE has no
@@ -89,7 +94,7 @@ func (r *AdminAuditRepository) List(ctx context.Context, filter persistence.Admi
 		args = append(args, sqliteTime(filter.Until))
 	}
 
-	b.WriteString(" ORDER BY ts DESC LIMIT ?")
+	b.WriteString(" ORDER BY ts DESC, id DESC LIMIT ?")
 	args = append(args, filter.PageSize)
 	if filter.Offset > 0 {
 		b.WriteString(" OFFSET ?")

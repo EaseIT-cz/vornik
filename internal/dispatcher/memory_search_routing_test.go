@@ -39,7 +39,7 @@ func TestMemorySearch_RoutingOn_BannerAndPerHitTokens(t *testing.T) {
 		},
 	}
 	te := graphTestExecutor(t, mem, nil)
-	res := te.memorySearch(context.Background(), `{"query":"planning fact"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"planning fact"}`, "snake", []string{"*"})
 
 	if !mem.gotRouting {
 		t.Fatal("memory_search must opt into Routing when the searcher supports it")
@@ -62,7 +62,7 @@ func TestMemorySearch_RoutingOff_NoBannerNoTokens(t *testing.T) {
 			Confidence: 0.9, ValidationStatus: "verified"},
 	}}
 	te := graphTestExecutor(t, mem, nil)
-	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"x"}`, "snake", []string{"*"})
 	for _, tok := range []string{"retrieval_trust_verdict", "guidance:", "confidence=", "status="} {
 		if strings.Contains(res.Content, tok) {
 			t.Fatalf("routing-off output must not contain %q, got:\n%s", tok, res.Content)

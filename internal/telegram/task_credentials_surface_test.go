@@ -43,7 +43,7 @@ func TestRenderCredentialsSection(t *testing.T) {
 }
 
 // The credential must survive the outbound redactor (it's allowlisted) and
-// render as tap-to-copy <code>, while an UN-allowlisted strong secret in the
+// render as tap-to-copy code, while an UN-allowlisted strong secret in the
 // same message is still redacted.
 func TestSendMessageGetIDAllow_CredentialSurvivesButStrongSecretRedacted(t *testing.T) {
 	bot, rec := newBotWithRecorder(t, BotConfig{Token: "tok", AllowedUsers: map[int64]UserAccess{42: {Allowed: true, Projects: []string{"*"}}}})
@@ -63,7 +63,7 @@ func TestSendMessageGetIDAllow_CredentialSurvivesButStrongSecretRedacted(t *test
 		t.Fatalf("want 1 sent message, got %d", len(snap))
 	}
 	got := snap[0].Text
-	if !strings.Contains(got, "<code>hunter2-xY9pQ</code>") {
+	if len(snap[0].Code) != 1 || snap[0].Code[0] != "hunter2-xY9pQ" {
 		t.Errorf("credential should survive + render copyable, got: %q", got)
 	}
 	if strings.Contains(got, "sk-proj1234567890") {

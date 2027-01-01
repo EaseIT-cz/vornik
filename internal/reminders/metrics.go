@@ -61,7 +61,7 @@ var (
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "task_undeliverable_total",
-		Help:      "Task-kind reminder outcomes that could not be delivered, by reason (no_resolver, channel_not_configured).",
+		Help:      "Task-kind reminder outcomes that could not be delivered, by reason (no_resolver, channel_not_configured, no_access).",
 	}, []string{"reason"})
 
 	// metricFiringReclaimed counts rows the stuck-firing reconciliation
@@ -75,5 +75,15 @@ var (
 		Subsystem: metricsSubsystem,
 		Name:      "firing_reclaimed_total",
 		Help:      "Rows in status=firing past the grace window reclaimed by the crash-recovery sweep.",
+	})
+
+	// metricAwaitingReleased counts reminders released because their task
+	// ended without a notice (GitHub #1258).
+	// Full name: vornik_reminders_awaiting_released_total.
+	metricAwaitingReleased = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "awaiting_released_total",
+		Help:      "Task-kind reminders released because their task ended without a notice.",
 	})
 )

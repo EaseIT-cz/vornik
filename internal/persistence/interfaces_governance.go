@@ -172,7 +172,8 @@ var ErrAPIKeyLive = errors.New("apikey: still live")
 type IntentVerdictRepository interface {
 	// Insert writes one verdict row. Heuristic fields are
 	// required; LLM fields are nil until the async refiner
-	// upserts them via UpdateLLMRefinement.
+	// upserts them via UpdateLLMRefinement. ToolArgs may be
+	// redacted in v: afterwards v holds what was stored.
 	Insert(ctx context.Context, v *IntentVerdict) error
 
 	// UpdateLLMRefinement fills in the LLM-tier columns on an

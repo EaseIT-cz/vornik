@@ -37,17 +37,17 @@ func (m *Metrics) Attach(registerer prometheus.Registerer) {
 		Help: "Companion push outcomes by kind (task|action) and result: delivered, failed (the " +
 			"receiver answered non-2xx or the connection failed; retried next pass), refused (the " +
 			"reach guard: not public and not in the project's companion_push.allowed_cidrs), and " +
-			"abandoned (10 failed passes; dropped on this node until it restarts).",
+			"abandoned (10 failed passes; recorded, so a restart does not retry it; a later state is sent).",
 	}, []string{"kind", "result"})
 	m.subs = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik",
 		Subsystem: "companion",
 		Name:      "subscription_push_total",
 		Help: "Companion event-subscription pushes (GitHub #1115) by event kind (approval|action|run|inbox|" +
-			"credential|connection, or none for a gap) and result: delivered, failed (non-2xx or no connection; " +
+			"credential|connection, none for a gap, or skipped for events the key may not see) and result: delivered, failed (non-2xx or no connection; " +
 			"retried next pass, the subscription stalls), refused (the reach guard), gap (events lost to " +
-			"retention were named to the subscriber), and store_failed (delivered, but the cursor write failed; " +
-			"the event is sent again next pass).",
+			"retention were named to the subscriber), and store_failed (the cursor write failed; a delivered " +
+			"event is sent again next pass, skipped events are passed over again).",
 	}, []string{"kind", "result"})
 }
 

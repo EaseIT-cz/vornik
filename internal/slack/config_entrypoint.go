@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/aidisclosure"
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/chatauth"
 	"vornik.io/vornik/internal/conversation"
 )
@@ -33,6 +34,9 @@ import (
 // than imported as a concrete type so the channel does not depend on how the
 // assistant is built — the same reason AccountLinker is an interface.
 type ConfigAssistant interface {
+	// Open reports whether the chat entrypoint is open now; closed, `config …`
+	// is an ordinary prompt.
+	Open() bool
 	// ProposeFromChat runs one assistant request and returns the message to
 	// send back. It never returns a proposal the caller must render: the
 	// engine owns the vocabulary of refusals and outcomes, and a second
@@ -93,7 +97,7 @@ func isBareConfigKeyword(text string) bool {
 // own contract names — a Decision is IDENTIFIED when it carries a Principal,
 // not merely when it is Allowed.
 func (c *Channel) tryConfigAssistant(w http.ResponseWriter, inst *installation, userID, text string) bool {
-	if c.configAssistant == nil {
+	if c.configAssistant == nil || !c.configAssistant.Open() {
 		return false
 	}
 	if isBareConfigKeyword(text) {
@@ -123,6 +127,11 @@ func (c *Channel) tryConfigAssistant(w http.ResponseWriter, inst *installation, 
 		// of the two reasons it is, because they have different remedies.
 		ephemeral(w, "Can't verify who you are right now — the identity service isn't answering. "+
 			"This isn't about your account, and linking again won't help. Try shortly, or tell an operator.")
+		return true
+	case d.NoAccess, d.Principal != nil && inst.projectID != "" && !authz.ScopeAllows(d.Principal.Projects, inst.projectID):
+		// The account is known but lacks the project; here the allowlist does
+		// not help (GitHub #1414).
+		ephemeral(w, NoProjectText)
 		return true
 	case d.Principal == nil:
 		// Either unlinked, or admitted only by the legacy allowlist. Both get

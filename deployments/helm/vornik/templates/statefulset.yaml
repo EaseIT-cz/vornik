@@ -87,7 +87,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /readyz?for=traffic
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
@@ -95,30 +95,19 @@ spec:
           securityContext:
             # podman-in-pod needs either privileged mode or a host
             # socket. See values.yaml runtimeMode for the mode switch.
-            {{- if eq .Values.runtimeMode "privileged" }}
             privileged: true
-            {{- else }}
-            privileged: false
-            capabilities:
-              # Minimal set needed for the socket client path. Most
-              # permission errors traced back to missing SETUID/SETGID
-              # when spawning helper processes.
-              add: ["SETUID", "SETGID"]
-            {{- end }}
           env:
+            {{- include "vornik.eulaEnv" . | nindent 12 }}
             - name: VORNIK_CONFIG
               value: /etc/vornik/config.yaml
             - name: VORNIK_CONFIGS_DIR
               value: /etc/vornik/configs
             - name: VORNIK_DATA_DIR
               value: /var/lib/vornik
-            {{- if eq .Values.runtimeMode "host-socket" }}
-            - name: CONTAINER_HOST
-              value: unix:///var/run/podman/podman.sock
-            {{- end }}
             # Secrets expanded into the config.yaml via ${VAR}
             # placeholders. vornik's loader runs os.ExpandEnv on every
             # string value before parsing — see internal/config/loader.go.
+            {{- include "vornik.apiKeysEnv" . | nindent 12 }}
             - name: VORNIK_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -160,33 +149,7 @@ spec:
               mountPath: /etc/vornik/config.yaml
               subPath: config.yaml
               readOnly: true
-            {{- if .Values.registry.existingProjectsConfigMap }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- else if .Values.registry.projects }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- end }}
-            {{- if .Values.registry.existingSwarmsConfigMap }}
-            - name: swarms
-              mountPath: /etc/vornik/configs/swarms
-              readOnly: true
-            {{- else if .Values.registry.swarms }}
-            - name: swarms
-              mountPath: /etc/vornik/configs/swarms
-              readOnly: true
-            {{- end }}
-            {{- if .Values.registry.existingWorkflowsConfigMap }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- else if .Values.registry.workflows }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- end }}
+            {{- include "vornik.registryMounts" . | nindent 12 }}
             {{- if .Values.pricing.override }}
             - name: pricing
               mountPath: /etc/vornik/configs/pricing.yaml
@@ -197,42 +160,11 @@ spec:
               mountPath: /var/lib/vornik
             - name: containers-storage
               mountPath: /var/lib/containers
-            {{- if eq .Values.runtimeMode "host-socket" }}
-            - name: podman-socket
-              mountPath: /var/run/podman
-              readOnly: false
-            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "vornik.fullname" . }}-config
-        {{- if .Values.registry.existingProjectsConfigMap }}
-        - name: projects
-          configMap:
-            name: {{ .Values.registry.existingProjectsConfigMap }}
-        {{- else if .Values.registry.projects }}
-        - name: projects
-          configMap:
-            name: {{ include "vornik.fullname" . }}-projects
-        {{- end }}
-        {{- if .Values.registry.existingSwarmsConfigMap }}
-        - name: swarms
-          configMap:
-            name: {{ .Values.registry.existingSwarmsConfigMap }}
-        {{- else if .Values.registry.swarms }}
-        - name: swarms
-          configMap:
-            name: {{ include "vornik.fullname" . }}-swarms
-        {{- end }}
-        {{- if .Values.registry.existingWorkflowsConfigMap }}
-        - name: workflows
-          configMap:
-            name: {{ .Values.registry.existingWorkflowsConfigMap }}
-        {{- else if .Values.registry.workflows }}
-        - name: workflows
-          configMap:
-            name: {{ include "vornik.fullname" . }}-workflows
-        {{- end }}
+        {{- include "vornik.registryVolumes" . | nindent 8 }}
         {{- if .Values.pricing.override }}
         - name: pricing
           configMap:
@@ -244,12 +176,6 @@ spec:
         # keeps the spec stable.
         - name: containers-storage
           emptyDir: {}
-        {{- if eq .Values.runtimeMode "host-socket" }}
-        - name: podman-socket
-          hostPath:
-            path: {{ .Values.podmanHostSocket | quote }}
-            type: Socket
-        {{- end }}
         {{- if not .Values.persistence.enabled }}
         - name: data
           emptyDir: {}

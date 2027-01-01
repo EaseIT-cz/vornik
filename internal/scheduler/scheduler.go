@@ -22,6 +22,8 @@ import (
 	"vornik.io/vornik/internal/artifacts"
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/pgoutage"
+	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/runtime"
 )
 
@@ -67,14 +69,33 @@ type Executor interface {
 	Cancel(taskID string) error
 }
 
+// abandoner is an executor that can end its run of a task which another node
+// has, or may have, taken over, and write nothing about it. Cancel writes
+// CANCELLED, which ended the other node's run (GitHub #1539).
+type abandoner interface{ Abandon(taskID string) error }
+
+// abandon ends the local run of a task whose lease is lost.
+func (s *Scheduler) abandon(taskID string) {
+	stop := s.executor.Cancel
+	if a, ok := s.executor.(abandoner); ok {
+		stop = a.Abandon
+	}
+	if err := stop(taskID); err != nil {
+		s.logger.Warn().Err(err).Str("task_id", taskID).
+			Msg("scheduler: the run of a task whose lease is lost could not be stopped")
+	}
+}
+
 // RetryHoldSource is implemented by an executor that knows, for a failed
 // attempt it left for the scheduler to retry, a time before which the retry
 // cannot succeed: the moment the model circuit that rejected it can admit a
-// call (permanent-failure design §8.8, GitHub #363). Asserted on the
+// call (permanent-failure design §8.8, GitHub #363), or the next look for
+// missing project dependencies (GitHub #1365). why finishes the sentence "held
+// until then: ...". Asserted on the
 // scheduler's Executor at the point of use, so an executor that does not
-// implement it holds nothing. A miss is (zero, false): no hold.
+// implement it holds nothing. A miss is (zero, "", false): no hold.
 type RetryHoldSource interface {
-	RetryNotBefore(taskID string) (time.Time, bool)
+	RetryNotBefore(taskID string) (at time.Time, why string, ok bool)
 }
 
 // UnspentAttemptSource is implemented by an executor that knows a failed
@@ -107,10 +128,11 @@ type dispatchOutcome int
 const (
 	dispatchSucceeded dispatchOutcome = iota
 	dispatchFailed
-	dispatchPaused
-	dispatchTerminated  // task was externally set to a terminal status (e.g. cancelled via UI)
-	dispatchInterrupted // scheduler shutdown interrupted in-flight work; requeue without burning an attempt
-	dispatchNotStarted  // the execution never started (GitHub #1011); requeue without burning an attempt, three in a row at most
+	dispatchPaused        // the task waits, or was woken already
+	dispatchPausedRunning // the run is paused, but its task still read LEASED or RUNNING: a write was lost
+	dispatchTerminated    // task was externally set to a terminal status (e.g. cancelled via UI)
+	dispatchInterrupted   // scheduler shutdown interrupted in-flight work; requeue without burning an attempt
+	dispatchNotStarted    // the execution never started (GitHub #1011); requeue without burning an attempt, three in a row at most
 )
 
 // maxNotStartedInARow bounds the not-started releases of one task: the third
@@ -226,7 +248,10 @@ type Scheduler struct {
 	repo   TaskRepository
 	// configBlocked refuses dispatch for a project whose config apply is
 	// unresolved (CA-20). Nil = never blocked.
-	configBlocked   func(projectID string) (bool, string)
+	configBlocked func(projectID string) (bool, string)
+	// startsHeld says the task drain is set: lease nothing (GitHub #1340).
+	// Nil = never held.
+	startsHeld      func() bool
 	metrics         *Metrics
 	tracer          trace.Tracer
 	runtime         RuntimeManager
@@ -395,6 +420,17 @@ func WithLivePublisher(pub LivePublisher) Option {
 	return func(s *Scheduler) { s.livePub = pub }
 }
 
+// WithLeaseHolder names this daemon in the leases it takes. The cluster's
+// heartbeat uses the same name, so a node that starts can tell the runs of a
+// live node from those of a dead one (GitHub #1539).
+func WithLeaseHolder(id string) Option {
+	return func(s *Scheduler) {
+		if id != "" {
+			s.leaseHolder = id
+		}
+	}
+}
+
 // WithExecutor sets the standalone executor used for task dispatch.
 func WithExecutor(executor Executor) Option {
 	return func(s *Scheduler) {
@@ -423,6 +459,12 @@ func WithArtifactStore(store *artifacts.Store) Option {
 // pre-journal behaviour.
 func WithConfigBlocked(gate func(projectID string) (bool, string)) Option {
 	return func(s *Scheduler) { s.configBlocked = gate }
+}
+
+// WithTaskStartsHeld makes the scheduler lease nothing while held reports true
+// (the task drain, GitHub #1340). Running tasks and lease recovery go on.
+func WithTaskStartsHeld(held func() bool) Option {
+	return func(s *Scheduler) { s.startsHeld = held }
 }
 
 func WithProjectRegistry(reg ProjectRegistry) Option {
@@ -721,6 +763,11 @@ func (s *Scheduler) leaseTaskWithContext(ctx context.Context) (*persistence.Task
 	ctx, span := s.tracer.Start(ctx, "scheduler.lease")
 	defer span.End()
 
+	// The task drain (GitHub #1340): queued tasks stay queued.
+	if s.taskStartsHeld() {
+		return nil, persistence.ErrNoTasksAvailable
+	}
+
 	startLease := time.Now()
 
 	opts := persistence.LeaseOptions{
@@ -758,11 +805,20 @@ func (s *Scheduler) leaseTaskWithContext(ctx context.Context) (*persistence.Task
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	// A hold that the executor still has is of a failed run it released itself
+	// (GitHub #1427).
+	if held := s.holdRetry(task.ID); held != "" {
+		held = strings.TrimPrefix(errorText(task)+held, "; ")
+		task.LastError = &held
+	}
 	// The exclusion list above was read before the query ran. A retry hold
 	// taken in between (taskFailed holds, then releases the task QUEUED) is
 	// not in it, so the query can lease the task the hold was for. Put it
-	// back unchanged; the next poll excludes it (§8.8 D3).
-	if s.retryHeld(task.ID) {
+	// back unchanged; the next poll excludes it (§8.8 D3). The same goes for a
+	// task drain set in between: with this second read, every task that starts
+	// was LEASED before the drain was set, so the deploy gate's next count
+	// sees it (deploy idle gate design §15.3).
+	if s.retryHeld(task.ID) || s.taskStartsHeld() {
 		// A failed put-back is retried, so a transient write error does not
 		// hold the task LEASED for a full lease (GitHub #1055).
 		_ = s.putBackHeldRetrying(ctx, task)
@@ -790,6 +846,8 @@ func (s *Scheduler) leaseTaskWithContext(ctx context.Context) (*persistence.Task
 
 	return task, nil
 }
+
+func (s *Scheduler) taskStartsHeld() bool { return s.startsHeld != nil && s.startsHeld() }
 
 // leaseTask attempts to lease a single task.
 func (s *Scheduler) leaseTask() (*persistence.Task, error) {
@@ -910,9 +968,16 @@ func (s *Scheduler) retryHeld(taskID string) bool {
 	return ok && s.now().Before(until)
 }
 
-// putBackHeld returns a task leased inside its retry hold to QUEUED as it
-// was: attempt, error and class unchanged (an empty Attempt keeps the
-// column; KeepErrorClass keeps the class).
+func errorText(task *persistence.Task) string {
+	if task.LastError == nil {
+		return ""
+	}
+	return *task.LastError
+}
+
+// putBackHeld returns a task leased inside its retry hold, or as a task drain
+// was set, to QUEUED as it was: attempt, error and class unchanged (an empty
+// Attempt keeps the column; KeepErrorClass keeps the class).
 func (s *Scheduler) putBackHeld(ctx context.Context, task *persistence.Task) error {
 	opts := persistence.ReleaseOptions{KeepErrorClass: true}
 	if task.LastError != nil {
@@ -957,7 +1022,7 @@ func retryRelease(ctx context.Context, release func() error) (int, error) {
 	return attempts, err
 }
 
-// putBackHeldRetrying puts back a retry leased inside its hold, with up to
+// putBackHeldRetrying puts back a task leased inside a hold, with up to
 // three attempts (retryRelease). When every attempt fails, the task is left
 // to lease recovery, as before (GitHub #1055).
 func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.Task) error {
@@ -975,7 +1040,7 @@ func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.T
 	}
 	s.metrics.RecordHeldPutBack("failed")
 	s.logger.Warn().Err(err).Str("task_id", task.ID).Int("attempts", attempts).
-		Msg("scheduler: could not put back a retry leased inside its hold; lease recovery will requeue it")
+		Msg("scheduler: could not put back a task leased inside a hold; lease recovery will requeue it")
 	return err
 }
 
@@ -986,8 +1051,15 @@ func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.T
 // counted: the row is another writer's.
 func (s *Scheduler) releaseFailedAttempt(taskID, leaseID string, status persistence.TaskStatus, opts persistence.ReleaseOptions) error {
 	ctx := s.baseContext()
-	attempts, err := retryRelease(ctx, func() error {
-		return s.repo.ReleaseLease(ctx, taskID, leaseID, status, opts)
+	attempts := 0
+	// Also while PostgreSQL restarts (GitHub #1395); the lease id makes a
+	// repeat safe.
+	err := pgoutage.Repeat(ctx, nil, func() error {
+		n, err := retryRelease(ctx, func() error {
+			return s.repo.ReleaseLease(ctx, taskID, leaseID, status, opts)
+		})
+		attempts += n
+		return err
 	})
 	switch {
 	case err == nil && attempts == 1:
@@ -1003,6 +1075,20 @@ func (s *Scheduler) releaseFailedAttempt(taskID, leaseID string, status persiste
 	return err
 }
 
+// leaseMargin is how long before its lease ends a run that cannot renew it is
+// given up: three failed renewals, a second apart, must fit in (GitHub #1395).
+const leaseMargin = 10 * time.Second
+
+// getWhileAway reads a task whose run has ended, and waits for a PostgreSQL that
+// restarts: what is done with the task depends on the row (GitHub #1395).
+func (s *Scheduler) getWhileAway(ctx context.Context, taskID string) (task *persistence.Task, err error) {
+	err = pgoutage.Repeat(ctx, nil, func() (err error) {
+		task, err = s.repo.Get(ctx, taskID)
+		return err
+	})
+	return task, err
+}
+
 // holdRetry asks the executor when the retry of taskID can first succeed and,
 // when that is after now, holds the task out of the lease query until then.
 // It returns the suffix the release appends to the stored error, so the
@@ -1015,7 +1101,7 @@ func (s *Scheduler) holdRetry(taskID string) string {
 	if !ok {
 		return ""
 	}
-	until, ok := src.RetryNotBefore(taskID)
+	until, why, ok := src.RetryNotBefore(taskID)
 	now := s.now()
 	if !ok || !until.After(now) {
 		return ""
@@ -1025,13 +1111,55 @@ func (s *Scheduler) holdRetry(taskID string) string {
 	s.mu.Unlock()
 	s.logger.Info().Str("task_id", taskID).Time("held_until", until).
 		Dur("hold", until.Sub(now)).
-		Msg("scheduler: retry held until the model's circuit can admit a call")
-	return "; retry held until " + until.UTC().Format(time.RFC3339) +
-		": the model's circuit cannot admit a call before then"
+		Str("why", why).
+		Msg("scheduler: retry held")
+	return "; retry held until " + until.UTC().Format(time.RFC3339) + ": " + why
+}
+
+// previousRunGrace is how long a dispatch waits for the task's previous run to
+// end. It is the time Executor.Pause gives the same clean-up.
+const previousRunGrace = 30 * time.Second
+
+// startExecution starts the task's run. When an earlier run of the task has
+// not ended yet, it waits for that, bounded, and tries again. A task that stops
+// for a question is answerable at once, but its run ends only after the
+// question has gone out to every chat. An answer in between queues the task,
+// and the refusal cost an attempt or the task (05-scheduler.md, 2026-12-25). A
+// run that outlives the wait is refused as before. The wait ends well inside
+// the lease.
+//
+// When the task is no longer LEASED, the run that is in the way took this
+// dispatch's task over: a restart resumed it while the task was QUEUED. It is
+// then this dispatch's run, to be watched to its end and not repeated (GitHub
+// #1418).
+func (s *Scheduler) startExecution(ctx context.Context, taskID string) error {
+	grace := min(previousRunGrace, time.Duration(s.config.LeaseDurationSeconds)*time.Second/2)
+	end := time.Now().Add(grace)
+	for {
+		err := s.executor.ExecuteWithContext(ctx, taskID)
+		if !isAlreadyRunning(err) || !time.Now().Before(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(25 * time.Millisecond):
+		}
+		if task, gerr := s.repo.Get(ctx, taskID); gerr == nil && task != nil && task.Status != persistence.TaskStatusLeased {
+			return nil
+		}
+	}
+}
+
+// isAlreadyRunning says the executor refused a start because the task's
+// earlier run has not ended (executor.AlreadyExecutingError).
+func isAlreadyRunning(err error) bool {
+	var running interface{ AlreadyExecuting() bool }
+	return errors.As(err, &running) && running.AlreadyExecuting()
 }
 
 func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.Task) (dispatchOutcome, string) {
-	if err := s.executor.ExecuteWithContext(ctx, task.ID); err != nil {
+	if err := s.startExecution(ctx, task.ID); err != nil {
 		if isNotStarted(err) {
 			return dispatchNotStarted, err.Error()
 		}
@@ -1044,6 +1172,8 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 	ticks, stopTicks := s.watchTicks()
 	defer stopTicks()
 	lastRenewal := s.now()
+	lease := time.Duration(s.config.LeaseDurationSeconds) * time.Second
+	keepUntil := lastRenewal.Add(lease - leaseMargin) // without an answer to a renewal
 	// Lease-renewal jitter: every dispatch picks an independent
 	// interval in [base*0.75, base*1.25] where base = LeaseDuration/2.
 	// Without jitter, many tasks leased at the same tick (e.g. a
@@ -1104,11 +1234,18 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 			}
 		}
 		if leaseID := taskLeaseID(task); !leaseReleased && leaseID != "" && s.now().Sub(lastRenewal) >= renewInterval {
+			asked := s.now()
 			err := s.repo.RenewLease(ctx, task.ID, leaseID, s.config.LeaseDurationSeconds)
 			switch {
 			case err == nil:
 				renewFailures = 0
 				lastRenewal = s.now()
+				keepUntil = asked.Add(lease - leaseMargin)
+			case errors.Is(err, persistence.ErrLeaseNotFound) && s.takenOver(ctx, task):
+				s.logger.Warn().Str("task_id", task.ID).Str("project_id", task.ProjectID).
+					Msg("scheduler: the lease ended and another node has the task; the run here stops")
+				s.abandon(task.ID)
+				return dispatchTerminated, ""
 			case errors.Is(err, persistence.ErrLeaseNotFound) && s.leaseClearedByTransition(ctx, task.ID):
 				// Deliberate lease-clear by a benign transition (or an
 				// operator cancel). Stop renewing; do NOT escalate.
@@ -1117,6 +1254,19 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 					Msg("scheduler: lease cleared by deliberate transition out of RUNNING/LEASED; stopping renewal without cancel")
 				leaseReleased = true
 				releasedAt = s.now()
+			case sqlite.IsBusy(err):
+				// The database is locked, so nobody else can take the lease
+				// either: keep the run and try again (GitHub #1128). A lease
+				// that did move answers ErrLeaseNotFound next time.
+				s.logger.Warn().Err(err).Str("task_id", task.ID).
+					Msg("scheduler: lease renewal waited on a locked database; the run goes on")
+				lastRenewal = s.now().Add(-renewInterval + time.Second)
+			case pgoutage.ConnectionLost(err) && s.now().Before(keepUntil):
+				// PostgreSQL is away, and nobody can take the lease before it
+				// ends: keep the run and try again (GitHub #1395).
+				s.logger.Warn().Err(err).Str("task_id", task.ID).
+					Msg("scheduler: the database is away; the lease is renewed when it is back, and the run goes on")
+				lastRenewal = s.now().Add(-renewInterval + time.Second)
 			default:
 				renewFailures++
 				s.logger.Warn().Err(err).
@@ -1125,13 +1275,10 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 					Int("max_failures", maxRenewFailures).
 					Msg("scheduler: lease renewal failed; will retry")
 				if renewFailures >= maxRenewFailures {
-					// Cancel the executor before releasing the slot
-					// so we never re-dispatch a task that's still
-					// running in another goroutine.
-					if cancelErr := s.executor.Cancel(task.ID); cancelErr != nil {
-						s.logger.Warn().Err(cancelErr).Str("task_id", task.ID).
-							Msg("scheduler: executor.Cancel after renewal-failure escalation returned error")
-					}
+					// Stop the run before releasing the slot so we never
+					// re-dispatch a task that's still running in another
+					// goroutine.
+					s.abandon(task.ID)
 					return dispatchFailed, fmt.Sprintf("failed to renew task lease (%d consecutive failures): %v", renewFailures, err)
 				}
 				// Schedule the next retry attempt sooner than the
@@ -1151,7 +1298,16 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 		}
 	}
 
-	current, err := s.repo.Get(ctx, task.ID)
+	current, err := s.getWhileAway(ctx, task.ID)
+	if err == nil && (current.Status == persistence.TaskStatusRunning || current.Status == persistence.TaskStatusLeased) {
+		// Resumed since the loop above saw its paused run end: the task is the
+		// new run's, and only the lease is given back (GitHub #1570). That run
+		// can have ended too by now, so its result is read again.
+		if s.executor.IsExecuting(task.ID) {
+			return dispatchPaused, ""
+		}
+		current, err = s.getWhileAway(ctx, task.ID)
+	}
 	if err != nil {
 		return dispatchFailed, fmt.Sprintf("failed to reload task after executor completion: %v", err)
 	}
@@ -1169,11 +1325,19 @@ func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.T
 		}
 		return dispatchFailed, fmt.Sprintf("task finished with status %s", current.Status)
 	default:
+		paused := false
 		if s.execRepo != nil {
 			exec, execErr := s.execRepo.GetByTaskID(ctx, task.ID)
-			if execErr == nil && exec != nil && exec.Status == persistence.ExecutionStatusPaused {
-				return dispatchPaused, ""
+			paused = execErr == nil && exec != nil && exec.Status == persistence.ExecutionStatusPaused
+		}
+		switch persistence.AfterRun(current.Status, paused) {
+		case persistence.RunWaits:
+			if current.Status == persistence.TaskStatusLeased || current.Status == persistence.TaskStatusRunning {
+				return dispatchPausedRunning, ""
 			}
+			return dispatchPaused, ""
+		case persistence.RunSettled: // CLOSED
+			return dispatchTerminated, ""
 		}
 		return dispatchFailed, nonTerminalNotePrefix + string(current.Status)
 	}
@@ -1215,19 +1379,19 @@ func (s *Scheduler) releaseExecutorLease(task *persistence.Task, outcome dispatc
 	switch outcome {
 	case dispatchSucceeded:
 		return s.TaskCompleted(task.ID, taskLeaseID(task), true, "")
-	case dispatchPaused:
+	case dispatchPaused, dispatchPausedRunning:
 		// Decrement before any fallible operation so the slot is always
 		// freed, even if the subsequent repo calls fail.
 		s.decrementRunning()
-		current, err := s.repo.Get(s.baseContext(), task.ID)
-		if err != nil {
-			return fmt.Errorf("failed to reload paused task: %w", err)
+		// The task parked itself, and a wake-up may have moved it since: only
+		// the lease is given back (GitHub #1338). A RUNNING that came after the
+		// read is a resumed run's own (GitHub #1560); one that was read is stale.
+		inPlaceOfRunning := persistence.TaskStatusRunning
+		if outcome == dispatchPausedRunning {
+			inPlaceOfRunning = persistence.TaskStatusPending
 		}
-		releaseStatus := current.Status
-		if releaseStatus == persistence.TaskStatusLeased || releaseStatus == persistence.TaskStatusRunning {
-			releaseStatus = persistence.TaskStatusPending
-		}
-		return s.repo.ReleaseLease(s.baseContext(), task.ID, taskLeaseID(task), releaseStatus, persistence.ReleaseOptions{})
+		return s.repo.ReleaseLease(s.baseContext(), task.ID, taskLeaseID(task), inPlaceOfRunning,
+			persistence.ReleaseOptions{KeepStatus: true})
 	case dispatchTerminated:
 		// Task reached a terminal state externally (e.g. cancelled via UI).
 		// Only decrement the running slot — the status and lease were already
@@ -1251,7 +1415,7 @@ func (s *Scheduler) releaseExecutorLease(task *persistence.Task, outcome dispatc
 		if err != nil {
 			return fmt.Errorf("failed to reload interrupted task: %w", err)
 		}
-		if isTerminalTaskStatus(current.Status) {
+		if current.Status.IsTerminal() {
 			return nil
 		}
 		return s.repo.ReleaseLease(shutdownCtx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, persistence.ReleaseOptions{
@@ -1303,15 +1467,6 @@ func (s *Scheduler) notStartedCount(taskID string) int {
 	return s.notStarted[taskID]
 }
 
-func isTerminalTaskStatus(status persistence.TaskStatus) bool {
-	switch status {
-	case persistence.TaskStatusCompleted, persistence.TaskStatusFailed, persistence.TaskStatusCancelled:
-		return true
-	default:
-		return false
-	}
-}
-
 // recoverExpiredLeases finds and recovers tasks with expired leases.
 func (s *Scheduler) recoverExpiredLeases() {
 	ctx := s.baseContext()
@@ -1323,6 +1478,10 @@ func (s *Scheduler) recoverExpiredLeases() {
 
 	if len(tasks) > 0 {
 		s.logger.Info().Int("count", len(tasks)).Msg("scheduler: recovering expired leases")
+	}
+
+	if len(tasks) < s.config.RecoveryBatchSize {
+		s.keepRecoveryIdleSince(tasks) // the batch is every expired lease
 	}
 
 	now := time.Now()
@@ -1351,6 +1510,12 @@ func (s *Scheduler) recoverExpiredLeases() {
 						Str("project_id", task.ProjectID).
 						Str("lease_id", leaseID).
 						Msg("scheduler: expired lease still belongs to active executor; renewed instead of recovering")
+					continue
+				} else if sqlite.IsBusy(err) || pgoutage.ConnectionLost(err) {
+					// Still running, and the lease is still its own: the
+					// next scan renews it (GitHub #1128, #1395).
+					s.logger.Warn().Err(err).Str("task_id", task.ID).
+						Msg("scheduler: the database is locked or away; an active task's expired lease is renewed on the next scan")
 					continue
 				} else {
 					s.logger.Warn().Err(err).
@@ -1435,6 +1600,11 @@ func (s *Scheduler) recoverExpiredLeases() {
 			Int("max_attempts", task.MaxAttempts).
 			Msg("scheduler: lease recovery diagnostic snapshot")
 
+		if task.Status == persistence.TaskStatusQueued {
+			s.giveBackQueuedLease(ctx, task)
+			continue
+		}
+
 		// Normalize MaxAttempts==0 (legacy / unconfigured) to 1, matching
 		// TaskCompleted's same guard. Without this, a task with
 		// MaxAttempts=0 whose lease expires would be re-queued forever:
@@ -1491,6 +1661,21 @@ func (s *Scheduler) recoverExpiredLeases() {
 	}
 }
 
+// giveBackQueuedLease clears the expired lease of a task that waited and is queued
+// again (GitHub #1675). The run that took the lease ended by waiting, so no attempt
+// failed under it and none is spent: every release after a failure clears the lease.
+// When the storage fails here too, the next tick tries again.
+func (s *Scheduler) giveBackQueuedLease(ctx context.Context, task *persistence.Task) {
+	err := s.repo.ReleaseLease(ctx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, persistence.ReleaseOptions{KeepStatus: true})
+	if err != nil && !errors.Is(err, persistence.ErrLeaseNotFound) {
+		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("scheduler: failed to give back a queued task's old lease")
+		return
+	}
+	s.clearRecoveryIdleSince(task.ID)
+	s.logger.Info().Str("task_id", task.ID).Str("project_id", task.ProjectID).
+		Msg("scheduler: a queued task's old lease was given back; no attempt is spent")
+}
+
 // TaskCompleted should be called when a task finishes execution.
 // This decrements the running count and updates the task status.
 // Failed tasks are re-queued if persistence.TaskShouldRetry allows it — attempts
@@ -1513,7 +1698,10 @@ func (s *Scheduler) taskFailed(taskID, leaseID, note, detail string) error {
 	errorMsg := note // the classifier input; detail is what is stored
 
 	// Check if the task has retries remaining.
-	task, err := s.repo.Get(s.baseContext(), taskID)
+	task, err := s.getWhileAway(s.baseContext(), taskID)
+	if pgoutage.ConnectionLost(err) {
+		return err // the attempts it has left are not known; lease recovery reads them
+	}
 	if err != nil || task == nil {
 		// Can't look up the task — fail permanently.
 		return s.repo.ReleaseLease(s.baseContext(), taskID, leaseID, persistence.TaskStatusFailed, persistence.ReleaseOptions{
@@ -1682,6 +1870,23 @@ func (s *Scheduler) clearRecoveryIdleSince(taskID string) {
 	delete(s.recoveryIdleSince, taskID)
 }
 
+// keepRecoveryIdleSince forgets the idle observations of tasks whose lease is
+// not expired any more: given back or renewed by another path. An old one would
+// use up the grace of the task's next expiry (GitHub #1540).
+func (s *Scheduler) keepRecoveryIdleSince(expired []*persistence.Task) {
+	still := make(map[string]bool, len(expired))
+	for _, t := range expired {
+		still[t.ID] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.recoveryIdleSince {
+		if !still[id] {
+			delete(s.recoveryIdleSince, id)
+		}
+	}
+}
+
 func taskLeaseID(task *persistence.Task) string {
 	if task == nil || task.LeaseID == nil {
 		return ""
@@ -1706,6 +1911,26 @@ func (s *Scheduler) leaseClearedByTransition(ctx context.Context, taskID string)
 	}
 	return cur.Status != persistence.TaskStatusRunning &&
 		cur.Status != persistence.TaskStatusLeased
+}
+
+// takenOver reports whether lease recovery gave the task to somebody else: it
+// is under another lease, or back in the queue with a later attempt, or out of
+// attempts (GitHub #1539). A read error is not an answer.
+func (s *Scheduler) takenOver(ctx context.Context, task *persistence.Task) bool {
+	cur, err := s.repo.Get(ctx, task.ID)
+	if err != nil || cur == nil {
+		return false
+	}
+	if now := taskLeaseID(cur); now != "" {
+		return now != taskLeaseID(task)
+	}
+	switch cur.Status {
+	case persistence.TaskStatusQueued:
+		return cur.Attempt > task.Attempt
+	case persistence.TaskStatusFailed:
+		return cur.LastErrorClass != nil && *cur.LastErrorClass == persistence.TaskFailureClassLeaseExpired
+	}
+	return false
 }
 
 // dynamicRecoveryGrace scales the configured RecoveryIdleGrace by the

@@ -47,6 +47,7 @@ func (c *Container) initNarrator() {
 		// Any nil (e.g. no chat-audit repo wired) leaves chat push a
 		// silent no-op — narration itself is unaffected.
 		Tasks:           c.repos.Tasks,
+		Runs:            c.repos.Executions, // GitHub #401
 		Audit:           c.repos.ChatAudit,
 		Resolver:        &containerChannelResolver{c: c},
 		Disclosure:      c.AIDisclosure, // Art 50, GitHub #342

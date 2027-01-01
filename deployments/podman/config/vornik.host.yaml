@@ -49,7 +49,6 @@ scheduler:
 
 logging:
   level: info
-  format: json
 
 api:
   # Hardened by default (2026-10-01): the daemon binds 0.0.0.0 (see server:
@@ -95,6 +94,9 @@ runtime:
     api_key: "${VORNIK_AGENT_LLM_API_KEY}"
 
 chat:
+  # The model runs nothing until this is true. The setup guide (/ui/setup) sets
+  # it; set it yourself when you put the key in vornik.env by hand (#1690).
+  enabled: false
   # "http" (OpenAI-compatible endpoint) or "claude-cli" (shells out to a
   # local `claude` binary). Host installs can use claude-cli since the
   # daemon runs as your user with your CLI auth — but http is the default.

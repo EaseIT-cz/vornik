@@ -267,7 +267,7 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		return nil, err
 	}
 
-	resp.Usage.TotalTokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+	resp.Usage.TotalTokens = resp.InputTokens() + resp.Usage.CompletionTokens
 
 	// Map Anthropic's stop_reason onto our finish_reason. Known
 	// Anthropic values: "end_turn", "max_tokens", "stop_sequence",
@@ -277,10 +277,10 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 	switch stopReason {
 	case "tool_use":
 		finish = "tool_calls"
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded": // both truncate the reply
 		finish = "length"
 	}
-	if len(inflightCalls) > 0 {
+	if len(inflightCalls) > 0 && finish != "length" { // a cut-off call must not run
 		finish = "tool_calls"
 	}
 

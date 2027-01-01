@@ -33,6 +33,7 @@ type telegramRecorder struct {
 type sentMessage struct {
 	ChatID int64
 	Text   string
+	Code   []string // what the message's entities mark as code
 }
 
 func newTelegramRecorder(t *testing.T) *telegramRecorder {
@@ -43,7 +44,7 @@ func newTelegramRecorder(t *testing.T) *telegramRecorder {
 		var sm SendMessageRequest
 		_ = json.Unmarshal(body, &sm)
 		r.mu.Lock()
-		r.messages = append(r.messages, sentMessage{ChatID: sm.ChatID, Text: sm.Text})
+		r.messages = append(r.messages, sentMessage{ChatID: sm.ChatID, Text: sm.Text, Code: codeIn(sm.Text, sm.Entities)})
 		r.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))

@@ -172,7 +172,7 @@ func TestBuildGitHubChannel_MultipleEnabled_BuildsMultiInstall(t *testing.T) {
 
 // TestBuildGitHubChannel_MultipleEnabled_DuplicateInstallationID —
 // two enabled projects sharing the same installation_id is a
-// config bug; New surfaces it at boot.
+// config bug: both are off.
 func TestBuildGitHubChannel_MultipleEnabled_DuplicateInstallationID(t *testing.T) {
 	t.Setenv("GH_TEST_SECRET", "shhh")
 	pemPath := writePEM(t, filepath.Join(t.TempDir(), "key.pem"))
@@ -186,8 +186,8 @@ func TestBuildGitHubChannel_MultipleEnabled_DuplicateInstallationID(t *testing.T
 	p2.GitHubApp.InstallationID = 100 // collision
 	p2.GitHubApp.PrivateKeyPath = pemPath
 	_, _, err := buildGitHubChannel([]*registry.Project{p1, p2}, zerolog.Nop())
-	if err == nil || !strings.Contains(err.Error(), "duplicate installation_id") {
-		t.Errorf("err = %v, want duplicate-installation_id failure", err)
+	if err == nil || !strings.Contains(err.Error(), "projects alpha, beta have the same installation_id 100") {
+		t.Errorf("err = %v, want both projects refused", err)
 	}
 }
 

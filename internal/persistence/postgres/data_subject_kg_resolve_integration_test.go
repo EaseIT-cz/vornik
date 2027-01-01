@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -80,10 +81,10 @@ func TestIntegrationKGIndex_FindsPersonByAliasNotOnlyCanonicalName(t *testing.T)
 	}
 }
 
-// A draft or superseded entity is not what the graph currently believes;
-// binding a subject to one records a link the graph itself no longer stands
-// behind.
-func TestIntegrationKGIndex_SkipsUnpublishedEntities(t *testing.T) {
+// An entity the graph no longer uses is still stored and still names the
+// person: an erasure that did not propose it said "a real answer" about a name
+// it had. Found by test/e2e/journeys TestErase, GitHub #1399.
+func TestIntegrationKGIndex_FindsEveryStoredState(t *testing.T) {
 	db := newIntegrationDB(t)
 	ctx := context.Background()
 	idx := NewDataSubjectKGIndex(db.DB)
@@ -99,12 +100,27 @@ func TestIntegrationKGIndex_SkipsUnpublishedEntities(t *testing.T) {
 		VALUES ('ent_dead', $1, 'PERSON', 'Jane Doe (former)', 'superseded')`, project); err != nil {
 		t.Fatalf("seed superseded: %v", err)
 	}
+	const onlyQuarantined = "kg-resolve-quarantined-test"
+	resetKGFixture(t, db, onlyQuarantined)
+	if _, err := db.DB.Exec(`
+		INSERT INTO knowledge_entities (id, project_id, type, canonical_name, lifecycle_state)
+		VALUES ('ent_quarantined', $1, 'PERSON', 'Jane Doe', 'quarantined')`, onlyQuarantined); err != nil {
+		t.Fatalf("seed quarantined: %v", err)
+	}
+	projects, err := idx.Projects(ctx)
+	if err != nil || !slices.Contains(projects, onlyQuarantined) {
+		t.Errorf("a graph with a quarantined person only is not searched: %v %v", projects, err)
+	}
 	got, err := idx.FindPersonEntities(ctx, project, "Jane", 50)
 	if err != nil {
 		t.Fatalf("FindPersonEntities: %v", err)
 	}
-	if len(got) != 1 || got[0].ID != "ent_live" {
-		t.Errorf("want only the published entity, got %+v", got)
+	states := map[string]string{}
+	for _, e := range got {
+		states[e.ID] = e.StoredState
+	}
+	if len(states) != 2 || states["ent_live"] != "published" || states["ent_dead"] != "superseded" {
+		t.Errorf("entities by state = %v", states)
 	}
 }
 

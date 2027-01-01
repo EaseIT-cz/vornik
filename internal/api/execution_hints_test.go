@@ -168,7 +168,7 @@ func TestExecutionHintCreate_413OnLargeContent(t *testing.T) {
 	repo := &stubHintRepo{}
 	exec := &persistence.Execution{ID: "exec_1", ProjectID: "p1"}
 	srv := newHintServer(t, repo, exec)
-	huge := strings.Repeat("x", maxHintContentBytes+1)
+	huge := strings.Repeat("x", MaxHintBytes+1)
 	req := hintBody(t, ExecutionHintRequest{Content: huge})
 	rec := httptest.NewRecorder()
 	srv.ExecutionHintCreate(rec, req, "exec_1")

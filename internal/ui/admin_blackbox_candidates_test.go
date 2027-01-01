@@ -610,9 +610,9 @@ func TestBadgeAndFormatHelpers(t *testing.T) {
 
 func TestCandidateDetailURL_Truncation(t *testing.T) {
 	long := strings.Repeat("x", 300)
-	got := candidateDetailURL("whc-1", long)
-	if !strings.Contains(got, "action_error=") {
-		t.Errorf("missing action_error: %q", got)
+	got := NewServer().candidateDetailURL("whc-1", long)
+	if !strings.Contains(got, "notice=") || strings.Contains(got, strings.Repeat("x", 201)) {
+		t.Errorf("missing or untruncated signed notice: %q", got)
 	}
 	// fmtSignedFloat positive branch.
 	if got := fmtSignedFloat(0.5); got != "+0.50" {

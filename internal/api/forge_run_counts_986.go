@@ -99,7 +99,8 @@ func (s *Server) serveForgeRunCounts(w http.ResponseWriter, r *http.Request, pro
 	}
 	audit.Bytes = len(raw)
 	if err := s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "ok"); err != nil {
-		respondJSON(w, 200, AgentQueryResponse{Refusal: "Forge read blocked: durable audit unavailable"})
+		s.logForgeIssueAuditUnavailable(actx, audit, err, "ok")
+		respondJSON(w, 200, AgentQueryResponse{Refusal: forgeIssueAuditUnavailableRefusal()})
 		return
 	}
 	respondJSON(w, 200, AgentQueryResponse{Body: string(raw), Provenance: "daemon", Bytes: len(raw)})

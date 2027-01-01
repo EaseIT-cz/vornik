@@ -15,6 +15,14 @@ import (
 	"vornik.io/vornik/internal/persistence/postgres"
 )
 
+func TestScanOldPrivateKeyRow1426_Postgres(t *testing.T) {
+	runOldPrivateKeyRowSuite(t, transcriptRig{env: postgresScanEnv(dbcovSetup(t))}, dbcovUniqueProject("scan1426"))
+}
+
+func TestScanVornikKeyRow1433_Postgres(t *testing.T) {
+	runVornikKeyRowSuite(t, transcriptRig{env: postgresScanEnv(dbcovSetup(t))}, dbcovUniqueProject("scan1433"))
+}
+
 func TestScanTranscripts414_Postgres(t *testing.T) {
 	db := dbcovSetup(t)
 	project := dbcovUniqueProject("scan414")

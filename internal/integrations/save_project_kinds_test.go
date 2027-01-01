@@ -371,6 +371,37 @@ func TestSave_GitHubApp_ConfigWriteFailureRollsBackPlacedPEM(t *testing.T) {
 	}
 }
 
+// TestSave_GitHubApp_FailedSaveKeepsTheEarlierKey: GitHub #1542. The key path
+// is the same for every save of a project, so the rollback of a failed second
+// save deleted the key the restored config still names, and the integration
+// that worked stopped working.
+func TestSave_GitHubApp_FailedSaveKeepsTheEarlierKey(t *testing.T) {
+	dir := newTestConfigDirWithProject(t)
+	kind := realKindWithFakeProber(t, "github_app", okProbe("github_app"))
+	target, _ := SaveTargetForKind("github_app")
+	cand := CandidateConfig{Kind: "github_app", ProjectID: "proj-a", Values: githubAppCandidateValues()}
+	pemPath := filepath.Join(dir, "secrets", "github-app-proj-a.pem")
+	if err := os.MkdirAll(filepath.Dir(pemPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pemPath, []byte("the key that works"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := SaveDeps{
+		ConfigDir: dir,
+		NewWriter: func(_ string) featuredoctor.ConfigWriter {
+			return &fakeConfigWriter{content: []byte("projectId: proj-a\n"), validateErr: errors.New("bad project schema")}
+		},
+	}
+	if _, err := Save(context.Background(), kind, target, cand, adminCaller(), deps); err == nil {
+		t.Fatal("Save() = nil error, want a rejection from the fake Validate failure")
+	}
+	got, err := os.ReadFile(pemPath)
+	if err != nil || string(got) != "the key that works" {
+		t.Fatalf("after the failed save the key is %q (%v), want the earlier key", got, err)
+	}
+}
+
 // --- Path-confinement (security-audit finding F-1) ---
 
 func TestSave_RejectsTraversalProjectID(t *testing.T) {

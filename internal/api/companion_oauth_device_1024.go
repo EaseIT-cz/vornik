@@ -78,7 +78,7 @@ func (s *Server) oauthDeviceAuthorization(w http.ResponseWriter, r *http.Request
 	clientID := r.PostForm.Get("client_id")
 	client, err := s.companionOAuth.GetOAuthClient(r.Context(), clientID)
 	if errors.Is(err, persistence.ErrNotFound) {
-		s.oauthAudit(r, "companion.oauth.refused", clientID, "device authorization for an unknown client")
+		s.oauthAuditStranger(r, "companion.oauth.refused", clientID, "device authorization for an unknown client")
 		oauthError(w, http.StatusUnauthorized, "invalid_client", "unknown client_id")
 		return
 	}
@@ -110,7 +110,7 @@ func (s *Server) oauthDeviceAuthorization(w http.ResponseWriter, r *http.Request
 		oauthError(w, http.StatusInternalServerError, "server_error", "the device code could not be stored")
 		return
 	}
-	s.oauthAudit(r, "companion.oauth.device_authorization", client.ID, "device sign-in started")
+	s.oauthAuditStranger(r, "companion.oauth.device_authorization", client.ID, "device sign-in started")
 	w.Header().Set("Cache-Control", "no-store")
 	// No verification_uri_complete: a user code in a URL lands in browser
 	// history and access logs (RFC 8628 §5.6); the person types it.
@@ -150,7 +150,7 @@ func (s *Server) oauthDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderDeviceEntry(w http.ResponseWriter, r *http.Request, problem string) {
-	token := csrfCookieValue(r)
+	token := csrfExpectedToken(r)
 	if token == "" {
 		t, err := newCSRFToken()
 		if err != nil {
@@ -167,7 +167,7 @@ func (s *Server) renderDeviceEntry(w http.ResponseWriter, r *http.Request, probl
 
 func (s *Server) oauthDeviceEnter(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, oauthFormMax)
-	if !approval.SameOrigin(r) || csrfCookieValue(r) == "" || !csrfDoubleSubmitOK(r) {
+	if !approval.SameOriginStrict(r) || !csrfDoubleSubmitOK(r) {
 		s.oauthPage(w, http.StatusForbidden, "This form did not come from Vornik's own page. Start again from your terminal.")
 		return
 	}
@@ -177,7 +177,7 @@ func (s *Server) oauthDeviceEnter(w http.ResponseWriter, r *http.Request) {
 	}
 	addr, now := clientIPFromRequest(r), s.deviceNow()
 	if s.oauthKeyLocks.locked("device:"+addr, now) {
-		s.oauthAudit(r, "companion.oauth.device_refused", "", "user code: locked out")
+		s.oauthAuditStranger(r, "companion.oauth.device_refused", "", "user code: locked out")
 		s.oauthPage(w, http.StatusTooManyRequests, "Too many wrong codes. Wait 15 minutes, then start again from your terminal.")
 		return
 	}
@@ -185,7 +185,7 @@ func (s *Server) oauthDeviceEnter(w http.ResponseWriter, r *http.Request) {
 	d, err := s.companionOAuth.OAuthDeviceCodeByUserCode(r.Context(), auth.HashOAuthToken(code))
 	if err != nil || d.Status != persistence.OAuthDevicePending || !now.Before(d.ExpiresAt) {
 		s.oauthKeyLocks.failed("device:"+addr, now)
-		s.oauthAudit(r, "companion.oauth.device_wrong_code", "", "a user code that is wrong, used or expired")
+		s.oauthAuditStranger(r, "companion.oauth.device_wrong_code", "", "a user code that is wrong, used or expired")
 		s.renderDeviceEntry(w, r, "That code is wrong or has expired. Check it in your terminal, or start again there.")
 		return
 	}
@@ -232,7 +232,7 @@ func (s *Server) oauthDeviceDecide(w http.ResponseWriter, r *http.Request, fl *o
 		s.oauthAudit(r, "companion.oauth.device_approved", fl.ClientID, who+" key "+keyID)
 		s.oauthPage(w, http.StatusOK, "Signed in. You can close this page and return to your terminal.")
 	default:
-		s.oauthAudit(r, "companion.oauth.denied", fl.ClientID, "the person declined a device sign-in")
+		s.oauthAuditStranger(r, "companion.oauth.denied", fl.ClientID, "the person declined a device sign-in")
 		s.oauthPage(w, http.StatusOK, "Declined. Nothing was signed in.")
 	}
 }
@@ -252,7 +252,7 @@ func (s *Server) oauthDeviceToken(w http.ResponseWriter, r *http.Request, o *con
 	hash := auth.HashOAuthToken(f.Get("device_code"))
 	d, err := s.companionOAuth.PollOAuthDeviceCode(r.Context(), hash, now)
 	if errors.Is(err, persistence.ErrNotFound) {
-		s.oauthRefuse(w, r, f.Get("client_id"), "unknown device code")
+		s.oauthRefuseStranger(w, r, "unknown device code")
 		return
 	}
 	if err != nil {
@@ -261,7 +261,9 @@ func (s *Server) oauthDeviceToken(w http.ResponseWriter, r *http.Request, o *con
 	}
 	switch {
 	case d.ClientID != f.Get("client_id"):
-		s.oauthRefuse(w, r, d.ClientID, "the device code was issued to another client")
+		// Anyone can be issued a device code, so holding one proves nothing.
+		s.oauthAuditStranger(r, "companion.oauth.refused", d.ClientID, "invalid_grant: the device code was issued to another client")
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the device code was issued to another client")
 		return
 	case !now.Before(d.ExpiresAt):
 		oauthError(w, http.StatusBadRequest, "expired_token", "the device code expired; start again")
@@ -281,8 +283,7 @@ func (s *Server) oauthDeviceToken(w http.ResponseWriter, r *http.Request, o *con
 	}
 	won, err := s.companionOAuth.ConsumeOAuthDeviceCode(r.Context(), hash, now)
 	if errors.Is(err, persistence.ErrOAuthConsumed) {
-		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), won.FamilyID, now)
-		s.oauthAudit(r, "companion.oauth.code_reuse", won.ClientID, "device code used twice; family "+won.FamilyID+" revoked")
+		s.oauthAuditProven(r, "companion.oauth.code_reuse", won.ClientID, "device code used twice; "+revokedText(won.FamilyID, s.endOAuthFamily(r, won.FamilyID, now)))
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the device code was already used")
 		return
 	}

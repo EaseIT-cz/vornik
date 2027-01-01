@@ -62,45 +62,12 @@ func (m *Minter) RevokeTaskKey(ctx context.Context, taskID string) error {
 	return m.repo.RevokeByName(ctx, persistence.TaskKeyNamePrefix+taskID)
 }
 
-// WarmAgentKeyNamePrefix is the reserved APIKey.Name prefix for
-// project-scoped warm-pool agent credentials (Finding B1(b)). The
-// (project, role) tuple is appended so each pool gets a stable,
-// distinguishable key. Deliberately NOT persistence.TaskKeyNamePrefix:
+// WarmAgentKeyNamePrefix is the reserved APIKey.Name prefix of the
+// project-scoped keys the warm pool's containers held, followed by
+// "<project>:<role>". Nothing mints one since 2027.1.0 (GitHub #1362); a key
+// from before an upgrade is valid for up to 48 hours and must stay confined as
+// an agent's. Deliberately NOT persistence.TaskKeyNamePrefix:
 // warm keys are project-scoped, not task-scoped, so they must not match
 // persistence.TaskIDFromKeyName (which would otherwise make the audit
 // handlers and CallMCPTool treat a warm key as bound to a bogus task ID).
 const WarmAgentKeyNamePrefix = "agent:warm_"
-
-// MintProjectScopedKey generates a fresh PROJECT-scoped key for a
-// warm-pool container (Finding B1(b)) and persists only the hash. Unlike
-// MintTaskKey the key is not bound to any task — warm containers are
-// baked once and reused across tasks, so a project-scoped credential
-// (pools are keyed per project/role) is the tightest scope achievable
-// without restarting the container per task. expires_at is now+48h;
-// warm keys are reused for the pool's lifetime and a stale key simply
-// expires (a new one is minted on the next cold start).
-//
-// Invariants match MintTaskKey: empty client_kind (a non-empty value
-// routes through the companion-path allowlist in middleware.go and
-// blocks every internal agent call).
-func (m *Minter) MintProjectScopedKey(ctx context.Context, projectID, role string) (string, error) {
-	raw, err := apikey.Generate(projectID)
-	if err != nil {
-		return "", err
-	}
-	exp := time.Now().UTC().Add(48 * time.Hour)
-	err = m.repo.Create(ctx, &persistence.APIKey{
-		ID:        persistence.GenerateID("key"),
-		ProjectID: projectID,
-		Name:      WarmAgentKeyNamePrefix + projectID + ":" + role,
-		KeyHash:   apikey.Hash(raw),
-		KeyPrefix: apikey.DisplayPrefix(raw),
-		ExpiresAt: &exp,
-		CreatedBy: "executor-warm",
-		CreatedAt: time.Now().UTC(),
-	})
-	if err != nil {
-		return "", err
-	}
-	return raw, nil
-}

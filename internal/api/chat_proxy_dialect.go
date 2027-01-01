@@ -20,6 +20,10 @@ type chatDialect interface {
 	// provider and the size cap are checked before it is called). False
 	// when it has replied.
 	decode(w http.ResponseWriter, body []byte) (chat.ChatRequest, bool)
+	// fit adapts the decoded request to the provider that will serve it, for
+	// a part the provider would lose, and returns the provider to call
+	// (§9.11).
+	fit(p chat.Provider, req *chat.ChatRequest) chat.Provider
 	// errorReply writes an error before any reply text, in the dialect's
 	// envelope.
 	errorReply(w http.ResponseWriter, status int, code, msg string)
@@ -55,11 +59,14 @@ func (d openAIChatDialect) decode(w http.ResponseWriter, body []byte) (chat.Chat
 	return d.s.decodeOpenAIChatBody(w, body)
 }
 
+func (openAIChatDialect) fit(p chat.Provider, _ *chat.ChatRequest) chat.Provider { return p }
+
 func (openAIChatDialect) errorReply(w http.ResponseWriter, status int, code, msg string) {
 	respondError(w, status, code, msg)
 }
 
 func (openAIChatDialect) bufferedBody(resp *chat.ChatResponse, mark *aiGenerated) any {
+	resp = openAIUsage(resp)
 	if mark == nil {
 		return resp
 	}
@@ -67,6 +74,19 @@ func (openAIChatDialect) bufferedBody(resp *chat.ChatResponse, mark *aiGenerated
 		*chat.ChatResponse
 		AIGenerated aiGenerated `json:"ai_generated"`
 	}{resp, *mark}
+}
+
+// openAIUsage is resp with its usage in OpenAI's convention, where
+// prompt_tokens is the whole input and the cached part is named inside it. The
+// daemon counts them apart (GitHub #1236), so fresh_prompt_tokens says that
+// part too: the agent reports it to the ledger. resp itself is not changed.
+func openAIUsage(resp *chat.ChatResponse) *chat.ChatResponse {
+	out := *resp
+	fresh := resp.Usage.PromptTokens
+	out.Usage.FreshPromptTokens = &fresh
+	out.Usage.PromptTokens = resp.InputTokens()
+	out.Usage.PromptTokensDetails.CachedTokens = resp.Usage.CacheReadTokens
+	return &out
 }
 
 func (openAIChatDialect) newStream() streamEncoder { return &openAIStream{} }
@@ -97,7 +117,7 @@ func (openAIStream) finish(st *sseStream, resp *chat.ChatResponse, finish string
 	st.chunk(delta, &finish, extra)
 	if st.usage {
 		st.frame(map[string]any{"id": st.id, "object": "chat.completion.chunk", "created": st.created,
-			"model": st.model, "choices": []any{}, "usage": resp.Usage})
+			"model": st.model, "choices": []any{}, "usage": openAIUsage(resp).Usage})
 	}
 	st.raw("data: [DONE]\n\n")
 }

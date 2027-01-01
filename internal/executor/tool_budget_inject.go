@@ -15,17 +15,13 @@ import (
 // the iteration budget so the two move together. Pure function.
 //
 // Exemptions (return native unchanged):
-//   - feature disabled (cfg.Enabled == false),
-//   - role not resolved (nil — findSwarmRole error), or
-//   - a warm-pool role: warm roles run on their STATIC iteration budget
-//     because the extraEnv override only reaches the ephemeral path (LLD §8),
-//     so scaling their time DOWN while iterations stay full would manufacture
-//     timeouts. Keep both static for them.
+//   - feature disabled (cfg.Enabled == false), or
+//   - role not resolved (nil — findSwarmRole error).
 //
 // Callers MUST apply this BEFORE the counterfactual step-timeout cap so the
 // "override only lowers" invariant holds relative to the scaled native.
 func applyStepTimeoutBudget(native time.Duration, roleConfig *registry.SwarmRole, tier string, autonomous bool, cfg toolbudget.Config) time.Duration {
-	if !cfg.Enabled || roleConfig == nil || roleConfig.RuntimePolicy == "warm" {
+	if !cfg.Enabled || roleConfig == nil {
 		return native
 	}
 	return toolbudget.ScaleTimeout(native, toolbudget.Tier(tier), autonomous, cfg)
@@ -42,15 +38,10 @@ func applyStepTimeoutBudget(native time.Duration, roleConfig *registry.SwarmRole
 // native the step's own timeout. Time only: iterations never move.
 //
 //   - no timeout (0), no factor (<=0) or factor 1: unchanged;
-//   - a warm role is stretched but never shrunk, because shrinking its time
-//     against unchanged iterations is the split §6.1 forbids;
 //   - a downscale is floored at min(floor, native), so it can neither starve a
 //     step nor lift it above its own timeout.
-func applySpeedFactor(budget, native time.Duration, factor float64, role *registry.SwarmRole, floor time.Duration) time.Duration {
+func applySpeedFactor(budget, native time.Duration, factor float64, floor time.Duration) time.Duration {
 	if budget <= 0 || native <= 0 || factor <= 0 || factor == 1 {
-		return budget
-	}
-	if factor < 1 && role != nil && role.RuntimePolicy == "warm" {
 		return budget
 	}
 	scaled := time.Duration(math.Round(float64(budget) * factor))
@@ -72,7 +63,7 @@ func resolveStepTimeout(native time.Duration, role *registry.SwarmRole, tier str
 	if cfg.Enabled {
 		t = applyStepTimeoutBudget(native, role, tier, autonomous, cfg)
 	}
-	t = applySpeedFactor(t, native, speed, role, cfg.MinStepTimeout)
+	t = applySpeedFactor(t, native, speed, cfg.MinStepTimeout)
 	if cfCap > 0 && cfCap < t {
 		t = cfCap
 	}
@@ -201,17 +192,6 @@ func resolveRoleToolBudget(roleConfig *registry.SwarmRole, tier toolbudget.Tier,
 	if !cfg.Enabled {
 		return 0, false
 	}
-	// Warm roles run on their STATIC iteration budget, exactly as
-	// applyStepTimeoutBudget keeps their timeout static. This MUST mirror that
-	// guard: when a warm role's pool is exhausted it falls through to the
-	// ephemeral spawn path (container.go) which would otherwise inject a
-	// SCALED iteration budget — but the step timeout was already left native
-	// (un-scaled) for the warm role. Scaling iterations UP (complex/open_ended)
-	// against an un-scaled timeout manufactures the mid-work container kill the
-	// timeout/iteration coupling exists to prevent. Keep both static for warm.
-	if roleConfig != nil && roleConfig.RuntimePolicy == "warm" {
-		return 0, false
-	}
 	base := roleToolBudgetBase(roleConfig)
 	return toolbudget.Resolve(base, tier, autonomous, cfg), true
 }
@@ -220,11 +200,10 @@ func resolveRoleToolBudget(roleConfig *registry.SwarmRole, tier toolbudget.Tier,
 // applied as a final min (GitHub #953, dynamic-tool-budget-design.md §15): it
 // lowers, never raises, what the role would get, after the tier scaling and the
 // autonomy ceiling. With tool_budget off and a step cap set it injects the
-// lowered static budget, a path that injected nothing before. A warm role's
-// container is already running, so a step cap cannot reach it.
+// lowered static budget, a path that injected nothing before.
 func stepToolBudget(stepCap int, roleConfig *registry.SwarmRole, tier toolbudget.Tier, autonomous bool, cfg toolbudget.Config) (effective int, inject bool) {
 	eff, inject := resolveRoleToolBudget(roleConfig, tier, autonomous, cfg)
-	if stepCap <= 0 || (roleConfig != nil && roleConfig.RuntimePolicy == "warm") {
+	if stepCap <= 0 {
 		return eff, inject
 	}
 	if !inject {

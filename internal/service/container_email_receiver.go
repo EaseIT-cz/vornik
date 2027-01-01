@@ -23,6 +23,8 @@ import (
 type emailFileSender struct {
 	ch        emailFileTransport
 	sessionID string
+	// to is the person the file is for; empty: whoever wrote in the thread.
+	to string
 	// disclosure renders the Art 50 notice the file mail's body carries
 	// (design §11.4, GitHub #342). Nil discloses with the compiled defaults.
 	disclosure *aidisclosure.Service
@@ -31,7 +33,7 @@ type emailFileSender struct {
 // emailFileTransport is the slice of *email.Channel the file sender needs.
 type emailFileTransport interface {
 	Name() string
-	SendFile(ctx context.Context, sessionID, fileName string, content []byte, caption string) (string, error)
+	SendFile(ctx context.Context, sessionID, to, fileName string, content []byte, caption string) (string, error)
 }
 
 func (e emailFileSender) SendArtifactFile(ctx context.Context, fileName string, content io.Reader, caption string) error {
@@ -47,7 +49,7 @@ func (e emailFileSender) SendArtifactFile(ctx context.Context, fileName string, 
 	if err != nil {
 		return err
 	}
-	_, err = e.ch.SendFile(ctx, e.sessionID, fileName, data, body)
+	_, err = e.ch.SendFile(ctx, e.sessionID, e.to, fileName, data, body)
 	return err
 }
 
@@ -126,7 +128,7 @@ func (s *emailSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 
 	// Cache miss → fall back to DB (replica failover / daemon restart).
 	if len(history) == 0 && s.persister != nil {
-		if persisted, _, found, err := s.persister.Load(ctx, msg.SessionID); err == nil && found && len(persisted) > 0 {
+		if persisted, found, err := s.persister.LoadFor(ctx, msg.SessionID, s.projectID); err == nil && found && len(persisted) > 0 {
 			history = persisted
 			s.mu.Lock()
 			s.history[msg.SessionID] = append([]chat.Message(nil), persisted...)
@@ -137,11 +139,13 @@ func (s *emailSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 	sess := dispatcher.Session{
 		History:       history,
 		ActiveProject: s.projectID,
+		// One channel is one project: nothing said here reaches another.
+		AllowedProjects: onlyProject(s.projectID),
 	}
 	// Bind the per-thread file sender so send_artifact / render_document can
 	// deliver files as threaded email attachments on this conversation.
 	if s.channel != nil {
-		sess.FileSender = emailFileSender{ch: s.channel, sessionID: msg.SessionID, disclosure: s.disclosure}
+		sess.FileSender = emailFileSender{ch: s.channel, sessionID: msg.SessionID, to: msg.SpeakerID, disclosure: s.disclosure}
 	}
 	if s.registry == nil || s.projectID == "" {
 		return sess, nil
@@ -151,11 +155,6 @@ func (s *emailSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 		return sess, nil
 	}
 	sess.AvailableProjects = s.registry.ListProjects()
-	// Email channel is one-project-per-channel; restrict the
-	// dispatcher's project-scoped tools to that project so an
-	// inbound message can't route create_task into an unrelated
-	// project from another email channel.
-	sess.AllowedProjects = []string{s.projectID}
 
 	if leadPrompt, _ := dispatcher.ResolveLeadPrompt(s.registry, s.projectID); leadPrompt != "" {
 		swarm := s.registry.GetSwarm(project.SwarmID)

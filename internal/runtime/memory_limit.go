@@ -64,19 +64,19 @@ func ParseMemoryLimit(raw string) (int64, error) {
 	}
 	if strings.HasPrefix(s, "-") {
 		return 0, fmt.Errorf("agent memory limit %q is negative; a negative limit would "+
-			"behave as UNBOUNDED at the container boundary. Use \"\" to mean unbounded "+
+			"behave as UNBOUNDED at the container boundary. Use \"none\" to mean unbounded "+
 			"deliberately, or a positive size such as \"2GiB\"", raw)
 	}
 
 	value, unit := splitMemoryUnit(s)
 	if value == "" {
 		return 0, fmt.Errorf("agent memory limit %q has no numeric part; write a size such "+
-			"as \"2GiB\", \"512MiB\", or \"\" for unbounded", raw)
+			"as \"2GiB\", \"512MiB\", or \"none\" for unbounded", raw)
 	}
 	n, err := strconv.ParseFloat(value, 64)
 	if err != nil {
 		return 0, fmt.Errorf("agent memory limit %q is not a size; write a size such as "+
-			"\"2GiB\", \"512MiB\", or \"\" for unbounded", raw)
+			"\"2GiB\", \"512MiB\", or \"none\" for unbounded", raw)
 	}
 	multiplier, ok := memoryUnitMultiplier(unit)
 	if !ok {
@@ -85,7 +85,7 @@ func ParseMemoryLimit(raw string) (int64, error) {
 	}
 	if n == 0 {
 		return 0, fmt.Errorf("agent memory limit %q is ambiguous: 0 could mean no limit or "+
-			"no memory. Use \"\" for unbounded, or a positive size", raw)
+			"no memory. Use \"none\" for unbounded, or a positive size", raw)
 	}
 	bytes := n * float64(multiplier)
 	if bytes > math.MaxInt64 {

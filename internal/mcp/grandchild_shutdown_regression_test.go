@@ -15,8 +15,8 @@ import (
 	"vornik.io/vornik/internal/spawn"
 )
 
-// Regression tests for the 2026-07-15 pagedrop registry-badge incident:
-// the pagedrop stdio launcher (node → tsx) forks a grandchild that
+// Regression tests for the 2026-07-15 registry-badge incident:
+// a publishing server's stdio launcher (node → tsx) forks a grandchild that
 // inherits the client's stderr pipe. Close() killed only the direct
 // child, then blocked in cmd.Wait() waiting for stderr EOF that never
 // came (the orphaned grandchild kept the write end open). Consequences:
@@ -98,7 +98,7 @@ func TestClientClose_GrandchildHoldsStderr_CloseUnblocksAndKillsGroup(t *testing
 	select {
 	case <-done:
 	case <-time.After(8 * time.Second):
-		t.Fatal("Close blocked >8s waiting on the grandchild-held stderr pipe (2026-07-15 pagedrop registry hang)")
+		t.Fatal("Close blocked >8s waiting on the grandchild-held stderr pipe (2026-07-15 registry hang)")
 	}
 
 	// The whole process group must die with the client — otherwise every
@@ -124,7 +124,7 @@ func TestRegistryRefreshAll_ForkingStdioServer_PublishesReachable(t *testing.T) 
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
-		t.Fatal("RefreshAll blocked >20s — refreshOne wedged in Close (2026-07-15 pagedrop registry hang)")
+		t.Fatal("RefreshAll blocked >20s — refreshOne wedged in Close (2026-07-15 registry hang)")
 	}
 
 	snap := reg.Snapshot(context.Background())
@@ -150,9 +150,9 @@ func TestKillProcessGroup_DegeneratePIDsAreRefused(t *testing.T) {
 // clients under a bounded startup ctx and keeps them for hours.
 // Discovered deploying the group-kill fix on 2026-07-15: with
 // cmd.Cancel = killProcessGroup wired to the connect ctx, every project
-// pagedrop client died ~30s after boot ("mcp server pagedrop closed
+// publishing client died ~30s after boot ("mcp server pages closed
 // stdout before responding"). The pre-fix code had the same wiring with
-// a weaker kill (direct child only) — pagedrop survived it only because
+// a weaker kill (direct child only) — it survived it only because
 // tsx's orphaned grandchild kept serving the inherited pipes by accident.
 func TestClientStdio_SurvivesConnectContextCancel(t *testing.T) {
 	requirePython3(t)

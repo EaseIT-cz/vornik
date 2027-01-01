@@ -568,3 +568,63 @@ func TestStore_WithLockHoldsTheProjectMutex(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// GitHub #1542: a write in place truncates first, so a full disk left an empty
+// backlog. A write that fails must leave the old file whole; here the folder
+// admits no new file, which is what a replacement needs and a truncation does
+// not notice.
+func TestStore_AFailedWriteKeepsTheBacklog(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the folder's mode")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "BACKLOG.md")
+	const before = "- [ ] the only copy\n"
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := NewStore().Append(path, "p", "more"); err == nil {
+		t.Fatal("the write did not go through a new file")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != before {
+		t.Fatalf("the backlog is %q (%v)", got, err)
+	}
+}
+
+// GitHub #1594: the path is checked before the git reset, so a backlog file that
+// the reset replaces by a link led to a file outside the project's folder.
+func TestRefreshFromOrigin_DoesNotFollowALinkFromOrigin_1594(t *testing.T) {
+	s := NewStore()
+	path := tempBacklogPath(t)
+	const others = "- [ ] TASK-A: a thing\n"
+	other := filepath.Join(t.TempDir(), "BACKLOG.md")
+	if err := os.WriteFile(other, []byte(others), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("- [x] TASK-A: a thing (task: t1)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitReset := func() error {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return os.Symlink(other, path)
+	}
+	if err := s.RefreshFromOrigin(path, "proj", gitReset); err == nil {
+		t.Error("the refresh followed the link")
+	}
+	if item, ok, err := s.PeekNext(path, "proj"); err == nil {
+		t.Errorf("PeekNext = %q, %v: read through the link", item, ok)
+	}
+	if err := s.Append(path, "proj", "new"); err == nil {
+		t.Error("Append wrote through the link")
+	}
+	if got, _ := os.ReadFile(other); string(got) != others {
+		t.Errorf("the other file is now %q", got)
+	}
+}

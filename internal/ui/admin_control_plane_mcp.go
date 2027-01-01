@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/agenttokens"
 	"vornik.io/vornik/internal/mcp"
 
 	"gopkg.in/yaml.v3"
@@ -74,6 +75,11 @@ type AdminCPMCPRow struct {
 	TokenExpiresAt string
 	ConnectedBy    string
 	NeedsReconnect bool
+	// GrantUnreadable marks a grant that could not be read, which is not "no
+	// grant" (GitHub #1496). ConnectBlockedReason says why.
+	GrantUnreadable bool
+	// GrantLocked is a grant that is there but does not open: it can be removed.
+	GrantLocked bool
 	// CanConnect is false when the §7.1 precondition is unmet, and
 	// ConnectBlockedReason says why. Disabling the button up front is the
 	// point: failing AFTER the operator consented at the vendor wastes their
@@ -593,7 +599,14 @@ func (s *Server) decorateCPMCPAuth(ctx context.Context, row *AdminCPMCPRow) {
 		row.CanConnect = true
 	}
 	tok, err := s.mcpOAuthAdmin.Grant(ctx, "", row.Name)
-	if err != nil || tok == nil {
+	if err != nil {
+		s.logger.Warn().Err(err).Str("server", row.Name).Msg("control plane MCP tab: the stored sign-in could not be read")
+		row.GrantUnreadable, row.CanConnect = true, false
+		row.GrantLocked = errors.Is(err, agenttokens.ErrUnreadable)
+		row.ConnectBlockedReason = grantUnreadableReason(err)
+		return
+	}
+	if tok == nil {
 		return
 	}
 	row.Connected = true
@@ -602,6 +615,15 @@ func (s *Server) decorateCPMCPAuth(ctx context.Context, row *AdminCPMCPRow) {
 	if tok.ExpiresAt != nil {
 		row.TokenExpiresAt = tok.ExpiresAt.UTC().Format(time.RFC3339)
 	}
+}
+
+// grantUnreadableReason is the sentence for a stored sign-in that could not be
+// read (GitHub #1496). It never carries the error's own text: that goes to the log.
+func grantUnreadableReason(err error) string {
+	if errors.Is(err, agenttokens.ErrUnreadable) {
+		return "A sign-in is stored, but it cannot be opened. Usually this installation's key (store.key) is missing or is not the one it was stored with: restore the key from a backup, or disconnect and sign in again. The daemon log has the exact cause."
+	}
+	return "The stored sign-in could not be read from the database. Load this page again; if it stays, the daemon log says why."
 }
 
 // mcpAuthFieldsFromForm builds the `auth:` mapping for a server from the Add/Edit form, or nil

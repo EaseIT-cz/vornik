@@ -114,3 +114,12 @@ func TestTasksTileQS(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// (page-1)*perPage of the highest page must stay positive: a negative offset
+// is an error in PostgreSQL and a panic on a slice.
+func TestParsePageParamIsCapped(t *testing.T) {
+	got := parsePageParam(url.Values{"page": {"9223372036854775807"}})
+	if got != maxPage || (got-1)*500 < 0 {
+		t.Fatalf("parsePageParam = %d, want %d", got, maxPage)
+	}
+}

@@ -26,6 +26,14 @@ func TestClassifyPushOutput(t *testing.T) {
 		{"generic remote rejected", " ! [remote rejected] x -> y (some other reason)", PushRejectionOther},
 		{"non-fast-forward is not a remote rejection", "! [rejected]        main -> main (non-fast-forward)", PushRejectionOther},
 		{"transient network", "fatal: unable to access 'https://...': Could not resolve host", PushRejectionNone},
+		// GitHub #1138: GitLab's own words (lib/gitlab/git_access.rb, checks/branch_check.rb).
+		{"gitlab: no push access", "remote: You are not allowed to push code to this project.\nfatal: unable to access " +
+			"'https://gitlab.example.org/acme/team/app.git/': The requested URL returned error: 403", PushRejectionPermission},
+		{"gitlab: no upload", "remote: You are not allowed to upload code.\nfatal: unable to access 'https://...': The requested URL returned error: 403", PushRejectionPermission},
+		{"gitlab: protected branch", "remote: GitLab: You are not allowed to push code to protected branches on this project.\n" +
+			" ! [remote rejected] main -> main (pre-receive hook declined)", PushRejectionProtected},
+		{"gitlab: push rule", "remote: GitLab: Commit message does not follow the pattern '^JIRA-'\n" +
+			" ! [remote rejected] x -> x (pre-receive hook declined)", PushRejectionOther},
 		{"empty", "", PushRejectionNone},
 	}
 	for _, tc := range cases {

@@ -41,6 +41,9 @@ type KGEntity struct {
 	ProjectID     string
 	CanonicalName string
 	Aliases       []string
+	// StoredState is the entity's lifecycle_state: "published", or a state
+	// the graph's readers leave out, such as "quarantined" (GitHub #1399).
+	StoredState string
 }
 
 // KGBindingState says what already holds this entity, which decides what

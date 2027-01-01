@@ -78,6 +78,9 @@ const (
 	// by the daemon (config-apply journal design §13.3, GitHub #302). Its
 	// decision carries a choice (DecidedChoice: keep or restore).
 	ApprovalKindConfigJournalDrift = "config_journal_drift"
+	// ApprovalKindBrokerSchedule approves a schedule an ordinary broker key
+	// proposed (agent-administered design §17.8, GitHub #1155).
+	ApprovalKindBrokerSchedule = "broker_schedule"
 
 	ApprovalPending  = "pending"
 	ApprovalApproved = "approved"
@@ -89,11 +92,11 @@ const (
 	ApprovalWithdrawn = "withdrawn"
 )
 
-// ApprovalKinds is every kind the kind CHECK accepts (migration 212), for
+// ApprovalKinds is every kind the kind CHECK accepts (last widened by migration 296), for
 // tests that must cover each one (the §18.7 describer enumeration).
 var ApprovalKinds = []string{ApprovalKindDeviceEnrollment, ApprovalKindWideningChange,
 	ApprovalKindCredentialSlot, ApprovalKindBrokerAction, ApprovalKindHostAction, ApprovalKindMemoryRetention,
-	ApprovalKindConfigJournalDrift}
+	ApprovalKindConfigJournalDrift, ApprovalKindBrokerSchedule}
 
 // AgentApprovalRequestRow is one thing a device is asked to decide.
 type AgentApprovalRequestRow struct {

@@ -51,7 +51,8 @@ import (
 // TaskRetry's own gate) before reaching this helper — it does not
 // re-derive scope from taskID alone, only from the request the caller
 // already validated.
-func (s *Server) renderInboxItemFragment(ctx context.Context, w http.ResponseWriter, taskID string) {
+func (s *Server) renderInboxItemFragment(w http.ResponseWriter, r *http.Request, taskID string) {
+	ctx := r.Context()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
 	if s.taskRepo == nil {
@@ -72,6 +73,12 @@ func (s *Server) renderInboxItemFragment(ctx context.Context, w http.ResponseWri
 		// re-render (practically unreachable within one request, but
 		// keeps this helper's classification identical to Inbox's).
 		return
+	}
+	if job, ok := s.failedMissionJobs(ctx, []*persistence.Task{task})[task.ID]; ok {
+		if job.Again {
+			return
+		}
+		item.ofMission(job, s.mayUseMissions(r))
 	}
 	if item.Kind == inboxKindNeedsInput && s.taskMessageRepo != nil {
 		if cp, cpErr := s.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID); cpErr == nil && cp != nil {
@@ -109,8 +116,8 @@ func byStatusCategory(status persistence.TaskStatus) (inboxCategory, bool) {
 // what the site would submit — the filled-form screenshot, the full field
 // table with provenance, the target host and the submission id — and either
 // approves (mints the capability token) or rejects. The raw approval token is
-// NEVER on this struct; it is minted in the approve handler and delivered only
-// to the owning agent run.
+// NEVER on this struct; it is minted in the approve handler and stored in
+// the shared token store (keyed by submission_id) for the next web_submit.
 type webWriteCard struct {
 	SubmissionID string
 	ProjectID    string
@@ -247,7 +254,7 @@ func (s *Server) webWriteInboxRouter(w http.ResponseWriter, r *http.Request) {
 // WebWriteApprove is the authenticated, CSRF-protected POST that approves a
 // pending web-write: it mints a fresh one-time capability token, stores its
 // row-bound hash via WebWriteRepo.Approve, and delivers the RAW token to the
-// owning agent run (the Task-10 resume seam). The token is never rendered in
+// shared token store for the next web_submit. The token is never rendered in
 // the UI — the operator only sees a confirmation. GET (or any non-POST) and a
 // request lacking a same-origin signal are rejected before any mutation, so the
 // approval can never be triggered by a deep link or a cross-site request.
@@ -302,22 +309,24 @@ func (s *Server) WebWriteApprove(w http.ResponseWriter, r *http.Request, submiss
 		return
 	}
 
-	// Deliver the RAW token as a capability to the owning agent run. This is
-	// the ONLY place the raw token leaves this handler — never to the UI.
+	// Deliver the RAW token to the shared token store, from which the next
+	// web_submit picks it up. This is the ONLY place the raw token leaves
+	// this handler — never to the UI.
 	if s.webWriteApprovalDeliver != nil {
 		if derr := s.webWriteApprovalDeliver(submissionID, row.AgentRunID, token); derr != nil {
-			// The approval is persisted; a failed delivery can be retried via
-			// the resume path, so this is logged, not rolled back.
+			// The approval is persisted; a failed delivery leaves no token in
+			// the store for the next web_submit, so this is logged, not
+			// rolled back.
 			s.logger.Warn().Err(derr).
 				Str("submission_id", submissionID).
 				Str("agent_run_id", row.AgentRunID).
-				Msg("web-write approve: capability delivery failed (approval persisted; deliverable via resume)")
+				Msg("web-write approve: capability delivery failed (approval persisted; token not stored for the next web_submit)")
 		}
 	} else {
 		s.logger.Warn().
 			Str("submission_id", submissionID).
 			Str("agent_run_id", row.AgentRunID).
-			Msg("TODO(web-write Task 10): no approval-delivery hook wired; approval persisted but capability token not routed to the agent run")
+			Msg("web-write approve: no approval-delivery hook wired because the web-write components were not built; approval persisted but the capability token will not be available to the next web_submit")
 	}
 
 	s.redirectInbox(w, r, "web-write-approved")
@@ -367,6 +376,7 @@ func (s *Server) WebWriteReject(w http.ResponseWriter, r *http.Request, submissi
 // simply removed from the DOM — matching the attention-row fragment convention.
 func (s *Server) redirectInbox(w http.ResponseWriter, r *http.Request, notice string) {
 	if r.Header.Get("HX-Request") != "" {
+		tellHTMX(w, inboxNotices[notice])
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		return
@@ -380,7 +390,8 @@ func (s *Server) redirectInbox(w http.ResponseWriter, r *http.Request, notice st
 
 // newWebWriteApprovalToken mints a fresh 256-bit random capability token, hex
 // encoded. This is the raw secret bound (via WebWriteApprovalTokenHash) to the
-// approved row and delivered to the owning agent run.
+// approved row and stored in the shared token store (keyed by submission_id)
+// for the next web_submit.
 func newWebWriteApprovalToken() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {

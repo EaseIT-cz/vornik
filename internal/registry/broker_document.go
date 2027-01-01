@@ -146,7 +146,8 @@ func (b *WorkflowBroker) CheckDocumentJSON(raw []byte) error {
 		return nil
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		// A top-level null unmarshals into a nil map without an error.
 		return fmt.Errorf("inputs must be a JSON object")
 	}
 	values := map[string]any{}
@@ -157,6 +158,10 @@ func (b *WorkflowBroker) CheckDocumentJSON(raw []byte) error {
 		}
 		if !utf8.Valid(lit) || !surrogatesPaired(lit) {
 			return fmt.Errorf("inputs/%s fails document: it is not valid UTF-8 text", d.Property)
+		}
+		if len(lit) == 0 || lit[0] != '"' {
+			// A bare null would unmarshal into a string as a no-op.
+			return fmt.Errorf("inputs/%s fails document: it must be a string of text", d.Property)
 		}
 		var s string
 		if err := json.Unmarshal(lit, &s); err != nil {
@@ -178,8 +183,11 @@ func surrogatesPaired(lit []byte) bool {
 		return int(v), err == nil
 	}
 	for i := 0; i < len(lit); i++ {
-		if lit[i] != '\\' || i+1 >= len(lit) {
+		if lit[i] != '\\' {
 			continue
+		}
+		if i+1 >= len(lit) {
+			return false // a backslash with no escaped character
 		}
 		if lit[i+1] != 'u' {
 			i++ // an escaped character, \\ included

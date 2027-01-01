@@ -356,3 +356,26 @@ func TestMCPUse627_TenantAdminIsRefused(t *testing.T) {
 	}
 	assert.Empty(t, r.proposals(t))
 }
+
+// GitHub #1275: the project's own tool list narrows its roles. The page shows
+// what a role can really call, and a grant adds the tool to that list too.
+func TestMCPUse_CountsTheProjectToolList_1275(t *testing.T) {
+	r := newUseRig627(t, false)
+	path := filepath.Join(r.root, "configs", "projects", "alpha.yaml")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, append(raw, []byte("permissions:\n  allowedTools:\n    - file_read\n    - mcp__scraper__html_extract\n")...), 0o600))
+	require.NoError(t, r.srv.projectReg.Load(filepath.Join(r.root, "configs")))
+
+	access := map[string]string{}
+	for _, g := range r.srv.mcpUseBuild(context.Background(), "scraper", "alpha").Grants {
+		access[g.Role] = g.Access
+	}
+	assert.Equal(t, map[string]string{"lead": "none", "researcher": "none", "free": "html_extract", "patterned": "html_extract"}, access)
+
+	rec := r.post(t, grant627("alpha", "lead|web_fetch"))
+	require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
+	assert.Contains(t, r.proposals(t)[0].ApplyOps, "- mcp__scraper__web_fetch")
+	ops := r.proposals(t)[0].ApplyOps
+	assert.Contains(t, ops, "projects/alpha.yaml", "the project's list must gain the tool, or the grant does nothing")
+}

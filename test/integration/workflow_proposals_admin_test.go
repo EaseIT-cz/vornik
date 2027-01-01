@@ -58,11 +58,14 @@ func TestAdminWorkflowProposals_Decide_E2E(t *testing.T) {
 	require.Equal(t, "looks correct", got.Notes)
 	require.NotNil(t, got.DecidedAt)
 
-	// Second decide on already-approved row → ErrInvalidProposalTransition.
-	err = repo.Decide(ctx, proposalID,
-		persistence.WorkflowProposalStatusRejected, "operator-y", "racing")
-	require.Error(t, err)
-	require.ErrorIs(t, err, persistence.ErrInvalidProposalTransition)
+	// An approved row can still be rejected, when nobody will apply it (GitHub
+	// #1538). It cannot be approved twice, and a rejected row is final.
+	require.ErrorIs(t, repo.Decide(ctx, proposalID,
+		persistence.WorkflowProposalStatusApproved, "operator-y", "racing"), persistence.ErrInvalidProposalTransition)
+	require.NoError(t, repo.Decide(ctx, proposalID,
+		persistence.WorkflowProposalStatusRejected, "operator-y", "outdated"))
+	require.ErrorIs(t, repo.Decide(ctx, proposalID,
+		persistence.WorkflowProposalStatusApproved, "operator-y", "again"), persistence.ErrInvalidProposalTransition)
 }
 
 func TestAdminWorkflowProposals_List_StatusFilter_E2E(t *testing.T) {

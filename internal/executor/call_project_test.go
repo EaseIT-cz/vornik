@@ -236,7 +236,7 @@ func TestCallProject_FeatureFlagOff_ReturnsDisabled(t *testing.T) {
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	_, err := e.handleCallProjectStep(context.Background(), task, exec, "call-step", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, exec, "call-step", makeCallStep(), nil, nil)
 	if !errors.Is(err, errCrossProjectDisabled) {
 		t.Fatalf("expected errCrossProjectDisabled, got %v", err)
 	}
@@ -260,7 +260,7 @@ func TestCallProject_CPCRepoUnwired_ReturnsDisabled(t *testing.T) {
 	task := &persistence.Task{ID: "t1", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	_, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil, nil)
 	if !errors.Is(err, errCrossProjectDisabled) {
 		t.Fatalf("expected errCrossProjectDisabled, got %v", err)
 	}
@@ -278,7 +278,7 @@ func TestCallProject_CalleeProjectMissing_ReturnsNotFound(t *testing.T) {
 	task := &persistence.Task{ID: "t1", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "PROJECT_NOT_FOUND") {
 		t.Fatalf("expected PROJECT_NOT_FOUND error, got %v", err)
 	}
@@ -304,7 +304,7 @@ func TestCallProject_AcceptCallsFromDenies_ReturnsRejected(t *testing.T) {
 	task := &persistence.Task{ID: "t1", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "CROSS_PROJECT_REJECTED") {
 		t.Fatalf("expected CROSS_PROJECT_REJECTED, got %v", err)
 	}
@@ -331,7 +331,7 @@ func TestCallProject_CanCallDenies_ReturnsRejected(t *testing.T) {
 	task := &persistence.Task{ID: "t1", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, exec, "s1", makeCallStep(), nil, nil)
 	if err == nil || !contains(err.Error(), "not allowed to call") {
 		t.Fatalf("expected caller-side CROSS_PROJECT_REJECTED (not allowed to call), got %v", err)
 	}
@@ -357,7 +357,7 @@ func TestCallProject_HappyPath_CreatesCPCAndCalleeTask(t *testing.T) {
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-1"}
 
-	result, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil)
+	result, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil, nil)
 	if err != nil {
 		t.Fatalf("handleCallProjectStep: %v", err)
 	}

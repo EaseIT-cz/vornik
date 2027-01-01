@@ -473,37 +473,6 @@ func TestScheduleDeleteNow_ReloadError(t *testing.T) {
 	}
 }
 
-// --- atomicWrite edge cases -----------------------------------------------
-
-func TestAtomicWrite_NewFileDefaultMode(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "fresh.yaml")
-	if err := atomicWrite(path, []byte("hi\n")); err != nil {
-		t.Fatalf("atomicWrite: %v", err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	// No pre-existing file => default 0o600.
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("new file mode = %o, want 600", info.Mode().Perm())
-	}
-	got, _ := os.ReadFile(path)
-	if string(got) != "hi\n" {
-		t.Errorf("content = %q", string(got))
-	}
-}
-
-func TestAtomicWrite_TempCreateFails(t *testing.T) {
-	// A non-existent parent directory makes CreateTemp fail.
-	path := filepath.Join(t.TempDir(), "no-such-dir", "x.yaml")
-	err := atomicWrite(path, []byte("x"))
-	if err == nil || !strings.Contains(err.Error(), "create temp") {
-		t.Fatalf("want 'create temp' error, got %v", err)
-	}
-}
-
 func TestApplyPatches_ReadError(t *testing.T) {
 	// checkPrereqs passes (file exists) but we delete it before
 	// applyPatches reads — exercises the read-error branch via the

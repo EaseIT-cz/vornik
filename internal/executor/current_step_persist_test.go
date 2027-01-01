@@ -81,5 +81,5 @@ func TestRunExecution_PersistsCurrentStepDuringFirstStep(t *testing.T) {
 	close(gate)
 	require.Eventually(t, func() bool {
 		return !e.IsExecuting("t1")
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 }

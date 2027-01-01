@@ -30,6 +30,10 @@ func TestRenderSwarms(t *testing.T) {
 	data := buildSwarmsData([]*registry.Swarm{
 		{ID: "dev-swarm", DisplayName: "Dev Swarm", LeadRole: "lead", Roles: []registry.SwarmRole{{Name: "lead"}}},
 	}, usage)
+	if strings.Contains(renderIA(t, "swarms.html", data), "/ui/swarms/new") {
+		t.Error("a reader who may not create a swarm is offered to (#1381)")
+	}
+	data.MayCreate = true
 	out := renderIA(t, "swarms.html", data)
 	for _, want := range []string{"Dev Swarm", "autocoder", "/ui/swarms/dev-swarm/edit", "New swarm"} {
 		if !strings.Contains(out, want) {
@@ -52,6 +56,10 @@ func TestRenderWorkflows(t *testing.T) {
 			Steps:     map[string]registry.WorkflowStep{"research": {}},
 			Terminals: map[string]registry.WorkflowTerminal{"done": {}}},
 	}, usage)
+	if strings.Contains(renderIA(t, "workflows.html", data), "/ui/workflows/new") {
+		t.Error("a reader who may not create a workflow is offered to (#1381)")
+	}
+	data.MayCreate = true
 	out := renderIA(t, "workflows.html", data)
 	for _, want := range []string{"Research", "family", "/ui/workflows/research/edit", "New workflow"} {
 		if !strings.Contains(out, want) {

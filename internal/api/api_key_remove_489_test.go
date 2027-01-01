@@ -35,7 +35,7 @@ func TestRemoveAPIKey489(t *testing.T) {
 	s.adminAuditRepo = audit
 	call := func(project, id string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		s.RemoveRetiredAPIKey(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project+"/keys/"+id+"/remove", nil), id)
+		s.RemoveRetiredAPIKey(rec, newAuthOffRequest(http.MethodPost, "/api/v1/projects/"+project+"/keys/"+id+"/remove", nil), id)
 		return rec
 	}
 	if rec := call("assistant", "akey-gone"); rec.Code != http.StatusOK {
@@ -58,7 +58,7 @@ func TestRemoveAPIKey489(t *testing.T) {
 		t.Errorf("remove another project's key: %d, want 404", rec.Code)
 	}
 	if rec := httptest.NewRecorder(); true {
-		s.RemoveRetiredAPIKey(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects/assistant/keys/akey-b/remove", nil), "akey-b")
+		s.RemoveRetiredAPIKey(rec, newAuthOffRequest(http.MethodGet, "/api/v1/projects/assistant/keys/akey-b/remove", nil), "akey-b")
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("GET: %d, want 405", rec.Code)
 		}
@@ -75,7 +75,7 @@ func TestRemoveAPIKey489_RefusedWithoutAudit(t *testing.T) {
 	_ = repo.Create(context.Background(), &persistence.APIKey{ID: "akey-gone", ProjectID: "assistant", Name: "gone", KeyHash: "h1", KeyPrefix: "sk-vornik-g", CreatedAt: past, RevokedAt: &past})
 	s := newAPIKeyServer(repo)
 	rec := httptest.NewRecorder()
-	s.RemoveRetiredAPIKey(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/assistant/keys/akey-gone/remove", nil), "akey-gone")
+	s.RemoveRetiredAPIKey(rec, newAuthOffRequest(http.MethodPost, "/api/v1/projects/assistant/keys/akey-gone/remove", nil), "akey-gone")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("remove with no audit: %d, want 503", rec.Code)
 	}

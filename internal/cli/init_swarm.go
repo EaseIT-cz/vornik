@@ -208,7 +208,7 @@ func validateGeneratedSwarm(configDir, swarmPath string, data []byte) error {
 		return err
 	}
 	reg := newCLIRegistry(configDir)
-	if err := reg.Load(tmp); err != nil {
+	if err := reg.LoadEdited(configDir, tmp); err != nil {
 		return fmt.Errorf("generated swarm failed registry validation: %w", err)
 	}
 	return nil

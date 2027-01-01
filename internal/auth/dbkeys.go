@@ -202,6 +202,16 @@ func (b *DBKeysBackend) admitRow(ctx context.Context, row *persistence.APIKey) (
 	return id, nil
 }
 
+// AdmitKeyRow reports whether a stored key would still authenticate now: it is
+// neither revoked nor expired, and its owner, when it has one, is enabled and
+// still granted the key's project. It is for work a key left behind that runs
+// without its bearer (a schedule, GitHub #1155). An owner lookup that fails
+// refuses.
+func AdmitKeyRow(ctx context.Context, row *persistence.APIKey, check OwnerAccessCheck) error {
+	_, err := (&DBKeysBackend{OwnerAccess: check}).admitRow(ctx, row)
+	return err
+}
+
 // ownerAdmits applies the R2 narrowing rules to a mapped key.
 //
 // The order matters and each branch is a separate revocation:

@@ -24,6 +24,7 @@ package ui
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ import (
 	"vornik.io/vornik/internal/fieldguard"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
+	"vornik.io/vornik/internal/textutil"
+	"vornik.io/vornik/internal/ui/assetschema"
 )
 
 // commonTaskTypeSuggestions seeds the chip row above the Allowed
@@ -77,6 +80,7 @@ var commonAllowedToolSuggestions = []string{
 // Mirrors the field set the form exposes plus the Brief preview
 // card and the YAML escape-hatch link.
 type ProjectConfigFormData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	Title       string
 	CurrentPage string
 	ProjectID   string
@@ -127,7 +131,8 @@ type ProjectConfigFormData struct {
 	// Permissions
 	PermissionsSecrets string
 	// PermissionsAllowedTools is the FULL final list of tool names
-	// the project permits — saved into the YAML as
+	// the project's roles may use (each needs it on its own list too:
+	// GitHub #1275) — saved into the YAML as
 	// permissions.allowedTools. The form composes it from two
 	// inputs: BuiltinTools (canonical checkbox grid) plus
 	// CustomAllowedTools (free-form textarea for MCP /
@@ -136,8 +141,7 @@ type ProjectConfigFormData struct {
 
 	// BuiltinTools is the curated agent runtime tool catalog the form
 	// renders as a checkbox grid above the Allowed Tools textarea.
-	// The saved value is still permissions.allowedTools, which the
-	// executor passes to worker containers.
+	// The saved value is still permissions.allowedTools.
 	BuiltinTools []BuiltinToolOption
 
 	// CustomAllowedTools is the textarea-bound subset of
@@ -250,10 +254,9 @@ type ProjectConfigFormData struct {
 	// them. The form rebuilds the whole servers list from form state, so
 	// anything it does not re-emit is gone.
 	//
-	// Today that is the `auth:` block: it has no form controls (they arrive
-	// with step 6 of mcp-server-authentication-design.md), and dropping it
-	// would unauthenticate a working server the next time an operator
-	// ticked an unrelated checkbox.
+	// That is every key without a control. Until GitHub #1290 it was only
+	// `auth:`, and a save dropped broker_read_only, guarded_writes, the
+	// timeout and a stdio server's command.
 	//
 	// Populated from the project's ON-DISK config, never from the POST body,
 	// so it cannot be used to smuggle a field in — and buildMCPServersValue
@@ -303,7 +306,7 @@ var commonTimezones = []string{
 
 // ProjectConfigFormEdit renders the form-driven project config editor.
 func (s *Server) ProjectConfigFormEdit(w http.ResponseWriter, r *http.Request, projectID string) {
-	data := s.projectConfigFormData(projectID)
+	data := s.projectConfigFormData(r, projectID)
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -331,16 +334,22 @@ func (s *Server) ProjectConfigFormSave(w http.ResponseWriter, r *http.Request, p
 	if !s.uiRequireAdminMutation(w, r) {
 		return
 	}
-	data := s.projectConfigFormData(projectID)
+	data := s.projectConfigFormData(r, projectID)
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 		s.render(w, "project_config_form.html", data)
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "project_config_form.html", data)
+		return
+	}
+	if staleForm(r, data.ConfigPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "project_config_form.html", data)
 		return
 	}
@@ -357,6 +366,12 @@ func (s *Server) ProjectConfigFormSave(w http.ResponseWriter, r *http.Request, p
 	// fallback render reflects the operator's most recent picks.
 	overlayMCPSection(&data, r)
 	data.MCPNextCustomIndex = len(data.MCPCustomRows)
+	if server := emptyMCPSelection(data.MCPRegistryRows); server != "" {
+		data.Error = "MCP server " + server + ": \"selected only\" has no tool ticked. Tick at least one, choose \"all\", or unsubscribe from the server. Nothing was saved."
+		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "project_config_form.html", data)
+		return
+	}
 
 	existing, err := os.ReadFile(data.ConfigPath)
 	if err != nil {
@@ -407,6 +422,7 @@ func (s *Server) ProjectConfigFormSave(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.ConfigPath)
 
 	res := s.applyConfigEdit("project " + projectID + " config")
 	if res.Level == "error" {
@@ -427,6 +443,7 @@ func (s *Server) ProjectConfigFormSave(w http.ResponseWriter, r *http.Request, p
 	// applied is visible to the operator.
 	if s.projectReg != nil {
 		if proj := s.projectReg.GetProject(projectID); proj != nil {
+			proj = projectOnDisk(data.ConfigPath, proj)
 			populateFormFromProject(&data, proj)
 			data.TimezoneOptions = appendOptionIfMissing(data.TimezoneOptions, data.BudgetTimezone)
 			// Reset + repopulate MCP section so post-save toggles
@@ -446,7 +463,7 @@ func (s *Server) ProjectConfigFormSave(w http.ResponseWriter, r *http.Request, p
 // two views agree on validity. Returns a data struct with .Error
 // set when the project / config dir is invalid; callers should
 // short-circuit rendering in that case.
-func (s *Server) projectConfigFormData(projectID string) ProjectConfigFormData {
+func (s *Server) projectConfigFormData(r *http.Request, projectID string) ProjectConfigFormData {
 	data := ProjectConfigFormData{
 		Title:               "Project Config (form): " + projectID,
 		CurrentPage:         "projects",
@@ -469,18 +486,20 @@ func (s *Server) projectConfigFormData(projectID string) ProjectConfigFormData {
 		data.Error = "Registry config directory is not configured"
 		return data
 	}
-	configPath, err := safepath.JoinUnder(configDir, "projects", cleanID+".yaml")
+	configPath, err := projectFilePath(configDir, cleanID)
 	if err != nil {
-		data.Error = "Invalid project id"
+		data.Error = err.Error()
 		return data
 	}
 	data.ConfigPath = configPath
+	data.BaseVersion = fileVersion(configPath)
 	if _, err := os.Stat(data.ConfigPath); err != nil {
 		data.Error = "Project config not found: " + err.Error()
 		return data
 	}
 	if s.projectReg != nil {
 		if proj := s.projectReg.GetProject(projectID); proj != nil {
+			proj = projectOnDisk(data.ConfigPath, proj)
 			populateFormFromProject(&data, proj)
 			data.TimezoneOptions = appendOptionIfMissing(data.TimezoneOptions, data.BudgetTimezone)
 			populateMCPSection(&data, s.mcpRegistrySource, proj)
@@ -498,6 +517,8 @@ func (s *Server) projectConfigFormData(projectID string) ProjectConfigFormData {
 		for _, wf := range s.projectReg.ListWorkflows() {
 			data.WorkflowOptions = append(data.WorkflowOptions, wf.ID)
 		}
+		data.SwarmOptions = s.offered(r, kindSwarm, data.SwarmOptions)
+		data.WorkflowOptions = s.offered(r, kindWorkflow, data.WorkflowOptions)
 	}
 	data.MCPNextCustomIndex = len(data.MCPCustomRows)
 	return data
@@ -604,7 +625,7 @@ func firstNonEmptyLine(s string) string {
 		t := strings.TrimSpace(line)
 		if t != "" {
 			if len(t) > 120 {
-				return t[:120] + "…"
+				return textutil.TruncateBytes(t, 120) + "…"
 			}
 			return t
 		}
@@ -833,6 +854,23 @@ func splitChipList(raw string) []string {
 		out = append(out, t)
 	}
 	return out
+}
+
+// parseFormLF parses the form and gives every value plain line breaks. A
+// browser posts a text field with CRLF; written as it came, that changed the
+// file, and what a model reads, at every save (GitHub #1497).
+func parseFormLF(r *http.Request) error {
+	if err := r.ParseForm(); err != nil {
+		return err
+	}
+	for _, form := range []url.Values{r.Form, r.PostForm} {
+		for _, list := range form {
+			for i := range list {
+				list[i] = assetschema.NormalizeLineEndings(list[i])
+			}
+		}
+	}
+	return nil
 }
 
 // parseFormBool handles both the `<select>` "true"/"false" form

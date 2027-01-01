@@ -53,6 +53,7 @@ tests your endpoint + key and creates a first project. Or from the terminal:
 
 ```bash
 $EDITOR ~/.config/vornik/vornik.env      # set VORNIK_CHAT_API_KEY (+ CHAT_ENDPOINT/CHAT_MODEL)
+$EDITOR ~/.config/vornik/config.yaml     # under chat: set enabled: true
 systemctl --user restart vornik
 curl -s http://localhost:8080/readyz
 xdg-open http://localhost:8080/ui
@@ -123,13 +124,65 @@ CHAT_ENDPOINT=https://api.anthropic.com
 CHAT_MODEL=claude-opus-4-7
 ```
 
-After editing: `systemctl --user restart vornik`.
+Also set `enabled: true` under `chat:` in `config.yaml`; without it no model is
+connected. After editing: `systemctl --user restart vornik`.
 
 ### `config.yaml`
 
 The daemon's YAML config (seeded from `config/vornik.host.yaml`). `${VAR}`
 placeholders expand from `vornik.env` at load. Edit in place for structural
 changes; keep secrets in `vornik.env`.
+
+### The scraper's token
+
+*(Enterprise.)* The scraper browses with a project's signed-in sessions. With a
+token it serves only callers that send it; without one it serves every user of
+this machine. The quickstart sets the token on a new install. An older install has
+none until you add it, and `vornikctl doctor` reports that as `scraper_token`.
+
+To turn it on, with the scraper run by `scraper.compose.yaml`:
+
+```bash
+cd deployments/podman
+mkdir -p ~/.config/vornik/secrets
+( umask 077; printf 'SCRAPER_AUTH_TOKEN=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    > ~/.config/vornik/secrets/scraper.env )
+touch .env && chmod 600 .env     # it holds secrets
+cat ~/.config/vornik/secrets/scraper.env >> .env     # the same value for the container
+```
+
+Add the `auth` block to the `scraper` entry in `~/.config/vornik/config.yaml`:
+
+```yaml
+mcp:
+  servers:
+    - name: scraper
+      transport: sse
+      url: http://127.0.0.1:8787/sse
+      timeout_seconds: 90
+      auth:
+        mode: static
+        value_from: secret://SCRAPER_AUTH_TOKEN
+        value_prefix: "Bearer "
+```
+
+Then restart both, while no task runs:
+
+```bash
+podman compose -f scraper.compose.yaml up -d
+systemctl --user restart vornik
+vornikctl doctor      # scraper_token must be OK
+```
+
+- After `vornikctl restore` on another machine, `secrets/scraper.env` can hold the
+  old machine's token while `.env` holds the new one's. The scraper then refuses
+  every call, and `scraper_token` warns. Replace the `SCRAPER_AUTH_TOKEN` line in
+  `.env` with the one from `secrets/scraper.env` and restart both as above.
+- A project with its own scraper URL does not get the token. Change its entry to
+  the name only (`- name: scraper`), keeping its `allowed_tools`.
+- With `contrib/systemd/vornik-scraper.service`, skip the `.env` line: the unit
+  reads `secrets/scraper.env`. Install the new unit, run `systemctl --user
+  daemon-reload`, and restart it.
 
 ### `configs/` — registry (projects / swarms / workflows)
 
@@ -158,8 +211,15 @@ podman ps --filter "label=vornik.managed=true"
 # Stop deps, keep state
 podman compose -f deps.compose.yaml down
 # Stop and wipe DB state
-podman compose -f deps.compose.yaml down -v
+podman compose -f deps.compose.yaml down
+podman volume rm vornik-postgres-data
 ```
+
+**Do not use `down -v` in this folder.** podman-compose names a project after its
+folder, so the database, scraper, gateway and trading stacks are one project. `down -v`
+on any of them deletes every volume of the project that no container uses. After a
+`down` of the database stack that includes `vornik-postgres-data`. The cluster
+(`cluster.compose.yaml`) is a project of its own and is not affected.
 
 ## Upgrading
 
@@ -229,7 +289,7 @@ Anything more serious should go through the Helm chart in
 | Agents never start | agent image missing on host podman | `make build-agent`, or set `AGENT_IMAGE` to a reachable fully-qualified ref |
 | Daemon stops after logout | lingering not enabled | `loginctl enable-linger "$USER"` |
 | UI shows empty project list | registry not seeded | check `~/.config/vornik/configs/projects/` exists |
-| `CREATE EXTENSION vector` errors on first boot | switched from plain postgres mid-flight | wipe the volume: `podman compose -f deps.compose.yaml down -v` then restart |
+| `CREATE EXTENSION vector` errors on first boot | switched from plain postgres mid-flight | wipe the volume: `podman compose -f deps.compose.yaml down`, then `podman volume rm vornik-postgres-data`, then restart |
 
 ## Role-specialized cluster (clustering)
 
@@ -255,10 +315,10 @@ Anything more serious should go through the Helm chart in
   │  vornik-worker (full image, profile: worker)          ← dmz + trusted
   │  - scheduler + executor (Podman) + all singleton leases             │
   │  - mTLS relay-ingress on :8443 (webhook events from DMZ)            │
-  │  - data-plane API on :8082 (host port)                              │
+  │  - data-plane API and console on :8082 (host port)                  │
   │                                                                      │
   │  vornik-ui (thin image, profile: ui)                                 │
-  │  - serves /ui + data-plane/control API on :8081 (host port)         │
+  │  - serves /ui on :8081 (host port); no API                          │
   │  - full DB access; no scheduler/executor/leases                     │
   │                                                                      │
   │  postgres (pgvector:pg16)                                            │
@@ -304,14 +364,28 @@ No Postgres port is ever exposed to the DMZ — the webhook tier is fully statel
 
    ```bash
    cp deployments/podman/.env.example deployments/podman/.env
-   # edit .env — set VORNIK_CHAT_API_KEY and CHAT_MODEL at minimum
+   chmod 600 deployments/podman/.env
+   # edit .env: set POSTGRES_PASSWORD, CLUSTER_API_KEY, VORNIK_EULA_ACCEPTED_HASH,
+   # VORNIK_CHAT_API_KEY and CHAT_MODEL
    ```
+
+   Clustering is part of the Enterprise Edition. Build both images with `make docker-build`; the
+   daemon in them starts only with the licence accepted, and `.env` says how.
+
+   The cluster does not start without `POSTGRES_PASSWORD` and `CLUSTER_API_KEY`; the
+   file says how to make them. `CLUSTER_API_KEY` is the admin key of the console and
+   the API. Sign in to the console with it: port 8082 has all pages. Port 8081, the
+   `ui` node, has no API and runs no task, so live pages, set-up and pausing a task
+   need a [reverse proxy with these routes](../../docs/public/guides/clustering.md#one-address-for-the-console).
 
 ### Bring up
 
 ```bash
 cd deployments/podman
 podman-compose -f cluster.compose.yaml up -d
+
+# Remove it; -v deletes the cluster's data, and only the cluster's
+podman-compose -f cluster.compose.yaml down -v
 ```
 
 ### Verify network segmentation
@@ -338,9 +412,14 @@ podman exec vornik-cluster-webhook \
 podman exec vornik-cluster-worker vornikctl cluster status
 
 # Per-node self-check
-podman exec vornik-cluster-ui      vornikctl doctor
 podman exec vornik-cluster-worker  vornikctl doctor
-podman exec vornik-cluster-webhook vornikctl doctor feature cluster
+```
+
+Only the worker serves the API that `vornikctl` calls. The console and webhook nodes appear in
+`cluster status`; their own health is `/readyz`:
+
+```bash
+curl -s localhost:8081/readyz; curl -s localhost:8083/readyz
 ```
 
 ### Host ports (cluster compose)
@@ -348,10 +427,12 @@ podman exec vornik-cluster-webhook vornikctl doctor feature cluster
 | Service | Default host port | Purpose |
 |---|---|---|
 | `postgres` | 5433 | DB debugging (psql/pgAdmin) — change via `CLUSTER_POSTGRES_PORT` |
-| `vornik-ui` | 8081 | UI + API — change via `CLUSTER_UI_PORT` |
-| `vornik-worker` | 8082 | Worker API — change via `CLUSTER_WORKER_API_PORT` |
-| `vornik-worker` | 8443 | mTLS relay-ingress — change via `CLUSTER_WORKER_RELAY_PORT` |
+| `vornik-ui` | 8081 | Console without the API — change via `CLUSTER_UI_PORT` |
+| `vornik-worker` | 8082, this host only | API and the whole console — change via `CLUSTER_WORKER_API_PORT` |
+| `vornik-worker` | 8443, this host only | mTLS relay-ingress — change via `CLUSTER_WORKER_RELAY_PORT` |
 | `vornik-webhook` | 8083 | Public webhook ingress — change via `CLUSTER_WEBHOOK_PORT` |
+
+`CLUSTER_WORKER_BIND=0.0.0.0` opens the worker's two ports to the network.
 
 These default to different ports than the single-node compose (8080/5432) so both can run on the same host simultaneously.
 

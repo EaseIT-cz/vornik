@@ -15,6 +15,12 @@ func (h *DoctorHandlers) SetAgentSecretStore(repo persistence.AgentSecretReposit
 	h.agentSecrets, h.agentSecretKeyPath = repo, keyPath
 }
 
+// SetSignInsOpened wires the count of stored MCP sign-ins and of those that the
+// given key opens.
+func (h *DoctorHandlers) SetSignInsOpened(fn func(ctx context.Context, key []byte) (total, opened int, err error)) {
+	h.signInsOpened = fn
+}
+
 // checkSecretStoreKey reports whether the stored agent credentials can be
 // opened. A missing or wrong key while rows exist is an ERROR naming the key
 // path, never a "missing secret" further down the line (plan Review Focus 2).
@@ -49,6 +55,42 @@ func (h *DoctorHandlers) checkSecretStoreKey(ctx context.Context, _ bool) Doctor
 		masked = "; until then the operator credentials resolve from the environment only, so MCP servers that need one stay unregistered"
 	}
 	key, kerr := secretstore.LoadKey(h.agentSecretKeyPath)
+	out := h.checkAgentSecretsKey(ctx, n, what, masked, key, kerr)
+	return h.addSignInsKey(ctx, out, key, kerr)
+}
+
+// addSignInsKey adds the MCP sign-ins to the check: they are sealed under the
+// same key and may be all that an installation stores (GitHub #1507).
+func (h *DoctorHandlers) addSignInsKey(ctx context.Context, out DoctorCheck, key []byte, kerr error) DoctorCheck {
+	if h.signInsOpened == nil {
+		return out
+	}
+	total, opened, err := h.signInsOpened(ctx, key)
+	worse := func(status, msg string) DoctorCheck {
+		if out.Status == "OK" || status == "ERROR" {
+			out.Status = status
+		}
+		out.Message += "; " + msg
+		return out
+	}
+	const remedy = "restore the key from a backup, or disconnect and connect these servers again"
+	switch {
+	case err != nil:
+		return worse("WARNING", "could not check the MCP sign-ins: "+err.Error())
+	case total == 0:
+		return out
+	case opened == total:
+		return worse("OK", fmt.Sprintf("key opens all %d MCP sign-in(s)", total))
+	case kerr != nil:
+		return worse("ERROR", fmt.Sprintf("%d MCP sign-in(s) stored but the key at %s is missing or unreadable: %s", total, h.agentSecretKeyPath, remedy))
+	default:
+		return worse("ERROR", fmt.Sprintf("the key at %s does not open %d of %d MCP sign-in(s): %s", h.agentSecretKeyPath, total-opened, total, remedy))
+	}
+}
+
+// checkAgentSecretsKey is the check's part for the n stored credentials.
+func (h *DoctorHandlers) checkAgentSecretsKey(ctx context.Context, n int, what, masked string, key []byte, kerr error) DoctorCheck {
+	const name = "secret_store_key"
 	if n == 0 {
 		// doctor-vacuous: the check ran and counted zero stored credentials, so
 		// there is nothing a missing key could make unreadable.

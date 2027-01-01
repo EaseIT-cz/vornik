@@ -55,7 +55,7 @@ func callTool(t *testing.T, srv *Server, raw, tool string, args map[string]any) 
 }
 
 func TestBrokerProjectToolAllowlist_ExactSetBothDirections(t *testing.T) {
-	want := []string{"cancel", "catalog", "daemon_log", "delegate", "doctor", "list", "list_artifacts", "read_artifact", "result", "status", "subscribe", "task_explain", "task_logs", "unsubscribe", "whoami"}
+	want := []string{"cancel", "catalog", "daemon_log", "delegate", "doctor", "list", "list_artifacts", "list_schedules", "propose_schedule", "read_artifact", "remove_schedule", "result", "status", "subscribe", "task_explain", "task_logs", "unsubscribe", "whoami"}
 	var got []string
 	for k := range brokerProjectTools {
 		got = append(got, k)

@@ -17,13 +17,9 @@ import (
 type memCorrector struct {
 	refuted         []memory.RefutedChunk
 	refuteErr       error
-	insertErr       error
 	lastRefuteClaim string
 	lastRefuteMax   int
-	lastInsertText  string
-	lastInsertProj  string
 	lastRefuteProj  string
-	insertedChunkID string
 
 	// memory_forget stub state.
 	forgetResult   *memory.RefutedChunk
@@ -41,17 +37,6 @@ func (m *memCorrector) RefuteByClaim(_ context.Context, projectID, claim string,
 	}
 	return m.refuted, nil
 }
-func (m *memCorrector) InsertCorrection(_ context.Context, projectID, content, _ string) (string, error) {
-	m.lastInsertProj = projectID
-	m.lastInsertText = content
-	if m.insertErr != nil {
-		return "", m.insertErr
-	}
-	if m.insertedChunkID == "" {
-		m.insertedChunkID = "chunk_corr_1"
-	}
-	return m.insertedChunkID, nil
-}
 func (m *memCorrector) ForgetByID(_ context.Context, projectID, chunkID string) (*memory.RefutedChunk, error) {
 	m.lastForgetProj = projectID
 	m.lastForgetID = chunkID
@@ -61,17 +46,21 @@ func (m *memCorrector) ForgetByID(_ context.Context, projectID, chunkID string) 
 	return m.forgetResult, nil
 }
 
-// newTestExecutor returns a ToolExecutor wired with just the
-// minimal surface memory_correct needs.
+// newTestExecutor returns a ToolExecutor for a conversation that may write
+// memory (sharedCtx), with a writer that keeps every correction.
 func newTestExecutor(c MemoryCorrector) *ToolExecutor {
 	return &ToolExecutor{
 		memoryCorrector: c,
-		logger:          zerolog.Nop(),
+		memoryWrite:     &stubMemoryWriteGate{allow: map[string]bool{testMemChannel + "|" + testMemSession: true}},
+		chatMemory: &fakeChatMemoryWriter{result: memory.ChatMemoryIngestResult{
+			ArtifactID: "chatcorrection_1", ChunkIDs: []string{"chunk_corr_1"}, Stats: memory.IngestStats{Admitted: 1},
+		}},
+		logger: zerolog.Nop(),
 	}
 }
 
 // TestMemoryCorrect_HappyPath — three matching chunks land
-// refuted; the correction lands as a new verified chunk. The
+// refuted; the correction lands as a new chunk. The
 // tool output must mention both side effects so the LLM relays
 // them to the operator.
 func TestMemoryCorrect_HappyPath(t *testing.T) {
@@ -84,7 +73,7 @@ func TestMemoryCorrect_HappyPath(t *testing.T) {
 	te := newTestExecutor(c)
 	args := `{"wrong_claim":"Alice was born in 1985","correction":"Alice was born in 1990.","project_id":"family","max_refutes":5}`
 
-	res := te.memoryCorrect(context.Background(), args, "family", nil)
+	res := te.memoryCorrect(sharedCtx(), args, "family", []string{"*"})
 	body := res.Content
 	for _, want := range []string{
 		"Refuted 2 memory chunk",
@@ -101,11 +90,14 @@ func TestMemoryCorrect_HappyPath(t *testing.T) {
 	if c.lastRefuteClaim != "Alice was born in 1985" {
 		t.Errorf("wrong_claim passthrough: %q", c.lastRefuteClaim)
 	}
-	if c.lastInsertText != "Alice was born in 1990." {
-		t.Errorf("correction passthrough: %q", c.lastInsertText)
+	if got := te.chatMemory.(*fakeChatMemoryWriter).corrections; len(got) != 1 || got[0] != "family|Alice was born in 1990." {
+		t.Errorf("correction passthrough: %q", got)
 	}
-	if c.lastRefuteProj != "family" || c.lastInsertProj != "family" {
-		t.Errorf("project passthrough wrong: refute=%q insert=%q", c.lastRefuteProj, c.lastInsertProj)
+	if c.lastRefuteProj != "family" {
+		t.Errorf("project passthrough wrong: refute=%q", c.lastRefuteProj)
+	}
+	if strings.Contains(body, "verified,") && !strings.Contains(body, "not verified") {
+		t.Errorf("the reply calls a model's words verified: %s", body)
 	}
 	if c.lastRefuteMax != 5 {
 		t.Errorf("max_refutes passthrough: %d", c.lastRefuteMax)
@@ -122,7 +114,7 @@ func TestMemoryCorrect_NoMatchesStillInsertsCorrection(t *testing.T) {
 	te := newTestExecutor(c)
 	args := `{"wrong_claim":"unknown fact","correction":"Alice's real birthday is 1990-05-12.","project_id":"family"}`
 
-	res := te.memoryCorrect(context.Background(), args, "family", nil)
+	res := te.memoryCorrect(sharedCtx(), args, "family", []string{"*"})
 	body := res.Content
 	if !strings.Contains(body, "nothing was down-weighted") {
 		t.Errorf("missing no-match notice: %s", body)
@@ -148,7 +140,7 @@ func TestMemoryCorrect_RejectsMissingArgs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.args, func(t *testing.T) {
-			res := te.memoryCorrect(context.Background(), tc.args, "family", nil)
+			res := te.memoryCorrect(sharedCtx(), tc.args, "family", []string{"*"})
 			if !strings.Contains(res.Content, tc.wantMsg) {
 				t.Errorf("body = %q, want substring %q", res.Content, tc.wantMsg)
 			}
@@ -156,28 +148,61 @@ func TestMemoryCorrect_RejectsMissingArgs(t *testing.T) {
 	}
 }
 
-// TestMemoryCorrect_PartialFailureReports — refute succeeds,
-// insert errors. The tool MUST report both states so the LLM
-// can warn the user "I refuted the bad chunks but didn't store
-// the correction — please repeat".
-func TestMemoryCorrect_PartialFailureReports(t *testing.T) {
-	c := &memCorrector{
-		refuted: []memory.RefutedChunk{
-			{ID: "chunk_a", SourceName: "x", Preview: "wrong", Score: 0.5},
-		},
-		insertErr: errors.New("DB connection lost"),
-	}
+// The correction is stored first: when the refute then fails, the tool says
+// that both facts can still surface.
+func TestMemoryCorrect_RefuteFailureReports(t *testing.T) {
+	c := &memCorrector{refuteErr: errors.New("DB connection lost")}
 	te := newTestExecutor(c)
-	args := `{"wrong_claim":"x","correction":"y","project_id":"family"}`
-	res := te.memoryCorrect(context.Background(), args, "family", nil)
-	for _, want := range []string{
-		"Refuted 1 chunk",
-		"insert failed",
-		"DB connection lost",
-	} {
+	res := te.memoryCorrect(sharedCtx(), `{"wrong_claim":"x","correction":"y","project_id":"family"}`, "family", []string{"*"})
+	for _, want := range []string{"chunk_corr_1", "could not be marked", "DB connection lost"} {
 		if !strings.Contains(res.Content, want) {
 			t.Errorf("missing %q in body: %s", want, res.Content)
 		}
+	}
+}
+
+// GitHub #1703 (security audit #1697): a chat turn could write a "verified
+// operator correction" and retire facts from any conversation, also one the
+// operator never let write memory. Both tools now ask the grant remember asks.
+func TestMemoryCorrectAndForget_NeedTheMemoryWriteGrant_1703(t *testing.T) {
+	ungranted := WithOperatorID(WithCallSiteForTest(context.Background(), "telegram", "42"), testMemOperator)
+	noChannel := WithOperatorID(context.Background(), testMemOperator)
+	for name, ctx := range map[string]context.Context{"channel without the grant": ungranted, "no channel": noChannel} {
+		t.Run(name, func(t *testing.T) {
+			c := &memCorrector{forgetResult: &memory.RefutedChunk{ID: "chunk_a"}}
+			te := newTestExecutor(c)
+			res := te.memoryCorrect(ctx, `{"wrong_claim":"x","correction":"y"}`, "family", []string{"*"})
+			if res.Content != rememberUnavailable {
+				t.Errorf("memory_correct = %q, want the refusal of remember", res.Content)
+			}
+			res = te.memoryForget(ctx, `{"chunk_id":"chunk_a"}`, "family", []string{"*"})
+			if res.Content != forgetUnavailable {
+				t.Errorf("memory_forget = %q, want a refusal", res.Content)
+			}
+			if c.lastRefuteClaim != "" || c.lastForgetID != "" || len(te.chatMemory.(*fakeChatMemoryWriter).corrections) != 0 {
+				t.Error("memory was changed from a conversation without the grant")
+			}
+		})
+	}
+}
+
+// GitHub #1703: a correction the gates did not keep (a duplicate, a secret
+// dump) leaves the old fact alone, and one that nobody can be named for is not
+// taken at all.
+func TestMemoryCorrect_NothingChangesWhenTheCorrectionIsNotKept_1703(t *testing.T) {
+	c := &memCorrector{refuted: []memory.RefutedChunk{{ID: "chunk_a"}}}
+	te := newTestExecutor(c)
+	te.chatMemory = &fakeChatMemoryWriter{} // admits nothing
+	args := `{"wrong_claim":"x","correction":"y"}`
+	if res := te.memoryCorrect(sharedCtx(), args, "family", []string{"*"}); !strings.Contains(res.Content, "Nothing was kept") {
+		t.Errorf("body = %q", res.Content)
+	}
+	nobody := WithCallSiteForTest(context.Background(), testMemChannel, testMemSession)
+	if res := newTestExecutor(c).memoryCorrect(nobody, args, "family", []string{"*"}); !strings.Contains(res.Content, "Nothing was changed") {
+		t.Errorf("body without a speaker = %q", res.Content)
+	}
+	if c.lastRefuteClaim != "" {
+		t.Error("the old fact was refuted although the correction was not stored")
 	}
 }
 
@@ -186,7 +211,7 @@ func TestMemoryCorrect_PartialFailureReports(t *testing.T) {
 // returns a clean "not enabled" message rather than 500-ing.
 func TestMemoryCorrect_DisabledMessage(t *testing.T) {
 	te := newTestExecutor(nil)
-	res := te.memoryCorrect(context.Background(),
+	res := te.memoryCorrect(sharedCtx(),
 		`{"wrong_claim":"x","correction":"y"}`, "family", nil)
 	if !strings.Contains(res.Content, "Memory correction is not enabled") {
 		t.Errorf("body = %q, want disabled notice", res.Content)
@@ -202,7 +227,7 @@ func TestMemoryCorrect_ScopedProjectRejected(t *testing.T) {
 	c := &memCorrector{}
 	te := newTestExecutor(c)
 	args := `{"wrong_claim":"x","correction":"y","project_id":"family"}`
-	res := te.memoryCorrect(context.Background(), args, "snake", []string{"snake"})
+	res := te.memoryCorrect(sharedCtx(), args, "snake", []string{"snake"})
 	if !strings.Contains(res.Content, "not permitted") &&
 		!strings.Contains(res.Content, "not allowed") {
 		t.Errorf("expected scope rejection; body=%s", res.Content)

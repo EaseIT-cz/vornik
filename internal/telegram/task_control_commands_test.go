@@ -22,8 +22,8 @@ func TestHandleTasksCmd_ListsRecent(t *testing.T) {
 		},
 	}
 	bot := makeBotWithTaskRepo(t, repo)
-	out := bot.handleTasksCmd(context.Background(), 0, []string{"/tasks"})
-	for _, want := range []string{"task-1", "task-2", "RUNNING", "FAILED", "/status task-1"} {
+	out := bot.handleTasksCmd(context.Background(), 0, 0, []string{"/tasks"})
+	for _, want := range []string{"task-1", "task-2", "Running", "Failed", "/status task-1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("/tasks output missing %q:\n%s", want, out)
 		}
@@ -46,7 +46,7 @@ func TestHandleStatusCmd_ShowsStatusAndStep(t *testing.T) {
 		},
 	}
 	out := bot.handleStatusCmd(context.Background(), 0, 0, []string{"/status", "task-9"})
-	for _, want := range []string{"task-9", "RUNNING", "summarise"} {
+	for _, want := range []string{"task-9", "Running", "summarise"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("/status output missing %q:\n%s", want, out)
 		}
@@ -91,7 +91,7 @@ func TestHandleCancelCmd(t *testing.T) {
 		}
 		bot := makeBotWithTaskRepo(t, repo)
 		out := bot.handleCancelCmd(context.Background(), 0, []string{"/cancel", "task-1"})
-		if !strings.Contains(out, "AWAITING_APPROVAL") || !strings.Contains(out, "does not act on") {
+		if !strings.Contains(out, "Waiting for approval") || !strings.Contains(out, "does not act on") {
 			t.Errorf("expected the status and the reason; got %q", out)
 		}
 	})
@@ -115,8 +115,8 @@ func TestHandleCancelCmd(t *testing.T) {
 		}
 		bot := makeBotWithTaskRepo(t, repo)
 		out := bot.handleCancelCmd(context.Background(), 0, []string{"/cancel", "task-1"})
-		if !strings.Contains(out, "already COMPLETED") || strings.Contains(out, "RUNNING") {
-			t.Errorf("expected the re-read status COMPLETED; got %q", out)
+		if !strings.Contains(out, "already Completed") || strings.Contains(out, "Running") {
+			t.Errorf("expected the re-read status Completed; got %q", out)
 		}
 	})
 }

@@ -442,3 +442,31 @@ func TestSwarmSave_ReloadErrorReportsConflict(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, 1, reloader.calls)
 }
+
+// GitHub #1428: the per-role editor does not show delegationAllowed; a save
+// keeps an explicit false, also when it clears the tools beside it.
+func TestSwarmSave1428_KeepsADeniedDelegation(t *testing.T) {
+	root := writeSwarmFixture(t)
+	path := filepath.Join(root, "swarms", "edit-swarm.md")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	edited := strings.Replace(string(raw), "      allowedTools: [\"file_read\", \"grep\"]\n", "      allowedTools: [\"file_read\", \"grep\"]\n      delegationAllowed: false\n", 1)
+	require.NotEqual(t, string(raw), edited)
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0o644))
+	server, _ := swarmEditServer(t, root)
+
+	form := url.Values{}
+	form.Set("displayName", "Editable Swarm")
+	form.Set("leadRole", "lead")
+	form.Set("rolePrompt_lead", "lead body")
+	form.Set("rolePrompt_coder", "coder body")
+	form.Set("roleDescription_lead", "Changed")
+	form.Set("roleAllowedTools_lead", "")
+	rec := httptest.NewRecorder()
+	server.SwarmSave(rec, postSwarmForm("edit-swarm", form), "edit-swarm")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	sw := server.projectReg.GetSwarm("edit-swarm")
+	assert.Equal(t, "Changed", sw.Roles[0].Description)
+	assert.True(t, sw.Roles[0].Permissions.DelegationDenied())
+	assert.Nil(t, sw.Roles[1].Permissions.DelegationAllowed)
+}

@@ -359,7 +359,7 @@ func resolveTargetSwarmID(skill *registry.SwarmSkill, configsDir string) (string
 // registry's project loader so any quirks of the on-disk shape
 // are handled in one place.
 func readProjectSwarmID(configsDir, projectID string) (string, error) {
-	projects, err := registry.LoadProjects(filepath.Join(configsDir, "projects"))
+	projects, err := registry.LoadProjects(configsDir)
 	if err != nil {
 		return "", fmt.Errorf("load projects: %w", err)
 	}

@@ -59,6 +59,8 @@ type Repository struct {
 	// deployment-level policy, not a per-query one, and because the
 	// over-fetch it implies has to reach the SQL.
 	recency RecencyConfig
+	// perArm is memory.search_candidates_per_arm; 0 means perArmCandidateCap.
+	perArm int
 }
 
 // NewRepository creates a new Repository.
@@ -90,6 +92,57 @@ func (r *Repository) SetRecencyConfig(cfg RecencyConfig) {
 	}
 }
 
+// SetCandidatesPerArm sets how many chunks each arm of a hybrid search may
+// contribute (GitHub #1318). 0 keeps perArmCandidateCap; internal/config
+// refuses anything outside 20 to 200. Nil-safe.
+func (r *Repository) SetCandidatesPerArm(n int) {
+	if r != nil {
+		r.perArm = n
+	}
+}
+
+func (r *Repository) candidatesPerArm() int {
+	if r == nil || r.perArm <= 0 {
+		return perArmCandidateCap
+	}
+	return r.perArm
+}
+
+// widenedArms reports whether the operator raised the candidates per arm.
+func (r *Repository) widenedArms() bool { return r.candidatesPerArm() > perArmCandidateCap }
+
+// fetchRows is how many rows a hybrid statement returns for limit.
+func (r *Repository) fetchRows(limit int) int {
+	return overFetchLimit(limit, r.recency, r.candidatesPerArm())
+}
+
+// queryHybrid runs a hybrid statement with settings that hold for it alone. The
+// caller defers done, which closes the rows.
+//
+// jit is off: PostgreSQL compiled the statement anew for each search, which took
+// 0.7 s of 2.2 to 3.3 s on a project of 401,216 chunks and saved less (#1633).
+//
+// An HNSW index scan yields at most hnsw.ef_search rows (40 unless set), fewer
+// after the filters, so a raised candidates-per-arm raises it too.
+func (r *Repository) queryHybrid(ctx context.Context, query string, args ...any) (rows *sql.Rows, done func(), err error) {
+	settings := "SET LOCAL jit = off"
+	if r.widenedArms() {
+		settings += fmt.Sprintf("; SET LOCAL hnsw.ef_search = %d", 2*r.candidatesPerArm())
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = tx.ExecContext(ctx, settings); err == nil {
+		rows, err = tx.QueryContext(ctx, query, args...)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, nil, err
+	}
+	return rows, func() { _ = rows.Close(); _ = tx.Rollback() }, nil
+}
+
 // SetLogger wires repository-level degraded-search logs. Nil-safe so tests and
 // disabled memory setups can call it without scaffolding.
 func (r *Repository) SetLogger(l zerolog.Logger) {
@@ -117,8 +170,8 @@ func (r *Repository) pgvectorAvailable(ctx context.Context) bool {
 //
 // Refuses the whole batch with ErrDamagedText when any chunk's content is
 // damaged text (GitHub #389, memory-ingest-paths.md §8.2b "structural
-// floor"): this and insertOperatorCorrection are the only writers of
-// project_memory_chunks, so a future caller inherits the guard.
+// floor"): this is the only writer of project_memory_chunks (GitHub #1703
+// removed the second one), so a future caller inherits the guard.
 func (r *Repository) UpsertChunks(ctx context.Context, chunks []MemoryChunk) error {
 	if len(chunks) == 0 {
 		return nil
@@ -871,15 +924,18 @@ func (r *Repository) SampleChunksForViz(ctx context.Context, projectID string, a
 		limit = 2000
 	}
 
-	cols := "id, source_name, COALESCE(content_title, ''), content_class, COALESCE(validation_status, 'unverified'), COALESCE(producer_role, ''), substring(content, 1, 600), char_length(content)"
+	cols := "c.id, c.source_name, COALESCE(c.content_title, ''), c.content_class, COALESCE(c.validation_status, 'unverified'), COALESCE(c.producer_role, ''), substring(c.content, 1, 600), char_length(c.content)"
 	embedFilter := ""
 	if withEmbedding {
-		cols += ", embedding::text"
+		cols += ", c.embedding::text"
 		embedFilter = "AND embedding IS NOT NULL"
 	}
 
+	// The ids are picked first: sorting every chunk of a large project with its
+	// text and vector wrote gigabytes to disk and outlasted the page (#1580).
 	q := `
-		SELECT ` + cols + `
+		WITH picked AS MATERIALIZED (
+		SELECT id
 		FROM project_memory_chunks
 		WHERE project_id = $1
 		  AND lifecycle_state = 'published'
@@ -888,7 +944,9 @@ func (r *Repository) SampleChunksForViz(ctx context.Context, projectID string, a
 		  AND ` + epochVisibleSQL("epoch_id", "$2") + `
 		  ` + embedFilter + `
 		ORDER BY random()
-		LIMIT $3`
+		LIMIT $3)
+		SELECT ` + cols + `
+		FROM picked JOIN project_memory_chunks c ON c.id = picked.id`
 
 	rows, err := r.db.QueryContext(ctx, q, projectID, pqStringArray(activeEpochs), limit)
 	if err != nil {
@@ -1003,15 +1061,12 @@ func (r *Repository) SupersedeBySameSource(ctx context.Context, projectID, conte
 		return 0, nil
 	}
 	stem, ext := splitSourceNameForSupersede(sourceName)
-	// LIKE pattern: {stem}-________-____{ext} matches the
-	// 8-digit date + 4-hex-id disambig suffix. The legacy form
-	// {stem}{ext} is matched via the OR exact-equal branch so
-	// chunks indexed before the 2026-05-16 disambig roll-out
-	// still supersede correctly when a re-run lands. Trailing
-	// '%' is NOT used — the disambig suffix is fixed-length so
-	// the wildcard count gives an exact-shape match without
-	// over-matching unrelated names sharing the stem.
-	likePattern := stem + "-________-____" + ext
+	// The same rule as splitSourceNameForSupersede: 8 digits and 4 lowercase
+	// hex characters, and the name itself literally. A LIKE pattern took any
+	// character in the slot and "_" or "%" of the name as wildcards, so
+	// notes.md also retired notes-security-plan.md. The exact-equal branch
+	// catches names without a suffix.
+	suffixed := "^" + regexp.QuoteMeta(stem) + "-[0-9]{8}-[0-9a-f]{4}" + regexp.QuoteMeta(ext) + "$"
 	legacyExact := stem + ext
 	// Supersession is scoped to the same task_id so that independent
 	// tasks writing the same filename (e.g. two different research.md
@@ -1032,10 +1087,10 @@ func (r *Repository) SupersedeBySameSource(ctx context.Context, projectID, conte
 		  AND content_class = $2
 		  AND task_id       = $3
 		  AND artifact_id  != $4
-		  AND (source_name = $5 OR source_name LIKE $6)
+		  AND (source_name = $5 OR source_name ~ $6)
 		  AND validation_status NOT IN ('superseded','refuted','legacy')
 		  AND `+unverifiedNeverRetiresVerified("$4")+`
-	`, projectID, contentClass, taskID, newArtifactID, legacyExact, likePattern, epochID)
+	`, projectID, contentClass, taskID, newArtifactID, legacyExact, suffixed, epochID)
 	if err != nil {
 		return 0, err
 	}
@@ -1374,7 +1429,7 @@ func (r *Repository) SupersedeMissingDocument(ctx context.Context, projectID, re
 }
 
 // splitSourceNameForSupersede separates an artifact source_name
-// into (stem, ext) for the supersession LIKE pattern. If the
+// into (stem, ext) for the supersession match. If the
 // name already carries the -YYYYMMDD-XXXX disambig suffix, the
 // suffix is stripped so the match catches both legacy chunks
 // (un-suffixed) and prior disambig'd chunks (suffixed but for a
@@ -2168,11 +2223,29 @@ func (r *Repository) HybridSearch(ctx context.Context, projectID string, queryVe
 
 	vecLit := vectorLiteral(queryVec)
 	relaxedQueryText := relaxedFTSQueryText(queryText)
-	// utility_score boost is multiplicative: base RRF * (1 + utility).
-	// utility ∈ [0,1] from UtilityScorer's per-project normalisation,
-	// so the maximum boost is 2×. Chunks the corpus actively uses
-	// climb the ranking without overwhelming raw relevance signal.
-	query := `
+	query := r.hybridSearchSQL(projectID)
+
+	rows, done, err := r.queryHybrid(ctx, query, projectID, queryText, r.fetchRows(limit), vecLit, relaxedQueryText)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err // the caller has gone: a fallback would run for nobody (#1633)
+		}
+		// Degrade gracefully — pgvector ops may fail if the extension was
+		// removed after startup detection.
+		r.logSearchDegrade(projectID, queryText, err, false, queryVec, "keyword")
+		return r.KeywordSearch(ctx, projectID, queryText, limit)
+	}
+	defer done()
+	return r.finishFused(ctx, rows, projectID, limit)
+}
+
+// hybridSearchSQL is HybridSearch's statement. Like its two siblings it joins
+// the arms first and then reads those chunks by id: starting from the chunks
+// table reads every project's chunks for at most 40 candidates (#1633).
+func (r *Repository) hybridSearchSQL(projectID string) string {
+	perArm := strconv.Itoa(r.candidatesPerArm())
+	// Nothing writes utility_score (GitHub #1318), so its factor is 1.
+	return `
 WITH q AS (
     SELECT websearch_to_tsquery('vornik_english', $2) AS strict_q,
            websearch_to_tsquery('vornik_english', $5) AS relaxed_q
@@ -2183,7 +2256,7 @@ semantic AS (
     WHERE project_id = $1 AND embedding IS NOT NULL
       AND validation_status NOT IN ('refuted','superseded')
       AND ` + r.expiryClause(projectID, "") + " AND " + persistence.ChunkNotRestrictedSQL("project_memory_chunks.id") + `
-    ORDER BY embedding <=> $4::vector, id LIMIT 20
+    ORDER BY embedding <=> $4::vector, id LIMIT ` + perArm + `
 ),
 keyword AS (
     SELECT id, row_number() OVER (
@@ -2196,7 +2269,7 @@ keyword AS (
     WHERE project_id = $1 AND (tsv @@ q.strict_q OR tsv @@ q.relaxed_q)
       AND validation_status NOT IN ('refuted','superseded')
       AND ` + r.expiryClause(projectID, "") + " AND " + persistence.ChunkNotRestrictedSQL("project_memory_chunks.id") + `
-    LIMIT 20
+    LIMIT ` + perArm + `
 )
 SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
        (COALESCE(1.0/(60 + s.rank), 0) + COALESCE(1.0/(60 + k.rank), 0))
@@ -2206,22 +2279,10 @@ SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
        -- Every search statement projects repo_scope, so every hit carries
        -- its scope (GitHub #368; design_record counts by it).
        COALESCE(c.repo_scope, '') AS repo_scope
-FROM project_memory_chunks c
-LEFT JOIN semantic s ON s.id = c.id
-LEFT JOIN keyword  k ON k.id = c.id
-WHERE s.id IS NOT NULL OR k.id IS NOT NULL
+FROM semantic s
+FULL JOIN keyword k ON k.id = s.id
+JOIN project_memory_chunks c ON c.id = COALESCE(s.id, k.id)
 ORDER BY score DESC, c.id LIMIT $3`
-
-	rows, err := r.db.QueryContext(ctx, query, projectID, queryText, overFetchLimit(limit, r.recency), vecLit, relaxedQueryText)
-	if err != nil {
-		// Degrade gracefully — pgvector ops may fail if the extension was
-		// removed after startup detection.
-		r.logSearchDegrade(projectID, queryText, err, false, queryVec, "keyword")
-		return r.KeywordSearch(ctx, projectID, queryText, limit)
-	}
-	defer func() { _ = rows.Close() }()
-
-	return r.finishSearch(rows, projectID, limit)
 }
 
 // hybridSearchTemporal is the no-epoch sibling of HybridSearchWithEpochs;
@@ -2239,14 +2300,16 @@ func (r *Repository) hybridSearchTemporal(ctx context.Context, projectID string,
 	scopeClause := sf.sql(7)
 	query := r.hybridSearchTemporalSQL(projectID, scopeClause)
 
-	rows, err := r.db.QueryContext(ctx, query, projectID, queryText, overFetchLimit(limit, r.recency), vecLit, nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
+	rows, done, err := r.queryHybrid(ctx, query, projectID, queryText, r.fetchRows(limit), vecLit, nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err // the caller has gone: a fallback would run for nobody (#1633)
+		}
 		r.logSearchDegrade(projectID, queryText, err, false, queryVec, "keyword")
 		return r.keywordSearchTemporal(ctx, projectID, queryText, limit, fromDate, toDate, sf)
 	}
-	defer func() { _ = rows.Close() }()
-
-	return r.finishSearch(rows, projectID, limit)
+	defer done()
+	return r.finishFused(ctx, rows, projectID, limit)
 }
 
 // hybridSearchTemporalSQL is hybridSearchTemporal's statement; scopeClause is its scope and authority fragment, parameter $7 (extracted so the search function stays within funlen, #550).
@@ -2265,7 +2328,7 @@ semantic AS (
       AND ($5::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $5::timestamptz)
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $6::timestamptz)
       %[1]s
-    ORDER BY embedding <=> $4::vector, id LIMIT 20
+    ORDER BY embedding <=> $4::vector, id LIMIT %[2]d
 ),
 keyword AS (
     SELECT id, row_number() OVER (
@@ -2281,7 +2344,7 @@ keyword AS (
       AND ($5::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $5::timestamptz)
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $6::timestamptz)
       %[1]s
-    LIMIT 20
+    LIMIT %[2]d
 )
 SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
        (COALESCE(1.0/(60 + s.rank), 0) + COALESCE(1.0/(60 + k.rank), 0))
@@ -2310,11 +2373,10 @@ SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
               AND COALESCE(n.artifact_id, n.source_name) <> COALESCE(c.artifact_id, c.source_name)
               AND (n.created_at, n.id) > (c.created_at, c.id)
        ) ELSE false END AS series_superseded
-FROM project_memory_chunks c
-LEFT JOIN semantic s ON s.id = c.id
-LEFT JOIN keyword  k ON k.id = c.id
-WHERE s.id IS NOT NULL OR k.id IS NOT NULL
-ORDER BY score DESC, c.id LIMIT $3`, scopeClause)
+FROM semantic s
+FULL JOIN keyword k ON k.id = s.id
+JOIN project_memory_chunks c ON c.id = COALESCE(s.id, k.id)
+ORDER BY score DESC, c.id LIMIT $3`, scopeClause, r.candidatesPerArm())
 }
 
 // epochVisibleSQL is the epoch half of every epoch-aware search filter
@@ -2370,13 +2432,16 @@ func (r *Repository) HybridSearchWithEpochsFiltered(ctx context.Context, project
 	relaxedQueryText := relaxedFTSQueryText(queryText)
 	query := r.hybridSearchWithEpochsSQL(projectID, scopeClause)
 
-	rows, err := r.db.QueryContext(ctx, query, projectID, queryText, overFetchLimit(limit, r.recency), vecLit, pqStringArray(activeEpochs), nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
+	rows, done, err := r.queryHybrid(ctx, query, projectID, queryText, r.fetchRows(limit), vecLit, pqStringArray(activeEpochs), nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err // the caller has gone: a fallback would run for nobody (#1633)
+		}
 		r.logSearchDegrade(projectID, queryText, err, epochsEnabled, queryVec, "keyword")
 		return r.keywordSearchWithEpochsTemporal(ctx, projectID, queryText, limit, activeEpochs, fromDate, toDate, sf)
 	}
-	defer func() { _ = rows.Close() }()
-	return r.finishSearch(rows, projectID, limit)
+	defer done()
+	return r.finishFused(ctx, rows, projectID, limit)
 }
 
 // hybridSearchWithEpochsSQL is HybridSearchWithEpochsFiltered's statement; scopeClause is its scope and authority fragment, parameter $8 (extracted so the search function stays within funlen, #550).
@@ -2397,7 +2462,7 @@ semantic AS (
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $6::timestamptz)
       AND ($7::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $7::timestamptz)
       %[1]s
-    ORDER BY embedding <=> $4::vector, id LIMIT 20
+    ORDER BY embedding <=> $4::vector, id LIMIT %[2]d
 ),
 keyword AS (
     SELECT id, row_number() OVER (
@@ -2415,7 +2480,7 @@ keyword AS (
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $6::timestamptz)
       AND ($7::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $7::timestamptz)
       %[1]s
-    LIMIT 20
+    LIMIT %[2]d
 )
 SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
        (COALESCE(1.0/(60 + s.rank), 0) + COALESCE(1.0/(60 + k.rank), 0))
@@ -2444,11 +2509,10 @@ SELECT c.id, c.project_id, COALESCE(c.task_id,''), c.source_name, c.content,
               AND COALESCE(n.artifact_id, n.source_name) <> COALESCE(c.artifact_id, c.source_name)
               AND (n.created_at, n.id) > (c.created_at, c.id)
        ) ELSE false END AS series_superseded
-FROM project_memory_chunks c
-LEFT JOIN semantic s ON s.id = c.id
-LEFT JOIN keyword  k ON k.id = c.id
-WHERE s.id IS NOT NULL OR k.id IS NOT NULL
-ORDER BY score DESC, c.id LIMIT $3`, scopeClause)
+FROM semantic s
+FULL JOIN keyword k ON k.id = s.id
+JOIN project_memory_chunks c ON c.id = COALESCE(s.id, k.id)
+ORDER BY score DESC, c.id LIMIT $3`, scopeClause, r.candidatesPerArm())
 }
 
 // nullableTime returns nil for a zero time.Time so the
@@ -2518,6 +2582,9 @@ WHERE c.project_id = $1 AND (c.tsv @@ q.strict_q OR c.tsv @@ q.relaxed_q)
 ORDER BY score DESC, c.id LIMIT $3`, strings.ReplaceAll(sf.sql(6), "repo_scope", "c.repo_scope"))
 	rows, err := r.db.QueryContext(ctx, q, projectID, queryText, limit, nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("full-text search: %w", err)
+		}
 		return r.substringSearchTemporal(ctx, projectID, queryText, limit, fromDate, toDate, sf)
 	}
 	defer func() { _ = rows.Close() }()
@@ -2575,6 +2642,9 @@ WHERE c.project_id = $1 AND (c.tsv @@ q.strict_q OR c.tsv @@ q.relaxed_q)
 ORDER BY score DESC, c.id LIMIT $3`, strings.ReplaceAll(sf.sql(7), "repo_scope", "c.repo_scope"))
 	rows, err := r.db.QueryContext(ctx, q, projectID, queryText, limit, pqStringArray(activeEpochs), nullableTime(fromDate), nullableTime(toDate), nullableString(sf.RepoScope), relaxedQueryText)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("full-text search: %w", err)
+		}
 		return r.substringSearchWithEpochsTemporal(ctx, projectID, queryText, limit, activeEpochs, fromDate, toDate, sf)
 	}
 	defer func() { _ = rows.Close() }()
@@ -2628,6 +2698,9 @@ ORDER BY score DESC, c.id LIMIT $3`
 
 	rows, err := r.db.QueryContext(ctx, q, projectID, queryText, limit, relaxedQueryText)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("full-text search: %w", err)
+		}
 		// Legacy KeywordSearch is unscoped (no repo_scope filter
 		// in its own query) — preserve that by passing empty
 		// repoScope + lenient strictScope. Callers needing scope
@@ -3703,6 +3776,16 @@ func (r *Repository) finishSearch(rows *sql.Rows, projectID string, limit int) (
 	return after, nil
 }
 
+// finishFused is finishSearch for a hybrid statement: it also records that the
+// scores are reciprocal-rank-fusion ones, a scale the keyword statements do not
+// share.
+func (r *Repository) finishFused(ctx context.Context, rows *sql.Rows, projectID string, limit int) ([]SearchResult, error) {
+	if obs := RetrievalObservationFromContext(ctx); obs != nil {
+		obs.Fused = true
+	}
+	return r.finishSearch(rows, projectID, limit)
+}
+
 // observeRecency emits the §5.7 signals. Best-effort and silent on failure: the
 // search already succeeded, and an analytics channel must never be able to fail
 // a query it only describes.
@@ -3718,7 +3801,7 @@ func (r *Repository) observeRecency(projectID string, before, after []SearchResu
 	if reordered > 0 {
 		r.metrics.RecencyReorderedTotal.WithLabelValues(projectID).Inc()
 	}
-	if overFetchLimit(limit, r.recency) < limit*r.recency.applyDefaults().OverFetchFactor {
+	if r.fetchRows(limit) < limit*r.recency.applyDefaults().OverFetchFactor {
 		r.metrics.RecencyPoolClippedTotal.WithLabelValues(projectID).Inc()
 	}
 	for i := range before {
@@ -3737,8 +3820,8 @@ func (r *Repository) writeRecencyTrace(projectID string, reordered, topShift, li
 	if r.traceSink == nil {
 		return
 	}
-	clipped := overFetchLimit(limit, r.recency) < limit*r.recency.applyDefaults().OverFetchFactor
-	blob, err := json.Marshal(recencyTraceParams(r.recency, limit, reordered, topShift, clipped))
+	clipped := r.fetchRows(limit) < limit*r.recency.applyDefaults().OverFetchFactor
+	blob, err := json.Marshal(recencyTraceParams(r.recency, r.fetchRows(limit), reordered, topShift, clipped))
 	if err != nil {
 		return
 	}

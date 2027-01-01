@@ -225,7 +225,7 @@ func TestTemplateConflict1015_ConflictWinsOverTheFieldRefusal(t *testing.T) {
 	if len(bodies) != 2 || bodies[1]["reasoning_effort"] != "low" || kwVar1015(bodies[1]) != true {
 		t.Fatalf("want a retry that keeps reasoning_effort and adds enable_thinking; got %v", bodies)
 	}
-	if reasoningRefused(srv.URL, "qwen4-35b") {
-		t.Fatal("the conflict was remembered as a field refusal")
+	if later := reasoningLevelToSend(srv.URL, "qwen4-35b", ReasoningEffortLow); later != ReasoningEffortLow {
+		t.Fatalf("the conflict was remembered as a refused level: later calls get %q", later)
 	}
 }

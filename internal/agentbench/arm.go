@@ -142,6 +142,12 @@ import (
 //	    its canonical form without the three learning switches, which the new
 //	    learning axis carries. Every key changes, so v12 journals do not
 //	    compare with v13 ones.
+//
+//	v14 (2026-12-04) — THE SERVING LAYER HAS ITS OWN HASH (§12.47, #1004). The
+//	    model, its endpoint and its limits left config_sha256 for
+//	    serving_sha256, part of the models axis, so a comparison that declares
+//	    models passes compare. The config hash changes, so v13 journals do
+//	    not compare with v14 ones.
 const HarnessVersion = "14"
 
 // ArmFields enumerates every axis that makes two agent-benchmark runs

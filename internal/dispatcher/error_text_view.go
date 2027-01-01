@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"encoding/json"
 
 	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/report"
@@ -48,4 +49,23 @@ func WithErrorTextScrubber(s report.LineScrubber) AgentOption {
 // the non-tool chat readers share (chatview.View, #497 L1).
 func (te *ToolExecutor) errorTextView(ctx context.Context) func(string) string {
 	return chatview.View(operatorViewFromContext(ctx), te.errorScrub)
+}
+
+// WithCredentialNote gives get_task_status and wait_for_task what a Telegram
+// chat may be told about a value the task issued for the person (GitHub
+// #1383). The note never holds the value, and is "" when there is nothing to
+// tell this chat.
+func WithCredentialNote(note func(ctx context.Context, chatID int64, taskID string) string) AgentOption {
+	return func(a *Agent) { a.credentialNote = note }
+}
+
+// withCredentialNote adds the note to a task tool's result.
+func (te *ToolExecutor) withCredentialNote(ctx context.Context, result ToolResult, argsJSON string, chatID int64) ToolResult {
+	var args struct {
+		TaskID string `json:"task_id"`
+	}
+	if te.credentialNote != nil && chatID != 0 && json.Unmarshal([]byte(argsJSON), &args) == nil && args.TaskID != "" {
+		result.Content += te.credentialNote(ctx, chatID, args.TaskID)
+	}
+	return result
 }

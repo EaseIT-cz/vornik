@@ -103,6 +103,7 @@ func runWebhookEvents(cmd *cobra.Command, args []string) error {
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "TIME\tSTATUS\tSOURCE\tEVENT ID\tTASK ID\tERROR")
+	defer noteCut(len(result.Events), webhookEventsLimit)
 	for _, event := range result.Events {
 		taskID := "-"
 		if event.TaskID != nil && *event.TaskID != "" {

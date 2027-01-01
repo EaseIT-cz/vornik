@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+
+	"vornik.io/vornik/internal/memory"
 )
 
 // GitHub #389 (memory-ingest-paths.md §8.2e): the operator sweep for damaged
@@ -84,20 +87,92 @@ func TestMemoryTextDamage_OnlyRefutedDamageIsOK(t *testing.T) {
 	require.Contains(t, c.Message, "1 of 2 chunks examined hold damaged text (0 live")
 }
 
-func TestMemoryTextDamage_DeadlineIsAWarningWithThePartialDenominator(t *testing.T) {
-	db := memoryChunksDB(t, [][4]string{
-		{"a", "plain", "unverified", "published"},
-		{"b", "plain", "unverified", "published"},
-	})
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	c := NewDoctorHandlers(db).checkMemoryTextDamage(ctx)
-	require.Equal(t, "WARNING", c.Status, "an unfinished scan is never OK: %s", c.Message)
-	require.Contains(t, c.Message, "examined 0 of", "the partial verdict publishes how much was examined")
+// onWait runs do when somebody starts to wait on the context, which verdict does
+// after it has joined a sweep. Without it the sweep could end before the join,
+// and verdict then rightly started a second one (the publish of 2027.1.0).
+type onWait struct {
+	context.Context
+	do func()
 }
 
-func TestMemoryTextDamage_PartialScanVerdict(t *testing.T) {
-	c := evaluateMemoryTextDamage(memoryTextDamageScan{Total: 10, Examined: 4}, true)
-	require.Equal(t, "WARNING", c.Status)
-	require.Contains(t, c.Message, "examined 4 of 10")
+func (c *onWait) Done() <-chan struct{} {
+	c.do()
+	return nil
+}
+
+// GitHub #1595: with 480,653 chunks the sweep never fitted its 10 seconds, so
+// the verdict changed from run to run (operator's host, 2026-12-28). A sweep
+// that is not ready goes on; the doctor joins it, and reports the last complete
+// one, with its date, until then.
+func TestMemoryTextDamage_AnUnfinishedSweepGoesOnAndIsJoined(t *testing.T) {
+	started, finish := make(chan struct{}, 4), make(chan memory.TextDamageScan)
+	s := &memoryTextDamageSweeps{budget: 20 * time.Millisecond, read: func(ctx context.Context) (memory.TextDamageScan, error) {
+		started <- struct{}{}
+		select {
+		case scan := <-finish:
+			return scan, nil
+		case <-ctx.Done():
+			return memory.TextDamageScan{}, ctx.Err()
+		}
+	}}
+
+	// The caller goes away; the sweep does not.
+	ctx, cancel := context.WithCancel(context.Background())
+	c := s.verdict(ctx)
+	cancel()
+	require.Equal(t, "WARNING", c.Status, "an unfinished first sweep is never OK: %s", c.Message)
+	require.Contains(t, c.Message, "run the doctor again")
+
+	// The next run joins the same sweep and has its verdict.
+	s.budget = 10 * time.Second
+	joined := &onWait{Context: context.Background(), do: func() {
+		go func() { finish <- memory.TextDamageScan{Total: 480653, Examined: 480653} }()
+	}}
+	c = s.verdict(joined)
+	require.Equal(t, "OK", c.Status, c.Message)
+	require.Contains(t, c.Message, "0 of 480653 chunks examined")
+	require.Len(t, started, 1, "one sweep served both runs")
+
+	// Later runs sweep again; while that is not ready, the last verdict stands, dated.
+	s.budget = 20 * time.Millisecond
+	c = s.verdict(context.Background())
+	require.Equal(t, "OK", c.Status, c.Message)
+	require.Contains(t, c.Message, "0 of 480653 chunks examined")
+	require.Contains(t, c.Message, "complete sweep of "+time.Now().UTC().Format("2006-01-02"))
+	finish <- memory.TextDamageScan{Total: 2, Examined: 2, Damaged: 1, Live: 1, LiveIDs: []string{"x (p1)"}}
+	require.Eventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.running == nil
+	}, 5*time.Second, time.Millisecond)
+	require.Equal(t, 2, s.last.Examined)
+}
+
+// The wait and the sweep may end together. The sweep has ended then, and the
+// verdict must not call it a running one (review of GitHub #1595).
+func TestMemoryTextDamage_ASweepThatEndsWithTheWaitHasEnded(t *testing.T) {
+	s := &memoryTextDamageSweeps{read: func(context.Context) (memory.TextDamageScan, error) {
+		return memory.TextDamageScan{Examined: 1, Total: 1}, nil
+	}}
+	done := make(chan struct{})
+	s.sweep(context.Background(), done)
+	require.NotContains(t, s.conclude(done).Message, "running")
+
+	require.Contains(t, s.conclude(make(chan struct{})).Message, "a newer one is running")
+}
+
+func TestMemoryTextDamage_AFailedSweepIsAnError(t *testing.T) {
+	fail := false
+	s := &memoryTextDamageSweeps{budget: 10 * time.Second, read: func(context.Context) (memory.TextDamageScan, error) {
+		if fail {
+			return memory.TextDamageScan{}, errors.New("no such table")
+		}
+		return memory.TextDamageScan{Examined: 1, Total: 1}, nil
+	}}
+	require.Equal(t, "OK", s.verdict(context.Background()).Status)
+	// An older good result does not hide the failure.
+	fail = true
+	c := s.verdict(context.Background())
+	require.Equal(t, "ERROR", c.Status)
+	require.Contains(t, c.Message, "no such table")
 }

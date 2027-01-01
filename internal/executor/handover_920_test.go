@@ -55,6 +55,18 @@ func TestHandOver_Outcomes_920(t *testing.T) {
 		})
 	}
 
+	// A mission's task hands nothing over: the target would escape the
+	// mission's limits and its stop (GitHub #1230).
+	mission, inMission := "msn-1", *done
+	inMission.MissionID = &mission
+	before, mf := count("refused"), &stubFirer{id: "task_enrich"}
+	em := &Executor{logger: zerolog.Nop(), workflows: brokerResolver{wf: wf}}
+	WithHandOverFirer(mf)(em)
+	em.handOver(context.Background(), &inMission, exec)
+	if mf.calls != 0 || count("refused")-before != 1 {
+		t.Fatalf("a mission's task was handed over: %d calls, refused moved by %v", mf.calls, count("refused")-before)
+	}
+
 	// No hand_over, or a task that did not complete: nothing is tried.
 	f := &stubFirer{}
 	e := &Executor{logger: zerolog.Nop(), workflows: brokerResolver{wf: &registry.Workflow{ID: wf.ID, Broker: &registry.WorkflowBroker{}}}}

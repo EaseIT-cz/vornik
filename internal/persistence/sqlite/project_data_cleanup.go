@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -27,8 +28,9 @@ import (
 // nothing derived from the project's text is stored there. The stats say so
 // (CacheEvictionNotApplicable) rather than reading as an unwired evictor.
 //
-// Every statement runs in one transaction; any failure rolls the whole wipe
-// back and is returned, so the sweeper audits project.delete.failed and keeps
+// Every statement but the deletion of the step texts, which comes first
+// (persistence.DeleteProjectStepTexts), runs in one transaction; any failure
+// rolls it back and is returned, so the sweeper audits project.delete.failed and keeps
 // the project for the next tick.
 //
 // see LLD § https://docs.vornik.io "2026-10-13 — the wipe on SQLite"
@@ -44,12 +46,22 @@ func NewProjectDataCleanupRepository(db persistence.DBTX) *ProjectDataCleanupRep
 
 var cleanupTableName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
+// RestrictedRecords implements persistence.ProjectDataDeleter.
+func (r *ProjectDataCleanupRepository) RestrictedRecords(ctx context.Context, projectID string, since time.Time) (persistence.RestrictedRecords, error) {
+	return persistence.RestrictedRecordsInProject(ctx, r.db, projectID, persistence.SQLiteTime(since), false)
+}
+
 // DeleteProjectData wipes every project-scoped row of projectID.
-func (r *ProjectDataCleanupRepository) DeleteProjectData(ctx context.Context, projectID string) (persistence.ProjectDataStats, error) {
+func (r *ProjectDataCleanupRepository) DeleteProjectData(ctx context.Context, projectID string, confirmed time.Time) (persistence.ProjectDataStats, error) {
 	stats := persistence.ProjectDataStats{CacheEvictionNotApplicable: true}
 	if projectID == "" {
 		return stats, fmt.Errorf("project_cleanup: empty projectID would wipe all projects")
 	}
+	texts, err := persistence.DeleteProjectStepTexts(ctx, r.db, projectID)
+	if err != nil {
+		return stats, err
+	}
+	stats.TablesCleared, stats.RowsDeleted = 1, texts
 	tx, ok, err := persistence.BeginTx(ctx, r.db, nil)
 	if err != nil {
 		return stats, fmt.Errorf("project_cleanup: begin tx: %w", err)
@@ -58,6 +70,18 @@ func (r *ProjectDataCleanupRepository) DeleteProjectData(ctx context.Context, pr
 	if ok {
 		defer func() { _ = tx.Rollback() }()
 		q = tx
+	}
+	// In the transaction, which is the database's only writer: a restriction
+	// imposed since the sweeper asked is seen, a later one waits (GitHub #1494).
+	held, err := persistence.RestrictedRecordsInProject(ctx, q, projectID, persistence.SQLiteTime(confirmed), false)
+	if err == nil {
+		err = held.Refusal()
+	}
+	if err != nil {
+		return stats, err
+	}
+	if err := deleteRunRows(ctx, q, projectID, &stats); err != nil {
+		return stats, err
 	}
 	for _, table := range persistence.ProjectDataTablesFor(false) {
 		if !cleanupTableName.MatchString(table) {
@@ -97,5 +121,20 @@ func (r *ProjectDataCleanupRepository) DeleteProjectData(ctx context.Context, pr
 			return stats, fmt.Errorf("project_cleanup: commit: %w", err)
 		}
 	}
-	return stats, nil
+	return stats, flushCommits(ctx, r.db)
+}
+
+// deleteRunRows deletes the rows that belong to the project's runs.
+func deleteRunRows(ctx context.Context, q persistence.DBTX, projectID string, stats *persistence.ProjectDataStats) error {
+	for _, d := range persistence.ProjectRunDeletes(false) {
+		res, err := q.ExecContext(ctx, d.SQL, projectID)
+		if err != nil {
+			return fmt.Errorf("project_cleanup: delete from %s: %w", d.Table, err)
+		}
+		stats.TablesCleared++
+		if n, err := res.RowsAffected(); err == nil {
+			stats.RowsDeleted += n
+		}
+	}
+	return nil
 }

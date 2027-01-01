@@ -186,8 +186,30 @@ func TestDepsInstall_TreeForOtherImagesIsNotReplacedSilently(t *testing.T) {
 	f.ids["vornik-agent:v2"] = "sha256:ccc"
 	f.triples["vornik-agent:v2"] = "cpython-312 x86_64 glibc-2.39"
 	err := runDepsInstall(context.Background(), in, f.run, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "vornik-agent:latest") || !strings.Contains(err.Error(), "remove") {
+	if err == nil || !strings.Contains(err.Error(), "vornik-agent:latest") || !strings.Contains(err.Error(), "--reinstall") {
 		t.Fatalf("a tree installed for other images must be named, not overwritten: %v", err)
+	}
+
+	// --reinstall replaces it knowingly: the new marker, the old tree kept
+	// aside, and the image that lost its tree named (design §8.12).
+	in.Reinstall = true
+	var out bytes.Buffer
+	if err := runDepsInstall(context.Background(), in, f.run, &out); err != nil {
+		t.Fatal(err)
+	}
+	store := projectdeps.NewStore(in.CacheDir)
+	key := projectdeps.NewResolver(store, "").Plan(in.ProjectRoot, in.Entries)[0].Key
+	meta, err := store.ReadMarker(key)
+	if err != nil || !meta.ListsImage("vornik-agent:v2") || meta.ListsImage("vornik-agent:latest") {
+		t.Fatalf("marker %+v %v", meta, err)
+	}
+	aside, _ := filepath.Glob(store.Path(key) + ".replaced-*")
+	if len(aside) != 1 || !strings.Contains(out.String(), aside[0]) || !strings.Contains(out.String(), "no longer installed for vornik-agent:latest") {
+		t.Fatalf("aside %v, output:\n%s", aside, out.String())
+	}
+	out.Reset()
+	if err := runDepsStatus(context.Background(), []depsInstallInput{in}, f.run, &out); err != nil || !strings.Contains(out.String(), aside[0]) {
+		t.Errorf("status must list the copy that uses disk: %v\n%s", err, out.String())
 	}
 }
 

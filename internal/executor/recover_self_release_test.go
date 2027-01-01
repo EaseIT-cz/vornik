@@ -59,6 +59,7 @@ func TestCleanupExecution_RecoveredExec_RetryBudgetRemaining(t *testing.T) {
 	exec.activeExecutions["task_recovered_retry"] = &executionHandle{
 		taskID:    "task_recovered_retry",
 		recovered: true,
+		leaseID:   leaseID,
 	}
 	// … then runExecution returning, which fires the deferred
 	// cleanupExecution call.

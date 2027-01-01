@@ -9,8 +9,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +230,11 @@ func chatCallCeilingInputs(cfg config.ChatConfig) (timeout, routeQueueWait time.
 				}
 			}
 		}
+		for _, ep := range cfg.Router.Endpoints { // GitHub #819
+			if ep.QueueDepth > 0 {
+				routeQueueWait = max(routeQueueWait, time.Duration(ep.QueueTimeoutMs)*time.Millisecond)
+			}
+		}
 	}
 	return timeout, routeQueueWait
 }
@@ -329,6 +335,11 @@ func (c *Container) initChatHTTP(cfg config.ChatConfig) error {
 	// Not built through SubProviders.Add, so the recipient is stamped here
 	// (GDPR design §4.24, code review ef7c F2).
 	chat.StampRecipient(c.ChatClient, chat.KindRecipient("http", cfg.Endpoint, ""))
+	// The model's level and thinking cap for the daemon's own calls, as the
+	// router does for its routes (GitHub #1259).
+	if defaults := reasoningDefaults(c.Config); len(defaults) > 0 {
+		c.ChatClient = chat.NewReasoningDefaultProvider(c.ChatClient, defaults)
+	}
 	c.Logger.Info().
 		Str("provider", "http").
 		Str("endpoint", cfg.Endpoint).
@@ -629,6 +640,23 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			return err
 		}
 	}
+	if rcfg.Anthropic.Enabled {
+		if rcfg.Anthropic.APIKey == "" {
+			return fmt.Errorf("chat.router.anthropic: api_key is required when anthropic sub-provider is enabled")
+		}
+		endpoint, _, _ := routerSubEndpoint(cfg, "anthropic")
+		opts := []chat.AnthropicOption{
+			chat.WithAnthropicLogger(c.Logger.With().Str("component", "chat").Str("provider", "anthropic").Logger()),
+			chat.WithAnthropicMaxTokens(cfg.RouteMaxTokens("anthropic")),
+			chat.WithAnthropicModelCatalog(anthropicCatalog),
+		}
+		if timeout > 0 {
+			opts = append(opts, chat.WithAnthropicTimeout(timeout))
+		}
+		if err := subSet.Add("anthropic", chat.NewAnthropicClient(endpoint, rcfg.Anthropic.APIKey, rcfg.Anthropic.Model, opts...), chat.KindRecipient("anthropic", endpoint, "")); err != nil {
+			return err
+		}
+	}
 	if rcfg.HTTP.Enabled {
 		rcfg.HTTP.Endpoint, _, _ = routerSubEndpoint(cfg, "http")
 		if rcfg.HTTP.APIKey == "" {
@@ -667,6 +695,9 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			return err
 		}
 	}
+	if err := c.addNamedEndpoints(cfg, subSet, timeout, reasoningVars, samplingOpt); err != nil {
+		return err
+	}
 	if rcfg.Vertex.Enabled {
 		if rcfg.Vertex.APIKey == "" || rcfg.Vertex.ProjectID == "" {
 			return fmt.Errorf("chat.router.vertex: api_key and project_id are required when vertex sub-provider is enabled")
@@ -682,6 +713,10 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			// `X-Goog-Api-Key` with no prefix — the HTTP body is otherwise
 			// identical to every other OpenAI-compat endpoint.
 			chat.WithAuthHeader("X-Goog-Api-Key", ""),
+			// Google's OpenAI page lists no level above high and no
+			// thinking cap beside a level (GitHub #1259).
+			chat.WithReasoningCeiling(chat.ReasoningEffortHigh),
+			chat.WithoutReasoningBudget(),
 		}
 		// Vertex's openapi surface only implements /v1/chat/completions
 		// — /v1/models 404s with Google's HTML error page. Always pin
@@ -721,6 +756,9 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			// shows up coherently in OpenRouter's analytics without
 			// advertising a domain. Operators override per config.
 			chat.WithExtraHeaders(openRouterAttributionHeaders(c.Version(), rcfg.OpenRouter.Referer, rcfg.OpenRouter.Title)),
+			chat.WithOpenRouterCaching(),
+			// Its cap and a level exclude each other (GitHub #1259).
+			chat.WithoutReasoningBudget(),
 		}
 		// free_only: surface only zero-cost models in discovery so
 		// `vornikctl models list` against OpenRouter's 300+ catalogue is
@@ -759,6 +797,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		endpoint, _, _ := routerSubEndpoint(cfg, "ollama_cloud")
 		opts := []chat.ClientOption{
 			chat.WithLogger(c.Logger.With().Str("component", "chat").Str("provider", "ollama_cloud").Logger()),
+			chat.WithoutReasoningBudget(), // no such field (GitHub #1259)
 		}
 		if timeout > 0 {
 			opts = append(opts, chat.WithTimeout(timeout))
@@ -817,7 +856,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 
 	subs := subSet.Map()
 	if len(subs) == 0 {
-		return fmt.Errorf("chat.router: no sub-providers enabled (set router.claude_cli.enabled / claude_subscription.enabled / codex_cli.enabled / codex_subscription.enabled / http.enabled / vertex.enabled / bedrock.enabled)")
+		return fmt.Errorf("chat.router: no sub-providers enabled (set router.claude_cli.enabled / claude_subscription.enabled / anthropic.enabled / codex_cli.enabled / codex_subscription.enabled / http.enabled / vertex.enabled / bedrock.enabled, or add an entry to router.endpoints)")
 	}
 
 	// Default sub-provider — the fallback for requests that don't
@@ -834,12 +873,18 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		// auto-added default route, so it should never become an
 		// *implicit* daemon-wide default either. An operator who wants
 		// it must set router.default: ollama_cloud explicitly.
-		for _, k := range []string{"http", "claude-subscription", "codex-subscription", "vertex", "openrouter", "ollama_cloud", "claude-cli", "codex-cli"} {
+		// anthropic is last: adding a paid key must not move calls away from
+		// a provider that already serves them (#1237).
+		for _, k := range []string{"http", "claude-subscription", "codex-subscription", "vertex", "openrouter", "ollama_cloud", "claude-cli", "codex-cli", "anthropic"} {
 			if _, ok := subs[k]; ok {
 				defaultKind = k
 				break
 			}
 		}
+	}
+	if defaultKind == "" {
+		// A named endpoint is never picked implicitly (GitHub #819).
+		return fmt.Errorf("chat.router: only named endpoints are configured; set chat.router.default (enabled: %s)", strings.Join(slices.Sorted(maps.Keys(subs)), ", "))
 	}
 	fallback, ok := subs[defaultKind]
 	if !ok {
@@ -891,7 +936,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 	}
 
 	var routes []chat.Route
-	for _, rc := range routeConfigs {
+	for i, rc := range routeConfigs {
 		sub, ok := subs[rc.Kind]
 		if !ok {
 			c.Logger.Warn().
@@ -899,6 +944,18 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 				Str("route_kind", rc.Kind).
 				Msg("chat.router: route names a sub-provider that isn't enabled — dropping")
 			continue
+		}
+		// Only the operator's own routes: a built-in one behind them is meant
+		// to give way.
+		if i < len(rcfg.Routes) && rc.Suffix == "" {
+			if earlier, ok := shadowingRoute(routes, rc.Prefix); ok {
+				c.Logger.Warn().
+					Str("route_prefix", rc.Prefix).
+					Str("route_kind", rc.Kind).
+					Str("earlier_prefix", earlier.Prefix).
+					Str("earlier_kind", earlier.Name).
+					Msg("chat.router: route is never used, because an earlier route matches every model it names; put the longer prefix first")
+			}
 		}
 		// Per-route bounded queue (hardening sub-item 4). When the
 		// operator configured queue_depth > 0, wrap the sub-provider
@@ -920,6 +977,9 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 				reg = r
 			}
 			sub = chat.NewBoundedRouteProvider(sub, rc.Kind, rc.QueueDepth, timeout, reg)
+		}
+		if rc.StripPrefix {
+			sub = chat.NewStripPrefixProvider(sub, rc.Prefix)
 		}
 		routes = append(routes, chat.Route{Prefix: rc.Prefix, Suffix: rc.Suffix, Provider: sub, Name: rc.Kind})
 	}
@@ -966,7 +1026,11 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		for i := range routes {
 			routes[i].Provider = wrap(routes[i].Provider, routes[i].Name)
 		}
-		fallback = wrap(fallback, "fallback")
+		fallbackName := "fallback"
+		if _, named := config.NamedEndpointKind(defaultKind); named {
+			fallbackName = defaultKind // one breaker per endpoint (GitHub #819)
+		}
+		fallback = wrap(fallback, fallbackName)
 		for k, p := range serving {
 			serving[k] = wrap(p, k) // the one registry: one breaker per (kind, model)
 		}
@@ -1064,7 +1128,10 @@ func defaultRouterRoutesForSubs(subs map[string]chat.Provider) []config.ChatRout
 	}
 	// Subscription / CLI providers — preferred over generic Bedrock
 	// for matching prefixes (Anthropic + OpenAI native).
-	add("claude-", "claude-subscription", "claude-cli", "anthropic.")
+	// A plan (the subscription, or the CLI signed in to one) keeps claude- when
+	// an API key is added, so the key never moves its calls to paid use by
+	// itself (#1237).
+	add("claude-", "claude-subscription", "claude-cli", "anthropic", "anthropic.")
 	add("gpt-", "codex-subscription", "codex-cli")
 	add("o3-", "codex-subscription", "codex-cli")
 	add("o4-", "codex-subscription", "codex-cli")
@@ -1220,21 +1287,22 @@ func routerSubEndpoint(cfg config.ChatConfig, kind string) (endpoint string, cli
 // reasoningTemplateVariables maps each model with a
 // reasoning_template_variable to that variable (GitHub #869, reasoning
 // control design B4). Nil when the config sets none.
-// reasoningDefaults maps each model to its model_limits reasoning level, for
+// reasoningDefaults maps each model to its model_limits level and cap, for
 // the router's reasoning-default decorator (GitHub #1017).
-func reasoningDefaults(cfg *config.Config) map[string]string {
+func reasoningDefaults(cfg *config.Config) map[string]chat.ReasoningDefault {
 	if cfg == nil {
 		return nil
 	}
-	var out map[string]string
+	var out map[string]chat.ReasoningDefault
 	for model, limit := range cfg.Runtime.AgentLLM.ModelLimits {
-		if limit.Reasoning == "" {
+		level, _ := config.ModelReasoningLevel(limit.Reasoning) // an unknown one is ignored; executorModelLimits logs it
+		if level == "" && limit.ReasoningBudgetTokens == 0 {
 			continue
 		}
 		if out == nil {
-			out = map[string]string{}
+			out = map[string]chat.ReasoningDefault{}
 		}
-		out[model] = limit.Reasoning
+		out[model] = chat.ReasoningDefault{Level: level, BudgetTokens: limit.ReasoningBudgetTokens}
 	}
 	return out
 }
@@ -1297,18 +1365,57 @@ func servingInstancesForUnroutedKinds(subs map[string]chat.Provider, routes []ch
 	return out
 }
 
+// shadowingRoute is the first route that takes every model prefix would match:
+// the router uses the first matching prefix, not the longest (GitHub #819).
+func shadowingRoute(routes []chat.Route, prefix string) (chat.Route, bool) {
+	for _, r := range routes {
+		catchAll := r.Prefix == "" && r.Suffix == ""
+		if catchAll || (r.Prefix != "" && strings.HasPrefix(prefix, r.Prefix)) {
+			return r, true
+		}
+	}
+	return chat.Route{}, false
+}
+
 // checkClientListProviders refuses a client_list_providers name that is not
 // an enabled sub-provider, naming the enabled ones (GitHub #1228).
 func checkClientListProviders(names []string, subs map[string]chat.Provider) error {
 	for _, n := range names {
 		if _, ok := subs[n]; !ok {
-			enabled := make([]string, 0, len(subs))
-			for k := range subs {
-				enabled = append(enabled, k)
-			}
-			sort.Strings(enabled)
-			return fmt.Errorf("chat.router.client_list_providers: %q is not an enabled sub-provider (enabled: %s)", n, strings.Join(enabled, ", "))
+			return fmt.Errorf("chat.router.client_list_providers: %q is not an enabled sub-provider (enabled: %s)", n, strings.Join(slices.Sorted(maps.Keys(subs)), ", "))
 		}
+	}
+	return nil
+}
+
+// addNamedEndpoints builds one client per entry of chat.router.endpoints
+// (GitHub #819). Each uses its own key or none, never chat.api_key (#620), and
+// has one queue for all of its calls.
+func (c *Container) addNamedEndpoints(cfg config.ChatConfig, subSet *chat.SubProviders, timeout time.Duration, shared ...chat.ClientOption) error {
+	for _, name := range cfg.Router.EndpointNames() {
+		kind, ep := config.EndpointKind(name), cfg.Router.Endpoints[name]
+		opts := append([]chat.ClientOption{
+			chat.WithLogger(c.Logger.With().Str("component", "chat").Str("provider", kind).Logger()),
+		}, shared...)
+		if timeout > 0 {
+			opts = append(opts, chat.WithTimeout(timeout))
+		}
+		if n := cfg.RouteMaxTokens(kind); n > 0 {
+			opts = append(opts, chat.WithMaxTokens(n))
+		}
+		var p chat.Provider = chat.NewClient(ep.Endpoint, ep.APIKey, ep.Model, opts...)
+		if ep.QueueDepth > 0 {
+			var reg prometheus.Registerer // a true nil before observability starts, as for a route's queue
+			if r := c.observabilityRegistry(); r != nil {
+				reg = r
+			}
+			p = chat.NewBoundedRouteProvider(p, kind, ep.QueueDepth, time.Duration(ep.QueueTimeoutMs)*time.Millisecond, reg)
+		}
+		if err := subSet.Add(kind, p, chat.KindRecipient("http", ep.Endpoint, "")); err != nil {
+			return err
+		}
+		c.Logger.Info().Str("endpoint", config.EndpointPath(name)).Bool("api_key_set", ep.APIKey != "").
+			Int("queue_depth", ep.QueueDepth).Msg("chat.router: named endpoint ready")
 	}
 	return nil
 }

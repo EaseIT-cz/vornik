@@ -3,8 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -196,26 +194,4 @@ func TestRuntime569_ThirdAttemptRemovesFirst(t *testing.T) {
 	if runs != 3 || rms != 3 {
 		t.Errorf("%d runs, %d pre-start removals; want 3 and 3: %v", runs, rms, rec.verbs())
 	}
-}
-
-// The pool's warm containers carry a warm- task id, the label the orphan
-// sweep skips before any lookup (review-20261028-91b7 #3).
-func TestRuntime569_WarmContainerCarriesTheWarmTaskID(t *testing.T) {
-	rec := &callRecorder569{}
-	m := manager569(rec)
-	pool := newS6WarmPool(m, t.TempDir())
-	entry, err := pool.StartWarm(context.Background(), PoolKey{ProjectID: "p1", Role: "coder", Image: "localhost/vornik-agent:test"}, nil)
-	if err != nil {
-		t.Fatalf("StartWarm: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(entry.InputDir)) })
-	for _, c := range rec.verbs() {
-		if strings.HasPrefix(c, "run ") {
-			if !strings.Contains(c, "--label "+LabelTaskID+"="+warmTaskPrefix) {
-				t.Errorf("a warm container's run carries no %s=%s label: %s", LabelTaskID, warmTaskPrefix, c)
-			}
-			return
-		}
-	}
-	t.Fatal("StartWarm ran no container")
 }

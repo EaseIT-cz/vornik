@@ -12,22 +12,6 @@ import (
 	"vornik.io/vornik/internal/persistence"
 )
 
-func TestIsSkillApprover(t *testing.T) {
-	b := &Bot{config: BotConfig{AllowedUsers: map[int64]UserAccess{
-		559741208: {Allowed: true},
-		111:       {Allowed: false},
-	}}}
-	if !b.isSkillApprover(559741208) {
-		t.Error("allowed operator must be an approver")
-	}
-	if b.isSkillApprover(111) {
-		t.Error("disallowed user must not approve")
-	}
-	if b.isSkillApprover(999) {
-		t.Error("unknown user must not approve")
-	}
-}
-
 func TestBuildSkillReviewDigest(t *testing.T) {
 	drafts := []*persistence.Skill{
 		{ID: "skill-1", Name: "trace-hang", Description: "when a model hangs"},
@@ -101,7 +85,7 @@ func TestSkillReviewRevisionDateAndCallbackGate(t *testing.T) {
 	}
 	rig := newCallbackRig(t)
 	rig.bot.skillRepo = repo
-	rig.bot.config.AllowedUsers = map[int64]UserAccess{42: {Allowed: true}}
+	rig.bot.config.AllowedUsers = map[int64]UserAccess{42: {Allowed: true, Projects: []string{"*"}}}
 	_, err = repo.Upsert(ctx, &persistence.Skill{ID: "ignored", ProjectID: "p", Name: "deploy", Body: "two"})
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +132,7 @@ func TestSkillReviewNotifiesEachRevisionOnce(t *testing.T) {
 	db := sqlitetest.Memory(t)
 	repo := sqlite.NewSkillRepository(db.DB)
 	rig.bot.skillRepo = repo
-	rig.bot.config.AllowedUsers = map[int64]UserAccess{42: {Allowed: true}, 99: {Allowed: false}}
+	rig.bot.config.AllowedUsers = map[int64]UserAccess{42: {Allowed: true, Projects: []string{"*"}}, 99: {Allowed: false}}
 	ctx := context.Background()
 	rig.bot.sendSkillReviewDigest(ctx) // no drafts
 	sk := &persistence.Skill{ID: "same", ProjectID: "p", Name: "repeat", Body: "one"}

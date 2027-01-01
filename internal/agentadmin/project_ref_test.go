@@ -137,6 +137,8 @@ func TestProjectReads_AreNamespaceGuarded(t *testing.T) {
 		"sharedMemorySentence": "takes an already composed id",
 		// The target's owner is derived from a composed workflow id.
 		"handOverSentence": "owner derived from a composed workflow id",
+		// The id is one Render composed for this namespace (#992).
+		"PreviewOf": "owner derived from a composed workflow id",
 	}
 	entries, _ := os.ReadDir(".")
 	seen := map[string]bool{}

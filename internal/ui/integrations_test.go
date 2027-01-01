@@ -106,16 +106,16 @@ func integrationsProjectRegistry(t *testing.T) (*registry.Registry, string) {
 
 // --- integrationsCaller (the shared scope-resolution helper, §6) ---
 
-func TestIntegrationsCaller_UnscopedIsAdmin(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations", nil)
-	c := integrationsCaller(req)
+func TestIntegrationsCaller_AuthOffIsAdmin(t *testing.T) {
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations", nil))
+	c := NewServer().integrationsCaller(req)
 	assert.True(t, c.IsAdmin)
 	assert.Empty(t, c.ScopedProjectIDs)
 }
 
 func TestIntegrationsCaller_ScopedIsNotAdmin(t *testing.T) {
 	req := withProjectScope(httptest.NewRequest(http.MethodGet, "/ui/integrations", nil), "form-demo")
-	c := integrationsCaller(req)
+	c := NewServer().integrationsCaller(req)
 	assert.False(t, c.IsAdmin)
 	assert.Equal(t, []string{"form-demo"}, c.ScopedProjectIDs)
 }
@@ -126,7 +126,7 @@ func TestIntegrationsCatalog_AdminSeesDaemonAndProjectTiles(t *testing.T) {
 	reg, _ := integrationsProjectRegistry(t)
 	s := NewServer(WithProjectRegistry(reg))
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationsCatalog(rec, req)
 
@@ -157,7 +157,7 @@ func TestIntegrationsCatalog_ScopedCallerHidesDaemonTiles(t *testing.T) {
 
 func TestIntegrationsCatalog_RejectsNonGET(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodPost, "/ui/integrations", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/ui/integrations", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationsCatalog(rec, req)
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -175,7 +175,7 @@ func TestIntegrationForm_DaemonKindForbiddenForScopedCaller(t *testing.T) {
 
 func TestIntegrationForm_DaemonKindOKForAdmin(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "telegram")
 	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
@@ -184,7 +184,7 @@ func TestIntegrationForm_DaemonKindOKForAdmin(t *testing.T) {
 
 func TestIntegrationForm_UnknownKind404s(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/nope", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/nope", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "nope")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -217,7 +217,7 @@ func TestIntegrationForm_AdminWithNoProjectSeesPicker(t *testing.T) {
 	reg, _ := integrationsProjectRegistry(t)
 	s := NewServer(WithProjectRegistry(reg))
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/email", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/email", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "email")
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -234,7 +234,7 @@ func TestIntegrationForm_SecretNeverRoundTrips(t *testing.T) {
 	cfg.Telegram.BotToken = "1234567890:AATopSecretTokenValueMustNeverAppear"
 	s := NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}))
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "telegram")
 
@@ -264,7 +264,7 @@ func TestIntegrationProbe_RendersEachOutcome(t *testing.T) {
 			withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", prober))
 
 			s := NewServer()
-			req := formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"whatever-token"}})
+			req := withAuthOff(formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"whatever-token"}}))
 			rec := httptest.NewRecorder()
 			s.IntegrationProbe(rec, req, "telegram")
 
@@ -325,7 +325,7 @@ func TestIntegrationSave_RefusesOnProbeFail(t *testing.T) {
 		"smtp_host": {"smtp.example.com"}, "smtp_username": {"a@example.com"}, "smtp_password_env": {"smtp-secret-value-1"},
 		"from_address": {"a@example.com"},
 	}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 
@@ -354,7 +354,7 @@ func TestIntegrationSave_SucceedsWritesConfigAndCachesProbe(t *testing.T) {
 		"smtp_host": {"smtp.example.com"}, "smtp_username": {"a@example.com"}, "smtp_password_env": {"smtp-secret-value-2"},
 		"from_address": {"a@example.com"},
 	}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 
@@ -408,7 +408,7 @@ func TestIntegrationRecheck_SwapsTileAndCachesResult(t *testing.T) {
 	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("slack", prober))
 
 	s := NewServer(WithProjectRegistry(reg))
-	req := formRequest("/ui/integrations/slack/recheck", url.Values{"project": {"form-demo"}})
+	req := withAuthOff(formRequest("/ui/integrations/slack/recheck", url.Values{"project": {"form-demo"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationRecheck(rec, req, "slack")
 
@@ -440,7 +440,7 @@ func TestIntegrationRecheck_ForbiddenForScopedCallerOutOfProject(t *testing.T) {
 
 func TestIntegrationAssist_FallsBackToDocHintWhenLLMNil(t *testing.T) {
 	s := NewServer() // no WithAssistantLLM
-	req := formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"bot_token"}})
+	req := withAuthOff(formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"bot_token"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "telegram")
 
@@ -451,7 +451,7 @@ func TestIntegrationAssist_FallsBackToDocHintWhenLLMNil(t *testing.T) {
 func TestIntegrationAssist_FallsBackOnLLMError(t *testing.T) {
 	fake := &fakeAssistantLLM{err: assertError("boom")}
 	s := NewServer(WithAssistantLLM(fake))
-	req := formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"bot_token"}})
+	req := withAuthOff(formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"bot_token"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "telegram")
 
@@ -463,7 +463,7 @@ func TestIntegrationAssist_FallsBackOnLLMError(t *testing.T) {
 func TestIntegrationAssist_CallsLLMWhenWired(t *testing.T) {
 	fake := &fakeAssistantLLM{result: &AssistantResult{Text: "Look under Slack app settings."}}
 	s := NewServer(WithAssistantLLM(fake))
-	req := formRequest("/ui/integrations/slack/assist", url.Values{"field": {"team_id"}})
+	req := withAuthOff(formRequest("/ui/integrations/slack/assist", url.Values{"field": {"team_id"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "slack")
 
@@ -474,7 +474,7 @@ func TestIntegrationAssist_CallsLLMWhenWired(t *testing.T) {
 
 func TestIntegrationAssist_UnknownFieldBadRequest(t *testing.T) {
 	s := NewServer()
-	req := formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"nope"}})
+	req := withAuthOff(formRequest("/ui/integrations/telegram/assist", url.Values{"field": {"nope"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "telegram")
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -498,19 +498,19 @@ func TestIntegrationsRouter_Dispatch(t *testing.T) {
 	s := NewServer()
 
 	// Bare kind -> form.
-	req := httptest.NewRequest(http.MethodGet, "/integrations/telegram", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/integrations/telegram", nil))
 	rec := httptest.NewRecorder()
 	s.integrationsRouter(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 
 	// Unknown action -> 404.
-	req2 := httptest.NewRequest(http.MethodPost, "/integrations/telegram/nonsense", nil)
+	req2 := withAuthOff(httptest.NewRequest(http.MethodPost, "/integrations/telegram/nonsense", nil))
 	rec2 := httptest.NewRecorder()
 	s.integrationsRouter(rec2, req2)
 	assert.Equal(t, http.StatusNotFound, rec2.Code)
 
 	// Bare "/integrations/" (trailing slash root) -> catalog.
-	req3 := httptest.NewRequest(http.MethodGet, "/integrations/", nil)
+	req3 := withAuthOff(httptest.NewRequest(http.MethodGet, "/integrations/", nil))
 	rec3 := httptest.NewRecorder()
 	s.integrationsRouter(rec3, req3)
 	assert.Equal(t, http.StatusOK, rec3.Code)
@@ -531,22 +531,22 @@ func TestIntegrationsRouter_DispatchesEveryAction(t *testing.T) {
 	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", prober))
 	s := NewServer(WithProjectRegistry(reg))
 
-	probeReq := formRequest("/integrations/telegram/probe", url.Values{"bot_token": {"x"}})
+	probeReq := withAuthOff(formRequest("/integrations/telegram/probe", url.Values{"bot_token": {"x"}}))
 	rec := httptest.NewRecorder()
 	s.integrationsRouter(rec, probeReq)
 	require.Equal(t, http.StatusOK, rec.Code, "probe dispatch: body=%s", rec.Body.String())
 
-	saveReq := formRequest("/integrations/telegram/save", url.Values{"bot_token": {"x"}})
+	saveReq := withAuthOff(formRequest("/integrations/telegram/save", url.Values{"bot_token": {"x"}}))
 	rec2 := httptest.NewRecorder()
 	s.integrationsRouter(rec2, saveReq)
 	require.Equal(t, http.StatusOK, rec2.Code, "save dispatch: body=%s", rec2.Body.String())
 
-	recheckReq := formRequest("/integrations/telegram/recheck", url.Values{})
+	recheckReq := withAuthOff(formRequest("/integrations/telegram/recheck", url.Values{}))
 	rec3 := httptest.NewRecorder()
 	s.integrationsRouter(rec3, recheckReq)
 	require.Equal(t, http.StatusOK, rec3.Code, "recheck dispatch: body=%s", rec3.Body.String())
 
-	assistReq := formRequest("/integrations/telegram/assist", url.Values{"field": {"bot_token"}})
+	assistReq := withAuthOff(formRequest("/integrations/telegram/assist", url.Values{"field": {"bot_token"}}))
 	rec4 := httptest.NewRecorder()
 	s.integrationsRouter(rec4, assistReq)
 	require.Equal(t, http.StatusOK, rec4.Code, "assist dispatch: body=%s", rec4.Body.String())
@@ -561,7 +561,7 @@ func TestIntegrationsRouter_DispatchesEveryAction(t *testing.T) {
 
 func TestIntegrationProbe_MethodNotAllowed(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/probe", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/probe", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationProbe(rec, req, "telegram")
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -569,7 +569,7 @@ func TestIntegrationProbe_MethodNotAllowed(t *testing.T) {
 
 func TestIntegrationProbe_UnknownKind404s(t *testing.T) {
 	s := NewServer()
-	req := formRequest("/ui/integrations/nope/probe", url.Values{})
+	req := withAuthOff(formRequest("/ui/integrations/nope/probe", url.Values{}))
 	rec := httptest.NewRecorder()
 	s.IntegrationProbe(rec, req, "nope")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -585,7 +585,7 @@ func TestIntegrationProbe_BadFormRejected(t *testing.T) {
 func TestIntegrationProbe_NoProberServiceUnavailable(t *testing.T) {
 	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", nil))
 	s := NewServer()
-	req := formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"x"}})
+	req := withAuthOff(formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"x"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationProbe(rec, req, "telegram")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -593,7 +593,7 @@ func TestIntegrationProbe_NoProberServiceUnavailable(t *testing.T) {
 
 func TestIntegrationSave_MethodNotAllowed(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/save", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/save", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "telegram")
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -601,7 +601,7 @@ func TestIntegrationSave_MethodNotAllowed(t *testing.T) {
 
 func TestIntegrationSave_UnknownKind404s(t *testing.T) {
 	s := NewServer()
-	req := formRequest("/ui/integrations/nope/save", url.Values{})
+	req := withAuthOff(formRequest("/ui/integrations/nope/save", url.Values{}))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "nope")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -623,7 +623,7 @@ func TestIntegrationSave_UnwritableKindServiceUnavailable(t *testing.T) {
 		return kinds
 	})
 	s := NewServer()
-	req := formRequest("/ui/integrations/not-wired-yet/save", url.Values{})
+	req := withAuthOff(formRequest("/ui/integrations/not-wired-yet/save", url.Values{}))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "not-wired-yet")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -644,7 +644,7 @@ func TestIntegrationSave_NoConfigDirServiceUnavailable(t *testing.T) {
 	prober := &fakeIntegrationProber{result: integrations.ProbeResult{OK: true, Outcome: integrations.OutcomeOK}}
 	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("email", prober))
 	s := NewServer() // no WithProjectRegistry -> configDir() == ""
-	req := formRequest("/ui/integrations/email/save", url.Values{"project": {"form-demo"}})
+	req := withAuthOff(formRequest("/ui/integrations/email/save", url.Values{"project": {"form-demo"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -652,7 +652,7 @@ func TestIntegrationSave_NoConfigDirServiceUnavailable(t *testing.T) {
 
 func TestIntegrationRecheck_MethodNotAllowed(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/recheck", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/recheck", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationRecheck(rec, req, "telegram")
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -660,7 +660,7 @@ func TestIntegrationRecheck_MethodNotAllowed(t *testing.T) {
 
 func TestIntegrationRecheck_UnknownKind404s(t *testing.T) {
 	s := NewServer()
-	req := formRequest("/ui/integrations/nope/recheck", url.Values{})
+	req := withAuthOff(formRequest("/ui/integrations/nope/recheck", url.Values{}))
 	rec := httptest.NewRecorder()
 	s.IntegrationRecheck(rec, req, "nope")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -676,7 +676,7 @@ func TestIntegrationRecheck_BadFormRejected(t *testing.T) {
 func TestIntegrationRecheck_NoProberServiceUnavailable(t *testing.T) {
 	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", nil))
 	s := NewServer()
-	req := formRequest("/ui/integrations/telegram/recheck", url.Values{})
+	req := withAuthOff(formRequest("/ui/integrations/telegram/recheck", url.Values{}))
 	rec := httptest.NewRecorder()
 	s.IntegrationRecheck(rec, req, "telegram")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -694,7 +694,7 @@ func TestIntegrationRecheck_ReadsCurrentValuesPerKind(t *testing.T) {
 		withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", prober))
 		s := NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}))
 
-		req := formRequest("/ui/integrations/telegram/recheck", url.Values{})
+		req := withAuthOff(formRequest("/ui/integrations/telegram/recheck", url.Values{}))
 		rec := httptest.NewRecorder()
 		s.IntegrationRecheck(rec, req, "telegram")
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -707,7 +707,7 @@ func TestIntegrationRecheck_ReadsCurrentValuesPerKind(t *testing.T) {
 		withFakeIntegrationsRegistry(t, fakeRegistryWithProber("email", prober))
 		s := NewServer(WithProjectRegistry(reg))
 
-		req := formRequest("/ui/integrations/email/recheck", url.Values{"project": {"form-demo"}})
+		req := withAuthOff(formRequest("/ui/integrations/email/recheck", url.Values{"project": {"form-demo"}}))
 		rec := httptest.NewRecorder()
 		s.IntegrationRecheck(rec, req, "email")
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -734,7 +734,7 @@ func TestIntegrationRecheck_ReadsCurrentValuesPerKind(t *testing.T) {
 		prober := &fakeIntegrationProber{result: integrations.ProbeResult{OK: true, Outcome: integrations.OutcomeOK}}
 		withFakeIntegrationsRegistry(t, fakeRegistryWithProber("github_app", prober))
 
-		req := formRequest("/ui/integrations/github_app/recheck", url.Values{"project": {"form-demo"}})
+		req := withAuthOff(formRequest("/ui/integrations/github_app/recheck", url.Values{"project": {"form-demo"}}))
 		rec := httptest.NewRecorder()
 		server.IntegrationRecheck(rec, req, "github_app")
 		require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
@@ -744,7 +744,7 @@ func TestIntegrationRecheck_ReadsCurrentValuesPerKind(t *testing.T) {
 
 func TestIntegrationAssist_MethodNotAllowed(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/assist", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/telegram/assist", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "telegram")
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -752,7 +752,7 @@ func TestIntegrationAssist_MethodNotAllowed(t *testing.T) {
 
 func TestIntegrationAssist_UnknownKind404s(t *testing.T) {
 	s := NewServer()
-	req := formRequest("/ui/integrations/nope/assist", url.Values{"field": {"x"}})
+	req := withAuthOff(formRequest("/ui/integrations/nope/assist", url.Values{"field": {"x"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationAssist(rec, req, "nope")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -767,7 +767,7 @@ func TestIntegrationAssist_BadFormRejected(t *testing.T) {
 
 func TestIntegrationForm_MethodNotAllowed(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodPost, "/ui/integrations/telegram", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/ui/integrations/telegram", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "telegram")
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -782,7 +782,7 @@ func TestIntegrationForm_SlackAndGitHubAppRenderTheirFields(t *testing.T) {
 
 	for _, kind := range []string{"slack", "github_app"} {
 		t.Run(kind, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/ui/integrations/"+kind+"?project=form-demo", nil)
+			req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/"+kind+"?project=form-demo", nil))
 			rec := httptest.NewRecorder()
 			s.IntegrationForm(rec, req, kind)
 			require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
@@ -795,7 +795,7 @@ func TestIntegrationForm_SlackAndGitHubAppRenderTheirFields(t *testing.T) {
 // hub's former guided MCP form (an inferior duplicate of that tab) is gone.
 func TestIntegrationForm_MCPKindIsGone(t *testing.T) {
 	s := NewServer()
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations/mcp", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/mcp", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationForm(rec, req, "mcp")
 	require.Equal(t, http.StatusNotFound, rec.Code)
@@ -812,7 +812,7 @@ func TestIntegrationForm_AdminUnknownProjectStillRenders(t *testing.T) {
 
 	for _, kind := range []string{"email", "slack", "github_app"} {
 		t.Run(kind, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/ui/integrations/"+kind+"?project=no-such-project", nil)
+			req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations/"+kind+"?project=no-such-project", nil))
 			rec := httptest.NewRecorder()
 			s.IntegrationForm(rec, req, kind)
 			require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
@@ -837,7 +837,7 @@ func TestIntegrationsCatalog_ConfiguredButNeverProbedShowsUnknown(t *testing.T) 
 	cfg.Telegram.BotToken = "already-configured-token"
 	s := NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}))
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationsCatalog(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -997,7 +997,7 @@ func TestIntegrationsCatalog_NoMCPTileEvenWhenServersConfigured(t *testing.T) {
 	cfg.Telegram.BotToken = "configured-token"
 	s := NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}))
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/integrations", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodGet, "/ui/integrations", nil))
 	rec := httptest.NewRecorder()
 	s.IntegrationsCatalog(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -1099,7 +1099,7 @@ func TestIntegrationProbe_RecordsProbeMetricPerOutcome(t *testing.T) {
 
 			reg := prometheus.NewRegistry()
 			s := NewServer(WithIntegrationsMetrics(NewIntegrationsMetrics(reg)))
-			req := formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"x"}})
+			req := withAuthOff(formRequest("/ui/integrations/telegram/probe", url.Values{"bot_token": {"x"}}))
 			rec := httptest.NewRecorder()
 			s.IntegrationProbe(rec, req, "telegram")
 
@@ -1117,7 +1117,7 @@ func TestIntegrationRecheck_RecordsProbeMetric(t *testing.T) {
 
 	metricsReg := prometheus.NewRegistry()
 	s := NewServer(WithProjectRegistry(reg), WithIntegrationsMetrics(NewIntegrationsMetrics(metricsReg)), WithOperatorCredentials(newMemCreds626()))
-	req := formRequest("/ui/integrations/slack/recheck", url.Values{"project": {"form-demo"}})
+	req := withAuthOff(formRequest("/ui/integrations/slack/recheck", url.Values{"project": {"form-demo"}}))
 	rec := httptest.NewRecorder()
 	s.IntegrationRecheck(rec, req, "slack")
 
@@ -1139,7 +1139,7 @@ func TestIntegrationSave_RecordsOkMetrics(t *testing.T) {
 		"smtp_host": {"smtp.example.com"}, "smtp_username": {"a@example.com"}, "smtp_password_env": {"smtp-secret-metrics-ok"},
 		"from_address": {"a@example.com"},
 	}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 
@@ -1161,7 +1161,7 @@ func TestIntegrationSave_RecordsProbeFailedMetric(t *testing.T) {
 		"smtp_host": {"smtp.example.com"}, "smtp_username": {"a@example.com"}, "smtp_password_env": {"smtp-secret-metrics-fail"},
 		"from_address": {"a@example.com"},
 	}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 
@@ -1181,7 +1181,7 @@ func TestIntegrationSave_RecordsWriteFailedMetric(t *testing.T) {
 	s := NewServer(WithProjectRegistry(reg), WithIntegrationsMetrics(NewIntegrationsMetrics(metricsReg)), WithOperatorCredentials(newMemCreds626()))
 
 	form := url.Values{"project": {"bad/id"}}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 
@@ -1208,7 +1208,7 @@ func TestIntegrationSave_RecordsReloadFailedMetric(t *testing.T) {
 		"smtp_host": {"smtp.example.com"}, "smtp_username": {"a@example.com"}, "smtp_password_env": {"smtp-secret-metrics-reload"},
 		"from_address": {"a@example.com"},
 	}
-	req := formRequest("/ui/integrations/email/save", form)
+	req := withAuthOff(formRequest("/ui/integrations/email/save", form))
 	rec := httptest.NewRecorder()
 	s.IntegrationSave(rec, req, "email")
 

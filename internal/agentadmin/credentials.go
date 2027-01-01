@@ -93,10 +93,10 @@ func (r *Renderer) requestCredential(st *State, raw json.RawMessage) Change {
 		return refuse(verb, ns, "kind %q must be secret or oauth", in.Kind)
 	}
 	if len(usedBy) == 0 {
-		return refuse(verb, ns, "no server or API of %s uses the %s credential %s; add the server first", pid, in.Kind, in.Name)
+		return refuse(verb, ns, "no server or API of %s uses the %s credential %s; add the server first, or name the credential in a schedule's notify or in subscribe", pid, in.Kind, in.Name)
 	}
 	slot := &CredentialSlot{Namespace: ns, Project: pid, Name: in.Name, Kind: in.Kind, Server: server, UsedBy: usedBy}
-	how := "Enter it on this page; your assistant will never see it."
+	how := "Enter it on this page; your assistant will never see it. " + keyPausesAll
 	if in.Kind == CredentialOAuth {
 		how = "Tap Connect on this page to sign in there; your assistant will never see the sign-in."
 	}
@@ -114,16 +114,17 @@ func (r *Renderer) requestCredential(st *State, raw json.RawMessage) Change {
 		if owner != nil {
 			label = owner.Label
 		}
-		rotation = " This replaces the key now stored for your " + label + " account; whichever account the new key belongs to is the one these connections will act as. Standing approvals that send through them are paused until you confirm them."
+		rotation = " This replaces the key now stored for your " + label + " account; whichever account the new key belongs to is the one these connections will act as."
 	}
 	c := Change{
 		Class: Widening,
 		Slot:  slot,
 		Locks: []string{lockCredential(ns, in.Name)},
 		Sentence: "Your assistant (" + ns + ") asks you to add the credential " + in.Name + accountClause + " for " + pid +
-			", used by " + strings.Join(usedBy, ", ") + ", for: " + quoteShort(in.Purpose) +
+			", used by " + strings.Join(usedBy, ", ") +
 			". " + how + rotation,
-		accounts: map[string]string{},
+		CallerText: []CallerText{{Label: purposeLabel, Text: in.Purpose}},
+		accounts:   map[string]string{},
 	}
 	if phrase != "" {
 		c.accounts[slotAccountKey] = phrase
@@ -133,6 +134,11 @@ func (r *Renderer) requestCredential(st *State, raw json.RawMessage) Change {
 	}
 	return c
 }
+
+// keyPausesAll is said of every static key, a new one too (GitHub #1487): the
+// daemon cannot tell which account a key belongs to, so its entry pauses every
+// live standing approval of the namespace (design §22.2.16).
+const keyPausesAll = "Entering it pauses all standing approvals of this assistant until you confirm them on the Standing approvals page."
 
 // credentialUsers lists the project's servers that reference ns/name.
 func credentialUsers(p *ProjectState, ns, name string) []string {

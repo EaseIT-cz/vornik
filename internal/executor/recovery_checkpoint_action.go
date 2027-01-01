@@ -23,6 +23,9 @@ import (
 //     time: an invalid/unknown action was demoted to nil prose, so a
 //     non-nil result is always one of the four valid types).
 //
+// An answer counts only when no later question was asked: messages of a person
+// under a restriction are withheld, so the latest answer can be missing.
+//
 // nil result => today's prose-hint behaviour (backward compatible). The
 // messages are passed oldest→newest as the executor loads them; this
 // walks backward to find the latest answer.
@@ -70,6 +73,14 @@ func resolveOperatorCheckpointAction(msgs []*persistence.TaskMessage) *Checkpoin
 	}
 	if checkpoint == nil || len(checkpoint.Metadata) == 0 {
 		return nil
+	}
+	// An answer to an earlier question is not the decision this run resumes on:
+	// the later answer is missing when its author is under a restriction
+	// (Art 18, GitHub #1464), and the earlier action must not run again.
+	for i := len(msgs) - 1; i >= 0 && msgs[i] != checkpoint; i-- {
+		if msgs[i] != nil && msgs[i].MessageKind == persistence.TaskMessageKindCheckpoint {
+			return nil
+		}
 	}
 
 	var cp CheckpointPayload
@@ -169,9 +180,10 @@ func (e *Executor) applyRecoveryCheckpointAction(
 			Msg("recovery action model_fallback applied: operator_model_override written for roles with a fallback")
 		return true
 
-	case CheckpointActionRetry, CheckpointActionSkip:
+	case CheckpointActionRetry, CheckpointActionSkip, CheckpointActionAbort:
 		// No new seam — the chosen option's label still flows back as the
-		// prose hint, exactly as today.
+		// prose hint, exactly as today. An abort ended the task when it was
+		// answered; it is seen here only when somebody ran the task again.
 		return false
 
 	default:

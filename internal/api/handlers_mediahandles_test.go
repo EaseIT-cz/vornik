@@ -14,7 +14,7 @@ import (
 )
 
 const mhEncodeTool = "mcp__scraper__encode_image"
-const mhPublishTool = "mcp__pagedrop__pagedrop_publish_page"
+const mhPublishTool = "mcp__pages__pages_publish_page"
 
 func mhServer(f *fakeMCPExecutor) *Server {
 	store := mediahandles.New(mediahandles.Options{

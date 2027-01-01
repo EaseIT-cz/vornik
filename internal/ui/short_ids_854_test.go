@@ -34,11 +34,12 @@ var wholeIDs854 = map[string]map[string]struct {
 	count  int
 }{
 	"admin_agents.html":            {"{{.ID}}": {chosenByAPerson, 1}},
-	"companion.html":               {"{{.ID}}": {chosenByAPerson, 1}}, // #1212: the project selector's label
+	"companion.html":               {"{{.ID}}": {chosenByAPerson, 1}},                                  // #1212: the project selector's label
+	"mission.html":                 {"{{.M.ID}}": {quotedOutside, 1}, "{{.ID}}": {chosenByAPerson, 2}}, // #1295: typed into vornikctl mission untaint; the names of a workflow and (#1379) a project
 	"admin_users.html":             {"{{.ID}}": {chosenByAPerson, 1}},
 	"operator_accounts.html":       {"{{.ID}}": {chosenByAPerson, 1}},
 	"memory_index.html":            {"{{.ID}}": {chosenByAPerson, 1}},
-	"setup.html":                   {"{{.ID}}": {chosenByAPerson, 1}},
+	"setup.html":                   {"{{.ID}}": {chosenByAPerson, 2}}, // the dispatcher and #1164 project selectors
 	"swarms.html":                  {"{{.ID}}": {chosenByAPerson, 2}},
 	"workflows.html":               {"{{.ID}}": {chosenByAPerson, 2}},
 	"workflow_edit.html":           {"{{.ID}}": {chosenByAPerson, 2}},

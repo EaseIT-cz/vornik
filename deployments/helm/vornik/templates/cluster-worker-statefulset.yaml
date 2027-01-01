@@ -5,8 +5,10 @@ Uses the full image (includes podman). Runs the scheduler, executor,
 and leader-elected singletons. Exposes :8080 (HTTP API) and :8443
 (mTLS relay ingress for DMZ webhook nodes).
 
-Multiple replicas are safe: leader election handles all singletons;
-the data PVC is per-pod via volumeClaimTemplates. Each replica joins
+Multiple replicas do not run a job twice: leader election handles all
+singletons and a task has one owner. But the data PVC is per-pod via
+volumeClaimTemplates, so each replica keeps its own copy of the project
+folders (cluster.worker.replicas is 1 by default). Each replica joins
 the lease-contention pool but only the lease-holder runs singleton
 workers at any given time.
 
@@ -81,30 +83,22 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /readyz?for=traffic
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           securityContext:
-            {{- if eq .Values.runtimeMode "privileged" }}
             privileged: true
-            {{- else }}
-            privileged: false
-            capabilities:
-              add: ["SETUID", "SETGID"]
-            {{- end }}
           env:
+            {{- include "vornik.eulaEnv" . | nindent 12 }}
             - name: VORNIK_CONFIG
               value: /etc/vornik/config.yaml
             - name: VORNIK_CONFIGS_DIR
               value: /etc/vornik/configs
             - name: VORNIK_DATA_DIR
               value: /var/lib/vornik
-            {{- if eq .Values.runtimeMode "host-socket" }}
-            - name: CONTAINER_HOST
-              value: unix:///var/run/podman/podman.sock
-            {{- end }}
+            {{- include "vornik.apiKeysEnv" . | nindent 12 }}
             - name: VORNIK_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -148,33 +142,7 @@ spec:
               mountPath: /etc/vornik/config.yaml
               subPath: config.yaml
               readOnly: true
-            {{- if .Values.registry.existingProjectsConfigMap }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- else if .Values.registry.projects }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- end }}
-            {{- if .Values.registry.existingSwarmsConfigMap }}
-            - name: swarms
-              mountPath: /etc/vornik/configs/swarms
-              readOnly: true
-            {{- else if .Values.registry.swarms }}
-            - name: swarms
-              mountPath: /etc/vornik/configs/swarms
-              readOnly: true
-            {{- end }}
-            {{- if .Values.registry.existingWorkflowsConfigMap }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- else if .Values.registry.workflows }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- end }}
+            {{- include "vornik.registryMounts" . | nindent 12 }}
             {{- if .Values.pricing.override }}
             - name: pricing
               mountPath: /etc/vornik/configs/pricing.yaml
@@ -185,11 +153,6 @@ spec:
               mountPath: /var/lib/vornik
             - name: containers-storage
               mountPath: /var/lib/containers
-            {{- if eq .Values.runtimeMode "host-socket" }}
-            - name: podman-socket
-              mountPath: /var/run/podman
-              readOnly: false
-            {{- end }}
             # mTLS server credentials: server cert/key + client CA.
             # Mounted from the operator-provided Secret (cluster.mtls.secretName).
             - name: mtls
@@ -199,33 +162,7 @@ spec:
         - name: config
           configMap:
             name: {{ include "vornik.workerFullname" . }}-config
-        {{- if .Values.registry.existingProjectsConfigMap }}
-        - name: projects
-          configMap:
-            name: {{ .Values.registry.existingProjectsConfigMap }}
-        {{- else if .Values.registry.projects }}
-        - name: projects
-          configMap:
-            name: {{ include "vornik.fullname" . }}-projects
-        {{- end }}
-        {{- if .Values.registry.existingSwarmsConfigMap }}
-        - name: swarms
-          configMap:
-            name: {{ .Values.registry.existingSwarmsConfigMap }}
-        {{- else if .Values.registry.swarms }}
-        - name: swarms
-          configMap:
-            name: {{ include "vornik.fullname" . }}-swarms
-        {{- end }}
-        {{- if .Values.registry.existingWorkflowsConfigMap }}
-        - name: workflows
-          configMap:
-            name: {{ .Values.registry.existingWorkflowsConfigMap }}
-        {{- else if .Values.registry.workflows }}
-        - name: workflows
-          configMap:
-            name: {{ include "vornik.fullname" . }}-workflows
-        {{- end }}
+        {{- include "vornik.registryVolumes" . | nindent 8 }}
         {{- if .Values.pricing.override }}
         - name: pricing
           configMap:
@@ -233,12 +170,6 @@ spec:
         {{- end }}
         - name: containers-storage
           emptyDir: {}
-        {{- if eq .Values.runtimeMode "host-socket" }}
-        - name: podman-socket
-          hostPath:
-            path: {{ .Values.podmanHostSocket | quote }}
-            type: Socket
-        {{- end }}
         {{- if not .Values.persistence.enabled }}
         - name: data
           emptyDir: {}

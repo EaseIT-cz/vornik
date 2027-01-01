@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/integrations/dialguard"
 
 	"vornik.io/vornik/internal/authz"
@@ -95,7 +96,7 @@ func (c *Container) initMCPWithBudget(budget time.Duration) {
 	// Bound the whole reconnect. initMCP runs inside the config-reload
 	// activator (SetActivator → initMCP), which holds the reloader's
 	// reloadMu. SyncProjects dials each server serially, each dial bounded at
-	// 30s; with one or more OFFLINE servers (e.g. pagedrop down) the serial
+	// 30s; with one or more OFFLINE servers the serial
 	// sum can hold reloadMu for minutes. An overall deadline caps that so the
 	// reload cycle always returns and releases reloadMu — the watcher's
 	// bounded TryReload then keeps the scan loop live either way. Root-cause
@@ -175,6 +176,9 @@ func (c *Container) mcpDesiredServers() map[string][]mcp.ServerConfig {
 				Headers:        brokerHeadersFor(p, s.Name),
 				ToolRateLimits: toolLimits,
 				ProjectID:      p.ID,
+				GuardedWrites:  s.GuardedWrites || s.BrokerReadOnly,
+
+				RequireDeclaredTools: s.RequireDeclaredTools,
 			}
 			// Regression: template-bundles-v2 final review — name-only
 			// subscription entries (tool-assistant template) were
@@ -206,6 +210,11 @@ func (c *Container) mcpDesiredServers() map[string][]mcp.ServerConfig {
 					cfg.Args = append([]string(nil), daemon.Args...)
 					cfg.Env = maps.Clone(daemon.Env)
 					cfg.URL = daemon.URL
+					cfg.GuardedWrites = cfg.GuardedWrites || daemon.GuardedWrites
+					cfg.RequireDeclaredTools = cfg.RequireDeclaredTools || daemon.RequireDeclaredTools
+					if cfg.TimeoutSeconds == 0 {
+						cfg.TimeoutSeconds = daemon.TimeoutSeconds
+					}
 					fromConfig = true // GitHub #566 E3: the URL is config.yaml's
 					// A name-only entry means "use that daemon server", so
 					// it inherits the daemon block's credentials along with
@@ -473,6 +482,9 @@ func (c *Container) daemonMCPServerConfigs() []mcp.ServerConfig {
 			URL:            s.URL,
 			AllowedTools:   s.AllowedTools,
 			TimeoutSeconds: s.TimeoutSeconds,
+			GuardedWrites:  s.GuardedWrites,
+
+			RequireDeclaredTools: s.RequireDeclaredTools,
 		}
 		cfg.Program = c.configuredMCPProgram(cfg, "daemon", "")
 		c.guardManagedMCPServer(&cfg, true) // GitHub #560 M1c D5, #566 E3: config.yaml's URL
@@ -798,7 +810,7 @@ func (c *Container) initTelegram() error {
 	if c.repos.Messages != nil {
 		botMessages = persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)
 	}
-	botOpts = append(botOpts, telegram.WithTaskMessageRepository(botMessages))
+	botOpts = append(botOpts, telegram.WithTaskMessageRepository(botMessages), telegram.WithTaskNotices(c.taskNotices()))
 	// DB-backed telegram session store (horizontal-scaling
 	// follow-on). When wired, every post-turn write persists
 	// conversation history + active project to channel_sessions,
@@ -876,8 +888,7 @@ func (c *Container) initTelegram() error {
 		botOpts = append(botOpts, telegram.WithMemorySearcher(c.memoryManager.Searcher))
 		// Memory corrector: the dispatcher's memory_correct tool lets
 		// the LLM refute wrong facts in the corpus when the user
-		// corrects them mid-conversation. Adds a verified-correction
-		// chunk so future retrievals pick up the right fact.
+		// corrects them mid-conversation.
 		corrector := memory.NewCorrector(c.memoryManager.Repository(), c.memoryManager.Searcher)
 		// Confidence floor for the fuzzy claim-refute path (0 → the
 		// package default). See container_dispatcher.go / incident
@@ -981,14 +992,8 @@ func (c *Container) initTelegram() error {
 	// Phase 4 (oidc-identity-permissions-design §5.1/§5.3): route the bot's
 	// authorization questions through the compat shim, so a LINKED identity
 	// is authorized by the resolver while an unlinked one keeps working off
-	// the legacy allowlist for the migration window.
-	//
-	// Attached only when an identity resolver exists. Without one the bot
-	// keeps its pre-Phase-4 behaviour exactly, which matters because that is
-	// every Community deployment until the identity core is wired.
-	if shim := c.chatAuthShim(); shim != nil {
-		bot.SetIdentityShim(shim)
-	}
+	// the legacy allowlist, until identity.channel_compat: strict.
+	bot.SetIdentityShim(c.chatAuthShim())
 	// #497: the bot's non-tool readers (/status, follow-ups, watcher pushes,
 	// forum notices) scrub a task's stored text for every chat that is not an
 	// admin's private chat, with the scrubber the dispatcher tools use.
@@ -1088,6 +1093,26 @@ func (c *Container) openDatabase() func(context.Context, config.DatabaseConfig) 
 	return storage.Open
 }
 
+const (
+	upgradeNoticeEvery = 15 * time.Second
+	// upgradeStartExtension is the shipped unit's own TimeoutStartSec.
+	upgradeStartExtension = 5 * time.Minute
+)
+
+// tellUpgrade logs a database upgrade and asks systemd for more time. Without
+// that the unit's limit killed a longer upgrade, and the next start began the
+// cut-off migration anew and was killed again (GitHub #1492).
+func (c *Container) tellUpgrade(e persistence.UpgradeEvent) {
+	line := c.Logger.Info()
+	if e.Err != nil {
+		line = c.Logger.Error().Err(e.Err)
+	}
+	line.Str("step", e.Step).Dur("elapsed", e.Elapsed).Msg("database upgrade " + e.Message)
+	if err := sdNotify(fmt.Sprintf("EXTEND_TIMEOUT_USEC=%d", upgradeStartExtension.Microseconds())); err != nil {
+		c.Logger.Warn().Err(err).Msg("could not ask systemd for more time to start")
+	}
+}
+
 // initDatabase initializes the database connection.
 func (c *Container) initDatabase() error {
 	driver := c.Config.Database.Driver
@@ -1101,7 +1126,9 @@ func (c *Container) initDatabase() error {
 		Str("database", c.Config.Database.Name).
 		Msg("opening database backend")
 
-	backend, err := c.openDatabase()(context.Background(), c.Config.Database)
+	upgradeCtx := persistence.WithUpgradeObserver(context.Background(),
+		persistence.UpgradeObserver{Every: upgradeNoticeEvery, Notify: c.tellUpgrade})
+	backend, err := c.openDatabase()(upgradeCtx, c.Config.Database)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
@@ -1117,7 +1144,7 @@ func (c *Container) initDatabase() error {
 	// race profile (#418, storage-abstraction design, "The second SQLite
 	// migrate at boot", 2026-10-17).
 	if !backend.MigratedAtOpen {
-		if err := backend.Migrate(context.Background()); err != nil {
+		if err := backend.Migrate(upgradeCtx); err != nil {
 			return fmt.Errorf("database migration failed: %w", err)
 		}
 	}
@@ -1133,6 +1160,9 @@ func (c *Container) initDatabase() error {
 
 	c.backend = backend
 	c.DB = backend.DB
+	if err := c.startSQLiteFlushLoop(ctx); err != nil {
+		return err
+	}
 
 	// Initialize DB metrics if observability registry is available
 	if registry := c.observabilityRegistry(); registry != nil {
@@ -1151,6 +1181,7 @@ func (c *Container) initDatabase() error {
 	} else {
 		c.repos = storage.Build(c.instrumentedDB())
 	}
+	c.logAuditFailures()
 
 	// EU AI Act Art 50(1). Built here rather than lazily at each channel
 	// so there is exactly one instance and one place a wiring mistake
@@ -1400,57 +1431,50 @@ func (c *Container) mcpNoGrant() []mcpconnect.NoGrant {
 	return out
 }
 
-// roleToolCeiling resolves the ceiling (role allowedTools) for a task, for the
+// roleToolCeiling resolves the ceiling (the role's allowedTools and the
+// project's, GitHub #1275) for a task, for the
 // grant_step_tools provider to validate a grant against.
 //
-// Returns nil at every resolution gap, which the provider treats as "unrestricted" —
+// Returns the zero ceiling at every resolution gap, which the provider treats as "unrestricted" —
 // the same fail-open rule the advertise filter and the invoke gate use. A grant
-// against a nil ceiling can still only narrow, so the invariant holds.
-func (c *Container) roleToolCeiling(ctx context.Context, taskID string) (string, []string) {
+// against a zero ceiling can still only narrow, so the invariant holds.
+func (c *Container) roleToolCeiling(ctx context.Context, taskID string) (string, agenttools.Allowlist) {
+	none := agenttools.Allowlist{}
 	if c == nil || c.repos == nil || c.repos.Executions == nil || c.Registry == nil {
-		return "", nil
+		return "", none
 	}
 	exec, err := c.repos.Executions.GetByTaskID(ctx, taskID)
 	if err != nil || exec == nil || exec.CurrentStepID == nil || *exec.CurrentStepID == "" {
-		return "", nil
+		return "", none
 	}
 	// The execution's own workflow, the default only when it records none:
-	// the tool gate's rule, shared (api.ExecutionWorkflow). Resolving through
+	// the tool gate's rule, shared (api.ExecutionStepRole). Resolving through
 	// the default judged a non-default workflow's grant against another role
 	// (GitHub #551).
 	defaultID := ""
 	if _, wf, err := c.Registry.GetProjectWithWorkflow(exec.ProjectID); err == nil && wf != nil {
 		defaultID = wf.ID
 	}
-	workflow := api.ExecutionWorkflow(c.Registry, exec, defaultID)
-	if workflow == nil {
-		return "", nil
+	role := api.ExecutionStepRole(c.Registry, exec, defaultID)
+	if role == "" {
+		return "", none
 	}
-	step, ok := workflow.Steps[*exec.CurrentStepID]
-	if !ok || step.Role == "" {
-		return "", nil
-	}
-	_, swarm, err := c.Registry.GetProjectWithSwarm(exec.ProjectID)
+	project, swarm, err := c.Registry.GetProjectWithSwarm(exec.ProjectID)
 	if err != nil || swarm == nil {
-		return "", nil
+		return "", none
 	}
 	for i := range swarm.Roles {
-		if swarm.Roles[i].Name == step.Role {
-			return step.Role, swarm.Roles[i].Permissions.AllowedTools
+		if swarm.Roles[i].Name == role {
+			return role, project.ToolAllowlist(swarm.Roles[i])
 		}
 	}
-	return "", nil
+	return "", none
 }
 
-// chatAuthShim builds the §5.3 compatibility shim once per process, shared by
-// every chat channel so they cannot drift on the OR-matrix.
-//
-// Returns nil when no identity resolver is wired: the channels then answer
-// from their legacy allowlists alone, which is the pre-Phase-4 behaviour and
-// the correct one for a deployment that has no identity core.
-// chatAuthShim builds the §5.3 compatibility shim once and hands the same
-// instance to every channel, so the WARN dedup and the legacy-grant counter
-// are shared rather than per-dispatcher.
+// chatAuthShim builds the §5.3 compatibility shim, with the operator's
+// identity.channel_compat, once: every channel gets the same instance, so the
+// WARN dedup and the legacy-grant counter are shared. It is built also without
+// an identity store; the allowlists then decide alone, and strict admits nobody.
 //
 // Built under a sync.Once: initTelegram and the Slack loop in initHTTPServer
 // both call this, and a bare nil-check-then-assign is a latent race the day
@@ -1463,16 +1487,18 @@ func (c *Container) roleToolCeiling(ctx context.Context, taskID string) (string,
 // registry /metrics actually serves; grants counted before then are drained
 // into the counter, not lost.
 func (c *Container) chatAuthShim() *chatauth.Shim {
-	if c.repos == nil || c.repos.Identity == nil {
-		return nil
-	}
 	c.chatShimOnce.Do(func() {
+		var identities chatauth.Resolver
+		if c.repos != nil && c.repos.Identity != nil {
+			identities = authz.NewService(c.repos.Identity)
+		}
 		c.chatAuthMetrics = chatauth.NewMetrics(nil)
 		c.chatShim = chatauth.New(
-			authz.NewService(c.repos.Identity),
+			identities,
 			c.chatAuthMetrics,
 			c.Logger.With().Str("component", "chat-auth").Logger(),
 		)
+		c.chatShim.SetStrict(func() bool { return !c.liveConfig().Identity.LegacyCompat() })
 	})
 	return c.chatShim
 }
@@ -1496,6 +1522,28 @@ func (c *Container) mcpRefusals() []mcp.Refusal {
 	defer c.mcpWithheldMu.Unlock()
 	out := append([]mcp.Refusal(nil), c.mcpRefusedDaemon...)
 	return append(out, c.mcpRefusedProject...)
+}
+
+// scraperEntryForDoctor is the daemon-wide scraper entry for the doctor's
+// scraper_token (GitHub #1711), or nil. A refused entry sends nothing: its
+// secret is not set.
+func (c *Container) scraperEntryForDoctor() *api.ScraperEntry {
+	for _, s := range c.daemonMCPServers() {
+		if s.Name != "scraper" {
+			continue
+		}
+		entry := &api.ScraperEntry{URL: s.URL}
+		for _, r := range c.mcpRefusals() {
+			if r.Scope == "" && r.Server == s.Name {
+				return entry
+			}
+		}
+		if inj, err := mcpauth.Resolve(s.Auth, s.Transport, c.secretSource(), mcpauth.Grants{Unrestricted: true}); err == nil {
+			entry.AuthHeaders = inj.Headers
+		}
+		return entry
+	}
+	return nil
 }
 
 // maxRefusalReason caps a refusal's text on the hub; the journal keeps it whole.

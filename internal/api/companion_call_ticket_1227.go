@@ -63,24 +63,31 @@ func (s *Server) companionToolCallTicket(ctx context.Context, key *persistence.A
 	now := time.Now().UTC()
 	n, err := s.companionCallTickets.CountLiveCallTickets(ctx, key.ID, now)
 	if err != nil {
-		return "", fmt.Errorf("count tickets: %w", err)
+		return "", s.callTicketFailed(key.ID, "count tickets", err)
 	}
 	if n >= maxLiveCallTickets {
 		return "", fmt.Errorf("this key has %d unused call tickets; use one, or wait up to 5 minutes for them to expire", maxLiveCallTickets)
 	}
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
+		return "", s.callTicketFailed(key.ID, "random bytes", err)
 	}
 	raw := auth.CompanionTicketPrefix + base64.RawURLEncoding.EncodeToString(b[:])
 	if err := s.companionCallTickets.CreateCallTicket(ctx, persistence.CompanionCallTicket{
 		TicketHash: hashTicket(raw), KeyID: key.ID, Tool: callTicketTool, CreatedAt: now, ExpiresAt: now.Add(callTicketTTL),
 	}); err != nil {
-		return "", fmt.Errorf("store ticket: %w", err)
+		return "", s.callTicketFailed(key.ID, "store ticket", err)
 	}
 	s.logger.Info().Str("key_id", key.ID).Str("tool", callTicketTool).Msg("companion call ticket minted")
 	out, _ := json.Marshal(map[string]any{"ticket": raw, "expires_in": int(callTicketTTL.Seconds()), "tool": callTicketTool})
 	return string(out), nil
+}
+
+// callTicketFailed logs err and returns fixed text: the answer goes to a
+// model, and a store error can name tables and hosts (GitHub #1231).
+func (s *Server) callTicketFailed(keyID, op string, err error) error {
+	s.logger.Error().Err(err).Str("key_id", keyID).Str("op", op).Msg("companion call ticket not minted")
+	return errors.New("the server could not make a call ticket; try again, or set VORNIK_COMPANION_TOKEN where the client starts")
 }
 
 func hashTicket(raw string) string { return auth.HashOAuthToken(raw) }

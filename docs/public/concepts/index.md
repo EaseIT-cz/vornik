@@ -1,7 +1,7 @@
 ---
 sources:
     - path: https://docs.vornik.io
-      sha256: 9603fa672e72b7513b62606c33288fe53f65607acf233b02711ac0e51e7e1c82
+      sha256: 1473a89eb882f130281f2880d464d9995966530513ff7c538ae425a0a398e26a
 ---
 # Concepts
 
@@ -56,10 +56,8 @@ Two ideas matter most:
 - **The lead role.** One role is the swarm's lead. The lead plans the work
   and hands pieces off to specialist roles. The other roles do focused
   jobs: research, write, code, review, and so on.
-- **Runtime policy.** Each role is either **warm** (kept running, ready to
-  pick up work immediately) or **ephemeral** (started on demand and torn
-  down when idle). Ephemeral is the default; make a role warm only when
-  startup cost or latency justifies it.
+- **One container per step.** An agent's container is started for one step of
+  one task and removed after it. Nothing is reused for the next task.
 
 Every agent runs in its own isolated Podman container, with a per-role
 network policy that controls whether it can reach the network at all. New
@@ -163,7 +161,7 @@ result.
 
 Delegation preserves **lineage** — every child task records its parent —
 so you can always see how a piece of work was broken down. It is also
-**bounded by policy**: a project controls who may delegate and limits are
+**bounded by policy**: a swarm can deny a role delegation, and limits are
 enforced to prevent runaway recursion or a flood of self-created tasks.
 
 Closely related is **autonomy**: a project can be allowed to create tasks
@@ -229,8 +227,8 @@ Putting the pieces in motion:
 2. vornik writes it to the project's durable **queue** with its priority.
 3. The scheduler picks eligible tasks by priority and dependency state,
    respecting each project's concurrency limit.
-4. vornik resolves the project's **workflow** and **swarm**, then starts or
-   reuses the needed agent containers.
+4. vornik resolves the project's **workflow** and **swarm**, then starts a
+   container for each agent step.
 5. The workflow runs asynchronously — agents **delegate**, branch, and draw
    on **memory** as the workflow allows.
 6. Outputs are persisted as **artifacts**; status and logs are available

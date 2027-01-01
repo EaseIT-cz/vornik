@@ -16,7 +16,7 @@ node:
   profile: ui
   # Preset ui expands to:
   #   serve_ui:       true
-  #   serve_api:      true   (data-plane / control endpoints)
+  #   serve_api:      false  (vornikctl and API clients call the worker)
   #   serve_webhooks: false
   #   run_workers:    false  (no scheduler, no executor, no lease contention)
 
@@ -40,12 +40,19 @@ artifacts:
 
 logging:
   level: info
-  format: json
 
+# Every request needs the key (GitHub #1564). cluster.compose.yaml passes
+# CLUSTER_API_KEY from .env and does not start without it.
 api:
-  auth_enabled: false
-  # api_keys:
-  #   - "${VORNIK_API_KEY}"
+  auth_enabled: true
+  api_keys:
+    - "${VORNIK_API_KEY}"
+
+# The operator's key also opens the admin pages and `vornikctl cluster status`.
+admin:
+  enabled: true
+  allowed_keys:
+    - "${VORNIK_API_KEY}"
 
 metrics:
   enabled: false
@@ -61,6 +68,7 @@ runtime:
     api_key: "${VORNIK_AGENT_LLM_API_KEY}"
 
 chat:
+  enabled: true  # agents and the console reach the model through this client
   provider: "http"
   endpoint: "${CHAT_ENDPOINT}"
   model: "${CHAT_MODEL}"

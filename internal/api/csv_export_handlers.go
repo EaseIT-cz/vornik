@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Bulk CSV export endpoints. Three resources:
@@ -289,7 +290,7 @@ func truncateForCSV(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…[truncated]"
+	return textutil.TruncateBytes(s, max) + "…[truncated]"
 }
 
 // _ guards: keep gofmt-imports happy if the strings import gets

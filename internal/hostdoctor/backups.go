@@ -46,6 +46,15 @@ func backupTimerState(unitDir string) timerState {
 	return timerEnabled
 }
 
+// timerEnabledSince is when the timer was enabled: the age of systemd's link.
+func timerEnabledSince(unitDir string) (time.Time, bool) {
+	st, err := os.Lstat(filepath.Join(unitDir, "timers.target.wants", "vornik-backup.timer"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return st.ModTime(), true
+}
+
 // checkBackups reports the scheduled backups (GitHub #1203; scheduled backups
 // design §4.3): the newest vornik-scheduled-*.tgz's age, how many are kept and
 // their size, and whether the timer is on. Files only; every message says how
@@ -90,7 +99,13 @@ func (h *Checker) checkBackups(_ context.Context) Check {
 		return Check{Name: name, Status: "OK", Message: msg}
 	}
 	if len(as) == 0 {
-		return Check{Name: name, Status: "WARNING", Message: "no scheduled backup found: " + examined + timerNote(timer)}
+		// A new install has no archive until the timer's first run. After
+		// backupMaxAge that run is overdue, and the row warns.
+		if since, ok := timerEnabledSince(unitDir); ok && !since.After(now) && now.Sub(since) <= backupMaxAge {
+			return Check{Name: name, Status: "OK", Message: "no scheduled backup yet: the daily timer was turned on " + age(now, since) +
+				" ago and makes the first one within a day (`vornikctl backup --scheduled` makes one now); " + examined}
+		}
+		return Check{Name: name, Status: "WARNING", Message: "no scheduled backup found: " + examined + timerNote(timer) + noBackupHelp(timer)}
 	}
 	newest := as[len(as)-1]
 	if d := now.Sub(newest.ModTime); d > backupMaxAge {
@@ -99,6 +114,14 @@ func (h *Checker) checkBackups(_ context.Context) Check {
 	}
 	return Check{Name: name, Status: "OK", Message: fmt.Sprintf("newest scheduled backup %s old, %s; %s, %s in all (keep %d)%s",
 		age(now, newest.ModTime), sizeLabel(newest.Size), examined, sizeLabel(total), p.Keep, timerNote(timer))}
+}
+
+// noBackupHelp says what to do when an enabled timer has made no archive.
+func noBackupHelp(t timerState) string {
+	if t != timerEnabled {
+		return ""
+	}
+	return ". The daily timer is on but has made none: see why with `journalctl --user -u vornik-backup.service`, and make one now with `vornikctl backup --scheduled`"
 }
 
 func timerNote(t timerState) string {

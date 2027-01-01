@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -158,11 +159,9 @@ func (s *Server) ProjectArtifacts(w http.ResponseWriter, r *http.Request, projec
 		TotalFiles:    total,
 		Limit:         limit,
 		LimitOptions:  PageSizeOptions,
-		Success:       r.URL.Query().Get("ok"),
+		Success:       s.signedNoticeKind(r, "ok"),
 	}
-	if errMsg := r.URL.Query().Get("err"); errMsg != "" {
-		data.Error = errMsg
-	}
+	data.Error = s.signedNoticeKind(r, "err")
 	s.render(w, "project_artifacts.html", data)
 }
 
@@ -320,15 +319,11 @@ func (s *Server) ProjectArtifactDelete(w http.ResponseWriter, r *http.Request, p
 	}()
 	if err := removeErr; err != nil {
 		s.logger.Error().Err(err).Str("path", full).Msg("ProjectArtifactDelete: remove failed")
-		dest := fmt.Sprintf("/ui/projects/%s/artifacts?err=%s",
-			projectID, urlQueryEscape("Delete failed: "+err.Error()))
-		http.Redirect(w, r, dest, http.StatusSeeOther)
+		s.redirectNoticeKind(w, r, "/ui/projects/"+url.PathEscape(projectID)+"/artifacts", "err", "Delete failed: "+err.Error())
 		return
 	}
 	s.logger.Info().Str("project_id", projectID).Str("rel_path", rel).Msg("artifact deleted")
-	dest := fmt.Sprintf("/ui/projects/%s/artifacts?ok=%s",
-		projectID, urlQueryEscape("Deleted "+rel))
-	http.Redirect(w, r, dest, http.StatusSeeOther)
+	s.redirectNoticeKind(w, r, "/ui/projects/"+url.PathEscape(projectID)+"/artifacts", "ok", "Deleted "+rel)
 }
 
 // listArtifactFiles walks the per-project artifacts/ tree and
@@ -350,7 +345,7 @@ func listArtifactFiles(workspaceRoot, projectID string) ([]ProjectArtifactRow, e
 	if err != nil {
 		return nil, err
 	}
-	base, err := safepath.JoinUnder(workspaceRoot, cleanID, "artifacts")
+	base, err := safepath.JoinProject(workspaceRoot, cleanID, "artifacts")
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +456,11 @@ func resolveArtifactPath(workspaceRoot, projectID, rel string) (string, error) {
 			return "", fmt.Errorf("path %q contains hidden segment %q", rel, segment)
 		}
 	}
-	base := filepath.Join(workspaceRoot, projectID, "artifacts")
+	// The base too: artifacts/ can be a link that an agent made (GitHub #1594).
+	base, err := safepath.JoinProject(workspaceRoot, projectID, "artifacts")
+	if err != nil {
+		return "", err
+	}
 	full, err := safepath.JoinUnder(base, cleaned)
 	if err != nil {
 		return "", err

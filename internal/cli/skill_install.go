@@ -29,6 +29,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"vornik.io/vornik/internal/agentpackage"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -226,6 +227,10 @@ func runSkillInstall(cmd *cobra.Command, args []string) error {
 		Materialised: SkillLedgerMaterialised{
 			Workflows: []string{filepath.Base(plan.WorkflowPath)},
 			Swarms:    []string{filepath.Base(plan.SwarmPath)},
+			Hashes: map[string]string{
+				filepath.Base(plan.WorkflowPath): agentpackage.ContentHash(plan.WorkflowBytes),
+				filepath.Base(plan.SwarmPath):    agentpackage.ContentHash(plan.SwarmBytes),
+			},
 		},
 	}
 	if i, exists := FindSkillEntry(ledger, handle, skillName); exists {

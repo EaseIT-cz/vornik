@@ -136,13 +136,14 @@ func runInstinctList(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(rows), instinctListLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "ID\tDOMAIN\tSCOPE\tSTATUS\tCONF\t+/-\tACTION"); err != nil {
 		return err
 	}
 	for _, e := range rows {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.2f\t%d/%d\t%s\n",
-			truncate(e.ID, 24),
+			e.ID,
 			e.Domain,
 			e.Scope,
 			e.Status,

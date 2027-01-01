@@ -231,7 +231,7 @@ func (s *Service) memoryProjectPage(w http.ResponseWriter, r *http.Request, v Me
 		s.renderStatus(w, http.StatusBadRequest, "Could not read this memory", "Go back to the first page and try again.")
 		return
 	}
-	data := memoryProjectData{Project: p, Page: page, Query: q, Flash: r.URL.Query().Get("done")}
+	data := memoryProjectData{Project: p, Page: page, Query: q, Flash: doneFlash(r.URL.Query().Get("done"))}
 	if !page.Search && page.Examined > len(page.Items) {
 		data.Withheld = page.Examined - len(page.Items)
 	}

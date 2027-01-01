@@ -76,6 +76,20 @@ var operatorSurface495 = []route495{
 	// GitHub #669 item 3: account-transition recovery (design 22 §22.2.16b).
 	{http.MethodGet, "/api/v1/operator/account-transitions", ""},                                                // 35
 	{http.MethodPost, "/api/v1/operator/account-transitions/recover", `{"scope":"ns:a","epoch":1,"owner":"x"}`}, // 36
+	// GitHub #1230: missions, reads included.
+	{http.MethodGet, "/api/v1/projects/alpha/missions", ""},                             // 37
+	{http.MethodPost, "/api/v1/projects/alpha/missions", `{"charter":"x"}`},             // 38
+	{http.MethodGet, "/api/v1/projects/alpha/missions/m495", ""},                        // 39
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/say", `{"text":"x"}`},       // 40
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/pause", `{}`},               // 41
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/resume", `{}`},              // 42
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/stop", `{}`},                // 43
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/untaint", `{}`},             // 44
+	{http.MethodPost, "/api/v1/projects/alpha/missions/m495/edit", `{"dailyTokens":1}`}, // 45
+	{http.MethodGet, "/api/v1/projects/alpha/missions/starters", ""},                    // 46
+	{http.MethodPost, "/api/v1/projects/alpha/missions/starters/watch-topic", `{}`},     // 47
+	// GitHub #1549: every key of one project read the nodes' addresses.
+	{http.MethodGet, "/api/v1/cluster", ""}, // 48
 }
 
 // newHarness495 is the #466 harness (real router, real SQLite, an admin
@@ -91,7 +105,7 @@ func newHarness495(t *testing.T) *harness466 {
 }
 
 func TestOperatorSurface495_CensusSize(t *testing.T) {
-	require.Len(t, operatorSurface495, 36, "design A3 + A4a: 27 operator pairs plus config reload and reload-status, plus #503's five, plus #669's two")
+	require.Len(t, operatorSurface495, 48, "design A3 + A4a: 27 operator pairs plus config reload and reload-status, plus #503's five, plus #669's two, plus the nine of missions (#1230) and their two of starting points (#1345), plus the cluster status (#1549)")
 }
 
 func TestOperatorSurface495_UnscopedStaticKeyRefused(t *testing.T) {
@@ -200,6 +214,8 @@ var expectedOperatorGated495 = []string{
 	"MemoryCacheStats",
 	"MemoryBackfillTitles",
 	"ProjectDoctor",
+	// GitHub #1230.
+	"Missions",
 }
 
 // Limit (code review review-20261022-5c5f, F2): this is a list of names.

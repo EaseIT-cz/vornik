@@ -34,6 +34,7 @@ func TestClassifyTool_Table(t *testing.T) {
 		// I1: web_search / web_scrape / http_get are external-content tools → High.
 		{"web_search query field", "web_search", `{"query":"how to X"}`, SeverityHigh, "how to X"},
 		{"web_search q field", "web_search", `{"q":"cats"}`, SeverityHigh, "cats"},
+		{"a mission's issue list (#1332)", "mission_issues", `{"page":2}`, SeverityHigh, "mission_issues"},
 		{"web_search no query", "web_search", `{}`, SeverityHigh, "web_search"},
 		{"web_scrape url", "web_scrape", `{"url":"https://s.example/p"}`, SeverityHigh, "https://s.example/p"},
 		{"web_scrape no url", "web_scrape", `{}`, SeverityHigh, "web_scrape"},

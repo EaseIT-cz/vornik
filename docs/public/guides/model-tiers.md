@@ -59,10 +59,11 @@ vornikctl models profile apply bedrock --apply
 | profile | complex | coding | standard | trivial | vision |
 |---|---|---|---|---|---|
 | `bedrock` | `zai.glm-5` | `moonshotai.kimi-k2.5` | `minimax.minimax-m2.5` | `zai.glm-4.7` | setup model |
-| `ollama-cloud` | `glm-5.2` | `kimi-k2.6` | setup model | setup model | `gemma4:31b` |
+| `ollama-cloud` | `glm-5.2` | `kimi-k2.7-code` | setup model | setup model | `gemma4:31b` |
 
 On 2026-11-22 each ID in these profiles answered a live request that offered
-one tool, by calling that tool. A tier a profile leaves out runs on the
+one tool, by calling that tool; `kimi-k2.7-code` passed the same check on
+2026-12-24, when it replaced `kimi-k2.6`. A tier a profile leaves out runs on the
 setup model: no model for it passed that check.
 
 Applying a profile replaces `runtime.agent_llm.tiers` and `.roles` and
@@ -71,8 +72,19 @@ freely, and an upgrade never rewrites them. Providers retire models, so a
 profile applied months ago can name a model that no longer answers;
 `vornikctl doctor` reports failing models.
 
+Ollama Cloud retires `kimi-k2.6` and `deepseek-v4-pro:0813` on 7 January 2027.
+If your configuration names either, replace it before that date: search the
+daemon's config file and your `swarms/` and `projects/` folders for both names,
+and for `deepseek-v4-pro` without a date.
+
 For OpenRouter, an on-prem server or any other provider, there is no
 profile: map the tiers yourself with the IDs your provider serves.
+
+For Claude on Amazon Bedrock, give the model ID (`anthropic.claude-opus-5-6`) or
+the system inference profile ID (`global.anthropic.claude-opus-5-6`), not an
+application inference profile or a provisioned throughput ARN: those do not name
+the model, and roles that must answer in a fixed format then fail on the newest
+Claude models.
 
 ## Saving a model checks it first
 

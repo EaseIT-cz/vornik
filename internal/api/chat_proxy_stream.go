@@ -282,7 +282,7 @@ func (s *Server) finishStream(r *http.Request, call *chatProxyCall, st *sseStrea
 	if compact := s.markOutput(context.WithoutCancel(call.ctx), r, st.sent.String(), "chat_api"); compact != "" {
 		mark = &aiGenerated{Mark: compact}
 	}
-	st.enc.finish(st, resp, finish, mark)
+	st.enc.finish(st, replyFor(r, resp), finish, mark)
 
 	telemetryCtx := context.WithoutCancel(call.ctx)
 	cost := s.computeChatCallCost(call.req.Model, resp)

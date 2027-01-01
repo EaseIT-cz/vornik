@@ -156,7 +156,7 @@ func runModelsList(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Pricing source: %s\n", report.PricingPath)
 	} else {
 		fmt.Println()
-		fmt.Println("Pricing source: (none — daemon has no pricing.yaml configured)")
+		fmt.Println("Pricing source: (not given: the daemon has no pricing.yaml, or this key is not an administrator's)")
 	}
 
 	return nil

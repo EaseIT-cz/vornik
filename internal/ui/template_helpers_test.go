@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Phase 33 — shortID lock-in. The display format is contractual
@@ -241,6 +242,61 @@ func TestRenderMarkdown_FencedCode(t *testing.T) {
 	got2 := string(renderInlineMarkdown("```\n<script>x</script>\n```"))
 	if strings.Contains(got2, "<script>") {
 		t.Errorf("fenced HTML must escape, got %q", got2)
+	}
+}
+
+// Issue #1637: rendering many fenced blocks was quadratic (regex rescanning
+// the tail per fence, and one whole-string Replace per block): 64 KB took
+// about 8 s, and takes about 10 ms now. The bound is absolute, about 200 times
+// the present cost: a ratio of two few-millisecond runs trips on a busy machine.
+func TestRenderMarkdown_ManyFences_IsNotQuadratic(t *testing.T) {
+	const unit = "```a```"
+	in := strings.Repeat(unit, 64*1024/len(unit))
+	start := time.Now()
+	_ = renderInlineMarkdown(in)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("64 KB of code fences took %v, want well under 2s", d)
+	}
+}
+
+func TestRenderMarkdown_UnclosedFence(t *testing.T) {
+	got := string(renderInlineMarkdown("before ```go\nfmt.Println(1)"))
+	if strings.Contains(got, "<pre") {
+		t.Errorf("unclosed fence must not form a block, got %q", got)
+	}
+	if !strings.Contains(got, "fmt.Println(1)") {
+		t.Errorf("unclosed fence body should remain as prose, got %q", got)
+	}
+}
+
+func TestRenderMarkdown_FenceWithLanguageDropsLanguageLine(t *testing.T) {
+	got := string(renderInlineMarkdown("```go\nfmt.Println(1)\n```"))
+	if strings.Contains(got, "go<br>") || strings.Contains(got, ">go<") {
+		t.Errorf("language line must be dropped, got %q", got)
+	}
+	if !strings.Contains(got, "fmt.Println(1)") {
+		t.Errorf("fenced body missing, got %q", got)
+	}
+	// Multiline body keeps newlines as-is inside <pre> (no <br> conversion).
+	if got := string(renderInlineMarkdown("```go\na\nsecond\n```")); !strings.Contains(got, "a\nsecond") {
+		t.Errorf("multiline fenced body should keep newlines, got %q", got)
+	}
+}
+
+func TestRenderMarkdown_BlockBodyLooksLikePlaceholder(t *testing.T) {
+	// Body that looks like a \x00CODEBLOCK%d\x00 placeholder must be
+	// rendered as literal code, not confused with a real placeholder.
+	got := string(renderInlineMarkdown("```\n\x00CODEBLOCK0\x00\n```"))
+	if !strings.Contains(got, "<pre") {
+		t.Fatalf("expected <pre> block, got %q", got)
+	}
+	if !strings.Contains(got, "CODEBLOCK0") {
+		t.Errorf("placeholder-looking body must be rendered literally, got %q", got)
+	}
+	// A following real block must still render.
+	got2 := string(renderInlineMarkdown("```\n\x00CODEBLOCK0\x00\n```\n```\nreal\n```"))
+	if strings.Count(got2, "<pre") != 2 || !strings.Contains(got2, "real") {
+		t.Errorf("expected 2 blocks including the real one, got %q", got2)
 	}
 }
 

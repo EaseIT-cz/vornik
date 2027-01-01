@@ -148,7 +148,8 @@ func TestScheduler_TwoReplicas(t *testing.T) {
 }
 
 // Design §17.3 (probed against robfig/cron v3): spring-forward has no 02:30
-// that day; fall-back's repeated 02:30 is one slot, because the key is the
+// that day, and the slot is the moment of the change (GitHub #1552: nothing ran
+// that day); fall-back's repeated 02:30 is one slot, because the key is the
 // local wall-clock time.
 func TestScheduler_DST(t *testing.T) {
 	prague, err := time.LoadLocation("Europe/Prague")
@@ -166,15 +167,15 @@ func TestScheduler_DST(t *testing.T) {
 	if len(f.tasks) != 1 {
 		t.Fatalf("fall-back day: %d tasks %v", len(f.tasks), f.tasks)
 	}
-	// Spring-forward day: no 02:30 exists, so nothing fires that night.
+	// Spring-forward day: no 02:30 exists, so it runs once, at 03:00.
 	f2 := &fakeFirer{}
-	now = time.Date(2026, 3, 29, 0, 0, 0, 0, prague)
+	now = time.Date(2027, 3, 28, 0, 0, 0, 0, prague)
 	s2 := newSched(&now, src, f2, nil)
 	for end := now.Add(4 * time.Hour); now.Before(end); now = now.Add(time.Minute) {
 		s2.TickOnce(context.Background())
 	}
-	if len(f2.tasks) > 1 {
-		t.Fatalf("spring-forward day: %v", f2.tasks)
+	if len(f2.tasks) != 1 || !strings.HasSuffix(f2.keys[0], ":2027-03-28T03:00") {
+		t.Fatalf("spring-forward day: %v, keys %v", f2.tasks, f2.keys)
 	}
 }
 
@@ -261,5 +262,38 @@ func TestScheduler_SetupIncompleteCounted(t *testing.T) {
 	newSched(&now, &fakeSource{entries: []Entry{daily("a--b--x")}}, f, nil).TickOnce(context.Background())
 	if got := testutil.ToFloat64(skipped.WithLabelValues(ReasonSetupIncomplete)) - before; got != 1 {
 		t.Fatalf("setup_incomplete counted %v", got)
+	}
+}
+
+// GitHub #1155 (§17.8): two schedules of one workflow are two slots, keyed by
+// the schedule's id; a blocked fire is counted as blocked; and no slot after
+// the schedule's end runs or counts as missed.
+func TestScheduler1155_KeySchedules(t *testing.T) {
+	now := time.Date(2026, 10, 2, 8, 1, 0, 0, time.UTC)
+	a, b, ended := daily("mail-digest"), daily("mail-digest"), daily("mail-digest")
+	a.ScheduleID, b.ScheduleID, ended.ScheduleID = "bks_a", "bks_b", "bks_ended"
+	a.Until = time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC) // the last slot is at the end itself
+	ended.Until = time.Date(2026, 10, 2, 7, 59, 0, 0, time.UTC)
+	f := &fakeFirer{}
+	s := newSched(&now, &fakeSource{entries: []Entry{a, b, ended}}, f, nil)
+	s.TickOnce(context.Background())
+	if got := strings.Join(f.keys, ","); got != "sched:bks_a:2026-10-02T08:00,sched:bks_b:2026-10-02T08:00" {
+		t.Fatalf("fired %s", got)
+	}
+
+	missed := testutil.ToFloat64(skipped.WithLabelValues(ReasonMissed))
+	s = newSched(&now, &fakeSource{entries: []Entry{ended}}, &fakeFirer{}, nil)
+	s.TickOnce(context.Background())
+	now = now.Add(24 * time.Hour)
+	s.TickOnce(context.Background())
+	if got := testutil.ToFloat64(skipped.WithLabelValues(ReasonMissed)); got != missed {
+		t.Fatalf("slots after the end counted as missed: %v -> %v", missed, got)
+	}
+
+	blocked := testutil.ToFloat64(skipped.WithLabelValues(ReasonBlocked))
+	now = time.Date(2026, 10, 2, 8, 1, 0, 0, time.UTC)
+	newSched(&now, &fakeSource{entries: []Entry{b}}, &fakeFirer{err: Blocked("the key is revoked")}, nil).TickOnce(context.Background())
+	if got := testutil.ToFloat64(skipped.WithLabelValues(ReasonBlocked)); got != blocked+1 {
+		t.Fatalf("blocked counted %v, want one more than %v", got, blocked)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"vornik.io/vornik/internal/safepath"
 )
 
 // hashFile is a TEST helper: the SHA-256 hex digest of the regular file at
@@ -20,7 +22,7 @@ func hashFile(path string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = root.Close() }()
-	f, _, err := openHarvestFile(root, filepath.Base(path))
+	f, _, err := safepath.OpenRegular(root, filepath.Base(path))
 	if err != nil {
 		return "", err
 	}

@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // ProjectDataStats summarises what a wipe touched. Counts are
@@ -43,10 +44,11 @@ type ProjectDataStats struct {
 }
 
 // ProjectDataDeleter wipes every row in every project-scoped
-// table for one project ID. Implementations run the work in a
-// single transaction so a mid-way failure rolls back cleanly —
-// the archived-project sweeper retries on its next tick rather
-// than fighting a partial state.
+// table for one project ID. Implementations first delete the texts
+// of its steps (DeleteProjectStepTexts, in short transactions), then
+// run the rest in a single transaction, so a mid-way failure rolls
+// that back cleanly — the archived-project sweeper retries on its
+// next tick rather than fighting a partial state.
 //
 // Does NOT delete:
 //
@@ -63,7 +65,15 @@ type ProjectDataStats struct {
 // Returns ProjectDataStats describing the wipe scope so the
 // sweeper can write a precise audit row.
 type ProjectDataDeleter interface {
-	DeleteProjectData(ctx context.Context, projectID string) (ProjectDataStats, error)
+	// It deletes no row and returns a RestrictedError when a person with records
+	// in the project was restricted (Art 18) after confirmed; the zero time
+	// confirms nothing. A new restriction waits until the wipe has ended
+	// (GitHub #1494).
+	DeleteProjectData(ctx context.Context, projectID string, confirmed time.Time) (ProjectDataStats, error)
+	// RestrictedRecords counts what DeleteProjectData would remove of people
+	// under an active restriction (GitHub #1474). The sweeper asks it before the
+	// first file goes. NewPeople counts the people restricted after since.
+	RestrictedRecords(ctx context.Context, projectID string, since time.Time) (RestrictedRecords, error)
 }
 
 // ProjectDataTables enumerates every table whose rows are
@@ -200,7 +210,10 @@ var ProjectDataTables = []string{
 	// wipe already removes. No foreign key reaches or leaves any of the four
 	// on either driver.
 	"broker_standing_grants",
+	// Schedules its keys proposed (GitHub #1155), before api_keys.
+	"broker_key_schedules",
 	"agent_workflow_approvals",
+	"agent_workflow_previews", // GitHub #992
 	"agent_integration_approvals",
 	"execution_tool_grants",
 
@@ -253,13 +266,22 @@ var ProjectDataTables = []string{
 	// wiped below. Explicit DELETE would error on the missing
 	// project_id column.
 
+	// GitHub #1230: before tasks, so a task still being created for the
+	// mission finds no mission and is refused. The inbox and the transcript
+	// cascade.
+	"missions",
+	// The write judge's decisions (GitHub #1288); the outside texts go with
+	// their tasks (cascade).
+	"write_decisions",
+
 	// Artifacts row (the blob file is deleted out of band by
 	// the sweeper's filesystem step).
 	"artifacts",
 
-	// Core tasks/executions last so the cascades into
-	// task-scoped tables (task_messages, task_watchers,
-	// execution_hints, etc.) run after their parent rows.
+	// Core tasks/executions last. The foreign keys of task-scoped tables
+	// (task_messages and others) take their rows along; the tables without one
+	// (task_watchers, execution_hints and the rest of RunTables) are deleted
+	// before (GitHub #1450).
 	"executions",
 	"tasks",
 
@@ -271,6 +293,10 @@ var ProjectDataTables = []string{
 	// (GitHub #370, operator decision 2026-10-14). Not revoked at the vendor:
 	// the wipe deletes the local copy only.
 	"mcp_oauth_tokens",
+
+	// The project's web chats, each with the links that name it (GitHub #1445).
+	// Partly wiped; see ProjectDataTablesPartial.
+	"channel_sessions",
 
 	// LAST, and load-bearing: the GDPR index loses the links whose row this
 	// wipe removed, and its predicate asks whether the linked row still
@@ -315,6 +341,20 @@ type PartialWipe struct {
 	// (Where must then select only rows that are provably this wipe's to
 	// remove).
 	MatchUnscoped bool
+	// Column, when set, holds the project's id instead of project_id.
+	Column string
+	// LinkRowID, when set, is the SQL expression of the row id a
+	// data_subject_links row holds for a row of this table: those links go
+	// first, with the rows Where matches.
+	LinkRowID string
+}
+
+// ProjectColumn is the column of table that holds the project's id.
+func ProjectColumn(table string) string {
+	if c := ProjectDataTablesPartial[table].Column; c != "" {
+		return c
+	}
+	return "project_id"
 }
 
 // ProjectDataTablesPartial names the tables of ProjectDataTables the wipe
@@ -336,9 +376,18 @@ var ProjectDataTablesPartial = map[string]PartialWipe{
 			"evidence are scrubbed because they can quote the project's tasks",
 		Scrub: "title = 'proposal of deleted project ' || project_id, rationale = '', evidence = ''",
 	},
+	// GitHub #1445, web-chat-design.md §11.4. A key names its project before the
+	// first colon, after "#" (webchat.HistoryKey).
+	"channel_sessions": {
+		Column: "active_project",
+		Where:  "kind = 'webchat' AND split_part(session_id, ':', 1) LIKE '%#%'",
+		Keeps: "chats that can hold text of several projects: web chats from before #1445, which retention " +
+			"deletes 30 days after their last write, and the chats of Telegram, Slack, e-mail and GitHub (#1449)",
+		LinkRowID: "'webchat/' || session_id",
+	},
 	"data_subject_links": {
 		Where: dataSubjectLinksGone(),
-		Keeps: "links to rows the wipe does not remove (channel_sessions, operator_profile, user_identities, " +
+		Keeps: "links to rows the wipe does not remove (a kept chat of channel_sessions, operator_profile, user_identities, " +
 			"or a row that still exists): a later erasure must still find the person there",
 		MatchUnscoped: true,
 	},
@@ -358,9 +407,10 @@ func dataSubjectLinksGone() string {
 // ProjectDataStatements returns the statements the wipe runs for table, in
 // order, with ph the driver's placeholder for the one project-id argument
 // each takes ("?" or "$1"): a Scrub UPDATE when the table is partly wiped and
-// scrubs its kept rows, then the DELETE.
+// scrubs its kept rows, the DELETE of the links to its rows when it names their
+// row id, then the DELETE.
 func ProjectDataStatements(table, ph string) []string {
-	match := "project_id = " + ph
+	match := ProjectColumn(table) + " = " + ph
 	pw, partial := ProjectDataTablesPartial[table]
 	if !partial {
 		return []string{"DELETE FROM " + table + " WHERE " + match}
@@ -368,6 +418,10 @@ func ProjectDataStatements(table, ph string) []string {
 	var out []string
 	if pw.Scrub != "" {
 		out = append(out, "UPDATE "+table+" SET "+pw.Scrub+" WHERE "+match+" AND NOT ("+pw.Where+")")
+	}
+	if pw.LinkRowID != "" {
+		out = append(out, "DELETE FROM data_subject_links WHERE table_name = '"+table+"' AND row_id IN (SELECT "+
+			pw.LinkRowID+" FROM "+table+" WHERE "+match+" AND ("+pw.Where+"))")
 	}
 	if pw.MatchUnscoped {
 		match = "(" + match + " OR project_id IS NULL)"
@@ -397,6 +451,8 @@ var ProjectDataTablesPostgresOnly = map[string]bool{
 	// Section J (GitHub #370): two of the sixteen exist only on Postgres.
 	"blackbox_trace_cache": true,
 	"web_write_actions":    true,
+	// SQLite stores no chat session.
+	"channel_sessions": true,
 }
 
 // ProjectDataTablesSQLiteOnly names the tables of ProjectDataTables the

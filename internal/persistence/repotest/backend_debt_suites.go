@@ -15,8 +15,10 @@ package repotest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,9 +65,63 @@ func indexOf[T any](rows []T, pick func(T) bool) int {
 // RunAdminAuditSuite pins persistence.AdminAuditRepository.
 func RunAdminAuditSuite(t *testing.T, repo persistence.AdminAuditRepository) {
 	t.Helper()
+	t.Run("a_caller_that_gave_up_loses_no_row", func(t *testing.T) { adminAuditCallerGone(t, repo) })
 	ctx := context.Background()
 	t.Run("Insert_defaults_and_List_requires_page_size", func(t *testing.T) { adminAuditInsertDefaults(ctx, t, repo) })
 	t.Run("List_filters_orders_newest_first_and_round_trips_fields", func(t *testing.T) { adminAuditListFilters(ctx, t, repo) })
+	t.Run("List_by_person_finds_both_names", func(t *testing.T) { adminAuditBothNames(ctx, t, repo) })
+}
+
+// adminAuditCallerGone: GitHub #1534. The change is made before its row is
+// written, so a client that has gone, or a deadline that passed on a slow disk,
+// must not lose the row.
+func adminAuditCallerGone(t *testing.T, repo persistence.AdminAuditRepository) {
+	t.Helper()
+	action := uniqueID("act")
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := repo.Insert(gone, &persistence.AdminAuditEntry{Principal: "p", Source: "ui", Action: action, Target: "t"}); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	rows, err := repo.List(context.Background(), persistence.AdminAuditFilter{Action: action, PageSize: 5})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%d rows, %v; want 1", len(rows), err)
+	}
+}
+
+// adminAuditBothNames: GitHub #1463. The rows of one person written before
+// 2026-12-26 can say "session:<id>", the later ones say "console:<id>". A
+// search by either name finds both, and nobody else's.
+func adminAuditBothNames(ctx context.Context, t *testing.T, repo persistence.AdminAuditRepository) {
+	t.Helper()
+	id, action := uniqueID("user"), uniqueID("act")
+	base := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	for i, p := range []string{"session:" + id, "console:" + id, "session:" + id + "2", "api_key_id:" + id, id, "session:admin", "console:admin"} {
+		if err := repo.Insert(ctx, &persistence.AdminAuditEntry{Timestamp: base.Add(time.Duration(i) * time.Minute), Principal: p, Source: "ui", Action: action}); err != nil {
+			t.Fatalf("Insert %s: %v", p, err)
+		}
+	}
+	both := []string{"console:" + id, "session:" + id}
+	for search, want := range map[string][]string{
+		"console:" + id: both, "session:" + id: both,
+		id: {id}, "api_key_id:" + id: {"api_key_id:" + id},
+		// The admin gate's one name for every signed-in administrator is no person.
+		"session:admin": {"session:admin"}, "console:admin": {"console:admin"},
+	} {
+		// Since and Until too: PostgreSQL numbers its parameters, and the ones after
+		// the two names must still line up.
+		rows, err := repo.List(ctx, persistence.AdminAuditFilter{Principal: search, Action: action, Since: base, Until: base.Add(time.Hour), PageSize: 10})
+		if err != nil {
+			t.Fatalf("List %s: %v", search, err)
+		}
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.Principal)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("a search for %s found %v, want %v", search, got, want)
+		}
+	}
 }
 
 func adminAuditInsertDefaults(ctx context.Context, t *testing.T, repo persistence.AdminAuditRepository) {
@@ -381,7 +437,7 @@ type chunkExtractionFx struct {
 // RunChunkGraphExtractionSuite pins persistence.ChunkGraphExtractionRepository.
 // Counts are asserted as deltas against a baseline because the Postgres
 // integration database is shared across suites.
-func RunChunkGraphExtractionSuite(t *testing.T, repo persistence.ChunkGraphExtractionRepository, seed SeedChunk) {
+func RunChunkGraphExtractionSuite(t *testing.T, repo persistence.ChunkGraphExtractionRepository, seed SeedChunk, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	fx := &chunkExtractionFx{repo: repo, project: uniqueID("proj"), old: uniqueID("chunk"), newer: uniqueID("chunk"), done: uniqueID("chunk")}
@@ -406,6 +462,23 @@ func RunChunkGraphExtractionSuite(t *testing.T, repo persistence.ChunkGraphExtra
 	t.Run("FetchUnextracted_returns_flagged_oldest_first_within_limit", func(t *testing.T) { chunkExtractionFetch(ctx, t, fx) })
 	t.Run("PendingCount_and_Stats_move_with_the_flag", func(t *testing.T) { chunkExtractionCounts(ctx, t, fx) })
 	t.Run("RecordExtractionFailure_counts_up_and_quarantines_at_max", func(t *testing.T) { chunkExtractionFailure(ctx, t, fx) })
+	t.Run("replaced_text_is_not_read_and_is_counted_apart", func(t *testing.T) {
+		id := uniqueID("chunk")
+		if err := seed(ctx, id, fx.project, "content of "+id, true, base); err != nil {
+			t.Fatal(err)
+		}
+		chunkExtractionReplaced(ctx, t, repo, id, func(ctx context.Context, id string) error {
+			_, err := db.ExecContext(ctx, `UPDATE project_memory_chunks SET validation_status = 'superseded' WHERE id = $1`, id)
+			return err
+		})
+	})
+	t.Run("restricted_text_is_not_read_and_not_counted", func(t *testing.T) {
+		id := uniqueID("chunk")
+		if err := seed(ctx, id, fx.project, "content of "+id, true, base); err != nil {
+			t.Fatal(err)
+		}
+		chunkExtractionRestricted(ctx, t, repo, id, db)
+	})
 }
 
 func chunkExtractionFetch(ctx context.Context, t *testing.T, fx *chunkExtractionFx) {
@@ -425,6 +498,59 @@ func chunkExtractionFetch(ctx context.Context, t *testing.T, fx *chunkExtraction
 	}
 	if iDone >= 0 {
 		t.Error("an unflagged chunk must not be fetched")
+	}
+}
+
+// chunkExtractionReplaced: GitHub #1460. Replaced text, which no search
+// returns, waited before the current text of three days and was paid for.
+func chunkExtractionReplaced(ctx context.Context, t *testing.T, repo persistence.ChunkGraphExtractionRepository, id string, replace func(ctx context.Context, chunkID string) error) {
+	t.Helper()
+	look := func() (read bool, waiting int, st *persistence.KGStats) {
+		rows, err := repo.FetchUnextracted(ctx, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting, err = repo.PendingCount(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if st, err = repo.Stats(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return indexOf(rows, func(r persistence.ChunkForExtraction) bool { return r.ID == id }) >= 0, waiting, st
+	}
+	read, waiting, before := look()
+	if !read {
+		t.Fatal("a current chunk must be read")
+	}
+	if err := replace(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	read, now, after := look()
+	if read || now != waiting-1 {
+		t.Errorf("after it was replaced: read=%t, %d wait, want %d", read, now, waiting-1)
+	}
+	p0, t0, _ := before.CurrentText()
+	if p1, t1, _ := after.CurrentText(); p1 != p0-1 || t1 != t0-1 || after.ReplacedPending != before.ReplacedPending+1 {
+		t.Errorf("current text %d of %d, replaced %d; before %d of %d, %d", p1, t1, after.ReplacedPending, p0, t0, before.ReplacedPending)
+	}
+}
+
+// GitHub #1594: PendingCount counted a chunk under an Art 18 restriction, which
+// FetchUnextracted never gives out, so the gauge could not come to zero.
+func chunkExtractionRestricted(ctx context.Context, t *testing.T, repo persistence.ChunkGraphExtractionRepository, id string, db *sql.DB) {
+	t.Helper()
+	before, err := repo.PendingCount(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRestricted1474(t, db, func(at time.Time) any { return at.UTC().Format(time.RFC3339) }, time.Now(), false)
+	r.link(r.held, "project_memory_chunks", id)
+	after, err := repo.PendingCount(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before-1 {
+		t.Errorf("PendingCount = %d after the restriction, want %d", after, before-1)
 	}
 }
 
@@ -582,32 +708,69 @@ func clusterNodeDelete(ctx context.Context, t *testing.T, repo persistence.Clust
 // lease and Release did nothing, so on a SQLite install the elector's renewals
 // left expires_at at the first acquire plus one TTL: a lease held by a live
 // leader read as expired, and DeleteExpired would remove it.
-func RunLeaderLockSuite(t *testing.T, repo persistence.DaemonLeaderLockRepository) {
+func RunLeaderLockSuite(t *testing.T, repo persistence.DaemonLeaderLockRepository, age AgeLock) {
 	t.Helper()
 	ctx := context.Background()
 	worker := uniqueID("worker")
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	c := newLockClock(t, worker, age)
+	now := c.start
 	t.Run("Get_miss_obeys_the_contract", func(t *testing.T) {
 		AssertMissRepo(t, "DaemonLeaderLockRepository.Get", repo.Get)
 	})
-	t.Run("first_acquire_wins_with_epoch_1_and_Get_reads_it_back", func(t *testing.T) { leaderLockFirstAcquire(ctx, t, repo, worker, now) })
-	t.Run("holder_reacquires_keeping_epoch_and_acquired_at", func(t *testing.T) { leaderLockReacquire(ctx, t, repo, worker, now) })
-	t.Run("rival_refused_while_live_and_wins_epoch_plus_one_after_expiry", func(t *testing.T) { leaderLockRival(ctx, t, repo, worker, now) })
+	t.Run("first_acquire_wins_with_epoch_1_and_Get_reads_it_back", func(t *testing.T) { leaderLockFirstAcquire(ctx, t, repo, worker, c) })
+	t.Run("holder_reacquires_keeping_epoch_and_acquired_at", func(t *testing.T) { leaderLockReacquire(ctx, t, repo, worker, c) })
+	t.Run("rival_refused_while_live_and_wins_epoch_plus_one_after_expiry", func(t *testing.T) { leaderLockRival(ctx, t, repo, worker, c) })
 	t.Run("List_orders_by_worker_id", func(t *testing.T) { leaderLockList(ctx, t, repo, worker, now) })
 	t.Run("DeleteExpired_refuses_a_live_row_and_removes_an_expired_one", func(t *testing.T) {
-		leaderLockDeleteExpired(ctx, t, repo, now)
+		leaderLockDeleteExpired(ctx, t, repo, now, age)
 	})
-	t.Run("Renew_extends_the_holders_lease_and_refuses_a_rival", func(t *testing.T) { leaderLockRenew(ctx, t, repo, now) })
+	t.Run("Renew_extends_the_holders_lease_and_refuses_a_rival", func(t *testing.T) { leaderLockRenew(ctx, t, repo, age) })
 	t.Run("Release_lets_a_rival_take_the_lease_at_once", func(t *testing.T) { leaderLockRelease(ctx, t, repo) })
 }
 
-func leaderLockRenew(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, now time.Time) {
+// AgeLock makes a lock row older by d, for a store that keeps time by its own
+// clock (Postgres since GitHub #1539). Nil: the store takes the caller's time.
+type AgeLock func(t *testing.T, workerID string, d time.Duration)
+
+// lockClock lets time pass for one lock, in either kind of store.
+type lockClock struct {
+	t      *testing.T
+	worker string
+	age    AgeLock
+	start  time.Time
+	passed time.Duration
+}
+
+func newLockClock(t *testing.T, worker string, age AgeLock) *lockClock {
+	return &lockClock{t: t, worker: worker, age: age, start: time.Now().UTC().Truncate(time.Microsecond)}
+}
+
+// pass moves time on by d and returns the time to call the store with.
+func (c *lockClock) pass(d time.Duration) time.Time {
+	c.passed += d
+	if c.age != nil {
+		c.age(c.t, c.worker, d)
+	}
+	return c.start.Add(c.passed)
+}
+
+// is reports whether a stored time is the given time after the start. A store
+// with its own clock is read while real time passes, so seconds are allowed.
+func (c *lockClock) is(got time.Time, after time.Duration) bool {
+	if c.age == nil {
+		return got.Equal(c.start.Add(after))
+	}
+	return got.Sub(c.start.Add(after-c.passed)).Abs() < 8*time.Second
+}
+
+func leaderLockRenew(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, age AgeLock) {
 	t.Helper()
 	w := uniqueID("worker-renew")
-	if ok, _, err := repo.Acquire(ctx, w, "holder-a", now, time.Minute); err != nil || !ok {
+	c := newLockClock(t, w, age)
+	if ok, _, err := repo.Acquire(ctx, w, "holder-a", c.start, time.Minute); err != nil || !ok {
 		t.Fatalf("acquire: ok=%v err=%v", ok, err)
 	}
-	later := now.Add(45 * time.Second)
+	later := c.pass(45 * time.Second)
 	ok, err := repo.Renew(ctx, w, "holder-a", later, time.Minute)
 	if err != nil || !ok {
 		t.Fatalf("holder renew: ok=%v err=%v", ok, err)
@@ -616,7 +779,7 @@ func leaderLockRenew(ctx context.Context, t *testing.T, repo persistence.DaemonL
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.ExpiresAt.Equal(later.Add(time.Minute)) || !got.RenewedAt.Equal(later) {
+	if !c.is(got.ExpiresAt, 105*time.Second) || !c.is(got.RenewedAt, 45*time.Second) {
 		t.Fatalf("renew did not move the lease: renewed_at=%v expires_at=%v, want %v and %v",
 			got.RenewedAt, got.ExpiresAt, later, later.Add(time.Minute))
 	}
@@ -624,7 +787,7 @@ func leaderLockRenew(ctx context.Context, t *testing.T, repo persistence.DaemonL
 		t.Fatalf("a rival renewed a lease it does not hold: ok=%v err=%v", ok, err)
 	}
 	// Past the first TTL the renewed lease is still live, so a rival is refused.
-	if ok, _, err := repo.Acquire(ctx, w, "holder-b", now.Add(90*time.Second), time.Minute); err != nil || ok {
+	if ok, _, err := repo.Acquire(ctx, w, "holder-b", c.pass(45*time.Second), time.Minute); err != nil || ok {
 		t.Fatalf("a rival took a renewed lease: ok=%v err=%v", ok, err)
 	}
 }
@@ -668,7 +831,7 @@ func leaderLockRelease(ctx context.Context, t *testing.T, repo persistence.Daemo
 // beforehand: a classify-then-delete sequence races BootstrapAcquire, and this
 // shape makes that race refuse itself. Both directions are asserted, because a
 // delete that only ever succeeded would pass a test that checked one.
-func leaderLockDeleteExpired(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, now time.Time) {
+func leaderLockDeleteExpired(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, now time.Time, age AgeLock) {
 	t.Helper()
 	live := uniqueID("worker-live")
 	if ok, _, err := repo.Acquire(ctx, live, "h1", now, time.Hour); err != nil || !ok {
@@ -693,6 +856,9 @@ func leaderLockDeleteExpired(ctx context.Context, t *testing.T, repo persistence
 	dead := uniqueID("worker-dead")
 	if ok, _, err := repo.Acquire(ctx, dead, "h2", now.Add(-2*time.Hour), time.Hour); err != nil || !ok {
 		t.Fatalf("Acquire(dead): ok=%t err=%v", ok, err)
+	}
+	if age != nil {
+		age(t, dead, 2*time.Hour)
 	}
 	row, err = repo.DeleteExpired(ctx, dead, now)
 	if err != nil {
@@ -731,19 +897,23 @@ func leaderLockDeleteExpired(ctx context.Context, t *testing.T, repo persistence
 // TEXT did not sort in time order within a second; the fixed-width form
 // (SQLite timestamp ordering design) made 1µs correct, and at 1µs the old
 // form released a lease 1µs before it expired.
-func RunLeaderLockBoundarySuite(t *testing.T, repo persistence.DaemonLeaderLockRepository, step time.Duration) {
+func RunLeaderLockBoundarySuite(t *testing.T, repo persistence.DaemonLeaderLockRepository, step time.Duration, age AgeLock) {
 	t.Helper()
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Second)
 	for _, off := range []time.Duration{0, -step, step} {
 		worker := uniqueID("worker-boundary")
-		expires := now.Add(off)
-		// Acquire at expires-ttl with ttl: the stored expires_at is exactly
-		// `expires`.
-		const ttl = time.Hour
-		if ok, _, err := repo.Acquire(ctx, worker, "h1", expires.Add(-ttl), ttl); err != nil || !ok {
+		if ok, _, err := repo.Acquire(ctx, worker, "h1", time.Now().UTC().Add(-2*time.Hour), time.Hour); err != nil || !ok {
 			t.Fatalf("Acquire(%v): ok=%t err=%v", off, ok, err)
 		}
+		if age != nil {
+			age(t, worker, 2*time.Hour)
+		}
+		lock, err := repo.Get(ctx, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expires := lock.ExpiresAt
+		now := expires.Add(-off)
 		row, err := repo.DeleteExpired(ctx, worker, now)
 		if err != nil {
 			t.Fatalf("DeleteExpired(%v): %v", off, err)
@@ -754,9 +924,9 @@ func RunLeaderLockBoundarySuite(t *testing.T, repo persistence.DaemonLeaderLockR
 	}
 }
 
-func leaderLockFirstAcquire(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, now time.Time) {
+func leaderLockFirstAcquire(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, c *lockClock) {
 	t.Helper()
-	ok, epoch, err := repo.Acquire(ctx, worker, "h1", now, time.Minute)
+	ok, epoch, err := repo.Acquire(ctx, worker, "h1", c.start, time.Minute)
 	if err != nil || !ok || epoch != 1 {
 		t.Fatalf("Acquire: ok=%t epoch=%d err=%v, want true/1/nil", ok, epoch, err)
 	}
@@ -764,37 +934,37 @@ func leaderLockFirstAcquire(ctx context.Context, t *testing.T, repo persistence.
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.HolderID != "h1" || got.Epoch != 1 || !got.AcquiredAt.Equal(now) || !got.ExpiresAt.Equal(now.Add(time.Minute)) || !got.IsHeldBy("h1", now) {
+	if got.HolderID != "h1" || got.Epoch != 1 || !c.is(got.AcquiredAt, 0) || !c.is(got.ExpiresAt, time.Minute) || !got.IsHeldBy("h1", c.start) {
 		t.Errorf("Get: %+v", got)
 	}
 }
 
-func leaderLockReacquire(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, now time.Time) {
+func leaderLockReacquire(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, c *lockClock) {
 	t.Helper()
-	later := now.Add(10 * time.Second)
+	later := c.pass(10 * time.Second)
 	ok, epoch, err := repo.Acquire(ctx, worker, "h1", later, time.Minute)
 	if err != nil || !ok || epoch != 1 {
 		t.Fatalf("re-Acquire: ok=%t epoch=%d err=%v", ok, epoch, err)
 	}
 	got, _ := repo.Get(ctx, worker)
-	if !got.AcquiredAt.Equal(now) || !got.RenewedAt.Equal(later) || !got.ExpiresAt.Equal(later.Add(time.Minute)) {
+	if !c.is(got.AcquiredAt, 0) || !c.is(got.RenewedAt, 10*time.Second) || !c.is(got.ExpiresAt, 70*time.Second) {
 		t.Errorf("re-acquire must keep acquired_at and move renewed/expires: %+v", got)
 	}
 }
 
-func leaderLockRival(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, now time.Time) {
+func leaderLockRival(ctx context.Context, t *testing.T, repo persistence.DaemonLeaderLockRepository, worker string, c *lockClock) {
 	t.Helper()
-	ok, _, err := repo.Acquire(ctx, worker, "h2", now.Add(20*time.Second), time.Minute)
+	ok, _, err := repo.Acquire(ctx, worker, "h2", c.pass(10*time.Second), time.Minute)
 	if err != nil || ok {
 		t.Fatalf("a rival must be refused while the lease is live: ok=%t err=%v", ok, err)
 	}
-	expired := now.Add(2 * time.Hour)
+	expired := c.pass(2 * time.Hour)
 	ok, epoch, err := repo.Acquire(ctx, worker, "h2", expired, time.Minute)
 	if err != nil || !ok || epoch != 2 {
 		t.Fatalf("rival after expiry: ok=%t epoch=%d err=%v, want true/2", ok, epoch, err)
 	}
 	got, _ := repo.Get(ctx, worker)
-	if got.HolderID != "h2" || !got.AcquiredAt.Equal(expired) {
+	if got.HolderID != "h2" || !c.is(got.AcquiredAt, c.passed) {
 		t.Errorf("the new holder's acquired_at is its own: %+v", got)
 	}
 }
@@ -1236,6 +1406,7 @@ func RunOperatorProfileSuite(t *testing.T, repo persistence.OperatorProfileRepos
 	op := uniqueID("op")
 	t.Run("Get_miss_obeys_the_contract_and_empty_id_is_an_error", func(t *testing.T) { operatorProfileMiss(ctx, t, repo) })
 	t.Run("Upsert_inserts_then_updates_and_List_orders_by_updated_at", func(t *testing.T) { operatorProfileUpsert(ctx, t, repo, op) })
+	t.Run("SetKey_keeps_what_others_change_at_the_same_moment", func(t *testing.T) { operatorProfileSetKey(ctx, t, repo) })
 	t.Run("Delete_then_miss", func(t *testing.T) { operatorProfileDelete(ctx, t, repo, op) })
 }
 
@@ -1247,6 +1418,64 @@ func operatorProfileMiss(ctx context.Context, t *testing.T, repo persistence.Ope
 	}
 	if err := repo.Upsert(ctx, &persistence.OperatorProfile{}); err == nil {
 		t.Error("Upsert without an operator id must be refused")
+	}
+}
+
+// GitHub #1548: the chat's tool, the API and the console each read the whole
+// profile, changed one entry and wrote it all back, so the later of two writes
+// removed the other's entry.
+func operatorProfileSetKey(ctx context.Context, t *testing.T, repo persistence.OperatorProfileRepository) {
+	t.Helper()
+	op := uniqueID("op")
+	keys := []string{"tone", "verbosity", "time_zone", "communication_style", "preferred_channel", "notes"}
+	errs := make(chan error, len(keys))
+	for _, k := range keys {
+		go func() { errs <- repo.SetKey(ctx, op, k, "it's \""+k+"\"") }()
+	}
+	for range keys {
+		if err := <-errs; err != nil {
+			t.Fatalf("SetKey: %v", err)
+		}
+	}
+	got, err := repo.Get(ctx, op)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(got.Structured, &m); err != nil {
+		t.Fatalf("structured %q: %v", got.Structured, err)
+	}
+	for _, k := range keys[:5] {
+		if m[k] != "it's \""+k+"\"" {
+			t.Errorf("%s = %q", k, m[k])
+		}
+	}
+	if len(m) != 5 || got.Notes != "it's \"notes\"" {
+		t.Errorf("structured %v, notes %q", m, got.Notes)
+	}
+	if err := repo.SetKey(ctx, op, "tone", ""); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	got, _ = repo.Get(ctx, op)
+	m = nil
+	_ = json.Unmarshal(got.Structured, &m)
+	if _, there := m["tone"]; there || len(m) != 4 {
+		t.Errorf("after the removal: %v", m)
+	}
+	if err := repo.SetKey(ctx, "", "tone", "x"); err == nil {
+		t.Error("SetKey without an operator id must be refused")
+	}
+	// A profile that is no object is refused and kept, not replaced.
+	if err := repo.Upsert(ctx, &persistence.OperatorProfile{OperatorID: op, Structured: []byte(`["kept"]`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"x", ""} {
+		if err := repo.SetKey(ctx, op, "tone", v); err == nil {
+			t.Errorf("SetKey(%q) on a profile that is no object must be refused", v)
+		}
+	}
+	if got, _ = repo.Get(ctx, op); !sameJSON(string(got.Structured), `["kept"]`) {
+		t.Errorf("the refused write changed it: %s", got.Structured)
 	}
 }
 
@@ -1356,7 +1585,7 @@ func RunTaskCredentialSuite(t *testing.T, repo persistence.TaskCredentialReposit
 	base := time.Date(2026, 9, 5, 15, 0, 0, 0, time.UTC)
 	exec1, exec2 := uniqueID("exec"), uniqueID("exec")
 
-	c1 := &persistence.TaskCredential{TaskID: task.ID, ExecutionID: exec1, Tool: "mcp__pagedrop__publish", Label: "viewing password", Value: "v1", ArtifactURL: "https://x/1", CreatedAt: base}
+	c1 := &persistence.TaskCredential{TaskID: task.ID, ExecutionID: exec1, Tool: "mcp__pages__publish", Label: "viewing password", Value: "v1", ArtifactURL: "https://x/1", CreatedAt: base}
 	if err := repo.Upsert(ctx, c1); err != nil {
 		t.Fatalf("Upsert: %v", err)
 	}
@@ -1364,11 +1593,11 @@ func RunTaskCredentialSuite(t *testing.T, repo persistence.TaskCredentialReposit
 		t.Error("Upsert must fill the ID")
 	}
 	// Same (task, execution, tool, artifact) again: the value is replaced in place.
-	if err := repo.Upsert(ctx, &persistence.TaskCredential{TaskID: task.ID, ExecutionID: exec1, Tool: "mcp__pagedrop__publish", Label: "viewing password", Value: "v1-rotated", ArtifactURL: "https://x/1", CreatedAt: base.Add(time.Second)}); err != nil {
+	if err := repo.Upsert(ctx, &persistence.TaskCredential{TaskID: task.ID, ExecutionID: exec1, Tool: "mcp__pages__publish", Label: "viewing password", Value: "v1-rotated", ArtifactURL: "https://x/1", CreatedAt: base.Add(time.Second)}); err != nil {
 		t.Fatalf("Upsert conflict: %v", err)
 	}
 	got, err := repo.ListByTaskLatestExecution(ctx, task.ID)
-	if err != nil || len(got) != 1 || got[0].Value != "v1-rotated" || got[0].Label != "viewing password" || got[0].Tool != "mcp__pagedrop__publish" {
+	if err != nil || len(got) != 1 || got[0].Value != "v1-rotated" || got[0].Label != "viewing password" || got[0].Tool != "mcp__pages__publish" {
 		t.Fatalf("conflict must replace the value, not duplicate the row: %+v %v", got, err)
 	}
 	// A later execution supersedes: only its credentials are surfaced, in created_at order.

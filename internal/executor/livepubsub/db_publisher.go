@@ -404,6 +404,7 @@ func (p *dbBackedPublisher) handleNotification(ctx context.Context, payload stri
 			Timestamp:   row.CreatedAt,
 			Kind:        row.Kind,
 			Payload:     pl,
+			Remote:      true,
 		})
 		return
 	}

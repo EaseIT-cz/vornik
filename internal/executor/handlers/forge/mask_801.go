@@ -50,14 +50,50 @@ func diffFindings(d secrets.Detector, text []byte) []secrets.Finding {
 	return out
 }
 
+// lineByLine splits a finding that covers several lines, such as a private
+// key, into one for each line, after the line's diff mark. The masked diff
+// then keeps its lines, and a review comment still lands on the right one
+// (GitHub #1426).
+type lineByLine struct{ secrets.Detector }
+
+func (l lineByLine) Scan(text []byte) []secrets.Finding {
+	var out []secrets.Finding
+	for _, f := range l.Detector.Scan(text) {
+		if f.Start < 0 || f.End > len(text) {
+			out = append(out, f) // not ours to mend: Redact skips it, the proof counts it
+			continue
+		}
+		for f.Start < f.End {
+			part := f
+			nl := bytes.IndexByte(text[f.Start:f.End], '\n')
+			if nl >= 0 {
+				part.End = f.Start + nl
+			}
+			part.Match = string(text[part.Start:part.End])
+			if part.End > part.Start {
+				out = append(out, part)
+			}
+			if nl < 0 {
+				break
+			}
+			f.Start = part.End + 1
+			if f.Start < f.End && text[f.Start] != '\n' { // an empty line may carry no mark
+				f.Start++
+			}
+		}
+	}
+	return out
+}
+
 // maskDiff returns the masked diff and the count per finding type, or an
 // error when there is no detector or the rescan still finds something. It is
-// secrets.MaskProven with the index-line exemption (CI outcomes design §19.2).
+// secrets.MaskProven with the index-line exemption (CI outcomes design §19.2),
+// line by line.
 func maskDiff(d secrets.Detector, diff []byte) ([]byte, map[string]int, error) {
 	if d == nil {
 		return nil, nil, errNoDetector
 	}
-	masked, counts, err := secrets.MaskProven(d, diff, keepDiffFinding)
+	masked, counts, err := secrets.MaskProven(lineByLine{d}, diff, keepDiffFinding)
 	if errors.Is(err, secrets.ErrMaskNotProven) {
 		return nil, nil, errors.New("forge.fetch_diff: the mask did not hold: the rescan still finds secret-shaped values; the diff was not handed on")
 	}

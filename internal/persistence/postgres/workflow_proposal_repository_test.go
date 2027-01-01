@@ -41,7 +41,7 @@ func TestWorkflowProposalRepository_Insert_HappyPath(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO workflow_proposals")).
 		WithArgs(p.ID, p.WorkflowID, "pending", "add_step", p.ProposalYAML, p.Motivation,
 			pq.Array(p.EvidenceRunIDs), pq.Array(p.InstinctIDs), p.Confidence, p.ArchitectModel,
-			p.CreatedAt, sql.NullString{}).
+			p.CreatedAt, sql.NullString{}, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	if err := repo.Insert(context.Background(), p); err != nil {
@@ -63,11 +63,11 @@ func TestWorkflowProposalRepository_List_KindFilter(t *testing.T) {
 		"id", "workflow_id", "status", "kind", "proposal_yaml", "motivation",
 		"evidence_run_ids", "instinct_ids", "confidence", "architect_model", "created_at",
 		"decided_at", "decided_by", "applied_at", "applied_commit",
-		"rollback_commit", "notes", "pre_apply_yaml",
+		"rollback_commit", "notes", "pre_apply_yaml", "base_hash",
 	}
 	rows := sqlmock.NewRows(cols).
 		AddRow("wpr-k", "wf-x", "pending", "add_step", "", "", pq.Array([]string{}), nil, float32(0.6), "m", time.Now(),
-			nil, nil, nil, nil, nil, nil, nil)
+			nil, nil, nil, nil, nil, nil, nil, "")
 
 	mock.ExpectQuery(regexp.QuoteMeta("kind = ANY(")).
 		WithArgs(pq.Array([]string{"add_step"}), 50).
@@ -145,7 +145,7 @@ func TestWorkflowProposalRepository_Insert_AppliesDefaults(t *testing.T) {
 		WithArgs(p.ID, p.WorkflowID, "pending", "unspecified", "", "",
 			pq.Array(p.EvidenceRunIDs), pq.Array(p.InstinctIDs), p.Confidence, p.ArchitectModel,
 			sqlmock.AnyArg(), // CreatedAt defaulted to NOW
-			sql.NullString{}).
+			sql.NullString{}, "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	if err := repo.Insert(context.Background(), p); err != nil {
@@ -193,11 +193,11 @@ func TestWorkflowProposalRepository_Get_Found(t *testing.T) {
 		"id", "workflow_id", "status", "kind", "proposal_yaml", "motivation",
 		"evidence_run_ids", "instinct_ids", "confidence", "architect_model", "created_at",
 		"decided_at", "decided_by", "applied_at", "applied_commit",
-		"rollback_commit", "notes", "pre_apply_yaml",
+		"rollback_commit", "notes", "pre_apply_yaml", "base_hash",
 	}).AddRow(
 		p.ID, p.WorkflowID, "pending", "add_step", p.ProposalYAML, p.Motivation,
 		pq.Array(p.EvidenceRunIDs), pq.Array(p.InstinctIDs), p.Confidence, p.ArchitectModel, p.CreatedAt,
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, "h1",
 	)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, workflow_id, status")).
 		WithArgs("wpr-1").WillReturnRows(rows)
@@ -250,11 +250,11 @@ func TestWorkflowProposalRepository_List(t *testing.T) {
 		"id", "workflow_id", "status", "kind", "proposal_yaml", "motivation",
 		"evidence_run_ids", "instinct_ids", "confidence", "architect_model", "created_at",
 		"decided_at", "decided_by", "applied_at", "applied_commit",
-		"rollback_commit", "notes", "pre_apply_yaml",
+		"rollback_commit", "notes", "pre_apply_yaml", "base_hash",
 	}
 	rows := sqlmock.NewRows(cols).
 		AddRow("wpr-2", "wf-research", "pending", "unspecified", "", "", pq.Array([]string{}), nil, float32(0.5), "m", time.Now(),
-			nil, nil, nil, nil, nil, nil, nil)
+			nil, nil, nil, nil, nil, nil, nil, "")
 
 	mock.ExpectQuery(regexp.QuoteMeta("FROM workflow_proposals")).
 		WithArgs("wf-research", pq.Array([]string{"pending"}), 50).
@@ -457,12 +457,12 @@ func TestWorkflowProposalRepository_Get_AllNullableFieldsSet(t *testing.T) {
 		"id", "workflow_id", "status", "kind", "proposal_yaml", "motivation",
 		"evidence_run_ids", "instinct_ids", "confidence", "architect_model", "created_at",
 		"decided_at", "decided_by", "applied_at", "applied_commit",
-		"rollback_commit", "notes", "pre_apply_yaml",
+		"rollback_commit", "notes", "pre_apply_yaml", "base_hash",
 	}).AddRow(
 		"wpr-1", "wf-x", "rolled_back", "change_timeout", "yaml", "motiv",
 		pq.Array([]string{"r-1"}), pq.Array([]string{"inst-1"}), float32(0.5), "model", created,
 		decided, "operator-y", applied, "abc1234",
-		"def5678", "rollback because regressed", "steps:\n  - id: gone\n",
+		"def5678", "rollback because regressed", "steps:\n  - id: gone\n", "h1",
 	)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, workflow_id, status")).
 		WithArgs("wpr-1").WillReturnRows(rows)
@@ -510,7 +510,7 @@ func TestWorkflowProposalRepository_List_DefaultsAndNoFilter(t *testing.T) {
 		"id", "workflow_id", "status", "kind", "proposal_yaml", "motivation",
 		"evidence_run_ids", "instinct_ids", "confidence", "architect_model", "created_at",
 		"decided_at", "decided_by", "applied_at", "applied_commit",
-		"rollback_commit", "notes", "pre_apply_yaml",
+		"rollback_commit", "notes", "pre_apply_yaml", "base_hash",
 	})
 	mock.ExpectQuery(regexp.QuoteMeta("FROM workflow_proposals")).
 		WithArgs(50).

@@ -70,7 +70,7 @@
                             {{range .Entries}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">
-                                    <a href="/ui/admin/chat-audit?id={{.ID}}{{if $.FilterChat}}&chat={{$.FilterChat}}{{end}}{{if $.FilterProject}}&project={{$.FilterProject}}{{end}}" class="text-brand-400 hover:text-brand-300">{{.Timestamp.Format "01-02 15:04:05"}}</a>{{if boolFromMap $.Restricted .ID}}<span class="pill pill-nodot pill-danger ml-1" title="Linked to a data subject under an active Art 18 restriction: stored, not used by models or agents. Do not act on it.">restricted (Art 18)</span>{{end}}
+                                    <a href="{{index1 $.RowURLs .ID}}" class="text-brand-400 hover:text-brand-300">{{.Timestamp.Format "01-02 15:04:05 MST"}}</a>{{if boolFromMap $.Restricted .ID}}<span class="pill pill-nodot pill-danger ml-1" title="Linked to a data subject under an active Art 18 restriction: stored, not used by models or agents. Do not act on it.">restricted (Art 18)</span>{{end}}
                                 </td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.ChatID}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-300 font-mono">{{.ProjectID}}</td>
@@ -106,7 +106,7 @@
                 </div>
 
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div><div class="text-gray-500 uppercase tracking-wider">Time</div><div class="text-gray-300 font-mono">{{.SelectedDetail.Timestamp.Format "2006-01-02 15:04:05"}}</div></div>
+                    <div><div class="text-gray-500 uppercase tracking-wider">Time</div><div class="text-gray-300 font-mono">{{.SelectedDetail.Timestamp.Format "2006-01-02 15:04:05 MST"}}</div></div>
                     <div><div class="text-gray-500 uppercase tracking-wider">Model</div><div class="text-gray-300 font-mono break-all">{{.SelectedDetail.Model}}</div></div>
                     <div><div class="text-gray-500 uppercase tracking-wider">Iterations</div><div class="text-gray-300 font-mono">{{.SelectedDetail.Iterations}}</div></div>
                     <div><div class="text-gray-500 uppercase tracking-wider">Cost USD</div><div class="text-gray-300 font-mono">{{printf "$%.4f" .SelectedDetail.CostUSD}}</div></div>
@@ -130,7 +130,7 @@
                 {{if .SelectedHallucinations}}
                 <div>
                     <div class="flex items-baseline justify-between mb-2">
-                        <div class="text-xs text-gray-500 uppercase tracking-wider">Hallucination signals · {{len .SelectedHallucinations}}</div>
+                        <h2 class="text-xs font-semibold text-gray-500">Hallucination signals · {{len .SelectedHallucinations}}</h2>
                         <a href="https://example.invalid" class="text-xs text-gray-600 italic" title="From buildChatGroundingContext + the hallucination detector running in dispatcher/agent_process.go on this reply.">detector trace</a>
                     </div>
                     <div class="space-y-2">
@@ -174,6 +174,7 @@
                 </div>
             </div>
             {{end}}
+            {{if or .Entries .Paginator.HasPrev}}{{template "pagination" .Paginator}}{{end}}
         </div>
     </main>
 

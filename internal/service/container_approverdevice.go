@@ -70,6 +70,13 @@ func (c *Container) approverDeviceService() *approverdevice.Service {
 		// §4.1). Registered here, not with the agent admin verbs: the
 		// approvals arrive whether or not the admin templates are installed.
 		svc.RegisterDescriber(persistence.ApprovalKindHostAction, describeHostAction)
+		// Schedules a broker key proposed (GitHub #1155; design §17.8).
+		if c.repos.BrokerKeySchedules != nil {
+			svc.RegisterEffect(persistence.ApprovalKindBrokerSchedule, c.applyKeySchedule)
+			svc.RegisterDescriber(persistence.ApprovalKindBrokerSchedule, c.describeKeySchedule)
+			svc.RegisterWithdrawable(persistence.ApprovalKindBrokerSchedule)
+			svc.SetSchedulePages(keySchedulePages{c: c})
+		}
 		// Standing grants (broker write-actions design, tier 2): the offer
 		// under an eligible write's Approve, and the Standing approvals
 		// page. Both read the container at call time.
@@ -89,6 +96,9 @@ func (c *Container) approverDeviceService() *approverdevice.Service {
 		// assistants pages are.
 		if c.agentAdminWireable() {
 			svc.SetConnectorPages(lazyConnectorPages{c: c})
+			// A preview of a workflow that waits for approval (GitHub #992).
+			svc.SetPreviewPages(c.workflowPreviews())
+			svc.RegisterTerminalObserver(persistence.ApprovalKindWideningChange, c.workflowPreviews().requestEnded)
 		}
 		// Agent read tools suspended because their server now says they
 		// change things (agent-administered design §6.5 item 6, GitHub
@@ -120,7 +130,20 @@ func (c *Container) mountApproverDevicePages(mux *http.ServeMux) {
 		perIP = api.PerIPLimit(c.perIPLimiter, c.rateLimitMetrics,
 			c.Config.API.RateLimit.PerIP.RPS, c.Config.API.RateLimit.PerIP.Burst)
 	}
-	h := svc.Handler(perIP)
+	// The agent admin service registers what an approval does. It is built on
+	// first use, so without this a restarted daemon refused every request an
+	// assistant had filed before the restart. The limit comes first: while the
+	// templates are missing, each build reads the disk.
+	h := svc.Handler(func(pages http.Handler) http.Handler {
+		built := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c.agentAdmin()
+			pages.ServeHTTP(w, r)
+		})
+		if perIP == nil {
+			return built
+		}
+		return perIP(built)
+	})
 	for _, p := range approverdevice.MountPrefixes {
 		mux.Handle(p, h)
 	}
@@ -135,6 +158,7 @@ func (c *Container) startApproverDeviceTicker(ctx context.Context) {
 	if svc == nil {
 		return
 	}
+	c.agentAdmin() // registers the effects the ticker re-applies
 	go svc.Run(ctx, time.Minute, func(err error) {
 		c.Logger.Warn().Err(err).Msg("approver device housekeeping")
 	})

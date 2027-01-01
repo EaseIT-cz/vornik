@@ -202,6 +202,8 @@ func (e *Executor) handleExternalWaitOutcome(
 		e.logger.Warn().
 			Str("task_id", task.ID).
 			Msg("external_wait emitted but task drifted out of RUNNING")
+	} else {
+		task.Status = persistence.TaskStatusAwaitingExternal
 	}
 	e.logger.Info().
 		Str("task_id", task.ID).
@@ -270,6 +272,8 @@ func (e *Executor) handleClosureRequestOutcome(
 			Str("task_id", task.ID).
 			Msg("closure_request emitted but task drifted out of RUNNING")
 	} else {
+		// The in-memory Status follows the row, and only when the row moved.
+		task.Status = persistence.TaskStatusCompleted
 		e.promoteBrokerActions(ctx, task)
 	}
 	e.logger.Info().
@@ -283,10 +287,7 @@ func (e *Executor) handleClosureRequestOutcome(
 	// Observed on T-a8e1 / T-0833 (2026-05-26): child closed via
 	// closure_request, parent never woken. Mirror the call from
 	// handleSuccess so the parent sweep + cross-project-call resolve
-	// fire on this path too. Refresh the task once so the in-memory
-	// Status is COMPLETED (TransitionConditional updated the DB but
-	// not the local pointer).
-	task.Status = persistence.TaskStatusCompleted
+	// fire on this path too.
 	e.resolveCrossProjectCallForTask(ctx, task, true)
 	e.checkParentUnblock(ctx, task)
 	return nil
@@ -345,11 +346,16 @@ func (e *Executor) applyScratchpadUpdate(ctx context.Context, taskID, executionI
 
 // handleLeadHandoffFinalization wraps the post-execution
 // bookkeeping for a hand-off — sweep pending step outcomes,
-// ingest OUTPUT artifacts, fire the completion notifier. The
-// task's status was already set by the per-outcome handler
-// (handleCheckpointOutcome → AWAITING_INPUT,
-// handleExternalWaitOutcome → AWAITING_EXTERNAL,
+// ingest OUTPUT artifacts, tell the completion watchers when the
+// hand-off completed the task. The task's status was already set by whatever handed off
+// (handleCheckpointOutcome, parkForBudget, parkForTaintReview →
+// AWAITING_INPUT, handleExternalWaitOutcome → AWAITING_EXTERNAL,
 // handleClosureRequestOutcome → COMPLETED) before this runs.
+//
+// It sends no question notice and no `paused` event: every path that parks a
+// task on a person sends both itself, right after its transition. This
+// function once repeated them for every hand-off, so a task waiting for an
+// outside event was announced as a question (GitHub #1248).
 func (e *Executor) handleLeadHandoffFinalization(
 	ctx context.Context,
 	task *persistence.Task,
@@ -360,28 +366,19 @@ func (e *Executor) handleLeadHandoffFinalization(
 	e.sweepPendingOutcomes(ctx, execution.ID, "ok")
 	e.ingestOutputArtifacts(ctx, task, execution)
 
-	// Build a concise message from the result if we can.
-	notifyMsg := "Task transitioned to AWAITING_INPUT (lead handed off to operator)"
-	if len(result) > 0 {
-		var r struct {
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(result, &r); err == nil && r.Message != "" {
-			notifyMsg = r.Message
-		}
+	if task.Status != persistence.TaskStatusCompleted {
+		// The task waits (for a person or an outside event), or left RUNNING
+		// before the hand-off could move it (a cancel). The chat and webhook
+		// notifiers read a completion call as "the job finished", which it did
+		// not; a question reaches people through notifySteering, sent by the
+		// park (GitHub #1250). The observers still run: a waiter (the companion
+		// result(wait_seconds) hub) re-reads the task (review-20260929-f14b F1).
+		e.notifyObservers(ctx, task, true, "Task handed off; it has not finished")
+		return
 	}
-	// This transition is AWAITING_INPUT, not terminal. Completion observers —
-	// including the companion result(wait_seconds) hub — still fire; a waiter
-	// re-reads the task and keeps waiting because it is not terminal. Do not
-	// gate observers on terminality here: that would silently drop this
-	// handoff notification for any future observer that wants it
-	// (review-20260929-f14b F1).
+	// The result's own message, when it has one, says more.
+	notifyMsg := ResultMessage(result, "Task completed; the lead recommends closing it")
 	e.notifyCompletion(ctx, task, true, notifyMsg, false)
-	// Steering prompt to the originating chat/DM (default-on, not gated on the
-	// completion-watcher opt-in the notifier above uses).
-	e.notifySteering(ctx, task, string(persistence.TaskStatusAwaitingInput))
-	// A2A SSE callers: surface "input-required" via the live stream.
-	e.emitPaused(ctx, execution.ID, "awaiting_input")
 }
 
 // applyPhaseTransitions writes one phase_marker message per

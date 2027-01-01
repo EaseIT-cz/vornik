@@ -4,12 +4,13 @@
 // the text unchanged only when the conversation's audience is one
 // admin-linked principal alone, otherwise report.ScrubLines of it. The
 // dispatcher's status tools and the non-tool readers (Telegram's notices and
-// /status, the e-mail follow-up, the chat completion notice, reminder
-// delivery) all decide through it, so the rule exists once.
+// /status, the chat completion notice, reminder delivery) all decide through it, so the rule exists once.
 package chatview
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"vornik.io/vornik/internal/report"
@@ -56,4 +57,64 @@ func Cut(s string, n int) string {
 		n--
 	}
 	return s[:n] + "…"
+}
+
+// CutClosed is Cut for text that more text follows in a channel that renders
+// Markdown: a code fence left open, by the writer or by the cut, is closed, so
+// it does not swallow what follows (GitHub #1250). The bound is Cut's.
+func CutClosed(s string, n int) string {
+	limit := n + len("…")
+	for {
+		out := Cut(s, n)
+		if fence := openFence(out); fence != "" {
+			out += "\n" + fence
+		}
+		over := len(out) - limit
+		if over <= 0 || n <= 0 {
+			return out
+		}
+		n = max(n-over, 0)
+	}
+}
+
+// openFence returns the marker of the code fence that is still open at the end
+// of s, or "". The rules are CommonMark's: a line of three or more backticks
+// or tildes opens it, and a bare line of at least as many closes it.
+func openFence(s string) string {
+	open := ""
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimLeft(line, " ")
+		if len(line)-len(t) > 3 || t == "" || (t[0] != '`' && t[0] != '~') {
+			continue
+		}
+		rest := strings.TrimLeft(t, t[:1])
+		mark := t[:len(t)-len(rest)]
+		switch {
+		case len(mark) < 3:
+		case open == "":
+			if mark[0] == '~' || !strings.Contains(rest, "`") {
+				open = mark
+			}
+		case mark[0] == open[0] && len(mark) >= len(open) && strings.TrimSpace(rest) == "":
+			open = ""
+		}
+	}
+	return open
+}
+
+// optionListMaxBytes bounds a question's option list. With the caps on the
+// texts around it a notice stays under Telegram's 4096 characters; above that
+// Telegram refuses the message and nobody sees the question.
+const optionListMaxBytes = 1400
+
+// OptionList joins a question's option lines, and says how many it left out
+// when they do not fit.
+func OptionList(lines []string) string {
+	room := optionListMaxBytes
+	for i, l := range lines {
+		if room -= len(l) + 1; room < 0 {
+			return strings.Join(append(lines[:i:i], fmt.Sprintf("  … and %d more, on the task page", len(lines)-i)), "\n")
+		}
+	}
+	return strings.Join(lines, "\n")
 }

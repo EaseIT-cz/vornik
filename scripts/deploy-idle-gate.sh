@@ -20,6 +20,15 @@
 # deploy aborts instead, run `vornikctl daemon undrain` (or let it expire).
 # see LLD § https://docs.vornik.io §9, §14
 #
+# With --drain the gate also holds queued tasks from its first round
+# (`vornikctl daemon drain --tasks`, GitHub #1340): running tasks finish, no
+# new one starts, so a daemon whose queue is never empty reaches 0. The hold
+# lasts at most --task-rounds; if tasks still run then, the gate releases it
+# and waits as before. Every non-zero exit releases it; exit 0 leaves it set
+# (`vornikctl daemon undrain --tasks` if the deploy aborts instead). A daemon
+# too old to hold tasks is waited for as before.
+# see LLD § https://docs.vornik.io §15
+#
 # --config FILE (GitHub #581 D3): on a managed image, read the operations
 # URL and the instance_admin key from the instance's own config file, through
 # `vornikctl daemon operations-credentials`, into this gate's environment;
@@ -29,10 +38,10 @@
 # see LLD § https://docs.vornik.io, amendment 2026-10-29 (#581) D3
 #
 # Usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS]
-#                            [--drain [--drain-ttl SECONDS] [--drain-rounds N]] [--config FILE]
+#                            [--drain [--drain-ttl SECONDS] [--drain-rounds N] [--task-rounds N]] [--config FILE]
 #   defaults: 80 rounds, 30 s apart (a 40-minute ceiling); drain TTL 300 s;
-#   one drained wait at most 12 rounds;
-#   (1 to 3600).
+#   (1 to 3600); one drained wait at most 12 rounds; queued tasks held for at
+#   most 40 rounds (20 minutes).
 # Reads vornikctl from PATH; without --config the caller exports
 # VORNIK_API_URL and an admin VORNIK_API_KEY. A failed read is never taken
 # for idle.
@@ -55,39 +64,49 @@ drain_ttl=300
 # request runs under (a shorter --interval shortens it; running out only
 # undrains, it never cuts a request). 2026-12-06.
 drain_rounds=12
+# task_rounds bounds how long queued tasks are held: 40 rounds at the default
+# interval is 20 minutes, half the ceiling (LLD §15.4).
+task_rounds=40
 config=
 usage() {
   echo "deploy-idle-gate: $1" >&2
-  echo "usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS] [--drain [--drain-ttl SECONDS] [--drain-rounds N]] [--config FILE]" >&2
+  echo "usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS] [--drain [--drain-ttl SECONDS] [--drain-rounds N] [--task-rounds N]] [--config FILE]" >&2
   exit 64
 }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rounds|--interval|--drain-ttl|--drain-rounds|--config)
+    --rounds|--interval|--drain-ttl|--drain-rounds|--task-rounds|--config)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case "$1" in
         --rounds) rounds=$2 ;;
         --interval) interval=$2 ;;
         --config) config=$2; [ -n "$config" ] || usage "--config needs a file" ;;
         --drain-rounds) drain_rounds=$2 ;;
+        --task-rounds) task_rounds=$2 ;;
         *) drain_ttl=$2 ;;
       esac
       shift 2 ;;
     --drain) drain=1; shift ;;
-    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -u/{/^set -u/!p;}' "$0"; exit 0 ;;
     *) usage "unknown argument: $1" ;;
   esac
 done
-for v in "$rounds" "$interval" "$drain_ttl" "$drain_rounds"; do
+for v in "$rounds" "$interval" "$drain_ttl" "$drain_rounds" "$task_rounds"; do
   case "$v" in
-    ''|*[!0-9]*) usage "--rounds, --interval, --drain-ttl and --drain-rounds take whole numbers" ;;
+    ''|*[!0-9]*) usage "--rounds, --interval, --drain-ttl, --drain-rounds and --task-rounds take whole numbers" ;;
   esac
 done
 if [ "$drain_ttl" -lt 1 ] || [ "$drain_ttl" -gt 3600 ]; then
   usage "--drain-ttl must be from 1 to 3600 seconds"
 fi
+if [ "$drain" = 1 ] && [ "$interval" -ge "$drain_ttl" ]; then
+  usage "--interval must be shorter than --drain-ttl, or the drain runs out between two rounds"
+fi
 if [ "$drain_rounds" -lt 1 ]; then
   usage "--drain-rounds must be at least 1"
+fi
+if [ "$task_rounds" -lt 1 ]; then
+  usage "--task-rounds must be at least 1"
 fi
 
 # accepted returns 0 when the daemon answers the in-flight read with the key in
@@ -162,9 +181,39 @@ undrain() {
     echo "deploy-idle-gate: undrain failed; the drain expires by itself within ${drain_ttl}s (if the daemon is already shutting down, it clears at restart)" >&2
   fi
 }
-# finish undrains (when drained) and exits with the given code.
+# tasks_held is 1 while this gate holds queued tasks; may_hold is 0 once it
+# must not hold them (again).
+tasks_held=0
+may_hold=$drain
+release_tasks() {
+  [ "$tasks_held" = 1 ] || return 0
+  tasks_held=0
+  if vornikctl daemon undrain --tasks >/dev/null 2>&1; then
+    echo "deploy-idle-gate: queued tasks released"
+  else
+    echo "deploy-idle-gate: releasing the queued tasks failed; the hold expires by itself within ${drain_ttl}s" >&2
+  fi
+}
+# hold_tasks sets or renews the hold; a failure counts as possibly applied.
+hold_tasks() {
+  local out rc=0
+  [ "$tasks_held" = 1 ] || echo "deploy-idle-gate: holding queued tasks for at most $task_rounds round(s); running ones finish"
+  tasks_held=1
+  out=$(vornikctl daemon drain --tasks --ttl "${drain_ttl}s" 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    2) tasks_held=0
+       may_hold=0
+       echo "deploy-idle-gate: this daemon cannot hold queued tasks (older version); waiting for a moment with none running" ;;
+    *) echo "deploy-idle-gate: vornikctl daemon drain --tasks failed: $out; aborting" >&2
+       finish 1 ;;
+  esac
+}
+# finish undrains and releases what this gate holds, and exits with the given
+# code.
 finish() {
   undrain
+  release_tasks
   exit "$1"
 }
 trap 'finish 129' HUP
@@ -211,7 +260,11 @@ may_drain() {
   [ "$rc" = 0 ] || { [ "$drain" = 1 ] && [ "$drain_busy" = 1 ]; }
 }
 i=1
+held_rounds=0
 while [ "$i" -le "$rounds" ]; do
+  if [ "$may_hold" = 1 ]; then
+    hold_tasks # before the first count, then renewed every round
+  fi
   if [ "$drained" = 1 ]; then
     set_drain # renew: the lease must outlive the wait
   fi
@@ -228,7 +281,9 @@ while [ "$i" -le "$rounds" ]; do
   fi
   if [ "$drained" = 1 ]; then
     if [ "$tasks" = 0 ] && [ "$rc" = 0 ]; then
-      echo "deploy-idle-gate: idle under drain (0 tasks, 0 in-flight requests; drain left set, it expires in ${drain_ttl}s unless the daemon restarts first)"
+      held_too=""
+      [ "$tasks_held" = 1 ] && held_too=", queued tasks still held"
+      echo "deploy-idle-gate: idle under drain (0 tasks, 0 in-flight requests; drain left set$held_too; it expires in ${drain_ttl}s unless the daemon restarts first)"
       exit 0
     fi
     if [ "$tasks" != 0 ]; then
@@ -241,6 +296,14 @@ while [ "$i" -le "$rounds" ]; do
         undrain
         drain_busy=0
       fi
+    fi
+  fi
+  if [ "$tasks_held" = 1 ]; then
+    held_rounds=$((held_rounds + 1))
+    if [ "$held_rounds" -ge "$task_rounds" ]; then
+      echo "deploy-idle-gate: still $tasks task(s) and $busy_requests request(s) after holding queued tasks for $held_rounds round(s); releasing them and waiting without the hold"
+      release_tasks
+      may_hold=0
     fi
   fi
   echo "deploy-idle-gate: busy: $tasks task(s), $busy_requests in-flight request(s); waiting (round $i/$rounds)"

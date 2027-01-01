@@ -116,13 +116,14 @@ func runAdminChatAudit(cmd *cobra.Command, args []string) error {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(out.Entries), adminChatAuditLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "TIME\tCHAT\tPROJECT\tROLE\tMODEL\tITERS\tDUR_MS\tCOST_USD\tRESPONSE"); err != nil {
 		return err
 	}
 	for _, e := range out.Entries {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%.4f\t%s\n",
-			truncate(e.Timestamp, 19),
+			trimTS(e.Timestamp),
 			truncate(e.ChatID, 18),
 			truncate(e.ProjectID, 16),
 			truncate(e.RoleUsed, 12),

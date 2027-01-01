@@ -24,11 +24,11 @@
             </div>
             {{else if .DeletedID}}
             <div role="status" class="rounded-lg border border-emerald-700/40 bg-emerald-950/20 px-4 py-3 text-sm text-emerald-600 dark:text-emerald-200">
-                Project {{.DeletedID}} was deleted.
+                Project {{.DeletedID}} was deleted.{{if .DeletedUnused}} Kept, and no project uses them any more: {{range $i, $d := .DeletedUnused}}{{if $i}}, {{end}}{{$d}}{{end}}.{{end}}
             </div>
             {{end}}
             {{if .DeletePendingID}}
-            <div role="status" class="rounded-lg border border-sky-700/40 bg-sky-950/20 px-4 py-3 text-sm text-sky-600 dark:text-sky-200">
+            <div role="status" class="rounded-lg border border-sky-700/40 bg-sky-950/20 px-4 py-3 text-sm text-sky-700 dark:text-sky-200">
                 Deletion of {{.DeletePendingID}} is still running; refresh this page to see whether it finished (a failure shows on the project's page).
             </div>
             {{end}}
@@ -58,6 +58,7 @@
 
             {{if .Rows}}
             <div id="project-grid" class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {{if .MayCreate}}
                 {{/* "+ New project" tile — always renders first in the
                      grid so operators discover the gallery without
                      having to know the /ui/projects/new URL. Visually
@@ -72,6 +73,7 @@
                         <div class="mt-1 text-xs text-gray-500">Pick a template to start from</div>
                     </div>
                 </a>
+                {{end}}
                 {{range .Rows}}
                 <a href="/ui/projects/{{.Project.ID}}" class="project-card block group{{if .Lifecycle.IsArchived}} opacity-60 hover:opacity-100 transition-opacity{{end}}" data-search="{{.Project.ID}} {{.Project.DisplayName}} {{.Project.SwarmID}} {{.Project.DefaultWorkflowID}}{{if .Lifecycle.IsArchived}} archived{{end}}">
                     <div class="glass rounded-xl border {{if .Lifecycle.IsArchived}}border-rose-800/40 group-hover:border-rose-600/60{{else}}border-dark-700 group-hover:border-brand-600/50{{end}} transition overflow-hidden h-full">
@@ -89,7 +91,7 @@
                                         </svg>
                                     </div>
                                     <div>
-                                        <h3 class="text-sm font-semibold text-gray-100 group-hover:text-brand-200 transition-colors">{{if .Project.DisplayName}}{{.Project.DisplayName}}{{else}}{{.Project.ID}}{{end}}</h3>
+                                        <h3 class="text-sm font-semibold text-gray-100 [overflow-wrap:anywhere] group-hover:text-brand-200 transition-colors">{{if .Project.DisplayName}}{{.Project.DisplayName}}{{else}}{{.Project.ID}}{{end}}</h3>
                                         {{if .Project.DisplayName}}<p class="text-xs text-gray-500 font-mono">{{.Project.ID}}</p>{{end}}
                                     </div>
                                 </div>
@@ -167,11 +169,13 @@
             <div class="glass rounded-xl border border-dark-700 p-12 text-center">
                 <svg class="h-10 w-10 text-gray-600 mx-auto mb-3" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2 8.5A2.5 2.5 0 014.5 6H9l2 2h8.5A2.5 2.5 0 0122 10.5V17a2.5 2.5 0 01-2.5 2.5h-15A2.5 2.5 0 012 17V8.5z"/></svg>
                 <p class="text-gray-400 font-medium">No projects yet</p>
+                {{if .MayCreate}}
                 <p class="text-gray-500 text-sm mt-1 mb-4">Start from a template or drop a project YAML in the projects/ directory.</p>
                 <a href="/ui/projects/new" class="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg bg-brand-600 hover:bg-brand-500 text-white transition-colors">
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
                     New project
                 </a>
+                {{end}}
             </div>
             {{end}}
             <p id="project-empty-msg" class="hidden text-sm text-gray-500 italic">No projects match the filter.</p>

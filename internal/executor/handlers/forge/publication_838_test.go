@@ -114,13 +114,13 @@ func TestPublication838_TheProseReviewIsPinnedToItsHead(t *testing.T) {
 }
 
 // Overlapping spans (a detector finding inside a Basic Auth match) are masked
-// whole: secrets.Redact skips a span that starts inside the previous one.
+// whole.
 func TestPublicationFindings838_OverlapsAreJoined(t *testing.T) {
 	text := "Authorization: Basic ZmFrZTpmYWtl and the end"
 	spans := []secrets.Finding{{Type: "a", Start: 15, End: 33}, {Type: "b", Start: 21, End: 40}}
-	got := joinSpans(spans)
+	got := secrets.MergeOverlaps(spans)
 	if len(got) != 1 || got[0].Start != 15 || got[0].End != 40 {
-		t.Fatalf("joinSpans = %+v", got)
+		t.Fatalf("MergeOverlaps = %+v", got)
 	}
 	if out := string(secrets.Redact([]byte(text), got)); strings.Contains(out, "ZmFrZTpmYWtl") {
 		t.Fatalf("redacted text still holds the value: %q", out)

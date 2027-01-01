@@ -44,8 +44,12 @@ func TestSweeper_RecordsSuccessfulOutcome(t *testing.T) {
 
 type naDeleter struct{}
 
-func (naDeleter) DeleteProjectData(context.Context, string) (persistence.ProjectDataStats, error) {
+func (naDeleter) DeleteProjectData(context.Context, string, time.Time) (persistence.ProjectDataStats, error) {
 	return persistence.ProjectDataStats{TablesCleared: 26, CacheEvictionNotApplicable: true}, nil
+}
+
+func (naDeleter) RestrictedRecords(context.Context, string, time.Time) (persistence.RestrictedRecords, error) {
+	return persistence.RestrictedRecords{}, nil
 }
 
 // SQLite has no embedding_cache: the audit row says eviction was not
@@ -54,7 +58,7 @@ func TestDeleteProject_AuditRowSaysCacheEvictionNotApplicable(t *testing.T) {
 	audit := &stubAudit{}
 	s := newSweeperForDeleteTest(t, &stubDeleter{}, audit)
 	s.cfg.DataDeleter = naDeleter{}
-	if _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
+	if _, _, err := s.deleteProject(context.Background(), testDeletableProject()); err != nil {
 		t.Fatal(err)
 	}
 	got := auditPayload(t, audit.rows[0])
@@ -119,7 +123,7 @@ func TestDeleteNowAndWait_FastWipeIsDeletedNotPending(t *testing.T) {
 	// Captured before scheduling, the sequence still sees it; captured after,
 	// it would not, and the answer would be pending.
 	svc.Reload = func(context.Context) error { sw.recordOutcome("proj", nil, nil); return nil }
-	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 5*time.Second)
+	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 5*time.Second, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +135,7 @@ func TestDeleteNowAndWait_FastWipeIsDeletedNotPending(t *testing.T) {
 func TestDeleteNowAndWait_FailureIsReported(t *testing.T) {
 	svc, _ := newServiceFixture(t, "proj", &passthroughPatcher{})
 	svc.Sweeper = &syncSweeper{Sweeper: NewSweeper(Config{}), err: errors.New("db wipe: no such table: memory_embed_queue")}
-	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 5*time.Second)
+	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 5*time.Second, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +148,7 @@ func TestDeleteNowAndWait_FailureIsReported(t *testing.T) {
 func TestDeleteNowAndWait_TimeoutIsPending(t *testing.T) {
 	svc, _ := newServiceFixture(t, "proj", &passthroughPatcher{})
 	svc.Sweeper = NewSweeper(Config{}) // kicked, but nothing runs it
-	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 30*time.Millisecond)
+	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, 30*time.Millisecond, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +162,7 @@ func TestDeleteNowAndWait_TimeoutIsPending(t *testing.T) {
 func TestDeleteNowAndWait_NonReportingSweeperIsPending(t *testing.T) {
 	svc, _ := newServiceFixture(t, "proj", &passthroughPatcher{})
 	svc.Sweeper = newRecordingSweeper()
-	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, time.Second)
+	res, err := svc.DeleteNowAndWait(context.Background(), "proj", true, time.Second, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +173,7 @@ func TestDeleteNowAndWait_NonReportingSweeperIsPending(t *testing.T) {
 
 func TestDeleteNowAndWait_ScheduleErrorIsReturned(t *testing.T) {
 	svc, _ := newServiceFixture(t, "proj", &passthroughPatcher{})
-	if _, err := svc.DeleteNowAndWait(context.Background(), "proj", false, time.Second); err == nil {
+	if _, err := svc.DeleteNowAndWait(context.Background(), "proj", false, time.Second, ""); err == nil {
 		t.Fatal("a non-archived project must be refused")
 	}
 }

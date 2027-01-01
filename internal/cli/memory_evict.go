@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/user"
 	"strings"
@@ -9,17 +10,17 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/memory"
-	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/persistence"
 )
 
 var (
-	memoryEvictProject string
-	memoryEvictChunks  string
-	memoryEvictScope   string
-	memoryEvictReason  string
-	memoryEvictConfirm bool
+	memoryEvictProject    string
+	memoryEvictChunks     string
+	memoryEvictScope      string
+	memoryEvictReason     string
+	memoryEvictConfirm    bool
+	memoryEvictRestricted bool
 )
 
 var memoryEvictCmd = &cobra.Command{
@@ -64,6 +65,10 @@ recorded on the audit row; pass a short prose justification
 ticker"). Empty --reason still records the row but flags the
 operator: get-it-right-on-the-first-call gap.
 
+If a chunk is under a restriction (GDPR Art 18), nothing is deleted
+and the command says how many are. --confirm-restricted deletes them
+too; the audit row says so.
+
 Two selectors (exactly one required):
   --chunks  explicit comma-separated chunk IDs
   --scope   every chunk under a repo_scope; --scope="" targets the
@@ -99,6 +104,7 @@ func init() {
 		`Evict EVERY chunk under this repo_scope (one of --chunks / --scope). Pass --scope="" for the untagged (NULL) bucket — e.g. pre-scope memories.`)
 	memoryEvictCmd.Flags().StringVar(&memoryEvictReason, "reason", "", "Audit-trail reason recorded on the tombstone row")
 	memoryEvictCmd.Flags().BoolVar(&memoryEvictConfirm, "confirm", false, "REQUIRED safety gate — refuses to delete without this")
+	memoryEvictCmd.Flags().BoolVar(&memoryEvictRestricted, "confirm-restricted", false, "Also delete records under a restriction (GDPR Art 18)")
 	_ = memoryEvictCmd.MarkFlagRequired("project")
 	memoryCmd.AddCommand(memoryEvictCmd)
 }
@@ -115,7 +121,7 @@ func runMemoryEvict(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("specify exactly one of --chunks or --scope")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -123,7 +129,7 @@ func runMemoryEvict(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -170,7 +176,10 @@ func runMemoryEvict(cmd *cobra.Command, args []string) error {
 	// doesn't search — it works on explicit chunk IDs.
 	corrector := memory.NewCorrector(repo, nil)
 
-	res, err := corrector.HardEvict(ctx, memoryEvictProject, chunkIDs, memoryEvictReason, currentOperatorIdentity())
+	res, err := corrector.HardEvict(ctx, memoryEvictProject, chunkIDs, memoryEvictReason, currentOperatorIdentity(), memoryEvictRestricted)
+	if held := new(persistence.RestrictedMemoryError); errors.As(err, &held) {
+		return fmt.Errorf("evict: %w. To delete them too, add --confirm-restricted", err)
+	}
 	if err != nil {
 		return fmt.Errorf("evict: %w", err)
 	}

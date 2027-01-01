@@ -38,8 +38,11 @@ func (s *Server) ExecutionCancel(w http.ResponseWriter, r *http.Request, execID 
 		return
 	}
 
-	s.cancelExecutionOne(ctx, r, execID)
-	http.Redirect(w, r, fmt.Sprintf("/ui/executions/%s", execID), http.StatusSeeOther)
+	notice := "exec-cancelled"
+	if !s.cancelExecutionOne(ctx, r, execID) {
+		notice = "exec-not-cancelled"
+	}
+	http.Redirect(w, r, fmt.Sprintf("/ui/executions/%s?notice=%s", execID, notice), http.StatusSeeOther)
 }
 
 // cancelTeardown is the executor as the cancel primitive's Teardown, or nil
@@ -66,6 +69,12 @@ func (s *Server) cancelExecutionOne(ctx context.Context, r *http.Request, execID
 		return false
 	}
 	if exec.ProjectID != "" && !api.RequestAllowsProject(r, exec.ProjectID) {
+		return false
+	}
+	// An ended execution is history. Its task may run a newer one, which a
+	// selected old row cancelled while the old result was overwritten with
+	// CANCELLED (GitHub #1541).
+	if !exec.Status.IsLive() {
 		return false
 	}
 	// The shared cancel primitive on the TASK row (05-scheduler.md §4.11): one
@@ -125,7 +134,7 @@ func (s *Server) ExecutionBulkCancel(w http.ResponseWriter, r *http.Request) {
 			cancelled++
 		}
 	}
-	http.Redirect(w, r, fmt.Sprintf("/ui/executions?notice=bulk-exec-cancelled&count=%d", cancelled), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/ui/executions?notice=bulk-exec-cancelled&count=%d&skipped=%d", cancelled, len(ids)-cancelled), http.StatusSeeOther)
 }
 
 // ExecutionStatusPartial renders just the status badge for HTMX polling.

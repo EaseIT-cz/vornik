@@ -401,3 +401,49 @@ func TestSameOrigin_IgnoresUserinfoButNotHost(t *testing.T) {
 		t.Error("a userinfo-disguised host matched the wrong origin")
 	}
 }
+
+// swappedTokens replaces the grant just before the refreshed one is stored, as
+// a sign-in on another daemon would.
+type swappedTokens struct {
+	*fakeTokens
+	other *persistence.MCPOAuthToken
+}
+
+func (s *swappedTokens) SwapRefreshToken(ctx context.Context, used string, next *persistence.MCPOAuthToken) (bool, error) {
+	if s.other == nil {
+		_ = s.Delete(ctx, next.ProjectID, next.ServerName, "")
+	} else if err := s.Upsert(ctx, s.other); err != nil {
+		return false, err
+	}
+	return s.fakeTokens.SwapRefreshToken(ctx, used, next)
+}
+
+// GitHub #1636 (security): the refresh lost to a sign-in for another address,
+// and that grant's token was answered without the audience check.
+func TestAccessToken1636_ChecksTheGrantThatWonTheRefresh(t *testing.T) {
+	v := newRefreshVendor(t)
+	other := storedGrant("https://elsewhere.example", time.Hour, "rt-other")
+	same := storedGrant(v.URL, time.Hour, "rt-other")
+	for name, tc := range map[string]struct {
+		won  *persistence.MCPOAuthToken
+		want string
+	}{
+		"for another address": {won: other},
+		"deleted":             {},
+		"for this address":    {won: same, want: "at-stored"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tokens := &swappedTokens{fakeTokens: newFakeTokens(), other: tc.won}
+			require.NoError(t, tokens.Upsert(context.Background(), storedGrant(v.URL, -time.Minute, "rt-1")))
+			c := newConnector(t, newFakeTokens(), &fakeAudit{}, "https://x.example.com")
+			c.Tokens = tokens
+			got, err := c.AccessToken(context.Background(), injectRef(v.URL))
+			assert.Equal(t, tc.want, got)
+			if tc.want == "" {
+				assert.ErrorIs(t, err, ErrNeedsReconnect)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}

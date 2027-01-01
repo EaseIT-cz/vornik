@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -117,6 +118,48 @@ func TestCheckSecretStoreKey(t *testing.T) {
 			}
 			if strings.Contains(got.Message, "VALUE-CANARY") {
 				t.Fatal("the check leaked a value")
+			}
+		})
+	}
+}
+
+// GitHub #1507: an installation that stores MCP sign-ins and no agent
+// credential was told OK with its key gone. Found at: review, observed at
+// integration; test at: integration (TestLostKey... in internal/service counts
+// real rows), here every answer.
+func TestCheckSecretStoreKey_CountsMCPSignIns_1507(t *testing.T) {
+	good := bytes.Repeat([]byte{1}, 32)
+	for name, tc := range map[string]struct {
+		key           []byte
+		total, opened int
+		err           error
+		status, says  string
+	}{
+		"no sign-ins, no key":     {nil, 0, 0, nil, "OK", "no agent credentials stored"},
+		"the key opens them":      {good, 2, 2, nil, "OK", "key opens all 2 MCP sign-in(s)"},
+		"the key is gone":         {nil, 2, 0, nil, "ERROR", "2 MCP sign-in(s) stored but the key at"},
+		"the key is another one":  {good, 2, 0, nil, "ERROR", "does not open 2 of 2 MCP sign-in(s)"},
+		"one does not open":       {good, 2, 1, nil, "ERROR", "does not open 1 of 2 MCP sign-in(s)"},
+		"they cannot be examined": {good, 0, 0, errors.New("disk I/O error"), "WARNING", "could not check the MCP sign-ins"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "store.key")
+			if tc.key != nil {
+				if err := os.WriteFile(path, tc.key, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := &DoctorHandlers{}
+			h.SetAgentSecretStore(&memAgentSecrets{}, path)
+			h.SetSignInsOpened(func(_ context.Context, key []byte) (int, int, error) {
+				if !bytes.Equal(key, tc.key) {
+					t.Errorf("examined with another key than the file's")
+				}
+				return tc.total, tc.opened, tc.err
+			})
+			got := h.checkSecretStoreKey(context.Background(), false)
+			if got.Status != tc.status || !strings.Contains(got.Message, tc.says) {
+				t.Errorf("%s %q, want %s with %q", got.Status, got.Message, tc.status, tc.says)
 			}
 		})
 	}

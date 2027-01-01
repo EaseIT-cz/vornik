@@ -18,12 +18,6 @@ import (
 // hard build-time dep on the full memory subsystem.
 type MemoryCorrector interface {
 	RefuteByClaim(ctx context.Context, projectID, wrongClaim string, maxRefutes int) ([]memory.RefutedChunk, error)
-	// InsertCorrection accepts repoScope (added 2026-05-29):
-	// empty preserves the legacy NULL-scoped behaviour. The
-	// dispatcher tool doesn't know its caller's repo scope today,
-	// so it passes empty; future per-request context plumbing
-	// can supply the active scope.
-	InsertCorrection(ctx context.Context, projectID, content, repoScope string) (string, error)
 	// ForgetByID deterministically soft-evicts one chunk by id,
 	// project-scoped. Returns the evicted chunk's preview, or nil when
 	// the id resolves to no chunk in the project. Backs memory_forget.
@@ -47,9 +41,9 @@ func memoryCorrectDescriptor() chat.Tool {
 			Description: "Refute a wrong fact in project memory and store the correction. " +
 				"Call this WHEN: the user has just told you a stored fact is wrong AND given the correct version. " +
 				"DO NOT call this for: opinions, preferences, or general feedback — only when a verifiable factual claim " +
-				"in memory needs to be replaced. The tool runs hybrid search for the wrong claim, marks the top matches " +
-				"as refuted (the retrieval layer auto-excludes them from subsequent memory_search calls), and stores " +
-				"the correction as a verified high-confidence chunk so future tasks pick up the corrected fact. " +
+				"in memory needs to be replaced. The tool stores the correction as a chat note, then runs hybrid search " +
+				"for the wrong claim and marks the top matches as refuted (the retrieval layer auto-excludes them from " +
+				"subsequent memory_search calls). It works only where the operator lets this conversation write memory. " +
 				"Returns the count of refuted chunks plus the new correction chunk's ID.",
 			Parameters: json.RawMessage(`{
 				"type":"object",
@@ -65,25 +59,16 @@ func memoryCorrectDescriptor() chat.Tool {
 	}
 }
 
-// memoryCorrect is the handler invoked when the LLM calls
-// memory_correct. Three side effects (in order):
+// memoryCorrect is the handler of memory_correct. A chat turn is untrusted
+// input, so it needs the same channel grant as remember, and the correction is
+// stored as remember stores a note: scanned for secrets, gated, not verified,
+// expiring, linked to the person who gave it (GitHub #1703: it was stored as a
+// verified operator correction with none of that).
 //
-//  1. Hybrid-search wrong_claim and flip the top-N matches to
-//     validation_status='refuted'. Retrieval already filters
-//     refuted rows out, so the next memory_search call won't
-//     return them.
-//  2. Insert a new chunk with the correction at content_class=
-//     'decision', validation_status='verified',
-//     producer_role='operator_correction', confidence=0.95. The
-//     embed worker picks it up on its next tick; FTS search
-//     sees it immediately.
-//  3. Return a brief summary to the LLM listing what was
-//     refuted + the new chunk ID so the model can include
-//     "I've corrected memory" in its reply.
-//
-// Re-validation task enqueue is a follow-up improvement — left
-// out of this slice to keep the surface focused on the
-// in-the-moment correction.
+// The correction is stored BEFORE the refute, and one that was not kept holds
+// the refute: a call never demotes the old fact and loses the new one. The
+// stored correction is a protected correction, so the claim search that
+// follows cannot refute it.
 func (te *ToolExecutor) memoryCorrect(ctx context.Context, argsJSON, activeProject string, allowedProjects []string) ToolResult {
 	var args struct {
 		WrongClaim string `json:"wrong_claim"`
@@ -102,8 +87,16 @@ func (te *ToolExecutor) memoryCorrect(ctx context.Context, argsJSON, activeProje
 	if args.Correction == "" {
 		return ToolResult{Content: "correction is required."}
 	}
-	if te.memoryCorrector == nil {
+	if te.memoryCorrector == nil || te.chatMemory == nil {
 		return ToolResult{Content: "Memory correction is not enabled on this daemon (memory subsystem disabled?)."}
+	}
+	if !te.mayWriteMemory(ctx) {
+		return ToolResult{Content: rememberUnavailable}
+	}
+	operatorID, _ := operatorIDFromContext(ctx)
+	if operatorID == "" {
+		return ToolResult{Content: "I can't correct memory here: I can't tell who is speaking, and a correction " +
+			"has to belong to someone. Nothing was changed."}
 	}
 	project, err := resolveProjectAllowed(args.ProjectID, activeProject, allowedProjects)
 	if err != nil {
@@ -114,21 +107,17 @@ func (te *ToolExecutor) memoryCorrect(ctx context.Context, argsJSON, activeProje
 		maxRefutes = 3
 	}
 
+	channel, sessionID := originatingChannelFromContext(ctx)
+	chunkIDs, refusal := te.storeChatNote(ctx, te.chatMemory.IngestChatCorrection, operatorID, channel, sessionID, project, args.Correction)
+	if refusal != nil {
+		refusal.Content += " The old fact was not changed either."
+		return *refusal
+	}
 	refuted, err := te.memoryCorrector.RefuteByClaim(ctx, project, args.WrongClaim, maxRefutes)
 	if err != nil {
-		return ToolResult{Content: fmt.Sprintf("Refute failed: %v", err)}
-	}
-
-	chunkID, insErr := te.memoryCorrector.InsertCorrection(ctx, project, args.Correction, "")
-	if insErr != nil {
-		// The correction insert failed but refutes may have
-		// landed. Tell the LLM what state we're in so it can
-		// surface it to the user — partial success is better
-		// than silent half-application.
 		return ToolResult{Content: fmt.Sprintf(
-			"Refuted %d chunk(s) for %q, but the correction insert failed: %v. The wrong fact won't surface in future searches, but the new fact wasn't recorded — ask the user to repeat the correction in a moment.",
-			len(refuted), args.WrongClaim, insErr,
-		)}
+			"The correction was stored (%s), but the wrong fact could not be marked as wrong: %v. Both can still surface; ask the user to try again in a moment.",
+			strings.Join(chunkIDs, ", "), err)}
 	}
 
 	var b strings.Builder
@@ -151,6 +140,6 @@ func (te *ToolExecutor) memoryCorrect(ctx context.Context, argsJSON, activeProje
 			}
 		}
 	}
-	fmt.Fprintf(&b, "\nStored correction as chunk %s (validation_status=verified, content_class=decision). Future memory_search calls will return this corrected fact.\n", chunkID)
+	fmt.Fprintf(&b, "\nStored correction as chunk %s, a chat note: not verified, kept for about 90 days. Future memory_search calls can return it.\n", strings.Join(chunkIDs, ", "))
 	return ToolResult{Content: b.String(), Provenance: outputguard.ProvenanceFirstParty}
 }

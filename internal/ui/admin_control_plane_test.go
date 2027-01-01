@@ -66,7 +66,7 @@ func seedProposal(t *testing.T, repo persistence.ProposalRepository, id, title, 
 			status == persistence.ProposalStatusRegressed {
 			_ = repo.MarkApplied(context.Background(), id, "seed-op", "OLD")
 		}
-		if status == persistence.ProposalStatusRolledBack {
+		if status == persistence.ProposalStatusRolledBack || status == persistence.ProposalStatusRegressed {
 			_ = repo.MarkRolledBack(context.Background(), id)
 		}
 		if status == persistence.ProposalStatusRegressed {
@@ -171,7 +171,7 @@ func TestAdminControlPlane_OverviewDefault(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if !strings.Contains(body, "open proposals awaiting review") {
+	if !strings.Contains(body, "proposals waiting for your review") {
 		t.Error("expected the Overview summary")
 	}
 	// Source counts + self-heal incident surfaced.
@@ -422,7 +422,7 @@ func TestBuildCPOverview_FoldsBlackBoxTriggers(t *testing.T) {
 	s := NewServer(WithHealingTriggerRepository(repo))
 
 	var data AdminControlPlaneData
-	s.buildCPOverview(context.Background(), &data, nil)
+	s.buildCPOverview(context.Background(), &data, nil, nil)
 
 	if data.OpenTriggerCount != 2 || len(data.OpenTriggers) != 2 {
 		t.Fatalf("want 2 folded triggers, got count=%d rows=%d", data.OpenTriggerCount, len(data.OpenTriggers))
@@ -430,7 +430,7 @@ func TestBuildCPOverview_FoldsBlackBoxTriggers(t *testing.T) {
 
 	// CE: no repo → no triggers panel.
 	var ce AdminControlPlaneData
-	NewServer().buildCPOverview(context.Background(), &ce, nil)
+	NewServer().buildCPOverview(context.Background(), &ce, nil, nil)
 	if ce.OpenTriggerCount != 0 || len(ce.OpenTriggers) != 0 {
 		t.Errorf("CE (no repo) must not populate triggers; got %d", ce.OpenTriggerCount)
 	}
@@ -453,11 +453,11 @@ func TestAdminControlPlane_DefaultHidesClosed(t *testing.T) {
 	if !strings.Contains(body, "pending one") {
 		t.Fatal("default view must still show open proposals")
 	}
-	// The "Open" tab count must reflect only the visible (open) rows — 1 here —
+	// The "All current" tab count must reflect only the visible (open) rows — 1 here —
 	// not the full set incl. the hidden REJECTED/ROLLED_BACK rows (regression
-	// guard: the relabel from "All" to "Open" must not advertise hidden rows).
-	if !strings.Contains(body, `Open <span class="opacity-70">1</span>`) {
-		t.Errorf("Open tab count must equal the visible open rows (1), not the full set (3)")
+	// guard: the relabel from "All" must not advertise hidden rows).
+	if !strings.Contains(body, `All current <span class="opacity-70">1</span>`) {
+		t.Errorf("tab count must equal the visible open rows (1), not the full set (3)")
 	}
 	// The Rejected tab reveals them.
 	rec = httptest.NewRecorder()
@@ -516,6 +516,47 @@ func TestAdminControlPlane_SupersededHidesRollback(t *testing.T) {
 	}
 	if !strings.Contains(body, "superseded — rollback unavailable") {
 		t.Error("expected the superseded badge on the overwritten row")
+	}
+	if got := strings.Count(body, ">Rollback</button>"); got != 1 {
+		t.Errorf("expected exactly 1 rollback button (superseded row's hidden), got %d", got)
+	}
+}
+
+// TestAdminControlPlane_SupersededHidesRollback_MultiOp covers #1601: two
+// APPLIED proposals whose multi-op target sets share one path (not first in
+// either list) must mark the earlier one superseded through the shared
+// controlplane.TargetsOverlap rule, as the daemon's rollback guard does.
+func TestAdminControlPlane_SupersededHidesRollback_MultiOp(t *testing.T) {
+	repo := newProposalRepoUI(t)
+	base := time.Unix(1700000000, 0)
+	older := base
+	newer := base.Add(time.Minute)
+	mustCreate(t, repo, &persistence.ControlPlaneProposal{
+		ID: "m1", ProjectID: "family", Kind: persistence.ProposalKindConfig,
+		BlastRadius: persistence.ProposalScopeProject, Title: "older multi-op",
+		Status: persistence.ProposalStatusApplied, ProposedBy: "agent",
+		Approver: "human", AppliedBy: "human",
+		ApplyOps:  `[{"op":"replace","path":"a.yaml"},{"op":"replace","path":"shared.yaml"}]`,
+		AppliedAt: &older,
+	})
+	mustCreate(t, repo, &persistence.ControlPlaneProposal{
+		ID: "m2", ProjectID: "family", Kind: persistence.ProposalKindConfig,
+		BlastRadius: persistence.ProposalScopeProject, Title: "newer multi-op",
+		Status: persistence.ProposalStatusApplied, ProposedBy: "agent",
+		Approver: "human", AppliedBy: "human",
+		ApplyOps:  `[{"op":"replace","path":"b.yaml"},{"op":"replace","path":"shared.yaml"}]`,
+		AppliedAt: &newer,
+	})
+
+	s := NewServer(WithProposalStore(repo))
+	rec := httptest.NewRecorder()
+	s.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet, "/admin/control-plane?section=proposals&status=APPLIED", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if !strings.Contains(body, "superseded — rollback unavailable") {
+		t.Error("expected the superseded badge on the overwritten multi-op row")
 	}
 	if got := strings.Count(body, ">Rollback</button>"); got != 1 {
 		t.Errorf("expected exactly 1 rollback button (superseded row's hidden), got %d", got)
@@ -626,31 +667,6 @@ func mustCreate(t *testing.T, repo persistence.ProposalRepository, p *persistenc
 	t.Helper()
 	if err := repo.Create(context.Background(), p); err != nil {
 		t.Fatalf("create %s: %v", p.ID, err)
-	}
-}
-
-// A control-plane ledger proposal auto-rolled-back by the canary guard renders
-// the "Regressed after apply" warning badge and NO action buttons (design
-// 2026-07-24 §4.4 — the badge finally has a real producer).
-func TestAdminControlPlane_RegressedLedgerRowShowsBadge(t *testing.T) {
-	repo := newProposalRepoUI(t)
-	seedProposal(t, repo, "rg1", "cost cut that regressed", persistence.ProposalStatusRegressed, true, "cost-quality-detector")
-
-	s := NewServer(WithProposalStore(repo))
-	rec := httptest.NewRecorder()
-	// The Regressed tab (closed status) — request it explicitly.
-	s.AdminControlPlane(rec, httptest.NewRequest(http.MethodGet,
-		"/admin/control-plane?section=proposals&status=REGRESSED", nil))
-	body := rec.Body.String()
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d", rec.Code)
-	}
-	if !strings.Contains(body, "Regressed after apply") {
-		t.Errorf("expected the '⚠ Regressed after apply' badge for a REGRESSED ledger row")
-	}
-	// A regressed row must not offer a Rollback button (already reverted).
-	if strings.Contains(body, `name="id" value="rg1"`) && strings.Contains(body, ">Rollback<") {
-		t.Errorf("regressed row must not offer Rollback")
 	}
 }
 

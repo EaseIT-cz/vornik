@@ -113,3 +113,30 @@ func TestClassifyEvent_Malformed_1133(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1137: GitLab sends only open for an issue created with a label. It
+// starts work where the operator asked for it, and nowhere else.
+func TestClassifyEvent_AnIssueOpenedWithALabel1137(t *testing.T) {
+	body := func(action, labels string) []byte {
+		return []byte(`{"object_kind":"issue","project":{"path_with_namespace":"acme/team/app","default_branch":"main"},
+"user":{"id":7,"username":"ann"},"object_attributes":{"iid":1,"action":"` + action + `","title":"T","description":"D"},"labels":` + labels + `}`)
+	}
+	p := testProvider(t)
+	_, ok := p.ClassifyEvent(nil, body("open", `[{"title":"bug"}]`))
+	if ok {
+		t.Error("an existing configuration starts more work than before")
+	}
+	p.labelsOnOpen = true
+	job, ok := p.ClassifyEvent(nil, body("open", `[{"title":"bug"}]`))
+	if !job.NeedsTrustedAuthor || job.AuthorID != 7 {
+		t.Errorf("a guest can set a label while creating an issue, so its author must be checked: %+v", job)
+	}
+	if !ok || job.Action != "labeled" || job.Number != 1 || len(job.Labels) != 1 || job.Labels[0] != "bug" {
+		t.Errorf("%v %+v", ok, job)
+	}
+	for _, other := range [][]byte{body("open", `[]`), body("close", `[{"title":"bug"}]`), body("update", `[{"title":"bug"}]`)} {
+		if job, ok := p.ClassifyEvent(nil, other); ok {
+			t.Errorf("started by %s: %+v", other, job)
+		}
+	}
+}

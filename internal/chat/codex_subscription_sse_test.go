@@ -160,7 +160,8 @@ data: {"response":{"id":"resp-c","usage":{"input_tokens":2048,"output_tokens":10
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 
-	assert.Equal(t, 2048, resp.Usage.PromptTokens, "prompt tokens include the cached subset")
+	assert.Equal(t, 512, resp.Usage.PromptTokens, "the cached subset is counted apart (#1236)")
+	assert.Equal(t, 2058, resp.Usage.TotalTokens)
 	assert.Equal(t, 1536, resp.Usage.CacheReadTokens, "cached_tokens surfaced as CacheReadTokens")
 	assert.Equal(t, 10, resp.Usage.CompletionTokens)
 }

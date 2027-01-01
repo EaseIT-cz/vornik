@@ -91,21 +91,46 @@ func (h *DoctorHandlers) checkWorkflowSwarmCompat() DoctorCheck {
 	// meet, in the default or an adaptive candidate (one helper, shared
 	// with the daemon's load-time warning).
 	items = append(items, registry.OutputContractViolations(reg)...)
+	// GitHub #1428: a role asked for delegatedTasks that may not delegate.
+	denied := registry.DeniedDelegations(reg)
+	var summary []string
+	if n := countProjectsInItems(items); n > 0 {
+		summary = append(summary, fmt.Sprintf("%d project(s) have a workflow they cannot run in the configured swarm", n))
+	}
+	if len(denied) > 0 {
+		summary = append(summary, fmt.Sprintf("%d role(s) or step(s) ask for subtasks that the role may not create", len(denied)))
+	}
+	items = append(items, denied...)
+	// GitHub #1495: roles that the change of the default in 2027.2 reaches.
+	asked, unset := registry.UnsetDelegations(reg)
+	if len(asked) > 0 {
+		summary = append(summary, fmt.Sprintf("%d role(s) or step(s) ask for subtasks that the role may create only until 2027.2", len(asked)))
+	}
+	items = append(items, asked...)
 
 	if len(items) == 0 {
 		return DoctorCheck{
 			Name:    name,
 			Status:  "OK",
-			Message: fmt.Sprintf("%d project(s): every workflow they run is runnable in their swarm", len(projects)),
+			Message: fmt.Sprintf("%d project(s): every workflow they run is runnable in their swarm%s", len(projects), unsetDelegationNote(unset)),
 		}
 	}
 	sort.Strings(items)
 	return DoctorCheck{
 		Name:    name,
 		Status:  "WARNING",
-		Message: fmt.Sprintf("%d project(s) have a workflow they cannot run in the configured swarm", countProjectsInItems(items)),
+		Message: strings.Join(summary, "; "),
 		Items:   items,
 	}
+}
+
+// unsetDelegationNote names the roles that leave delegationAllowed out though
+// nothing asks them to delegate: nothing to do, so the check stays OK.
+func unsetDelegationNote(unset []string) string {
+	if len(unset) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d role(s) leave permissions.delegationAllowed out, which means yes until 2027.2 and no from then on: %s", len(unset), strings.Join(unset, ", "))
 }
 
 // missingRolesForWorkflow returns the set of roles a workflow's agent /

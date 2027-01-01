@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -28,7 +29,7 @@ import (
 // identifierSource adapts the repository to datasubject.IdentifierSource.
 //
 // The repository returns rich Identifier records; verification needs only their
-// values. Kept as an adapter rather than changing the repository signature, because
+// values, and the subject's name. Kept as an adapter rather than changing the repository signature, because
 // the request record wants the full rows and only the check wants the strings.
 type identifierSource struct {
 	repo *postgres.DataSubjectRepository
@@ -39,7 +40,7 @@ func (s identifierSource) Identifiers(ctx context.Context, subjectID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rows))
+	out := make([]string, 0, len(rows)+1)
 	for _, r := range rows {
 		if v := strings.TrimSpace(r.Value); v != "" {
 			out = append(out, v)
@@ -51,6 +52,16 @@ func (s identifierSource) Identifiers(ctx context.Context, subjectID string) ([]
 		// instead of surfacing as an unexplained deferral on every shared record.
 		return nil, fmt.Errorf("subject %s has no recorded identifiers, so no rewrite could "+
 			"be verified; add the identifiers to the request before erasing", subjectID)
+	}
+	// The person's name is what other people's texts call them by. The subject's
+	// label is that name unless the subject was made from an account or graph
+	// entity; `subject identify --kind name` records it then (GitHub #1381).
+	subj, err := s.repo.GetSubject(ctx, subjectID)
+	if err != nil {
+		return nil, err
+	}
+	if v := strings.TrimSpace(subj.DisplayName); v != "" && !slices.Contains(out, v) {
+		out = append(out, v)
 	}
 	return out, nil
 }

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -166,7 +167,9 @@ func httpDiscover(ctx context.Context, apiURL, projectID string) error {
 
 func httpCall(ctx context.Context, apiURL, projectID, qualifiedName, argsJSON string) error {
 	// Per-call timeout distinct from the session-level ctx (see below).
-	base, callClient := daemonHTTP(apiURL, 60*time.Second)
+	// 60 s for the tool, and the 2 minutes a write may wait for its judge
+	// (GitHub #1288).
+	base, callClient := daemonHTTP(apiURL, 180*time.Second)
 	u := base + "/api/v1/projects/" + projectID + "/mcp/tools/call"
 	// Validate argsJSON BEFORE marshalling so a hallucinated /
 	// truncated argument from the LLM produces a typed error
@@ -177,7 +180,7 @@ func httpCall(ctx context.Context, apiURL, projectID, qualifiedName, argsJSON st
 	if !json.Valid([]byte(argsJSON)) {
 		preview := argsJSON
 		if len(preview) > 200 {
-			preview = preview[:200] + "…(truncated)"
+			preview = textutil.TruncateBytes(preview, 200) + "…(truncated)"
 		}
 		return fmt.Errorf("argsJSON is not valid JSON (likely a hallucinated/truncated tool call): %s", preview)
 	}

@@ -36,7 +36,7 @@ func TestToolIsMutating_KnownReadVerbsAreNotMutating(t *testing.T) {
 	for _, name := range []string{
 		"drive_search", "drive_read_file", "calendar_list_events",
 		"calendar_get_schedule", "gmail_list_messages", "sheets_get_values",
-		"docs_export_markdown", "people_find_contact", "drive_describe_file",
+		"people_find_contact", "drive_describe_file",
 		"docs_view", "sheets_count_rows", "gmail_query_threads",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -161,16 +161,16 @@ func TestUndeclaredMutatingTools_ReportsAllOffenders(t *testing.T) {
 // pre-existing test panicked.
 func TestGateAdvertisedTools_OptInOnly_ExposeAllServersKeepWorking(t *testing.T) {
 	exposeAllWithMutatingTools := []Tool{
-		{Name: "pagedrop_publish_doc"},
-		{Name: "pagedrop_delete"},
+		{Name: "pages_publish_doc"},
+		{Name: "pages_delete"},
 		{Name: "homeassistant_turn_on"},
 		{Name: "web_submit"},
 	}
-	if err := gateAdvertisedTools("pagedrop", false, nil, exposeAllWithMutatingTools); err != nil {
+	if err := gateAdvertisedTools("pages", false, nil, exposeAllWithMutatingTools); err != nil {
 		t.Fatalf("a server that has NOT opted in must register unchanged, got %v", err)
 	}
 	// And the same server, opted in, refuses — so the flag is what decides.
-	if err := gateAdvertisedTools("pagedrop", true, nil, exposeAllWithMutatingTools); err == nil {
+	if err := gateAdvertisedTools("pages", true, nil, exposeAllWithMutatingTools); err == nil {
 		t.Fatal("with require_declared_tools set, the same server must refuse")
 	}
 }
@@ -234,5 +234,61 @@ func TestAnnotationOverrides_AgreementIsNotAnOverride(t *testing.T) {
 	})
 	if len(got) != 0 {
 		t.Errorf("annotations agreeing with the name are not overrides, got %v", got)
+	}
+}
+
+// GitHub #1256 (2026-12-24): one read verb ANYWHERE in the name made a tool a
+// read, so a write whose object is a search, a query or a view was approved
+// as one. The rule and its known limits: agent-administered design §6.4,
+// amendment 2026-12-24.
+func TestToolIsMutating_ByName1256(t *testing.T) {
+	writes := strings.Fields(`
+		delete_search_index execute_query mark_as_read create_view send_and_check update_list
+		read_and_delete search_replace export_and_send run_query gmail_markAsRead deleteSearchIndex
+		get_or_create_user post_view set_view search_and_frobnicate archive_search_index
+		trigger_search toggle_view activate_view deactivate_view subscribe_list unsubscribe_list
+		unarchive_list unlock_view lock_view rebuild_search_index reindex_search rerun_query
+		dismiss_view terminate_query abort_query suspend_view resume_download pause_download
+		accept_view reject_view book_search buy_list sell_list sign_download truncate_list
+		flush_list invoke_query perform_search mutate_query link_view unlink_view attach_view
+		detach_view rotate_view escalate_view export_list export_data del_list
+		search_flights_book search_flight_book find_slot_book search_offers_accept
+		check_in check_out check_in_guest hotel_check_in checkIn check_off_item
+		resolve_incident resolve_thread incident_resolve
+		query sql_query postgres_query query_sql query_database query_db db.query
+		pull_request_read frobnicate_the_old_search
+		share_list block_list book_list order_search find_issue_comment read_thread_archive
+		get_issue_close get_backup_restore get_thread_archive list_backup_start get_service_restart
+		archive_get close_get restore_get
+		refresh_view hide_list clone_view duplicate_view join_list enroll_list void_check reorder_list
+		leave_view deposit_check record_view get_flight_and_book
+		query_run query_raw query_postgres graphql_query_run
+	`)
+	// Reads that the rule calls writes: the cost, stated in the design.
+	costs := strings.Fields(`docs_export_markdown resolve-library-id check_in_status
+		search_address_book get_market_close get_refresh_token`)
+	for _, name := range append(writes, costs...) {
+		if !(Tool{Name: name}).IsMutating() {
+			t.Errorf("%q is classified as a read", name)
+		}
+	}
+	reads := strings.Fields(`
+		drive_search calendar_listEvents calendar.listEvents web_fetch get_settings list_updates
+		query_api gmail_query_threads read_query search gmail_get check_status
+		brave_web_search brave_local_search brave_news_search google_calendar_list_events
+		google_drive_search home_assistant_get_state
+		get_post get_order calendar_get_schedule get_comment get_book get_export
+		get_pull_request list_merge_request list_orders get_issue_comments search_pull_request
+		order_get order_status_get lock_get gmail_label_get get_start_time
+		get_issue_comment get_workflow_run get_workflow_run_usage get_address_book get_latest_release
+		get_release_by_tag get_check_run get_default_branch get_purchase_order get_blog_post
+		get_team_schedule get_presigned_upload_url get_record get_deposit
+	`)
+	// Writes that the rule cannot see: the limits, stated in the design.
+	limits := strings.Fields(`frobnicate_search supprimer_get_liste list_friend_block get_flight_book query_table`)
+	for _, name := range append(reads, limits...) {
+		if (Tool{Name: name}).IsMutating() {
+			t.Errorf("%q is classified as a write", name)
+		}
 	}
 }

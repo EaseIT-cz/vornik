@@ -3,10 +3,15 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Phase 29 of the conversational task lifecycle. vornikctl gains
@@ -29,6 +34,7 @@ var (
 	taskChatContent      string
 	taskChatCheckpointID string
 	taskChatChoice       string
+	taskChatBudgetUSD    float64
 	taskChatNewBrief     string
 	taskChatReason       string
 	taskChatAuthor       string
@@ -73,8 +79,17 @@ var taskPauseCmd = &cobra.Command{
 var taskResumeCmd = &cobra.Command{
 	Use:   "resume <taskId>",
 	Short: "Resume a paused task",
-	Args:  cobra.ExactArgs(1),
-	RunE:  func(cmd *cobra.Command, args []string) error { return runTaskFlip(args[0], "resume") },
+	Long: `End a task's pause.
+
+A run that was paused goes on at the step it stopped in; finished steps do not
+run again. A task that waited for an approval, an answer or its subtasks goes
+back to waiting: resuming it approves nothing. A task without a paused run (it
+never started, or its last run failed) starts at its first step.
+
+The answer names what the task became. It is refused while the pause is still
+stopping the run; try again in a moment.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error { return runTaskFlip(args[0], "resume") },
 }
 
 var taskCloseCmd = &cobra.Command{
@@ -105,6 +120,7 @@ func init() {
 	}
 	taskAnswerCmd.Flags().StringVar(&taskChatCheckpointID, "checkpoint", "", "Checkpoint message id (required)")
 	taskAnswerCmd.Flags().StringVar(&taskChatChoice, "choice", "", "Selected option id (for decision checkpoints)")
+	taskAnswerCmd.Flags().Float64Var(&taskChatBudgetUSD, "budget-usd", 0, "The task's new budget in dollars, with --choice increase on a budget question (administrators)")
 	_ = taskAnswerCmd.MarkFlagRequired("checkpoint")
 	taskAmendCmd.Flags().StringVar(&taskChatNewBrief, "new-brief", "", "New brief text")
 	taskAmendCmd.Flags().StringVar(&taskChatReason, "reason", "", "Optional reason for the amendment")
@@ -141,11 +157,15 @@ func runTaskAnswer(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("answer requires --content, --choice, or both")
 	}
 	endpoint := fmt.Sprintf("messages/%s/answer", taskChatCheckpointID)
-	return postChat(args[0], endpoint, map[string]any{
+	body := map[string]any{
 		"content":  taskChatContent,
 		"choice":   taskChatChoice,
 		"authorId": taskChatAuthor,
-	})
+	}
+	if taskChatBudgetUSD != 0 {
+		body["metadata"] = map[string]any{"budget_usd": taskChatBudgetUSD}
+	}
+	return postChat(args[0], endpoint, body)
 }
 
 func runTaskAmend(cmd *cobra.Command, args []string) error {
@@ -195,22 +215,33 @@ func runTaskMessages(cmd *cobra.Command, args []string) error {
 			Content     string `json:"content"`
 			CreatedAt   string `json:"created_at"`
 		} `json:"messages"`
+		WithheldNote string `json:"withheldNote"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
 	}
 	if len(out.Messages) == 0 {
 		fmt.Println("(no messages)")
+		printNote(out.WithheldNote)
 		return nil
 	}
 	for _, m := range out.Messages {
 		ts := m.CreatedAt
-		if len(ts) > 19 {
-			ts = ts[:19]
+		if at, err := time.Parse(time.RFC3339, ts); err == nil {
+			ts = at.UTC().Format(time.RFC3339)
 		}
-		fmt.Printf("%s  %-12s %-15s  %s\n", ts, m.AuthorKind, m.MessageKind, summariseLine(m.Content, 80))
+		// The id is what `task answer --checkpoint` needs (GitHub #1541).
+		fmt.Printf("%s  %s  %-12s %-15s  %s\n", ts, m.ID, m.AuthorKind, m.MessageKind, summariseLine(m.Content, 80))
 	}
+	printNote(out.WithheldNote)
 	return nil
+}
+
+// printNote prints a note that the daemon added to a list, if there is one.
+func printNote(note string) {
+	if note != "" {
+		fmt.Println(note)
+	}
 }
 
 // postChat is the shared shape for every state-mutating chat
@@ -235,8 +266,8 @@ func postChat(taskID, action string, body any) error {
 	if raw["error"] != nil {
 		return fmt.Errorf("%v", raw["error"])
 	}
-	for k, v := range raw {
-		fmt.Printf("%s: %v\n", k, v)
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		fmt.Printf("%s: %v\n", k, raw[k])
 	}
 	return nil
 }
@@ -245,7 +276,7 @@ func summariseLine(s string, max int) string {
 	s = strings.ReplaceAll(s, "\n", " ⏎ ")
 	s = strings.TrimSpace(s)
 	if len(s) > max {
-		s = s[:max-1] + "…"
+		s = textutil.TruncateBytes(s, max-1) + "…"
 	}
 	return s
 }

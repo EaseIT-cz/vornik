@@ -1,10 +1,13 @@
 package repotest
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -20,6 +23,7 @@ func RunProposalSuite(t *testing.T, repo persistence.ProposalRepository) {
 	t.Run("Whole_file_content_gets_its_own_cap", func(t *testing.T) { proposalWholeFileContent(t, repo) })
 	t.Run("GetByID_unknown_is_ErrNotFound", func(t *testing.T) { proposalGetUnknown(t, repo) })
 	t.Run("List_filters_project_and_status", func(t *testing.T) { proposalListFilters(t, repo) })
+	t.Run("List_pages_and_CountByStatus", func(t *testing.T) { proposalPagesAndCounts(t, repo) })
 	t.Run("SetStatus_approve_records_approver", func(t *testing.T) { proposalApprove(t, repo) })
 	t.Run("SetStatus_rejects_self_approve", func(t *testing.T) { proposalSelfApprove(t, repo) })
 	t.Run("SetStatus_rejects_non_draft", func(t *testing.T) { proposalNonDraft(t, repo) })
@@ -27,9 +31,10 @@ func RunProposalSuite(t *testing.T, repo persistence.ProposalRepository) {
 	t.Run("apply_fields_round_trip", func(t *testing.T) { proposalApplyFields(t, repo) })
 	t.Run("MarkApplied_only_from_approved", func(t *testing.T) { proposalMarkApplied(t, repo) })
 	t.Run("MarkRolledBack_only_from_applied", func(t *testing.T) { proposalMarkRolledBack(t, repo) })
-	t.Run("MarkRegressed_from_applied", func(t *testing.T) { proposalMarkRegressedFromApplied(t, repo) })
+	t.Run("MarkRegressed_refuses_applied", func(t *testing.T) { proposalMarkRegressedRefusesApplied(t, repo) })
 	t.Run("MarkRegressed_from_rolled_back", func(t *testing.T) { proposalMarkRegressedFromRolledBack(t, repo) })
 	t.Run("MarkRegressed_rejects_draft", func(t *testing.T) { proposalMarkRegressedRejectsDraft(t, repo) })
+	t.Run("DismissRegressed", func(t *testing.T) { proposalDismissRegressed(t, repo) })
 	// Identifier + actor columns (config-assistant plan §7g, migration 185).
 	t.Run("identifier_columns_round_trip", func(t *testing.T) { proposalIdentifiersRoundTrip(t, repo) })
 	t.Run("legacy_rows_have_empty_identifiers", func(t *testing.T) { proposalIdentifiersLegacyNull(t, repo) })
@@ -105,18 +110,56 @@ func proposalIdempotencyCollision(t *testing.T, repo persistence.ProposalReposit
 	}
 }
 
-// proposalMarkRegressedFromApplied pins APPLIED → REGRESSED (design §4.4).
-func proposalMarkRegressedFromApplied(t *testing.T, repo persistence.ProposalRepository) {
+// proposalMarkRegressedRefusesApplied: a change still in effect never gets the
+// badge, because the console says a REGRESSED change was rolled back (#1491).
+func proposalMarkRegressedRefusesApplied(t *testing.T, repo persistence.ProposalRepository) {
 	ctx := context.Background()
 	mustCreateProposal(t, repo, newTestProposal("mreg-ap", "p1"))
 	_ = repo.SetStatus(ctx, "mreg-ap", persistence.ProposalStatusApproved, "human")
 	_ = repo.MarkApplied(ctx, "mreg-ap", "vadim", "snap")
-	if err := repo.MarkRegressed(ctx, "mreg-ap", "A1 quality regressed"); err != nil {
-		t.Fatalf("MarkRegressed(APPLIED): %v", err)
+	if err := repo.MarkRegressed(ctx, "mreg-ap", "A1 quality regressed"); !errors.Is(err, persistence.ErrProposalNotRegressable) {
+		t.Fatalf("MarkRegressed(APPLIED) = %v, want ErrProposalNotRegressable", err)
 	}
 	got, _ := repo.GetByID(ctx, "mreg-ap")
-	if got.Status != persistence.ProposalStatusRegressed {
-		t.Fatalf("expected REGRESSED, got %s", got.Status)
+	if got.Status != persistence.ProposalStatusApplied {
+		t.Fatalf("expected APPLIED, got %s", got.Status)
+	}
+}
+
+// proposalDismissRegressed pins REGRESSED → ROLLED_BACK from every status
+// (#1491: a regressed row could never be cleared).
+func proposalDismissRegressed(t *testing.T, repo persistence.ProposalRepository) {
+	ctx := context.Background()
+	const id = "dismiss-1"
+	refused := func(status string) {
+		t.Helper()
+		if err := repo.DismissRegressed(ctx, id); !errors.Is(err, persistence.ErrProposalNotRegressed) {
+			t.Fatalf("DismissRegressed(%s) = %v, want ErrProposalNotRegressed", status, err)
+		}
+		if got, _ := repo.GetByID(ctx, id); got.Status != status {
+			t.Fatalf("a refused dismissal moved %s to %s", status, got.Status)
+		}
+	}
+	mustCreateProposal(t, repo, newTestProposal(id, "p1"))
+	refused(persistence.ProposalStatusDraft)
+	_ = repo.SetStatus(ctx, id, persistence.ProposalStatusApproved, "human")
+	refused(persistence.ProposalStatusApproved)
+	_ = repo.MarkApplied(ctx, id, "vadim", "snap")
+	refused(persistence.ProposalStatusApplied)
+	_ = repo.MarkRolledBack(ctx, id)
+	refused(persistence.ProposalStatusRolledBack)
+	if err := repo.MarkRegressed(ctx, id, "canary trip"); err != nil {
+		t.Fatalf("MarkRegressed: %v", err)
+	}
+	if err := repo.DismissRegressed(ctx, id); err != nil {
+		t.Fatalf("DismissRegressed: %v", err)
+	}
+	got, _ := repo.GetByID(ctx, id)
+	if got.Status != persistence.ProposalStatusRolledBack || got.AppliedBy != "vadim" || got.PreApplySnapshot != "snap" {
+		t.Fatalf("after dismissal: %+v", got)
+	}
+	if err := repo.DismissRegressed(ctx, "no-such"); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("unknown id = %v, want ErrNotFound", err)
 	}
 }
 
@@ -354,6 +397,58 @@ func proposalListFilters(t *testing.T, repo persistence.ProposalRepository) {
 	ids = proposalIDs(got)
 	if !ids["lf-a"] || ids["lf-b"] {
 		t.Errorf("status filter must include DRAFT lf-a, exclude APPROVED lf-b: %v", keys(ids))
+	}
+}
+
+// The console pages the ledger in the query and counts it apart (#1504). Three
+// rows share one moment: their order must still be the same on every page.
+func proposalPagesAndCounts(t *testing.T, repo persistence.ProposalRepository) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	for _, id := range []string{"pg-1", "pg-2", "pg-3", "pg-4", "pg-5"} {
+		p := newTestProposal(id, "projPages")
+		p.ProposedBy, p.CreatedAt = "pager", at
+		if id > "pg-3" {
+			p.CreatedAt = at.Add(time.Minute)
+		}
+		mustCreateProposal(t, repo, p)
+	}
+	if err := repo.SetStatus(ctx, "pg-2", persistence.ProposalStatusRejected, "human-op"); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	for off := 0; off < 6; off += 2 {
+		got, err := repo.List(ctx, persistence.ProposalListFilter{ProposedBy: "pager", Limit: 2, Offset: off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range got {
+			seen = append(seen, p.ID)
+		}
+	}
+	if want := "pg-5 pg-4 pg-3 pg-2 pg-1"; strings.Join(seen, " ") != want {
+		t.Errorf("pages show %v, want %s", seen, want)
+	}
+	if all, err := repo.List(ctx, persistence.ProposalListFilter{ProposedBy: "pager", Offset: 2}); err != nil || len(all) != 5 {
+		t.Errorf("an Offset without a Limit gave %d rows (%v), want all 5", len(all), err)
+	}
+	counts, err := repo.CountByStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.IsSortedFunc(counts, func(a, b persistence.ProposalCount) int {
+		return cmp.Compare(a.Status, b.Status) // proposers follow the database's collation
+	}) {
+		t.Errorf("counts are not ordered by status: %v", counts)
+	}
+	got := map[string]int{}
+	for _, c := range counts {
+		if c.ProposedBy == "pager" {
+			got[c.Status] = c.Count
+		}
+	}
+	if len(got) != 2 || got[persistence.ProposalStatusDraft] != 4 || got[persistence.ProposalStatusRejected] != 1 {
+		t.Errorf("counts of pager = %v, want 4 DRAFT and 1 REJECTED", got)
 	}
 }
 

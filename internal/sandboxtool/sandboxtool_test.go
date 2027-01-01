@@ -50,6 +50,8 @@ type fakePodman struct {
 	leftovers string // what `podman ps` lists
 	rmErr     error
 
+	leave func(out string) error // what else the tool leaves in /out
+
 	writeFirst   bool // write the produced file BEFORE blocking: a tool filling /out
 	rmUnblocks   bool // `rm` ends a blocked run, as killing the container does
 	unblockOnce  sync.Once
@@ -57,12 +59,18 @@ type fakePodman struct {
 }
 
 func (f *fakePodman) produce(args []string) {
-	if f.produces == "" {
+	if f.produces == "" && f.leave == nil {
 		return
 	}
 	for i, a := range args {
 		if a == "-v" && i+1 < len(args) {
 			if host, ok := strings.CutSuffix(args[i+1], ":/out:Z"); ok {
+				if f.leave != nil {
+					if err := f.leave(host); err != nil {
+						panic(err)
+					}
+					continue
+				}
 				data := []byte("out")
 				if f.size > 0 {
 					data = make([]byte, f.size)

@@ -35,12 +35,12 @@ func NewDataSubjectKGIndex(db *sql.DB) *DataSubjectKGIndex {
 // happens to contain the subject's.
 const kgPersonType = "PERSON"
 
-// FindPersonEntities returns published PERSON entities in projectID whose
-// canonical name OR one of their aliases contains name.
+// FindPersonEntities returns the PERSON entities in projectID whose canonical
+// name OR one of their aliases contains name, in every stored state.
 //
-// Published only, matching every other reader of this table: a superseded or
-// draft entity is not what the deployment currently believes, and binding a
-// subject to one would record a link the graph itself no longer stands behind.
+// Every state, unlike the graph's readers: a quarantined entity is not what the
+// deployment believes, but the row is stored and names the person. The caller
+// shows the state (GitHub #1399).
 func (r *DataSubjectKGIndex) FindPersonEntities(ctx context.Context, projectID, name string, limit int) ([]datasubject.KGEntity, error) {
 	if projectID == "" || name == "" {
 		return nil, nil
@@ -49,11 +49,10 @@ func (r *DataSubjectKGIndex) FindPersonEntities(ctx context.Context, projectID, 
 		limit = 100
 	}
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, project_id, canonical_name, COALESCE(aliases, '[]'::jsonb)::text
+		SELECT id, project_id, canonical_name, COALESCE(aliases, '[]'::jsonb)::text, lifecycle_state
 		  FROM knowledge_entities
 		 WHERE project_id = $1
 		   AND type = $2
-		   AND lifecycle_state = 'published'
 		   AND (
 		         canonical_name ILIKE $3
 		         OR (jsonb_typeof(aliases) = 'array'
@@ -72,7 +71,7 @@ func (r *DataSubjectKGIndex) FindPersonEntities(ctx context.Context, projectID, 
 	for rows.Next() {
 		var e datasubject.KGEntity
 		var aliasesJSON string
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.CanonicalName, &aliasesJSON); err != nil {
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.CanonicalName, &aliasesJSON, &e.StoredState); err != nil {
 			return nil, err
 		}
 		// A malformed aliases blob costs the operator the alias display, not
@@ -123,7 +122,7 @@ func (r *DataSubjectKGIndex) MentionChunks(ctx context.Context, entityID string,
 func (r *DataSubjectKGIndex) Projects(ctx context.Context) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT DISTINCT project_id FROM knowledge_entities
-		 WHERE type = $1 AND lifecycle_state = 'published'
+		 WHERE type = $1
 		 ORDER BY project_id ASC`, kgPersonType)
 	if err != nil {
 		return nil, mapDBError(err)

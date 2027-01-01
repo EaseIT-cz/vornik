@@ -87,11 +87,11 @@ func TestRoleMayGrantTools(t *testing.T) {
 		{"", false, "no role"},
 	}
 	for _, c := range cases {
-		if got := RoleMayGrantTools(swarm, c.role); got != c.want {
+		if got := roleMayGrantTools(&executionPlan{swarm: swarm}, c.role); got != c.want {
 			t.Errorf("RoleMayGrantTools(%q) = %v, want %v (%s)", c.role, got, c.want, c.why)
 		}
 	}
-	if RoleMayGrantTools(nil, "lead") {
+	if roleMayGrantTools(&executionPlan{}, "lead") {
 		t.Error("a nil swarm permitted the tool")
 	}
 }
@@ -102,7 +102,7 @@ func TestRoleMayGrantTools_AcceptsEitherSpelling(t *testing.T) {
 		swarm := &registry.Swarm{Roles: []registry.SwarmRole{
 			{Name: "lead", Permissions: registry.SwarmRolePermissions{AllowedTools: []string{spelling}}},
 		}}
-		if !RoleMayGrantTools(swarm, "lead") {
+		if !roleMayGrantTools(&executionPlan{swarm: swarm}, "lead") {
 			t.Errorf("spelling %q was not recognised", spelling)
 		}
 	}

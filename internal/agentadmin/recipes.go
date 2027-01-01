@@ -628,7 +628,7 @@ func checkRecipeRole(r *Recipe, role RecipeRole, needs map[string]*RecipeNeed, h
 
 func checkRecipeWorkflow(r *Recipe) error {
 	w := &r.Workflow
-	if err := checkSlug("workflow slug", w.Slug); err != nil {
+	if err := checkNewSlug("workflow slug", w.Slug); err != nil {
 		return err
 	}
 	if err := checkOneLine("workflow purpose", w.Purpose, true); err != nil {

@@ -36,7 +36,7 @@ func NewMCPOAuthTokenRepository(db persistence.DBTX) *MCPOAuthTokenRepository {
 var _ persistence.MCPOAuthTokenRepository = (*MCPOAuthTokenRepository)(nil)
 
 const mcpOAuthColumns = `project_id, server_name, resource, client_id, access_token,
-	refresh_token, expires_at, scopes, redirect_uri, connected_by, needs_reconnect, connected_at, updated_at, owner_user_id`
+	refresh_token, expires_at, scopes, redirect_uri, connected_by, needs_reconnect, connected_at, updated_at, owner_user_id, token_endpoint`
 
 // ownerArg is the owner_user_id value of an account: NULL for the shared one
 // (""), so `owner_user_id IS ?` (SQLite's null-safe equality) matches it
@@ -74,7 +74,8 @@ func (r *MCPOAuthTokenRepository) Get(ctx context.Context, projectID, serverName
 	return tok, nil
 }
 
-// Upsert writes the grant, replacing any existing one for the pair.
+// Upsert writes the grant, replacing any existing one for the pair. It is on
+// disk before the call returns: the provider will not issue it again.
 func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.MCPOAuthToken) error {
 	if tok == nil {
 		return errors.New("sqlite: mcp_oauth_tokens upsert: nil token")
@@ -94,7 +95,7 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 		}
 		if _, err := x.ExecContext(ctx,
 			`INSERT INTO mcp_oauth_tokens (`+mcpOAuthColumns+`)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT `+ownerConflict(tok.OwnerUserID)+` DO UPDATE SET
 		     resource        = excluded.resource,
 		     client_id       = excluded.client_id,
@@ -105,10 +106,11 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 		     redirect_uri    = excluded.redirect_uri,
 		     connected_by    = excluded.connected_by,
 		     needs_reconnect = excluded.needs_reconnect,
-		     updated_at      = excluded.updated_at`,
+		     updated_at      = excluded.updated_at,
+		     token_endpoint  = excluded.token_endpoint`,
 			tok.ProjectID, tok.ServerName, tok.Resource, tok.ClientID, tok.AccessToken,
 			tok.RefreshToken, sqliteTimePtr(tok.ExpiresAt), tok.Scopes, tok.RedirectURI, tok.ConnectedBy,
-			boolToInt(tok.NeedsReconnect), sqliteTime(connectedAt), sqliteTime(now), ownerArg(tok.OwnerUserID),
+			boolToInt(tok.NeedsReconnect), sqliteTime(connectedAt), sqliteTime(now), ownerArg(tok.OwnerUserID), tok.TokenEndpoint,
 		); err != nil {
 			return err
 		}
@@ -122,7 +124,7 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 	if err != nil {
 		return fmt.Errorf("sqlite: mcp_oauth_tokens upsert: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // recordConnectionEvent writes one connection event on x, the transaction
@@ -135,6 +137,7 @@ func recordConnectionEvent(ctx context.Context, x persistence.DBTX, projectID, s
 
 // SwapRefreshToken replaces the grant only if the stored refresh token is still the one the
 // caller used. connected_at / connected_by are untouched — a refresh is not a new consent.
+// The new token is on disk before the call returns: the provider no longer takes the old one.
 func (r *MCPOAuthTokenRepository) SwapRefreshToken(ctx context.Context, usedRefreshToken string, next *persistence.MCPOAuthToken) (bool, error) {
 	if next == nil {
 		return false, errors.New("sqlite: mcp_oauth_tokens swap: nil token")
@@ -146,10 +149,11 @@ func (r *MCPOAuthTokenRepository) SwapRefreshToken(ctx context.Context, usedRefr
 		        expires_at      = ?,
 		        scopes          = ?,
 		        needs_reconnect = 0,
-		        updated_at      = ?
+		        updated_at      = ?,
+		        token_endpoint  = ?
 		  WHERE project_id = ? AND server_name = ? AND owner_user_id IS ? AND refresh_token = ?`,
 		next.AccessToken, next.RefreshToken, sqliteTimePtr(next.ExpiresAt), next.Scopes,
-		sqliteTime(time.Now().UTC()), next.ProjectID, next.ServerName, ownerArg(next.OwnerUserID), usedRefreshToken,
+		sqliteTime(time.Now().UTC()), next.TokenEndpoint, next.ProjectID, next.ServerName, ownerArg(next.OwnerUserID), usedRefreshToken,
 	)
 	if err != nil {
 		return false, fmt.Errorf("sqlite: mcp_oauth_tokens swap: %w", err)
@@ -158,7 +162,10 @@ func (r *MCPOAuthTokenRepository) SwapRefreshToken(ctx context.Context, usedRefr
 	if err != nil {
 		return false, fmt.Errorf("sqlite: mcp_oauth_tokens swap rows: %w", err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	return true, flushCommits(ctx, r.db)
 }
 
 // MarkNeedsReconnect flags the grant as requiring human re-consent. The flag
@@ -211,7 +218,7 @@ func (r *MCPOAuthTokenRepository) Delete(ctx context.Context, projectID, serverN
 	if err != nil {
 		return fmt.Errorf("sqlite: mcp_oauth_tokens delete: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // ListForProject returns every grant for a project, ordered by server name.
@@ -268,7 +275,7 @@ func scanMCPOAuthToken(row rowScanner) (*persistence.MCPOAuthToken, error) {
 	if err := row.Scan(
 		&tok.ProjectID, &tok.ServerName, &tok.Resource, &tok.ClientID, &tok.AccessToken,
 		&tok.RefreshToken, &expiresAt, &tok.Scopes, &tok.RedirectURI, &tok.ConnectedBy,
-		&needs, &connectedAt, &updatedAt, &owner,
+		&needs, &connectedAt, &updatedAt, &owner, &tok.TokenEndpoint,
 	); err != nil {
 		return nil, err
 	}

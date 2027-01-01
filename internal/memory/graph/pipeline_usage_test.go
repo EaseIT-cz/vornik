@@ -51,7 +51,7 @@ type fakePricing struct {
 	perTok float64
 }
 
-func (f *fakePricing) CostUSD(_ string, prompt, completion int) float64 {
+func (f *fakePricing) CostUSDWithCache(_ string, prompt, completion int, _, _ int) float64 {
 	return float64(prompt+completion) * f.perTok
 }
 

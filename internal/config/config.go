@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -566,6 +567,14 @@ type Config struct {
 	// taint-lineage tracking of autonomous writes. See
 	// https://docs.vornik.io
 	TaintLineage TaintLineageConfig `yaml:"taint_lineage" json:"taint_lineage"`
+	// Missions switches missions on (GitHub #1230). Off by default. See
+	// https://docs.vornik.io, section 10.
+	Missions MissionsConfig `yaml:"missions" json:"missions"`
+}
+
+// MissionsConfig is the missions switch.
+type MissionsConfig struct {
+	Enabled bool `yaml:"enabled" json:"enabled" doc:"Run missions: long work with a goal that continues over many turns and restarts, started and steered with vornikctl mission. Default false. Restart to apply." since:"2027.1.0"`
 }
 
 // TaintLineageConfig is the daemon-default taint-lineage enforcement policy.
@@ -573,10 +582,15 @@ type Config struct {
 // Audit (recording the taint columns) is ALWAYS on regardless of this value;
 // the mode governs only whether a tainted write is parked/refused (D4).
 type TaintLineageConfig struct {
-	// EnforcementMode is off | advisory (default) | enforce. Validated at load
+	// EnforcementMode is off | advisory (default) | enforce | judge. Validated at load
 	// (hard error on any other value, matching how gateway.agent_writes
 	// validates its tri-state). Never LLM-settable.
-	EnforcementMode string `yaml:"enforcement_mode" json:"enforcement_mode" doc:"Daemon-default taint-lineage enforcement for autonomous writes: off (record only, never park/refuse), advisory (default; record + flag, never park/refuse), enforce (park tainted forge writes for operator review, synchronously refuse tainted query_api writes). Per-project overridable. Audit is always recorded regardless. Never LLM-settable."`
+	EnforcementMode string `yaml:"enforcement_mode" json:"enforcement_mode" doc:"Daemon-default taint-lineage enforcement for autonomous writes: off (record only, never park/refuse), advisory (default; record + flag, never park/refuse), enforce (park the opening of a change request for operator review; refuse query_api writes and connected tools that may change something, except on a server declared guarded_writes; comments and reviews are not held), judge (hold what enforce holds, and let the model in judge_model decide first; what it cannot decide is held as in enforce). Per-project overridable. Audit is always recorded regardless. Never LLM-settable."`
+	// JudgeModel decides held writes in mode judge (GitHub #1288).
+	JudgeModel string `yaml:"judge_model" json:"judge_model" doc:"The model that decides held writes in mode judge. It must be of another model family than the models that do the work, else every held write waits as in enforce. It receives the goal, the action and the outside text the task has read, so a remote model sends them to its provider. No default: the daemon does not start in mode judge without one. Per-project overridable. Never LLM-settable." since:"2027.1.0"`
+	// IncludeSubtasks counts for a task what the tasks below it have read
+	// (GitHub #1311). A project can add it, not switch it off.
+	IncludeSubtasks bool `yaml:"include_subtasks" json:"include_subtasks" doc:"In mode enforce or judge, also hold a task's write when only a task below it read the outside text: a delegated or routed child, or a task it called in another project. advisory marks such a write and holds nothing. Default false: outside missions such a write goes ahead unheld. Recommended for new installations that use enforce or judge. A project can switch it on for itself, not off. Restart to apply. Never LLM-settable." since:"2027.1.0"`
 }
 
 // TaintLineageMode validates taint_lineage.enforcement_mode and returns the
@@ -592,8 +606,13 @@ func (c TaintLineageConfig) TaintLineageMode() (string, error) {
 		return "off", nil
 	case "enforce":
 		return "enforce", nil
+	case "judge":
+		if strings.TrimSpace(c.JudgeModel) == "" {
+			return "", errors.New("taint_lineage.enforcement_mode: judge needs taint_lineage.judge_model")
+		}
+		return "judge", nil
 	default:
-		return "", fmt.Errorf("taint_lineage.enforcement_mode: unknown value %q (want off|advisory|enforce)", c.EnforcementMode)
+		return "", fmt.Errorf("taint_lineage.enforcement_mode: unknown value %q (want off|advisory|enforce|judge)", c.EnforcementMode)
 	}
 }
 
@@ -793,7 +812,7 @@ func (c WebDaemonConfig) WritesMode() (string, error) {
 // AgentAdminConfig configures the agent admin verbs (agent-administered
 // Vornik design §5–§7).
 type AgentAdminConfig struct {
-	Enabled                 *bool   `yaml:"enabled,omitempty" doc:"Offer the agent admin verbs to agent admin keys on the companion endpoint. On by default: nothing is reachable without an agent admin key, which only an operator mints (vornikctl agent connect) and only after an approver device is paired (vornikctl pair-device). Set false to turn the verbs off."`
+	Enabled                 *bool   `yaml:"enabled,omitempty" doc:"Offer the agent admin verbs to agent admin keys on the companion endpoint. On by default: nothing is reachable without an agent admin key, which only an operator mints (vornikctl agent connect) and only after an approver device is paired (vornikctl pair-device). Set false to turn the verbs off, and with them every schedule: the agents' own, and those a broker key proposed."`
 	DefaultProjectBudgetUSD float64 `yaml:"default_project_budget_usd" doc:"Monthly budget of a project an agent creates (default 2). Raising a project's budget needs approval on an approver device."`
 	NamespaceBudgetUSD      float64 `yaml:"namespace_budget_usd" doc:"Ceiling on the sum of an agent's project budgets until a device approves more (default 10)."`
 	AgentImage              string  `yaml:"agent_image" doc:"Runtime image of the roles an agent defines (default the standard agent image)."`
@@ -813,6 +832,11 @@ type AgentAdminConfig struct {
 	MaxConcurrentTasks    int `yaml:"max_concurrent_tasks" doc:"Highest maxConcurrentTasks update_project may set on an agent project (default 2, below the scheduler's default cap of 4, so one project cannot take every slot). scheduler.max_concurrent_tasks still caps all projects together. Raising a project's value needs approval on an approver device."`
 	MaxRoleTokens         int `yaml:"max_role_tokens" doc:"Highest max_tokens define_swarm may set on an agent role (default 32768). A value above the role's current one needs approval on an approver device."`
 	MaxRoleToolIterations int `yaml:"max_role_tool_iterations" doc:"Highest max_tool_iterations define_swarm may set on an agent role (default 120). It caps the role's base budget; with tool_budget.enabled the executor may scale that base by up to tool_budget.max_factor. A value above the role's current one (30 when unset) needs approval on an approver device."`
+	// The preview of a workflow that waits for approval (part 09, correction
+	// 2026-12-25, GitHub #992); accessors in agent_admin_previews_992.go.
+	PreviewsEnabled *bool   `yaml:"previews_enabled,omitempty" doc:"Offer Preview on the phone page of a workflow that waits for approval: one run on the user's data that files and sends nothing, and of which only a record without content stays. On by default; only a person with an approver device can start one, and it needs api.auth_enabled. Set false to remove it."`
+	PreviewUSD      float64 `yaml:"preview_usd" doc:"Most a preview may spend on model calls, in USD (default 0.50, at most 5). Checked before each call, so one call can pass it. A model without a price counts as 0; a preview also stops after 10 minutes."`
+	PreviewsPerDay  int     `yaml:"previews_per_day" doc:"Previews an agent's namespace may have in any 24 hours, counted when they start (default 5)."`
 }
 
 // PrivateAPIHost is one agent_admin.private_api_hosts item (agent-administered
@@ -1174,7 +1198,7 @@ type BlackboxConfig struct {
 	// blackbox.DefaultReplaySafeTools; an explicit empty list stubs
 	// EVERY tool. Names may be bare (broker_get_orders) or fully
 	// qualified (mcp__broker__get_orders) — both match.
-	ReplaySafeTools []string `yaml:"replay_safe_tools" doc:"Tools allowed to run for real during a counterfactual replay: read-only or idempotent ones. Every other tool returns a \"skipped\" result, so a replay cannot change anything. Unset uses the built-in list; an empty list stubs every tool. Names may be bare or fully qualified."`
+	ReplaySafeTools []string `yaml:"replay_safe_tools" doc:"MCP tools allowed to run for real during a counterfactual replay (Enterprise): read-only or idempotent ones. Every other MCP tool returns a \"skipped\" result. A list written here replaces the built-in one; unset uses the built-in list; an empty list stubs every tool. Names may be bare or fully qualified. A configuration reload applies it."`
 	// ChronicFailure is the opt-in chronic_failure detector class (GitHub
 	// #1062 C; blackbox_1062.go).
 	ChronicFailure ChronicFailureConfig `yaml:"chronic_failure" doc:"The opt-in chronic_failure trigger: fires on a lasting absolute execution failure rate, which the spike rule cannot see." since:"2026.12.3"`
@@ -1292,6 +1316,8 @@ type MCPServerConfig struct {
 	// mutating tool that allowed_tools does not name. Opt-in per server; see
 	// mcp.ServerConfig for why it is not a global default.
 	RequireDeclaredTools bool `yaml:"require_declared_tools" doc:"Refuse to register this server if it advertises a mutating (write/delete) tool that allowed_tools does not name. Use for third-party servers whose tool set can change under you — a later release adding a destructive tool then fails loudly instead of silently widening what agents can reach. Default false: existing expose-all servers with legitimately mutating tools keep working."`
+	// GuardedWrites: see mcp.ServerConfig (GitHub #1289).
+	GuardedWrites bool `yaml:"guarded_writes" since:"2027.1.0" doc:"States that this server approves or limits each write itself, such as a broker with order limits. With taint_lineage enforce, its writes are then not refused after the task read outside text. Vornik cannot check the statement."`
 	// TimeoutSeconds overrides the per-request HTTP timeout (SSE /
 	// streamable-http). 0 = the 30s default. Raise it for servers with
 	// legitimately long-running tools (e.g. scraper web_fetch).
@@ -1611,13 +1637,13 @@ type SecretsConfig struct {
 	// exempt from HEURISTIC (generic_kv / entropy) redaction. Use ONLY for tools
 	// whose output is a trusted daemon-proxied response the agent cannot forge
 	// and which legitimately carries an operator-facing value — e.g.
-	// "mcp__pagedrop__pagedrop_publish" (the viewing password). Strong,
+	// "mcp__pages__pages_publish" (the viewing password). Strong,
 	// prefix-anchored credential patterns (openai/anthropic/github/aws/jwt/…)
 	// still redact even for these tools, and the agent-supplied INPUT is always
 	// fully scanned, so this is not a labeled-exfil channel. Empty = no exemption.
 	TrustedOutputTools []string `yaml:"trusted_output_tools" doc:"Tool-name prefixes whose tool-audit OUTPUT is exempt from generic_kv/entropy redaction (strong credential patterns still redact; input always scanned)."`
 	// ToolCredentials maps a trusted tool to a field in its structured output
-	// carrying an operator-facing access credential (e.g. a PageDrop viewing
+	// carrying an operator-facing access credential (e.g. a page's viewing
 	// password). The daemon captures it deterministically — no LLM — stores it
 	// provenance-tagged, and surfaces it code-formatted + copyable in the
 	// completion notification and task detail. A tool listed here is implicitly
@@ -1632,7 +1658,7 @@ type SecretsConfig struct {
 // defaults to "credential" when unset).
 type ToolCredentialConfig struct {
 	// Tool is the tool-name prefix whose output carries the credential
-	// (e.g. "mcp__pagedrop__pagedrop_publish"). Matched by prefix, like
+	// (e.g. "mcp__pages__pages_publish"). Matched by prefix, like
 	// TrustedOutputTools.
 	Tool string `yaml:"tool" doc:"Tool-name prefix whose output carries the credential."`
 	// CredentialField is a dotted path into the tool result JSON to the
@@ -1645,7 +1671,7 @@ type ToolCredentialConfig struct {
 	ArtifactField string `yaml:"artifact_field" doc:"Dotted path, in the tool's JSON result, to the URL the credential unlocks, so the two are shown together."`
 	// CredentialPattern is a regexp with one capture group extracting the
 	// credential from a tool's HUMAN-READABLE TEXT output (e.g.
-	// "Password:\\s*(\\S+)" for PageDrop). Use this for tools that return
+	// "Password:\\s*(\\S+)"). Use this for tools that return
 	// prose rather than JSON. Takes precedence over CredentialField.
 	CredentialPattern string `yaml:"credential_pattern" doc:"Regular expression with one capture group that extracts the credential from the tool's text output; used instead of credential_field when both are set. An entry needs this or credential_field."`
 	// ArtifactPattern is an optional regexp (one capture group) extracting the
@@ -1693,11 +1719,11 @@ type SecretsPatternsConfig struct {
 	Disable []string               `yaml:"disable" doc:"Names of built-in patterns to turn off."`
 }
 
-// SecretsPatternConfig is one operator-supplied pattern. Name
-// must be unique across the (default + custom) set; conflict at
-// load time is a fatal startup error.
+// SecretsPatternConfig is one operator-supplied pattern. It is added
+// to the built-in ones, also under a name one of them has: both then
+// run, and patterns.disable of that name turns off the built-in one.
 type SecretsPatternConfig struct {
-	Name        string `yaml:"name" doc:"The pattern's name, unique across the built-in and custom patterns; a clash stops the daemon at start."`
+	Name        string `yaml:"name" doc:"The pattern's name, used in the redaction marker. It is added to the built-in patterns; with the name of a built-in one, both run."`
 	Regex       string `yaml:"regex" doc:"Regular expression a secret matches."`
 	Description string `yaml:"description" doc:"What this pattern matches, for people reading findings and the pattern list."`
 }
@@ -1779,7 +1805,7 @@ type AutonomyConfig struct {
 	// than this many hours, so the operator-action inbox can't accumulate
 	// stale approvals forever. The watchdog runs the sweep on its scan loop.
 	// 0 disables (approvals never expire). Default 96 (4 days).
-	ApprovalTimeoutHours int `yaml:"approval_timeout_hours" doc:"Cancel tasks awaiting approval after this many hours (0 = never; default 96)."`
+	ApprovalTimeoutHours int `yaml:"approval_timeout_hours" doc:"Cancel tasks awaiting approval before they run after this many hours (0 = never; default 96). An approval step inside a workflow has no limit."`
 }
 
 // CircuitBreakerConfig governs the per-project failure-rate breaker
@@ -1822,7 +1848,7 @@ type RetentionConfig struct {
 	Interval string `yaml:"interval" doc:"How often the sweeper runs."`
 	// Default retention windows in days. Zero → compiled default.
 	TaskLLMUsageDays int `yaml:"task_llm_usage_days" doc:"Days to keep per-task LLM usage rows."`
-	ToolAuditDays    int `yaml:"tool_audit_days" doc:"Days to keep tool-call audit rows, memory recall audit rows and autonomy evaluation rows; clamped up to tool_audit_floor_days."`
+	ToolAuditDays    int `yaml:"tool_audit_days" doc:"Days to keep tool-call audit rows, safety checks of tool calls, memory recall audit rows and autonomy evaluation rows; clamped up to tool_audit_floor_days."`
 	// ToolAuditFloorDays is the minimum tool_audit_log window, overriding any
 	// lower daemon or project tool_audit_days. 0 → 180 (six months, EU AI Act
 	// Art 26(6)). A larger value raises the floor; a smaller one is ignored
@@ -2234,6 +2260,9 @@ type SchedulerConfig struct {
 	ExecutionTimeout string `yaml:"execution_timeout" doc:"Ceiling for a whole execution whose workflow declares no maxWallClock (a workflow's own value always wins). Empty = no ceiling."`
 }
 
+// AgentImageUpdateOff is the runtime.agent_image_update value that only reports.
+const AgentImageUpdateOff = "off"
+
 // RuntimeConfig holds container runtime configuration.
 type RuntimeConfig struct {
 	// UserNSMode controls the Podman user namespace mode for agent containers.
@@ -2254,17 +2283,21 @@ type RuntimeConfig struct {
 	// don't set runtime.network explicitly. Empty = historical permissive
 	// default (rootless slirp4netns egress). "daemon-only" makes
 	// zero-egress the default for all roles (the daemon socket is
-	// bind-mounted in; requires server.unix_socket), with network:host as
+	// bind-mounted in; requires server.unix_socket), with network:egress as
 	// the per-role opt-out for roles that need real egress (e.g. build
 	// roles that fetch dependencies). New installations ship "daemon-only".
-	// Values: "" | host | none | daemon-only.
-	DefaultNetwork string `yaml:"default_network" doc:"Default network policy for agent roles: host, none, or daemon-only (zero egress; requires server.unix_socket)."`
+	// Values: "" | daemon-only | egress | none | host.
+	DefaultNetwork string `yaml:"default_network" doc:"Network for agent roles that set none of their own: daemon-only (no internet; requires server.unix_socket), egress (internet access from the container's own network), none, or host (shares the host's network with the agents; avoid it). Empty means the same as egress."`
 
 	// ImageTimeout bounds a podman run or pull of the agent image, which may
 	// transfer the image (outcome-quality LLD §S7 #8, GitHub #142). Empty =
 	// 15m. Raise it on a slow registry link; every other podman verb but
 	// wait is bounded at 60s.
 	ImageTimeout string `yaml:"image_timeout" doc:"Bound on a podman run or pull of the agent image, which may download it (a Go duration). Empty = 15m. Raise it on a slow registry link."`
+
+	// AgentImageUpdate says whether the daemon replaces an agent image that is
+	// not its release's (GitHub #1291). Empty = auto.
+	AgentImageUpdate string `yaml:"agent_image_update" since:"2027.1.0" doc:"What the daemon does at start when the agent image is not the one of its release: auto (default) downloads the release's image, checks its signature and switches to it; off only reports it. Applies to packaged installs"`
 
 	// AgentMemoryLimit caps each agent container's memory ("2GiB", "512MiB").
 	//
@@ -2307,13 +2340,18 @@ type RuntimeConfig struct {
 	// section so that agents use the same LLM as the Telegram bot.
 	AgentLLM AgentLLMConfig `yaml:"agent_llm"`
 
-	// WarmPool configures warm container reuse for roles with runtimePolicy=warm.
+	// WarmPool has no effect since 2027.1.0; see WarmPoolConfig.
 	WarmPool WarmPoolConfig `yaml:"warm_pool"`
 
 	// ProjectWorkspacePath is the base dir for per-project persistent workspaces.
 	// Each project gets {path}/{projectID}/ mounted at /app/workspace/project/ in containers.
 	// Default: derived from VORNIK_DATA_DIR or /var/lib/vornik/workspaces.
 	ProjectWorkspacePath string `yaml:"project_workspace_path" doc:"Base directory for per-project persistent workspaces."`
+
+	// ProjectWorkspaceShared is the operator's word that every worker of a
+	// cluster sees one folder at ProjectWorkspacePath. It only quiets the
+	// doctor's project_folders_shared (GitHub #1543).
+	ProjectWorkspaceShared bool `yaml:"project_workspace_shared" doc:"Say true when every worker node of a cluster mounts the same project_workspace_path. It changes nothing but the doctor's warning about project folders that are not shared." since:"2027.1.0"`
 
 	// DependencyCachePath is where `vornikctl deps install` materialises
 	// project dependency trees and the daemon mounts them from (project
@@ -2383,12 +2421,15 @@ type ModelChoice struct {
 type ModelLimitConfig struct {
 	MaxTokens   int `yaml:"max_tokens" doc:"Output-token cap per call for this model. 0 sends no cap, so the provider's default applies."`
 	ContextSize int `yaml:"context_size" doc:"This model's context window, in tokens. 0 uses the provider's default."`
-	// Reasoning is the model's default reasoning level: off, low, medium or
-	// high (GitHub #869). Agent roles get it through their environment, and
-	// since GitHub #1017 the daemon's own chat calls get it from the router
-	// when they carry no level. A role's or caller's own level wins; empty
-	// sends nothing, as before.
-	Reasoning string `yaml:"reasoning" doc:"Default reasoning level on this model, for agent roles and the daemon's own chat calls: off, low, medium or high (empty = the model's own default)."`
+	// Reasoning is the model's default reasoning level, one of
+	// ReasoningLevels (GitHub #869). Agent roles get it through their
+	// environment, and since GitHub #1017 the daemon's own chat calls get it
+	// from the router when they carry no level. A role's or caller's own level
+	// wins; empty sends nothing, as before.
+	Reasoning string `yaml:"reasoning" doc:"Default reasoning level on this model, for agent roles and the daemon's own chat calls: off, low, medium, high, xhigh or max (empty = the model's own default). A model may treat neighbouring levels as the same. none means off; any other value is ignored, with a warning at start."`
+	// ReasoningBudgetTokens is the model's default cap on thinking, in tokens
+	// (GitHub #1259). It travels as Reasoning does.
+	ReasoningBudgetTokens int `yaml:"reasoning_budget_tokens" doc:"Default cap on this model's thinking, in tokens, for agent roles and the daemon's own chat calls. Set reasoning with it, and keep it below the reply limit (max_tokens). Sent to OpenAI-compatible servers (llama.cpp reads it) and applied to Claude subscription models that take a thinking budget; other providers have no such setting. 0 sends no cap." since:"2027.1.0"`
 	// ReasoningTemplateVariable names the chat-template variable that
 	// switches this model's reasoning on a llama.cpp-style server, for a
 	// template that ignores reasoning_effort (enable_thinking for Gemma 4
@@ -2402,14 +2443,13 @@ type ModelLimitConfig struct {
 	Sampling SamplingConfig `yaml:"sampling" doc:"Sampling settings sent on every OpenAI-compatible request to this model unless the request sets the field: temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repetition_penalty. Other providers ignore them." since:"2026.12.3"`
 }
 
-// WarmPoolConfig configures the warm container pool.
+// WarmPoolConfig configured the warm container pool. The pool was removed in
+// 2027.1.0 (GitHub #1362, LLD 09 §11); the keys stay so that a configuration
+// that has them still loads, and the daemon warns when Enabled is set.
 type WarmPoolConfig struct {
-	// Enabled turns on warm container reuse.
-	Enabled bool `yaml:"enabled" doc:"Reuse warm containers for faster task start."`
-	// IdleTimeout is how long an idle container stays in the pool (default "10m").
-	IdleTimeout string `yaml:"idle_timeout" doc:"How long an idle warm container is kept."`
-	// MaxPerRole is the maximum warm containers per project+role (default 2).
-	MaxPerRole int `yaml:"max_per_role" doc:"Max warm containers per project and role."`
+	Enabled     bool   `yaml:"enabled" doc:"No effect since 2027.1.0: every step gets its own container."`
+	IdleTimeout string `yaml:"idle_timeout" doc:"No effect since 2027.1.0."`
+	MaxPerRole  int    `yaml:"max_per_role" doc:"No effect since 2027.1.0."`
 }
 
 // MetricsConfig holds Prometheus metrics server configuration.
@@ -2446,7 +2486,7 @@ type TracingConfig struct {
 // LoggingConfig holds logging configuration.
 type LoggingConfig struct {
 	Level  string `yaml:"level" doc:"Log level (e.g. info, debug)."`
-	Format string `yaml:"format" doc:"Log format (e.g. json, text)."`
+	Format string `yaml:"format" doc:"Has no effect today: the daemon always writes JSON lines."`
 	// Forward configures centralised log forwarding (log shipping) to
 	// remote sinks. Disabled by default — when off the daemon's logging
 	// is local-only with zero overhead. See
@@ -2518,7 +2558,7 @@ type APIConfig struct {
 	// auth_enabled: true is a config error. Used to soak-test the
 	// auth flip (2026-05-28 rollback context) before enforcing.
 	AuthDryRun bool     `yaml:"auth_dry_run" json:"auth_dry_run" doc:"Evaluate and log auth verdicts without enforcing. Cannot be set together with auth_enabled: true."`
-	APIKeys    []string `yaml:"api_keys" json:"api_keys" doc:"Static bearer keys. Prefer per-project DB-backed keys via vornikctl key."`
+	APIKeys    []string `yaml:"api_keys" json:"api_keys" doc:"Static bearer keys. An entry that is a JSON list (from one environment variable, say) stands for the keys in it. Prefer per-project DB-backed keys via vornikctl key."`
 	// ExternalAPIBillingProjectID, when set, attributes every cost
 	// row from the third-party OpenAI- + Ollama-compatible proxy
 	// surfaces (/v1/chat/completions, /api/chat, /api/generate) to
@@ -2527,7 +2567,7 @@ type APIConfig struct {
 	// literal "_external" — visible on the spend dashboard but not
 	// rolled into any real project's panel. SaaS deployments
 	// typically pin this to a dedicated billing project.
-	ExternalAPIBillingProjectID string `yaml:"external_api_billing_project_id" json:"external_api_billing_project_id" doc:"Project that cost rows from the OpenAI- and Ollama-compatible proxy endpoints are charged to when the caller sends no project header. Empty: they are recorded under \"_external\", visible on the spend dashboard but in no project's totals."`
+	ExternalAPIBillingProjectID string `yaml:"external_api_billing_project_id" json:"external_api_billing_project_id" doc:"Project that cost rows from the OpenAI- and Ollama-compatible proxy endpoints are charged to when the caller sends no project header and is not limited to one project. Empty: they are recorded under \"_external\", visible on the spend dashboard but in no project's totals."`
 
 	// SingleTenantOperatorID is the operator identity stamped on
 	// auth-off requests that need a non-empty operator (wizard
@@ -2824,7 +2864,7 @@ type ChatConfig struct {
 	// project's MCP tool catalog exceeds this count, chat sessions see
 	// tool_search instead of the full catalog (tools the system prompt
 	// names explicitly stay pinned visible). 0 = default (20); negative
-	// = never defer. Added after the 2026-07-15 pagedrop incident where
+	// = never defer. Added after the 2026-07-15 incident where
 	// the assistant catalog crossed the fixed threshold and the
 	// dispatcher declared it had "no access" to a documented tool.
 	DeferredToolThreshold int `yaml:"deferred_tool_threshold" doc:"MCP catalog size above which chat sessions defer MCP tools behind tool_search. 0 = default (20); negative = never defer."`
@@ -2845,16 +2885,13 @@ type ChatConfig struct {
 	//                CacheStrategy, the chat proxy stamps one with
 	//                mode=auto so Bedrock + Anthropic converters
 	//                auto-mark the system block. Recommended.
-	//   - "prefix" — same as auto but requires callers to mark
-	//                specific messages with CachePrefix=true; the
-	//                proxy stamps mode=prefix and the converter
-	//                inserts cache pragmas only at the marked
-	//                positions.
+	//   - "prefix" — an old name for auto (GitHub #1330).
 	//
-	// Sub-providers without native cache support (OpenAI-compat,
-	// Vertex, Ollama) ignore this knob — no cost, no behavior
-	// change. See https://docs.vornik.io
-	PromptCacheMode string `yaml:"prompt_cache_mode" doc:"Provider-native prompt caching: off, auto (recommended), or prefix."`
+	// OpenRouter gets a session id, and marks for Claude and Qwen. The
+	// other sub-providers (OpenAI-compat, Vertex, Ollama, the CLIs) take
+	// no mark, and most cache by themselves whatever this says. See
+	// https://docs.vornik.io, Phase J.
+	PromptCacheMode string `yaml:"prompt_cache_mode" doc:"Provider-native prompt caching: off or auto (recommended). The old value prefix means auto."`
 }
 
 // ProviderConfigured reports whether the chat provider is specified
@@ -2925,6 +2962,10 @@ type ChatRouterConfig struct {
 	// the OAuth beta unlock header. No subprocess, native tool_use
 	// blocks, real per-delta streaming.
 	ClaudeSubscription ChatClaudeSubscriptionSubConfig `yaml:"claude_subscription"`
+	// Anthropic configures Anthropic's native Messages API with an API key
+	// (GitHub #1237). Use it rather than HTTP for a Claude key: prompt caching
+	// works on the native API only.
+	Anthropic ChatAnthropicSubConfig `yaml:"anthropic"`
 	// CodexCLI configures the Codex CLI subprocess sub-provider.
 	// Deprecated: prefer CodexSubscription — the CLI forces built-in
 	// tools we can't disable.
@@ -2937,6 +2978,9 @@ type ChatRouterConfig struct {
 	CodexSubscription ChatCodexSubscriptionSubConfig `yaml:"codex_subscription"`
 	// HTTP configures the OpenAI-compatible HTTP sub-provider.
 	HTTP ChatHTTPSubConfig `yaml:"http"`
+	// Endpoints are further OpenAI-compatible servers, by name (GitHub #819).
+	// Each is a sub-provider of kind "http:<name>". See chat_endpoints_819.go.
+	Endpoints map[string]ChatEndpointConfig `yaml:"endpoints"`
 	// Vertex configures Google Vertex AI (Gemini) accessed via API key
 	// against Vertex's OpenAI-compat endpoint. Separate from HTTP because
 	// the auth header is different (`X-Goog-Api-Key` rather than
@@ -2996,12 +3040,14 @@ type ChatHealthConfig struct {
 	Enabled *bool `yaml:"enabled" doc:"Activate the model-health circuit breaker (default on; false disables)."`
 	// Window is the rolling failure window (Go duration; empty → 60s).
 	Window string `yaml:"window" doc:"Rolling failure window, e.g. 60s (default 60s)."`
-	// MinSamples is the in-window failure floor before tripping (0 → 5).
-	MinSamples int `yaml:"min_samples" doc:"Minimum in-window failures before the breaker can trip (default 5)."`
+	// MinSamples is the in-window failure floor before tripping (0 → 5 for
+	// chat.health, 3 for runtime.agent_llm.health).
+	MinSamples int `yaml:"min_samples" doc:"Minimum in-window failures before the breaker can trip (default 5 for chat.health, 3 for runtime.agent_llm.health)."`
 	// FailureRate is the trip threshold as a fraction (0 → 0.5).
 	FailureRate float64 `yaml:"failure_rate" doc:"Failure fraction at/above which the breaker trips (default 0.5)."`
 	// OpenCooldown is how long OPEN waits before a HALF_OPEN probe (empty → 30s).
-	OpenCooldown string `yaml:"open_cooldown" doc:"How long the circuit stays open before a half-open probe, e.g. 30s (default 30s)."`
+	// A provider usage limit holds longer (chat.openHold, GitHub #1252).
+	OpenCooldown string `yaml:"open_cooldown" doc:"How long the circuit stays open before a half-open probe, e.g. 30s (default 30s). After a provider usage limit it stays open longer: until the reset time the provider gave, at most 1h, or 5m when it gave none."`
 }
 
 // ChatCLISubConfig describes one CLI-backed sub-provider.
@@ -3206,8 +3252,10 @@ type ChatCodexSubscriptionSubConfig struct {
 	// Empty = "gpt-6-luna" (#772; the subscription refuses gpt-5.4).
 	Model string `yaml:"model" doc:"Model ID sent with each call. Empty means gpt-6-luna."`
 	// EffortLevel is the `reasoning.effort` field. Accepts
-	// "low" | "medium" | "high". Empty = don't send the field.
-	EffortLevel string `yaml:"effort_level" doc:"Codex reasoning effort: low|medium|high (empty = omit)."`
+	// "low" | "medium" | "high" | "xhigh" | "max", as far as the model
+	// does; a refused level is sent one lower (GitHub #1259). Empty = don't
+	// send the field.
+	EffortLevel string `yaml:"effort_level" doc:"Codex reasoning effort: low|medium|high|xhigh|max (empty = omit). A level the model refuses is sent one lower."`
 }
 
 // ChatClaudeSubscriptionSubConfig configures the direct Messages API
@@ -3230,15 +3278,29 @@ type ChatClaudeSubscriptionSubConfig struct {
 	// package default (8192). Required field on the wire; the
 	// provider synthesizes one so callers don't have to.
 	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 means 8192."`
-	// ThinkingBudget enables Anthropic extended thinking with the
-	// given budget_tokens. 0 disables thinking. Opus 4.7 always
-	// thinks regardless; this knob only matters for Opus 4.5/4.6
-	// and Sonnet 4.x.
-	ThinkingBudget int `yaml:"thinking_budget" doc:"Anthropic extended-thinking budget_tokens; 0 disables (router subprovider)."`
+	// ThinkingBudget is sent to the models that take a budget: up to 4.6,
+	// and Haiku 4.5 (chat.claudeTakesBudget). Later ones answer 400 to one,
+	// so they are sent none; Opus 4.7 and 4.8, which think only when asked,
+	// are asked without a size (GitHub #1488).
+	ThinkingBudget int `yaml:"thinking_budget" doc:"Anthropic extended-thinking budget_tokens, sent on calls that carry no reasoning level; 0 sends none. A budget that is not below max_tokens is lowered to half of max_tokens, or not sent when that is under 1024. Claude 4.7 and later take no budget and are sent none: set a reasoning level on the role or in runtime.agent_llm.model_limits instead."`
 	// UserAgent overrides the User-Agent header. Empty = default
 	// "claude-cli/1.0.0 (external, <os>)" — posing as the CLI keeps
 	// us in the same rate-limit bucket the shipped binary uses.
 	UserAgent string `yaml:"user_agent" doc:"User-Agent header sent with each call. Empty uses the built-in value."`
+}
+
+// ChatAnthropicSubConfig describes the Anthropic API-key sub-provider
+// (llm-caching-design.md, Phase I).
+type ChatAnthropicSubConfig struct {
+	Enabled bool `yaml:"enabled" doc:"Enable Claude with an Anthropic API key, on Anthropic's native API, where prompt caching works." since:"2027.1.0"`
+	// APIKey is sent as x-api-key. Required when Enabled.
+	APIKey string `yaml:"api_key" doc:"Anthropic API key. Required when this sub-provider is enabled; write it as ${ANTHROPIC_API_KEY} and keep the value in the secrets directory." since:"2027.1.0"`
+	// Endpoint overrides the API's base URL, for a proxy.
+	Endpoint string `yaml:"endpoint" doc:"Base URL of the Messages API. Empty uses https://api.anthropic.com; set it only for a proxy." since:"2027.1.0"`
+	// Model is used when a call names no model.
+	Model string `yaml:"model" doc:"Default Claude model, e.g. claude-opus-5-6. A role that names its own model overrides it per call." since:"2027.1.0"`
+	// MaxTokens caps per-call output tokens. 0 inherits chat.max_tokens.
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 inherits chat.max_tokens; if both are 0, 16000. The model's thinking counts toward it." since:"2027.1.0"`
 }
 
 // ChatRouteConfig is one model-prefix → sub-provider mapping.
@@ -3246,7 +3308,7 @@ type ChatRouteConfig struct {
 	// Prefix is the case-sensitive model-name prefix that selects
 	// this route. Empty prefix matches everything; only use it as the
 	// last entry.
-	Prefix string `yaml:"prefix" doc:"Model-name prefix that selects this route."`
+	Prefix string `yaml:"prefix" doc:"Model-name prefix that selects this route. The first matching prefix in the list wins, not the longest, so put longer prefixes first. A route with a matching suffix wins over every prefix."`
 	// Suffix is the case-sensitive model-name suffix that selects this
 	// route. Suffix matches take PRECEDENCE over prefix matches in the
 	// router, regardless of list order — the canonical use is routing
@@ -3255,11 +3317,14 @@ type ChatRouteConfig struct {
 	// Empty (the default) means "no suffix match"; a route may set
 	// prefix, suffix, or both. See ChatVertexSubConfig vs
 	// ChatOpenRouterSubConfig and chat-openrouter-design.md.
-	Suffix string `yaml:"suffix" doc:"Model-name suffix that selects this route (takes precedence over prefix)."`
-	// Kind names the sub-provider: "claude-cli", "claude-subscription",
+	Suffix string `yaml:"suffix" doc:"Model-name suffix that selects this route. It wins over every prefix, whatever the order. With the openrouter provider enabled, a built-in route sends every model ending in :free there, so <prefix>/model:free does not reach the prefix's server."`
+	// Kind names the sub-provider: "claude-cli", "claude-subscription", "anthropic",
 	// "codex-cli", "codex-subscription", "http", "vertex", "openrouter",
-	// or "bedrock". Must match an enabled block above.
-	Kind string `yaml:"kind" doc:"Target sub-provider for matching models."`
+	// "ollama_cloud", "bedrock", or "http:<name>" of an Endpoints entry. An
+	// unknown kind is refused at load (validateChatEndpoints, GitHub #819).
+	Kind string `yaml:"kind" doc:"Target sub-provider for matching models: http, vertex, openrouter, ollama_cloud, bedrock, claude-subscription, anthropic, codex-subscription, claude-cli, codex-cli, or http:<name> of chat.router.endpoints. An unknown kind is refused. A known one that is not enabled is dropped at start with a warning, and its models go to router.default."`
+	// StripPrefix sends the model name without Prefix to a named endpoint.
+	StripPrefix bool `yaml:"strip_prefix" doc:"Send the model name without this route's prefix. Only for a route to a named endpoint (kind http:<name>). Settings and fallbacks keep the full name." since:"2027.1.0"`
 	// QueueDepth is the per-route bounded in-process queue depth
 	// (hardening sub-item 4). When > 0, the router serialises this
 	// route's calls behind a depth-N semaphore so autonomy bursts
@@ -3458,7 +3523,7 @@ type MemorySufficiencyConfig struct {
 // floor is only meaningful against calibrated reranker scores). Use a small,
 // fast open-weight model — scoring a handful of snippets is a light task.
 type MemoryRerankerConfig struct {
-	Enabled         bool   `yaml:"enabled" doc:"LLM-rerank context-assembly recall (the pre-delegation hint) and activate scored-sufficiency. Adds one LLM call (seconds) to that path only; the interactive memory_search tool and companion recall stay fast RRF."`
+	Enabled         bool   `yaml:"enabled" doc:"Let a model re-order recalled notes by relevance: for the hint shown before a delegation, which a search by meaning gives only with this on or with memory.recall_hint_without_reranker, and for a companion recall that asks with sufficient: true. Adds one model call, seconds, to those two; every other search is unchanged."`
 	Model           string `yaml:"model" doc:"Reranker model id; small OSS recommended. Empty = chat router default (often overkill)."`
 	MaxCandidates   int    `yaml:"max_candidates" doc:"Top-K results scored per recall (0 = default 20)."`
 	TimeoutSeconds  int    `yaml:"timeout_seconds" doc:"Per-recall rerank timeout in seconds (0 = default 15)."`
@@ -3534,6 +3599,13 @@ type MemoryConfig struct {
 	// [docs/public/]; an empty list derives nothing.
 	PublicSourcePrefixes []string `yaml:"public_source_prefixes" doc:"Source-path prefixes whose provenance-verified chunks count as public for a role capped by memorySearch.maxSensitivity. Each is path segments ending in /. Unset means [docs/public/]; [] derives nothing, so only operator-set public chunks reach a public cap."`
 
+	// SearchCandidatesPerArm raises the candidates of a hybrid search
+	// (GitHub #1318). Opt-in: a deeper pool changes which chunks come back.
+	SearchCandidatesPerArm int `yaml:"search_candidates_per_arm" since:"2027.1.0" doc:"How many notes each of the two searches behind a recall (by meaning, by words) may contribute, 20 to 200 (0 = default 20). At 20 a search returns at most 40 notes; 50 or more lets a limit of 50 return 50, when the project has that many matches. Above 20 a widened round of memory.sufficiency or memory.retrieval_routing also sends the reranker a longer list. It can change which notes are returned and their order, and a search reads more rows."`
+	// RecallHintWithoutReranker lets a fused, unreranked score give the hint
+	// before a delegation (GitHub #1318; design 22). Off keeps the 0.7 rule.
+	RecallHintWithoutReranker bool `yaml:"recall_hint_without_reranker" since:"2027.1.0" doc:"Let a delegation return a memory hint from a search by meaning and words that no reranker scored: the note must rank high in both and share the words of the prompt. Off (the default), such a search gives no hint. In a test with 16 unrelated prompts it gave a false hint for 3, with each of two embedding models. Recall results do not change."`
+
 	// Sufficiency governs scored-sufficiency iterative retrieval.
 	Sufficiency MemorySufficiencyConfig `yaml:"sufficiency"`
 
@@ -3567,9 +3639,13 @@ type MemoryConfig struct {
 	// e.g. "text-embedding-3-small". Required when Enabled=true.
 	EmbeddingModel string `yaml:"embedding_model" doc:"Embedding model name. Required when enabled."`
 
-	// EmbeddingDimension is the vector dimension produced by EmbeddingModel.
-	// Default: 1536 (matches text-embedding-3-small).
-	EmbeddingDimension int `yaml:"embedding_dimension" doc:"Vector dimension produced by the model."`
+	// EmbeddingDimension is the vector dimension produced by EmbeddingModel. It
+	// must equal the database column's (GitHub #1191); unset takes that one.
+	EmbeddingDimension int `yaml:"embedding_dimension" doc:"Vector dimension produced by the model. It must equal the one the database stores (1024 as shipped); unset uses that. With another value memory searches by keyword only."`
+
+	// EmbeddingShorten asks the model for EmbeddingDimension numbers, for a
+	// model whose own vectors are wider (GitHub #1191). Setup writes it.
+	EmbeddingShorten bool `yaml:"embedding_shorten" since:"2027.1.0" doc:"Ask the embedding model for vectors of memory.embedding_dimension, for a model whose own vectors are wider and that is documented to shorten them (qwen3-embedding, text-embedding-3). An option for a database that stores fewer numbers than the model returns; false (the default) uses the model's full vectors, which must then fit. Setup sets it. Search can be less exact than with full vectors. Not used with embedding_provider bedrock."`
 
 	// EmbeddingEndpoint overrides the chat endpoint for embedding requests.
 	// Falls back to the resolved agent LLM endpoint when empty.
@@ -3830,10 +3906,10 @@ type InstinctConsumersConfig struct {
 	// FailurePlaybooks surfaces recovery instincts on the failed-task
 	// UI and in the lead's recovery context (slice 3).
 	FailurePlaybooks bool `yaml:"failure_playbooks" doc:"Surface recovery instincts on failed-task views."`
-	// ArchitectPriors feeds workflow instincts to the architect as
-	// priors and writes rejected proposals back as contradictions
-	// (slice 4).
-	ArchitectPriors bool `yaml:"architect_priors" doc:"Feed workflow instincts to the architect as priors."`
+	// ArchitectPriors was to feed workflow instincts to the architect as
+	// priors and to write rejected proposals back as contradictions
+	// (slice 4). Nothing reads it (#1472).
+	ArchitectPriors bool `yaml:"architect_priors" doc:"Has no effect today: nothing feeds workflow instincts to the architect."`
 	// MemoryHygiene feeds retrieval instincts to the consolidation /
 	// firewall sweepers as boost/prune candidates (slice 5).
 	MemoryHygiene bool `yaml:"memory_hygiene" doc:"Feed retrieval instincts to memory sweepers."`
@@ -4119,8 +4195,9 @@ type VoiceSTTConfig struct {
 	FFmpegPath string `yaml:"ffmpeg_path" doc:"Ignored since 2026.9.7 (ffmpeg runs in the agent image); startup warns when set."`
 
 	// LanguageHint is an optional BCP-47 nudge for the recogniser
-	// (e.g. "en"). Empty leaves auto-detect.
-	LanguageHint string `yaml:"language_hint" doc:"Language hint for speech recognition, as a BCP-47 tag such as \"en\". Empty: the language is detected."`
+	// (e.g. "en"). Empty passes no language, and whisper-cli then takes
+	// English; there is no detection (read 2026-12-26).
+	LanguageHint string `yaml:"language_hint" doc:"Language hint for speech recognition, as a BCP-47 tag such as \"en\". Empty: English. The language is not detected."`
 
 	// Threads pins the OMP thread count. Zero defers to
 	// whisper.cpp's default.
@@ -4365,8 +4442,8 @@ type SpeedAwareTimeoutsConfig struct {
 	// fixed once at scheduler construction: a value drifting with a rolling fit
 	// would leave running tasks holding leases computed under a different number.
 	ObservedTokensPerSec float64 `yaml:"observed_tokens_per_sec" doc:"This host's measured decode rate (see: vornikctl profile). Zero disables scaling."`
-	MinSamples           int     `yaml:"min_samples" doc:"Steps required before a fitted profile is trusted at all."`
-	Window               string  `yaml:"window" doc:"Rolling window the profile is fitted over."`
+	MinSamples           int     `yaml:"min_samples" doc:"Has no effect today: observed_tokens_per_sec is declared, not fitted."`
+	Window               string  `yaml:"window" doc:"Has no effect today: observed_tokens_per_sec is declared, not fitted."`
 }
 
 // DependencyCacheDir resolves the dependency cache directory, the ONE

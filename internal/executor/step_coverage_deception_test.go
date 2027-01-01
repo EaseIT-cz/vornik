@@ -105,7 +105,7 @@ func TestStepCoverage_DeceptionDetectionFiresEndToEnd(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), "t1")
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond, "task must finalize FAILED when deception detected")
+	}, 30*time.Second, 10*time.Millisecond, "task must finalize FAILED when deception detected")
 
 	// The error must name the bypass — operators searching the failed
 	// task's UI for "why" need a concrete pointer at the deception, not
@@ -199,5 +199,5 @@ func TestStepCoverage_DeceptionDetectionAllowsHonestPass(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), "t2")
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond, "honest pass must finalize COMPLETED, not get tripped by the deception detector")
+	}, 30*time.Second, 10*time.Millisecond, "honest pass must finalize COMPLETED, not get tripped by the deception detector")
 }

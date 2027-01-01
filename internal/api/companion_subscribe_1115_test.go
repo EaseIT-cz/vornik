@@ -177,7 +177,7 @@ func TestRotateAPIKey1115_CarriesTheSubscription(t *testing.T) {
 
 	s := newAPIKeyServer(keys)
 	rec := httptest.NewRecorder()
-	s.RotateAPIKey(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/hermes--home/keys/akey-old/rotate", nil), prior.ID)
+	s.RotateAPIKey(rec, newAuthOffRequest(http.MethodPost, "/api/v1/projects/hermes--home/keys/akey-old/rotate", nil), prior.ID)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var out struct {
 		ID string `json:"id"`

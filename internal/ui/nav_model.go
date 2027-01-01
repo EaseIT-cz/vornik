@@ -1,5 +1,7 @@
 package ui
 
+import "slices"
+
 // navDest is one destination inside a nav area's contextual panel.
 // Key matches the page's CurrentPage token so the panel can mark the
 // active entry with the same value handlers already set today.
@@ -14,12 +16,15 @@ type navDest struct {
 	// (sessionUserGlobalAuthoringPrefixes) — without it those users saw
 	// nav links that 403 on click.
 	AdminOnly bool
-	// Cap names an optional capability this destination requires (e.g.
-	// "trading"). Rendered as data-cap; the nav JS hides it when the
-	// login caps cookie is present and omits the capability (fail-open:
-	// no cookie → shown). Used for surfaces that are harmless-but-
-	// irrelevant rather than access-denied (Trading degrades gracefully).
+	// Cap names an optional capability this destination requires; the server
+	// leaves the entry out while Server.navCap says it is not there.
 	Cap string
+	// CapPerPerson says that Cap also differs by person: the sign-in writes
+	// the person's own answer into a cookie (loginflow.capsValue, which knows
+	// only "trading"), and the menu's script hides the entry when the cookie
+	// does not name it. Rendered as data-cap. Any other Cap must leave it off,
+	// or everyone who signed in loses the entry (GitHub #1315).
+	CapPerPerson bool
 	// OwnerHref is where this entry takes a managed instance's owner
 	// (tenant_admin, nav marker "owner"); empty means the owner may not open
 	// it. Read only inside the AdminOnly Admin area, whose other entries the
@@ -109,6 +114,8 @@ func navModel() []navAreaDef {
 			// The overview of Manage (#759, design §17.2 M1).
 			{Key: "manage-overview", Label: "Overview", Href: "/ui/manage", Icon: "navIconManage"},
 			{Key: "projects", Label: "Projects", Href: "/ui/projects", Icon: "navIconProjects"},
+			// The missions page (#1295); there only while missions run.
+			{Key: "missions", Label: "Missions", Href: "/ui/missions", Icon: "navIconSteer", AdminOnly: true, Cap: "missions"},
 			// Every signed-in user creates their assistant's key here (#1212).
 			{Key: "companion", Label: "Connect an assistant", Href: "/ui/companion", Icon: "navIconPlug"},
 			{Key: "integrations", Label: "Integrations", Href: "/ui/integrations", Icon: "navIconIntegrations", AdminOnly: true},
@@ -120,7 +127,7 @@ func navModel() []navAreaDef {
 			{Key: "approvers", Label: "Approver phones", Href: "/ui/settings/approvers", Icon: "navIconPhone", AdminOnly: true, OwnerHref: "/ui/settings/approvers"},
 			{Key: "reminders", Label: "Reminders", Href: "/ui/reminders", Icon: "navIconReminders"},
 			{Key: "insights", Label: "Tool budget", Href: "/ui/insights/tool-budget", Icon: "navIconGauge"},
-			{Key: "trading", Label: "Trading", Href: "/ui/trading", Icon: "navIconTrading", Cap: "trading"},
+			{Key: "trading", Label: "Trading", Href: "/ui/trading", Icon: "navIconTrading", Cap: "trading", CapPerPerson: true},
 			// Open to every session (my_account_test: the one screen a
 			// non-admin needs); the old Admin area hid it from them.
 			{Key: "my-account", Label: "My account", Href: "/ui/account", Icon: "navIconUser", OwnerHref: "/ui/account"},
@@ -153,41 +160,38 @@ func navModel() []navAreaDef {
 	}
 }
 
-// navModelFunc is the capability-aware nav template func. It drops the
-// Trading destination unless tradingEnabled() reports the destination is
+// navModelFunc is the capability-aware nav template func. It drops each
+// destination with a Cap (Trading, Missions) unless has(cap) reports that it is
 // worth showing — without this the data-cap hint would still render a dead
 // or empty link. Built at the template-setup site so uiFuncMap stays
 // edition-agnostic.
 //
-// tradingEnabled is a predicate, not a bool, because the answer is not fixed
+// has is a predicate, not a bool, because the answer is not fixed
 // at server-construction time: it combines the static edition gate with a
 // live "does any project actually have trading configured" check that must
-// follow a config reload (see Server.tradingNavEnabled). It is called on
+// follow a config reload (see Server.navCap). It is called on
 // every nav render; nil means "hidden".
-func navModelFunc(tradingEnabled func() bool) func() []navAreaDef {
+func navModelFunc(has func(capability string) bool) func() []navAreaDef {
 	return func() []navAreaDef {
 		m := navModel()
-		if tradingEnabled != nil && tradingEnabled() {
-			return m
-		}
 		for i := range m {
-			m[i].Dests = filterDests(m[i].Dests, "trading")
+			m[i].Dests = slices.DeleteFunc(m[i].Dests, func(d navDest) bool {
+				return d.Cap != "" && (has == nil || !has(d.Cap))
+			})
 		}
 		return m
 	}
 }
 
-// filterDests returns dests with any entry whose Key == drop removed,
-// preserving order. Used to elide edition-gated destinations (e.g. Trading
-// on Community) so the nav never renders a link to a 404 route.
-func filterDests(dests []navDest, drop string) []navDest {
-	out := make([]navDest, 0, len(dests))
-	for _, d := range dests {
-		if d.Key != drop {
-			out = append(out, d)
-		}
+// navCap reports whether a destination's capability is there now.
+func (s *Server) navCap(capability string) bool {
+	switch capability {
+	case "trading":
+		return s.tradingNavEnabled()
+	case "missions":
+		return s.missions != nil
 	}
-	return out
+	return false
 }
 
 // pageToArea is derived from navModel at init so the mapping cannot
@@ -230,8 +234,8 @@ type navAttentionCounter interface {
 // existing per-render allocation), so mutating the returned slice's
 // Dests in place below is safe — it never aliases another request's
 // copy.
-func navModelForPage(tradingEnabled func() bool) func(data any) []navAreaDef {
-	base := navModelFunc(tradingEnabled)
+func navModelForPage(has func(capability string) bool) func(data any) []navAreaDef {
+	base := navModelFunc(has)
 	return func(data any) []navAreaDef {
 		m := base()
 		counter, ok := data.(navAttentionCounter)

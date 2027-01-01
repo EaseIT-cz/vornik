@@ -29,6 +29,7 @@ import (
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/apikey"
 	"vornik.io/vornik/internal/approval"
+	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
@@ -422,7 +423,7 @@ func (s *Server) oauthConsentPage(w http.ResponseWriter, r *http.Request) {
 	// The approve POST must carry the double-submit token (review fd1a F1):
 	// a visitor with no console cookie gets one here, so the check is never
 	// skipped on this surface.
-	token := csrfCookieValue(r)
+	token := csrfExpectedToken(r)
 	if token == "" {
 		t, err := newCSRFToken()
 		if err != nil {
@@ -537,10 +538,10 @@ func (s *Server) oauthConsentDecide(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, oauthFormMax)
 	// The token is checked from the form's first field before ParseForm reads
 	// the rest, as the console's gate does.
-	// Same-origin, and the double-submit token required: the console's gate
-	// skips the token when no cookie is present, but every consent page sets
-	// one, so a POST without it did not come from that page (fd1a F1).
-	if !approval.SameOrigin(r) || csrfCookieValue(r) == "" || !csrfDoubleSubmitOK(r) {
+	// Same-origin, and the token required (fd1a F1). Same-site is refused too:
+	// for a visitor without a session the token is only a cookie, which a
+	// sibling subdomain can overwrite (GitHub #1707).
+	if !approval.SameOriginStrict(r) || !csrfDoubleSubmitOK(r) {
 		s.oauthPage(w, http.StatusForbidden, "This approval did not come from Vornik's own page. Start again from the app.")
 		return
 	}
@@ -553,7 +554,7 @@ func (s *Server) oauthConsentDecide(w http.ResponseWriter, r *http.Request) {
 	if fl == nil {
 		// Not dropped: a browser without the flow's cookie must not be able
 		// to cancel someone else's sign-in. An expired flow is deleted on read.
-		// approval.SameOrigin and the CSRF double-submit check run before any
+		// approval.SameOriginStrict and the CSRF double-submit check run before any
 		// flow lookup, so a tombstoned id is answered only to a same-origin
 		// POST carrying the token (#1107, TestOAuthFlow1107_ATombstoneNeedsTheCSRFToken).
 		s.oauthNotLive(w, r, id)
@@ -568,7 +569,7 @@ func (s *Server) oauthConsentDecide(w http.ResponseWriter, r *http.Request) {
 		s.oauthFlows.remember(fl, false, time.Now().UTC())
 		s.logFlow("flow_declined", fl.ID, fl.Created, time.Now().UTC())
 		clearFlowCookie(w)
-		s.oauthAudit(r, "companion.oauth.denied", fl.ClientID, "the person declined")
+		s.oauthAuditStranger(r, "companion.oauth.denied", fl.ClientID, "the person declined")
 		s.oauthRedirectError(w, r, fl.RedirectURI, fl.State, "access_denied", "the person declined")
 		return
 	}
@@ -666,7 +667,7 @@ func (s *Server) oauthMemberKey(w http.ResponseWriter, r *http.Request) (keyID, 
 	}
 	entry := findMemberEntry(offeredMemberEntries(o, who), project)
 	if entry == nil {
-		s.oauthAudit(r, "companion.oauth.refused", "", "user:"+who.userID+" project "+project+" not offered")
+		s.oauthAuditProven(r, "companion.oauth.refused", "", "user:"+who.userID+" project "+auditredact.BoundIdentity(project)+" not offered")
 		s.oauthPage(w, http.StatusForbidden, "You are not a member of this project, so you cannot connect an app to it.")
 		return "", "", false
 	}
@@ -679,7 +680,7 @@ func (s *Server) oauthMemberKey(w http.ResponseWriter, r *http.Request) (keyID, 
 	}
 	key, err := s.connectorKeyFor(r.Context(), who, entry.Project, scope, r.PostFormValue("entry_hash"))
 	if errors.Is(err, errMemberEntryChanged) {
-		s.oauthAudit(r, "companion.oauth.refused", "", "user:"+who.userID+" project "+entry.Project+" changed before approval")
+		s.oauthAuditProven(r, "companion.oauth.refused", "", "user:"+who.userID+" project "+entry.Project+" changed before approval")
 		s.oauthPage(w, http.StatusConflict, "The project's connect settings changed while you were approving. Start again from the app.")
 		return "", "", false
 	}
@@ -791,12 +792,12 @@ func (s *Server) oauthCommunityKey(w http.ResponseWriter, r *http.Request, fl *o
 	now := time.Now().UTC()
 	refuse := func(reason, shown string) (*persistence.APIKey, bool) {
 		s.oauthKeyLocks.failed(addr, now)
-		s.oauthAudit(r, "companion.oauth.key_refused", fl.ClientID, "key "+prefix+": "+reason)
+		s.oauthAuditStranger(r, "companion.oauth.key_refused", fl.ClientID, "key "+prefix+": "+reason)
 		s.oauthPage(w, http.StatusForbidden, shown)
 		return nil, false
 	}
 	if s.oauthKeyLocks.locked(addr, now) {
-		s.oauthAudit(r, "companion.oauth.key_refused", fl.ClientID, "key "+prefix+": locked out")
+		s.oauthAuditStranger(r, "companion.oauth.key_refused", fl.ClientID, "key "+prefix+": locked out")
 		s.oauthPage(w, http.StatusTooManyRequests, "Too many failed attempts with this key. Wait 15 minutes, then start again from the app.")
 		return nil, false
 	}
@@ -853,13 +854,6 @@ func memberDefaultRights(workflows []string, delegateDisabled bool, tools []stri
 
 func clearFlowCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: oauthFlowCookie, Value: "", Path: "/oauth/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-}
-
-func csrfCookieValue(r *http.Request) string {
-	if c, err := r.Cookie(authsession.CSRFCookieName); err == nil {
-		return c.Value
-	}
-	return ""
 }
 
 func containsString(list []string, v string) bool {

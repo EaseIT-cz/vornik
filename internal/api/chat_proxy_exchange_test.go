@@ -134,7 +134,7 @@ const exchangeBody = `{"model":"m","messages":[{"role":"user","content":"hello s
 func TestChatCompletions_RecordsExchangeWhenProjectOptedIn(t *testing.T) {
 	s, fake := exchangeTestServer(t, true, &stubProvider{resp: okResponse()})
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(true))
+	s.ChatCompletions(w, asModelCaller(agentRequest(true)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	x := fake.wait(t)
@@ -157,7 +157,7 @@ func TestChatCompletions_RecordsExchangeWhenProjectOptedIn(t *testing.T) {
 func TestChatCompletions_RecordsProviderErrorAsTheResponse(t *testing.T) {
 	s, fake := exchangeTestServer(t, true, &stubProvider{err: errors.New("upstream 429")})
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(true))
+	s.ChatCompletions(w, asModelCaller(agentRequest(true)))
 	require.NotEqual(t, http.StatusOK, w.Code)
 	x := fake.wait(t)
 	require.NotNil(t, x)
@@ -169,17 +169,17 @@ func TestChatCompletions_DoesNotRecordWithoutOptInOrStepOrExecution(t *testing.T
 	// Not opted in.
 	s, fake := exchangeTestServer(t, false, &stubProvider{resp: okResponse()})
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(true))
+	s.ChatCompletions(w, asModelCaller(agentRequest(true)))
 	require.Equal(t, http.StatusOK, w.Code)
 	// No step header on an opted-in project.
 	s2, fake2 := exchangeTestServer(t, true, &stubProvider{resp: okResponse()})
 	w = httptest.NewRecorder()
-	s2.ChatCompletions(w, agentRequest(false))
+	s2.ChatCompletions(w, asModelCaller(agentRequest(false)))
 	require.Equal(t, http.StatusOK, w.Code)
 	// An external caller: no execution header at all.
 	s3, fake3 := exchangeTestServer(t, true, &stubProvider{resp: okResponse()})
 	w = httptest.NewRecorder()
-	s3.ChatCompletions(w, httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(exchangeBody)))
+	s3.ChatCompletions(w, asModelCaller(httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(exchangeBody))))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	time.Sleep(150 * time.Millisecond) // the telemetry goroutine has run by now
@@ -196,7 +196,7 @@ func TestChatCompletions_StoreFailureDoesNotFailTheResponse(t *testing.T) {
 	s, fake := exchangeTestServer(t, true, &stubProvider{resp: okResponse()})
 	fake.err = errors.New("disk on fire")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(true))
+	s.ChatCompletions(w, asModelCaller(agentRequest(true)))
 	require.Equal(t, http.StatusOK, w.Code)
 	fake.wait(t)
 }

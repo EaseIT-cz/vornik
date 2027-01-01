@@ -27,7 +27,7 @@ type deviceCtx struct {
 // an admin key or an operator web session grants nothing here (design §9.2).
 // GET without a device goes to the pairing page, which returns to the page
 // asked for once paired (§9.2a); anything else is 403. Every
-// non-GET must also pass approval.CheckRequest (POST, same origin): with
+// non-GET must also pass approval.CheckRequest (POST, same origin, not same-site): with
 // SameSite=Strict on the cookie that is the CSRF control of record for this
 // surface (plan amendment 1).
 func (s *Service) RequireDevice(next http.Handler) http.Handler {

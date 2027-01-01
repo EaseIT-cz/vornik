@@ -258,7 +258,7 @@ var corpus = map[string]Entry{
 		Cause:        "The project's daily or monthly hard cap was exceeded. Healthy enforcement, not an error.",
 		Suggestions: []string{
 			"Check `vornikctl project show <id>` for the configured cap and current spend.",
-			"Raise the cap in the project YAML (`autonomy.daily_hard_usd` / `autonomy.monthly_hard_usd`) if the spend was legitimate.",
+			"Raise the cap in the project YAML (`budget.daily_hard_usd` / `budget.monthly_hard_usd`) if the spend was legitimate.",
 			"Investigate the per-role cost breakdown on `/ui/spend?project=<id>` — a runaway role is the usual culprit.",
 		},
 	},
@@ -445,6 +445,20 @@ var corpus = map[string]Entry{
 			"Open the credential request on your paired device and enter the value, or sign in; list_my_setup names it under next_steps.",
 			"If the request was declined or has expired, ask the agent to call request_credential again, or remove the workflow.",
 			"Then run the workflow again; a scheduled one runs at its next slot.",
+		},
+	},
+	persistence.TaskFailureClassDependenciesMissing: {
+		Class:        persistence.TaskFailureClassDependenciesMissing,
+		Scope:        ScopeTask,
+		HumanMessage: "A step was not started, because the packages this project declares are not installed on this machine.",
+		Cause: "The project declares dependencies, and its agents get them from a read-only directory that only `vornikctl deps install` " +
+			"fills; the daemon never downloads. No directory was installed for the lock file the task started from (usually because it " +
+			"changed), or it was installed for other agent images. A task that has done no work yet waits about half an hour before it fails.",
+		Suggestions: []string{
+			"On the machine that runs the agents, as the user that runs the daemon: `vornikctl deps install <project>`, or `--all` for every project. Then retry the task.",
+			"To have it done by itself after each change, turn on the shipped timer: `systemctl --user enable --now vornik-deps.timer` (packages: `sudo systemctl enable --now vornik-enterprise-deps.timer`). Read first who can change your lock files.",
+			"If the error says the packages were installed for other images, add `--reinstall`.",
+			"If the command reports only other keys, the task's own work changed the lock file: that change must reach the project's branch first.",
 		},
 	},
 	persistence.TaskFailureClassRouteNoFit: {
@@ -859,8 +873,8 @@ var corpus = map[string]Entry{
 		Class:        stepoutcome.ClassOutputCap,
 		Scope:        ScopeStep,
 		HumanMessage: "The model kept running out of room for its answer, so the step stopped instead of finishing on a cut-off reply.",
-		Cause: "Three of the model's responses in this step were cut off at the output token limit (finish_reason=length). " +
-			"The agent discards a cut-off response — its text is incomplete and its tool calls may carry cut-off arguments — and nudged the model twice to answer more briefly before failing. " +
+		Cause: "The model's responses were cut off at the output token limit (finish_reason=length) twice in a row, or three times in the step. " +
+			"The agent discards a cut-off response — its text is incomplete and its tool calls may carry cut-off arguments — and asks again before failing, one reasoning level lower when the whole limit had gone to thinking. " +
 			"The commonest shape is a reasoning model spending the whole limit thinking, leaving no visible text at all.",
 		Suggestions: []string{
 			"Read the container log's `output cap:` lines: `content_bytes=0` means the limit went to reasoning; a non-empty content or `tool_calls_not_run` means the answer or a file body itself was too long.",

@@ -49,7 +49,14 @@ case "\$1 \$2" in
     running=0
     if [ "\$4" = alpha ] && [ "\$6" = RUNNING ]; then
       if v=\$(pop "\$state/task_seq"); then running=\$v
-      elif [ -f "\$state/task_running" ]; then running=1; fi
+      elif [ -f "\$state/task_running" ]; then running=1
+      # A queue that is never empty: a task ends and the next one starts,
+      # unless queued tasks are held; then the running ones run out.
+      elif [ -f "\$state/queue_never_empty" ]; then
+        if [ -f "\$state/held" ]; then
+          running=\$(pop "\$state/task_seq_held") || running=0
+        else running=1; fi
+      fi
     fi
     if [ "\$running" = 1 ]; then
       printf 'ID  STATUS\ntask_1  RUNNING\n'
@@ -63,10 +70,19 @@ case "\$1 \$2" in
     echo "in-flight chat-proxy requests: \$n (draining: false)"
     [ "\$n" = 0 ] || exit 2 ;;
   "daemon drain")
+    if [ "\$3" = --tasks ]; then
+      echo "hold \$4 \$5" >> "\$state/holds"
+      if [ -f "\$state/hold_rc" ]; then echo "error: stub"; exit "\$(cat "\$state/hold_rc")"; fi
+      touch "\$state/held"; echo "queued tasks: held"; exit 0
+    fi
     echo "drain \$3 \$4" >> "\$state/calls"
     [ -f "\$state/drain_fail" ] && { echo "error: HTTP 403"; exit 1; }
     echo "draining: true (expires in 5m0s; in-flight chat-proxy requests: 0)" ;;
   "daemon undrain")
+    if [ "\$3" = --tasks ]; then
+      echo release >> "\$state/holds"; rm -f "\$state/held"
+      echo "queued tasks: starting"; exit 0
+    fi
     echo undrain >> "\$state/calls"
     [ -f "\$state/undrain_fail" ] && exit 1
     echo "draining: false" ;;
@@ -78,7 +94,8 @@ chmod +x "$work/bin/vornikctl"
 reset() {
   rm -f "$work/projects_fail" "$work/tasks_fail" "$work/task_running" "$work/inflight" \
     "$work/inflight_seq" "$work/task_seq" "$work/drain_fail" "$work/undrain_fail" "$work/calls" \
-    "$work/argv" "$work/accept_key" "$work/opscreds" "$work/refused"
+    "$work/holds" "$work/held" "$work/hold_rc" \
+    "$work/queue_never_empty" "$work/task_seq_held" "$work/argv" "$work/accept_key" "$work/opscreds" "$work/refused"
 }
 run() { # extra gate args...
   PATH="$work/bin:$PATH" bash "$gate" --interval 0 "$@" >"$work/out" 2>&1; echo $?
@@ -102,6 +119,18 @@ check_calls() { # name want_calls
     echo "FAIL: $1: daemon calls [$got], want [$2]"; fail=1
   else
     echo "deploy-idle-gate: $1 (call order) — OK"
+  fi
+}
+
+# check_holds asserts the task-drain calls (GitHub #1340), kept apart from the
+# chat drain's so check_calls reads as before.
+check_holds() { # name want_holds
+  local got
+  got=$(cat "$work/holds" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+  if [ "$got" != "$2" ]; then
+    echo "FAIL: $1: task-hold calls [$got], want [$2]"; fail=1
+  else
+    echo "deploy-idle-gate: $1 (task holds) — OK"
   fi
 }
 
@@ -177,6 +206,49 @@ check "--drain: a task interrupting a drained wait resets the bound" 0 "idle und
 check_calls "--drain interrupted wait" "inflight drain --ttl 300s inflight drain --ttl 300s inflight undrain inflight drain --ttl 300s inflight drain --ttl 300s inflight"
 check "--drain-rounds 0 is bad usage" 64 "--drain-rounds must be at least 1" --drain --drain-rounds 0
 
+# --- GitHub #1340 (2026-12-25): the queue is never empty -------------------
+# A deploy waited more than 60 rounds: whenever a task ended, the scheduler
+# leased the next queued one, so no round ever counted 0 tasks. With --drain
+# the gate now holds queued tasks from its first round.
+
+reset; touch "$work/queue_never_empty"; printf '1\n1\n0\n0\n' > "$work/task_seq_held"
+check "a queue that is never empty: the running tasks finish and the gate passes" 0 "idle under drain" --rounds 5 --drain
+check_holds "never-empty queue: held before the first count, renewed, left set" "hold --ttl 300s hold --ttl 300s hold --ttl 300s"
+[ "$(head -n1 "$work/argv")" = "daemon drain --tasks --ttl 300s" ] || {
+  echo "FAIL: the hold is not the gate's first call: $(head -n1 "$work/argv")"; fail=1; }
+
+reset; touch "$work/queue_never_empty"
+check "without --drain nothing is held" 3 "never idle" --rounds 2
+check_holds "without --drain" ""
+
+reset; touch "$work/task_running"
+check "a task longer than the bound: the queued ones are released" 3 "after holding queued tasks for 2 round(s); releasing" --rounds 4 --drain --task-rounds 2
+check_holds "the bound: released once, never held again" "hold --ttl 300s hold --ttl 300s release"
+reset; printf '1\n1\n1\n0\n0\n' > "$work/task_seq"
+check "after the bound the gate still passes at an idle moment" 0 "idle under drain" --rounds 5 --drain --task-rounds 2
+
+reset; echo 2 > "$work/hold_rc"; printf '1\n0\n0\n' > "$work/task_seq"
+check "an older daemon is waited for as before" 0 "idle under drain" --rounds 3 --drain
+check_holds "an older daemon is asked once" "hold --ttl 300s"
+# The first live deploy with this gate (2026-12-25) said "held" here.
+if grep -q 'still held' "$work/out"; then
+  echo "FAIL: older daemon: the gate says that tasks are held"; fail=1
+fi
+[ "$(grep -c 'cannot hold queued tasks (older version)' "$work/out")" = 1 ] || {
+  echo "FAIL: older daemon: want one line saying so"; sed 's/^/  /' "$work/out"; fail=1; }
+
+# Every non-zero exit releases the hold.
+reset; echo 1 > "$work/hold_rc"
+check "a failed hold aborts" 1 "daemon drain --tasks failed" --rounds 2 --drain
+check_holds "a failed hold may have applied: released" "hold --ttl 300s release"
+reset; touch "$work/task_running"
+check "never idle while held" 3 "never idle" --rounds 2 --drain
+check_holds "never idle: released" "hold --ttl 300s hold --ttl 300s release"
+reset; touch "$work/tasks_fail"
+check "a failed task list while held" 1 "task list failed" --rounds 2 --drain
+check_holds "a failed task list: released" "hold --ttl 300s release"
+check "--task-rounds 0 is bad usage" 64 "--task-rounds must be at least 1" --drain --task-rounds 0
+
 # --- GitHub #581 D3: --config on a managed image ---------------------------
 
 printf 'url=http://10.0.0.5:8081\nkey=sk-current\nprevious=sk-previous\n' > "$work/opscreds.fixture"
@@ -217,11 +289,13 @@ if [ "$rc" != 143 ] || [ "$(tail -n1 "$work/calls")" != undrain ]; then
 else
   echo "deploy-idle-gate: SIGTERM while drained undrains, exit 143 — OK"
 fi
+check_holds "SIGTERM releases the queued tasks" "hold --ttl 300s release"
 
 # Bad usage exits 64 with a usage line, never a shell error (review 5860 #8).
 for args in "--rounds x" "--rounds" "--interval" "--rounds 2 --interval" "--rounds '' --interval 0" "--bogus" \
+  "--drain --interval 300" "--drain --drain-ttl 20 --interval 30" \
   "--drain --drain-ttl x" "--drain --drain-ttl 0" "--drain --drain-ttl 3601" "--drain --drain-ttl" \
-  "--config" "--config ''"; do
+  "--drain --task-rounds x" "--config" "--config ''"; do
   eval "set -- $args"
   rc=0
   PATH="$work/bin:$PATH" bash "$gate" "$@" >"$work/out" 2>&1 || rc=$?

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -78,8 +79,10 @@ func TestWatchdogStuckStep_RecordsOneRowForTheHungStep(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the step's container was never waited on")
+	case <-time.After(60 * time.Second): // a busy CI machine took more than 10 s on 2026-12-25
+		got, gerr := tasks.Get(ctx, taskID)
+		stacks := make([]byte, 1<<20) // where it waits: the state alone did not say (GitHub #1517)
+		t.Fatalf("the step's container was never waited on; task %+v, %v\n%s", got, gerr, stacks[:runtime.Stack(stacks, true)])
 	}
 	all, err := execs.List(ctx, persistence.ExecutionFilter{PageSize: 10})
 	require.NoError(t, err)
@@ -93,7 +96,7 @@ func TestWatchdogStuckStep_RecordsOneRowForTheHungStep(t *testing.T) {
 
 	wcfg := watchdog.DefaultConfig()
 	wcfg.Interval = time.Hour // one scan, at Start
-	wd := watchdog.New(wcfg, execs, tasks, zerolog.Nop(), nil).
+	wd := watchdog.New(wcfg, execs, tasks, zerolog.New(zerolog.NewTestWriter(t)), nil).
 		WithTaskTeardown(e).
 		WithStuckStepRecorder(outcomes).
 		WithInFlightStepSource(e)
@@ -102,7 +105,8 @@ func TestWatchdogStuckStep_RecordsOneRowForTheHungStep(t *testing.T) {
 		got, gerr := tasks.Get(ctx, taskID)
 		require.NoError(t, gerr)
 		return got.Status == persistence.TaskStatusFailed && e.ActiveCount() == 0
-	}, 15*time.Second, 5*time.Millisecond, "the watchdog never failed the stuck task, or its goroutine never returned")
+	}, 60*time.Second, 5*time.Millisecond, // as above; a throttled processor needed up to 9 s
+		"the watchdog never failed the stuck task, or its goroutine never returned")
 	require.NoError(t, wd.Stop())
 
 	got, err := tasks.Get(ctx, taskID)

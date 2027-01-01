@@ -1,6 +1,8 @@
 package api
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -20,9 +22,11 @@ type authFailureLimiter struct {
 	mu          sync.Mutex
 	buckets     map[string]*authFailureBucket
 	maxFailures int
+	maxBuckets  int
 	window      time.Duration
 	lockout     time.Duration
 	now         func() time.Time
+	lastPrune   time.Time
 }
 
 type authFailureBucket struct {
@@ -46,6 +50,7 @@ func newAuthFailureLimiter(maxFailures int, window, lockout time.Duration) *auth
 	return &authFailureLimiter{
 		buckets:     map[string]*authFailureBucket{},
 		maxFailures: maxFailures,
+		maxBuckets:  10000,
 		window:      window,
 		lockout:     lockout,
 		now:         time.Now,
@@ -100,12 +105,41 @@ func (l *authFailureLimiter) RecordFailure(ip string) {
 		b.count = 0
 		b.windowStart = now
 	}
-	// Opportunistic prune so the map can't grow unbounded.
-	if len(l.buckets) > 10000 {
+	// Stale entries go at most once per window, so a stream of failures does
+	// not pay a walk of the whole map, under the lock, on every call.
+	if now.Sub(l.lastPrune) >= l.window {
+		l.lastPrune = now
 		for k, v := range l.buckets {
 			if now.After(v.lockedUntil) && now.Sub(v.windowStart) > l.window {
 				delete(l.buckets, k)
 			}
 		}
+	}
+	if len(l.buckets) > l.maxBuckets {
+		l.evict(now)
+	}
+}
+
+// evict takes the map down to 90% of its limit, so the next eviction is a
+// tenth of the limit away (GitHub #1651). The oldest addresses that are not
+// locked out go first; a locked one goes only when no other is left, the one
+// that ends soonest first.
+func (l *authFailureLimiter) evict(now time.Time) {
+	ips := slices.Collect(maps.Keys(l.buckets))
+	slices.SortFunc(ips, func(a, b string) int {
+		x, y := l.buckets[a], l.buckets[b]
+		xLocked, yLocked := now.Before(x.lockedUntil), now.Before(y.lockedUntil)
+		switch {
+		case xLocked && yLocked:
+			return x.lockedUntil.Compare(y.lockedUntil)
+		case xLocked:
+			return 1
+		case yLocked:
+			return -1
+		}
+		return x.windowStart.Compare(y.windowStart)
+	})
+	for _, ip := range ips[:len(ips)-l.maxBuckets*9/10] {
+		delete(l.buckets, ip)
 	}
 }

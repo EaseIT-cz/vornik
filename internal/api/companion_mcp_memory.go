@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // companionActorKind returns the LLD-22 §"Provenance and audit"
@@ -114,7 +115,12 @@ func (s *Server) recordCompanionToolAudit(ctx context.Context, key *persistence.
 		Outcome:     column,
 		CreatedAt:   time.Now().UTC(),
 	}
-	if err := s.toolAuditRepo.Log(ctx, entry); err != nil {
+	// The call is done whether or not its client still listens, so the row is
+	// not the client's to cancel (production, 2026-12-25/26: 11 calls, 7 of
+	// them delegations, have no row because the client left first).
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), companionAuditWriteTimeout)
+	defer cancel()
+	if err := s.toolAuditRepo.Log(wctx, entry); err != nil {
 		s.logger.Warn().
 			Err(err).
 			Str("tool_name", entry.ToolName).
@@ -122,6 +128,10 @@ func (s *Server) recordCompanionToolAudit(ctx context.Context, key *persistence.
 			Msg("companion tool-audit write failed (call already succeeded)")
 	}
 }
+
+// companionAuditWriteTimeout bounds one companion audit row. The longest disk
+// stall measured on 2026-12-26 was 18 s.
+const companionAuditWriteTimeout = 30 * time.Second
 
 // companionAuditOutput is the tool_output text of a companion audit row:
 // status and size only. A `result` row adds a sha256 of the bytes returned,
@@ -166,7 +176,7 @@ func companionAuditOutput(toolName, outcome, result string) string {
 type MemoryCompanionAdapter interface {
 	// Recall performs a semantic search over the project's chunks
 	// and returns ranked hits. Implementations are expected to apply
-	// the embedder + reranker + MMR + audit-trail pipeline the same
+	// the embedder + reranker + audit-trail pipeline the same
 	// way the agent-side memory_search tool does.
 	Recall(ctx context.Context, projectID, query string, opts RecallOptions) ([]MemorySearchResult, error)
 
@@ -392,9 +402,10 @@ type recallArgs struct {
 	// to verify "is anything scoped to X" without the noise of
 	// uncategorized chunks. 2026-05-28 investigation closure.
 	StrictScope bool `json:"strict_scope"`
-	// Sufficient selects the PRODUCTION context-assembly retrieval mode:
-	// scored-sufficiency widening plus the LLM reranker (RecallSufficient sets
-	// opts.Rerank internally).
+	// Sufficient asks for the LLM reranker, as the context-assembly path does.
+	// With retrieval routing wired (always, in the daemon) the sufficiency loop
+	// does not run: a low verdict widens instead, up to
+	// memory.retrieval_routing.max_rounds times (GitHub #1318).
 	//
 	// Off by default because it costs an extra LLM call per recall and the
 	// interactive path is latency-sensitive. On when the caller cares about
@@ -521,10 +532,12 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 	if args.Limit > 50 {
 		args.Limit = 50
 	}
-	// An author filter is applied after the search, so fetch the widest
-	// window the tool allows and trim to the requested limit afterwards.
+	// The author and class filters are applied after the search, so fetch the
+	// widest window the tool allows and trim to the requested limit afterwards;
+	// a class filter over the first few hits answered with fewer (#1284).
 	fetchLimit := args.Limit
-	if args.AuthorID != "" {
+	filtered := args.AuthorID != "" || args.Class != ""
+	if filtered {
 		fetchLimit = 50
 	}
 	opts := RecallOptions{
@@ -638,12 +651,12 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 				CreatedAt:        r.CreatedAt,
 			})
 		}
+		if filtered && len(hits) > args.Limit { // the widened fetch; plain recall is never trimmed here
+			hits = hits[:args.Limit]
+		}
 		return hits
 	}
 	hits := filterHits(results)
-	if args.AuthorID != "" && len(hits) > args.Limit { // the widened fetch; plain recall is never trimmed here
-		hits = hits[:args.Limit]
-	}
 	// GitHub #587 (operations-api-contract-design.md §7.2.2): a recall
 	// that returns a hit is the instance's first recall.
 	if len(hits) > 0 {
@@ -787,7 +800,7 @@ func (s *Server) companionToolRecentMemory(ctx context.Context, key *persistence
 	for _, e := range entries {
 		snippet := e.Content
 		if len(snippet) > recentMemorySnippetChars {
-			snippet = snippet[:recentMemorySnippetChars] + "…"
+			snippet = textutil.TruncateBytes(snippet, recentMemorySnippetChars) + "…"
 		}
 		out.Entries = append(out.Entries, recentMemoryEntry{
 			ChunkID:      e.ChunkID,

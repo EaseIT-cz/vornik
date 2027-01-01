@@ -36,6 +36,7 @@ import (
 // template. The template renders Schema's sections/fields and looks up
 // each field's current value (and any per-field error) by dotted path.
 type ProjectSchemaConfigData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	Title       string
 	CurrentPage string
 	ProjectID   string
@@ -89,9 +90,15 @@ func (s *Server) ProjectSchemaConfigSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "asset_schema_config.html", data)
+		return
+	}
+	if staleForm(r, data.ConfigPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "asset_schema_config.html", data)
 		return
 	}
@@ -162,6 +169,7 @@ func (s *Server) ProjectSchemaConfigSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.ConfigPath)
 
 	res := s.applyConfigEdit("project " + projectID + " config")
 	if res.Level == "error" {
@@ -214,12 +222,13 @@ func (s *Server) projectSchemaConfigData(projectID string) ProjectSchemaConfigDa
 		data.Error = "Registry config directory is not configured"
 		return data
 	}
-	configPath, err := safepath.JoinUnder(configDir, "projects", cleanID+".yaml")
+	configPath, err := projectFilePath(configDir, cleanID)
 	if err != nil {
-		data.Error = "Invalid project id"
+		data.Error = err.Error()
 		return data
 	}
 	data.ConfigPath = configPath
+	data.BaseVersion = fileVersion(configPath)
 	if _, err := os.Stat(data.ConfigPath); err != nil {
 		data.Error = "Project config not found: " + err.Error()
 		return data
@@ -255,13 +264,15 @@ func (s *Server) currentProjectValues(schema assetschema.AssetSchema, configPath
 func schemaPatches(s assetschema.AssetSchema, values []assetschema.FieldValue) []yamlPatch {
 	out := make([]yamlPatch, 0, len(values))
 	for _, v := range values {
-		if f, ok := s.FieldByPath(v.Path); ok && f.IsBody() {
+		f, ok := s.FieldByPath(v.Path)
+		if ok && f.IsBody() {
 			continue
 		}
 		out = append(out, yamlPatch{
 			Path:          strings.Split(v.Path, "."),
 			Value:         v.Value,
 			RemoveIfEmpty: !v.Provided,
+			KeepZero:      v.Provided && ok && f.ZeroIsChoice,
 		})
 	}
 	return out

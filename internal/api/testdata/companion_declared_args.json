@@ -39,6 +39,7 @@
       "page_size",
       "offset"
     ],
+    "list_schedules": [],
     "list_scopes": [],
     "memory_correct": [
       "wrong_claim",
@@ -54,6 +55,15 @@
       "cursor",
       "limit",
       "query"
+    ],
+    "propose_schedule": [
+      "workflow",
+      "cron",
+      "timezone",
+      "inputs",
+      "until",
+      "notify",
+      "replaces"
     ],
     "read_artifact": [
       "task_id",
@@ -87,6 +97,9 @@
       "event_time",
       "repo_scope",
       "tags"
+    ],
+    "remove_schedule": [
+      "id"
     ],
     "reply": [
       "task_id",

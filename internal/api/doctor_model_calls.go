@@ -28,7 +28,6 @@ package api
 // nobody mistakes it for history.
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +35,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -138,7 +138,7 @@ func truncateDoctorError(s string) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "…"
+	return textutil.TruncateBytes(s, limit) + "…"
 }
 
 // modelHealthHealthySummary renders model_health's all-clear.
@@ -217,11 +217,8 @@ func (h *DoctorHandlers) modelUsers() (map[string][]string, error) {
 	var loadErr error
 	if h.configDir != "" {
 		reg := registry.New()
-		if err := reg.Load(h.configDir); err != nil {
-			var ve *registry.ValidationError
-			if !errors.As(err, &ve) {
-				loadErr = err
-			}
+		if _, err := reg.LoadUsable(h.configDir); err != nil {
+			loadErr = err
 		}
 		for _, sw := range reg.ListSwarms() {
 			for _, r := range sw.Roles {

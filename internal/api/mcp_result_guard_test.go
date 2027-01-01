@@ -107,6 +107,8 @@ func TestProvenanceRouting(t *testing.T) {
 		"mcp__consult__expert":          outputguard.ProvenanceThirdParty,
 		"document_get_outline":          outputguard.ProvenanceThirdParty,
 		"mcp__vornik__grant_step_tools": outputguard.ProvenanceFirstParty,
+		// #1249: a refusal can quote the assistant model's summary.
+		"mcp__vornik__propose_config": outputguard.ProvenanceThirdParty,
 	}
 	for tool, want := range cases {
 		if got := provenanceForTool(tool); got != want {

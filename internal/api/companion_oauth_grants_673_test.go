@@ -99,7 +99,11 @@ func (e *grantsEnv673) list(caller *persistence.APIKey, query string) (*httptest
 
 func (e *grantsEnv673) revoke(caller *persistence.APIKey, body string) *httptest.ResponseRecorder {
 	e.t.Helper()
-	r := withKey(httptest.NewRequest(http.MethodPost, "/api/v1/companion/oauth/revoke", strings.NewReader(body)), caller)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/companion/oauth/revoke", strings.NewReader(body))
+	if caller == nil {
+		r = authDisabledReq(r) // the administrator
+	}
+	r = withKey(r, caller)
 	r.RemoteAddr = "198.51.100.30:5000"
 	w := httptest.NewRecorder()
 	e.s.CompanionOAuthRevokeClient(w, r)

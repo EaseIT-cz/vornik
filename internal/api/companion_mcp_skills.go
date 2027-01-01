@@ -170,6 +170,13 @@ func (s *Server) companionToolSkillPropose(ctx context.Context, key *persistence
 		DistinctJustification: args.ConfirmDistinct,
 	}
 
+	// The secrets checkpoint (GitHub #1746), before the preflight, which sends
+	// the text to the embedding provider.
+	if why, byType := skills.SecretRefusal(s.secretsDetector, skill); why != "" {
+		s.recordSecretFindings(key.ProjectID, "", skills.CheckpointSkill, byType)
+		return "", errors.New(why)
+	}
+
 	// Dedup preflight (§12.2). Skipped only when the author has already
 	// answered a block with an explicit disposition — the answer IS the
 	// acknowledgement, so re-blocking on it would be an infinite loop.
@@ -195,12 +202,9 @@ func (s *Server) companionToolSkillPropose(ctx context.Context, key *persistence
 	// and is the audit trail for what an operator sanctioned; replacing it in
 	// place would destroy the only copy.
 	if args.Supersedes != "" {
-		target, err := s.skillStore.GetByID(ctx, args.Supersedes)
+		target, err := s.ownSkill(ctx, key, args.Supersedes)
 		if err != nil {
 			return "", fmt.Errorf("supersedes target %q: %w", args.Supersedes, err)
-		}
-		if target.ProjectID != key.ProjectID {
-			return "", errors.New("cannot supersede a skill from another project")
 		}
 		// A target sharing the candidate's natural key is not a supersede: it is
 		// the SAME skill. Performing both halves — Upsert updates that row in
@@ -443,12 +447,9 @@ func (s *Server) skillModerate(ctx context.Context, key *persistence.APIKey, raw
 	}
 	// Confirm the skill exists in this key's project before mutating,
 	// so a caller can't flip another project's skill by guessing an id.
-	skill, err := s.skillStore.GetByID(ctx, args.ID)
+	skill, err := s.ownSkill(ctx, key, args.ID)
 	if err != nil {
-		return "", fmt.Errorf("skill not found: %w", err)
-	}
-	if skill.ProjectID != key.ProjectID {
-		return "", errors.New("skill not found in this project")
+		return "", err
 	}
 	// Apply the decision through the shared channel-neutral path so the
 	// MCP, Telegram, and Slack surfaces can't diverge (the "corrected"
@@ -493,12 +494,9 @@ func (s *Server) companionToolSkillSetGlobal(ctx context.Context, key *persisten
 	// Project-check before mutating: a caller can only flip a skill in
 	// its own project (the home-project invariant — is_global widens
 	// injection, never ownership).
-	skill, err := s.skillStore.GetByID(ctx, args.ID)
+	skill, err := s.ownSkill(ctx, key, args.ID)
 	if err != nil {
-		return "", fmt.Errorf("skill not found: %w", err)
-	}
-	if skill.ProjectID != key.ProjectID {
-		return "", errors.New("skill not found in this project")
+		return "", err
 	}
 	if err := s.skillStore.SetGlobal(ctx, args.ID, args.Global); err != nil {
 		return "", fmt.Errorf("set global failed: %w", err)
@@ -512,16 +510,32 @@ func (s *Server) companionToolSkillSetGlobal(ctx context.Context, key *persisten
 	})
 }
 
+// errSkillNotFound is the one answer for a skill of another project and one
+// that does not exist (GitHub #1400).
+var errSkillNotFound = errors.New("skill not found in this project")
+
+// ownSkill fetches a skill that the key's project owns.
+func (s *Server) ownSkill(ctx context.Context, key *persistence.APIKey, id string) (*persistence.Skill, error) {
+	skill, err := s.skillStore.GetByID(ctx, id)
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return nil, fmt.Errorf("skill lookup failed: %w", err)
+	}
+	if err != nil || skill.ProjectID != key.ProjectID {
+		return nil, errSkillNotFound
+	}
+	return skill, nil
+}
+
 // resolveSkill fetches a skill by id (scope-agnostic, project-checked)
 // or by its scope-qualified natural key.
 func (s *Server) resolveSkill(ctx context.Context, key *persistence.APIKey, id, name, repoScope string) (*persistence.Skill, error) {
 	if strings.TrimSpace(id) != "" {
 		skill, err := s.skillStore.GetByID(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("skill not found: %w", err)
+		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+			return nil, fmt.Errorf("skill lookup failed: %w", err)
 		}
-		if !skillReadableByKey(skill, key, repoScope) {
-			return nil, errors.New("skill not found in this project")
+		if err != nil || !skillReadableByKey(skill, key, repoScope) {
+			return nil, errSkillNotFound
 		}
 		return skill, nil
 	}

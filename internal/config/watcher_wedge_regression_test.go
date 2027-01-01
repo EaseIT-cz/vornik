@@ -13,7 +13,7 @@ import (
 //
 // Root cause: the watcher's OnChange callback called the UNBOUNDED Reload()
 // synchronously ON the scan-loop goroutine. When a reload cycle wedged inside
-// the activator (initMCP re-dialling an OFFLINE MCP server — pagedrop was
+// the activator (initMCP re-dialling an OFFLINE MCP server — a publishing one was
 // down), Reload() never returned, so the scan loop stalled for ~35 min and NO
 // live config change applied until a manual restart. handleWatchedChange now
 // uses the bounded TryReload, so a wedged cycle can never block the loop: the

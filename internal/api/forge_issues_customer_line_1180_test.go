@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/forge"
 )
 
@@ -44,9 +45,10 @@ func customerLineServer(t *testing.T) (*Server, *customerLineProvider) {
 	iss := &s.projectRegistry.GetProject("p").Forge.Issues
 	iss.CustomerLinesEnabled, iss.MaxCustomerLinesPerRun = true, 2
 	prev := s.agentRoleAllowlistForTest
-	s.agentRoleAllowlistForTest = func(ctx context.Context, r string) ([]string, mcpGapReason) {
+	s.agentRoleAllowlistForTest = func(ctx context.Context, r string) (agenttools.Allowlist, mcpGapReason) {
 		names, gap := prev(ctx, r)
-		return append(names, "forge_set_customer_line"), gap
+		names.Role = append(names.Role, "forge_set_customer_line")
+		return names, gap
 	}
 	return s, p
 }

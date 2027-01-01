@@ -248,6 +248,7 @@ func runMemoryFirewallEvals(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 	fmt.Printf("Recent firewall evaluations (%d row%s):\n\n", e.Count, plural(e.Count))
+	defer noteCut(len(e.Evaluations), mfEvalsLimit)
 	for _, row := range e.Evaluations {
 		fmt.Printf("  %s  %-32s  %s\n", row.EvaluatedAt, row.Decision, row.ChunkID)
 		if row.ReasonDetail != "" {

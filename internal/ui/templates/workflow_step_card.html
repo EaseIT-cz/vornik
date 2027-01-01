@@ -1,5 +1,6 @@
 {{define "workflow_step_card.html"}}
 <div class="step-card rounded-xl border border-dark-700 bg-dark-800/40 p-4 space-y-3" data-step-index="{{.Index}}">
+    {{if .Was}}<input type="hidden" name="{{.WasName}}" value="{{.Was}}">{{end}}
     <div class="flex items-center justify-between gap-2">
         <h4 class="text-sm font-semibold text-gray-200 step-card-title">{{if .Name}}{{.Name}}{{else}}New step{{end}}</h4>
         <div class="flex items-center gap-2 text-xs">

@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/mediakind"
 	"vornik.io/vornik/internal/memoryscope"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/stepid"
 	"vornik.io/vornik/internal/stepoutcome"
@@ -40,6 +43,15 @@ var errDelegatedChildFailedTerminal = errors.New("delegated child failed and the
 // current position until a terminal is reached or the execution is paused.
 func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence.Task, execution *persistence.Execution, plan *executionPlan, timeout time.Duration) (string, []byte, []string, error) {
 	state := loadExecutionState(execution)
+	if state.PausedReason != "" && goesOn(state) {
+		// A run is not paused. Kept, an earlier shutdown's reason would hide the
+		// next one, and a restart would resume what a person has paused
+		// (GitHub #1439). Written at once: a pause can come before a checkpoint.
+		state.PausedReason = ""
+		if err := e.saveExecutionState(ctx, execution, state); err != nil {
+			e.logger.Warn().Err(err).Str("execution_id", execution.ID).Msg("workflow: the old pause reason stays until the next checkpoint")
+		}
+	}
 	currentStepID := plan.workflow.Entrypoint
 	if execution.CurrentStepID != nil && *execution.CurrentStepID != "" {
 		currentStepID = *execution.CurrentStepID
@@ -135,11 +147,16 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 	// in-memory loop would have; empty for every other execution.
 	lastResultMessage = autoResumePreviousMessage(state, completedSteps)
 
+	// Before any step can use what a subtask brought back (GitHub #1311).
+	if err := e.takeOverSubtaskSources(ctx, task); err != nil {
+		return "", nil, completedSteps, markRetryable(err)
+	}
+
 	// A resume after a call_project step reads the call's outcome before
 	// running anything (GitHub #636, #664; inter-project orchestration
 	// design, amendment 2026-11-06).
 	if state.CallResume != nil {
-		out := e.applyCallResume(ctx, plan, &state)
+		out := e.applyCallResume(ctx, task, plan, &state)
 		switch out.kind {
 		case callResumeOnFail:
 			lastResultMessage = out.err.Error()
@@ -148,8 +165,19 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 		case callResumeFail:
 			return "", nil, completedSteps, out.err
 		case callResumePause:
-			_ = e.taskRepo.UpdateStatus(ctx, task.ID, persistence.TaskStatusWaitingForChildren)
-			_ = e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusPaused)
+			if err := e.park(ctx, task, execution, out.stepID, persistence.TaskStatusWaitingForChildren); err != nil {
+				return "", nil, completedSteps, err
+			}
+			// The call may have been closed since it was read. Its wake-up then
+			// found this caller running and did nothing (GitHub #1338).
+			// Whoever closes a call wakes the caller afterwards, so one look is enough.
+			cpc, err := e.cpcRepo.Get(ctx, state.CallResume.CPCID)
+			if err != nil {
+				e.logger.Warn().Err(err).Str("task_id", task.ID).Str("cpc_id", state.CallResume.CPCID).
+					Msg("call_project resume: the call could not be read again; the caller may wait although it is done")
+			} else if callClosed(cpc) {
+				e.unblockParentIfChildrenDone(ctx, task.ID)
+			}
 			return "", nil, completedSteps, errExecutionPaused
 		}
 		if err := e.saveCheckpoint(ctx, execution, currentStepID, completedSteps, state); err != nil {
@@ -189,17 +217,16 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 	// persist the NEXT step's id (after a step completes), so without this
 	// the entrypoint step has no persisted current_step_id for the whole
 	// duration of its run and /ui/executions/<id> shows a blank panel
-	// until step 1 finishes. Skip for terminal entrypoints (nothing runs)
-	// and treat the write as best-effort — losing UI metadata must not
-	// abort the execution.
-	if _, isTerminal := plan.workflow.Terminals[currentStepID]; !isTerminal {
-		if err := e.saveCheckpoint(ctx, execution, currentStepID, completedSteps, state); err != nil {
-			e.logger.Warn().
-				Str("execution_id", execution.ID).
-				Str("step_id", currentStepID).
-				Err(err).
-				Msg("failed to publish initial current_step_id — detail page may show a blank first step")
-		}
+	// until step 1 finishes. A terminal entrypoint is published too: no step
+	// runs, and the current step is what names the end a run reached (GitHub
+	// #1268). The write is best-effort — losing UI metadata must not abort the
+	// execution.
+	if err := e.saveCheckpoint(ctx, execution, currentStepID, completedSteps, state); err != nil {
+		e.logger.Warn().
+			Str("execution_id", execution.ID).
+			Str("step_id", currentStepID).
+			Err(err).
+			Msg("failed to publish initial current_step_id — detail page may show a blank first step")
 	}
 
 	for {
@@ -405,6 +432,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 							next = redirected
 						}
 					}
+					if err := e.saveCheckpoint(ctx, execution, next, completedSteps, state); err != nil {
+						return "", nil, completedSteps, err
+					}
 					currentStepID = next
 					continue
 				}
@@ -460,7 +490,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				opts, roleConfig, routeAlreadyHandled, resumeChildren,
 			)
 			if decideSpec != nil {
-				e.recordDecideOutcome(task, plan)
+				e.recordDecideOutcome(ctx, task, plan)
 			}
 			if err != nil {
 				// Terminal verifier failures short-circuit on_fail
@@ -500,6 +530,12 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				// runExecution (executor.go ~line 1975) handles it cleanly →
 				// PAUSED-for-resume, NOT FAILED.
 				if e.isShuttingDown() || ctx.Err() != nil {
+					return "", nil, completedSteps, err
+				}
+
+				// Nothing ran, and the on_fail step would be refused for the
+				// same missing dependencies: the task waits (GitHub #1365).
+				if refusedBeforeWork(err, completedSteps) {
 					return "", nil, completedSteps, err
 				}
 
@@ -620,6 +656,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 						if pErr != nil {
 							return "", nil, pCompleted, pErr
 						}
+						plan.notDoneAgain = isStrictRouteStep(plan.workflow, currentStepID)
 						return pCID, pRes, pCompleted, errExecutionPaused
 					}
 
@@ -627,11 +664,12 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 					// delegatedTasks, create the child tasks (topology from
 					// delegationMode) and pause the parent until they complete.
 					if fired, dErr := e.handleDelegatedTasks(
-						ctx, task, execution, currentStepID, step, &result, &state, completedSteps,
+						ctx, task, execution, currentStepID, step, roleConfig, &result, &state, completedSteps,
 					); fired {
 						if dErr != nil {
 							return "", nil, completedSteps, dErr
 						}
+						plan.notDoneAgain = isStrictRouteStep(plan.workflow, currentStepID)
 						return lastContainerID, lastResult, completedSteps, errExecutionPaused
 					}
 
@@ -768,6 +806,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			currentStepID = nextStepID
 			continue
 		case "plan":
+			if berr := e.enforceTaskBudget(ctx, task, execution, plan, currentStepID); berr != nil {
+				return "", nil, completedSteps, berr
+			}
 			// Plan steps use PlanIndex for progress; undo the generic visit
 			// increment so checkpoint resumes don't trigger the loop guard.
 			visitCount[currentStepID]--
@@ -888,7 +929,8 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// caller is woken when the callee terminates via the
 			// existing checkParentUnblock pathway — same primitive
 			// as in-project delegation.
-			result, err := e.handleCallProjectStep(ctx, task, execution, currentStepID, &step, state.StepResults)
+			result, err := e.handleCallProjectStep(ctx, task, execution, currentStepID, &step, state.StepResults,
+				autoResumeHandoff(state, completedSteps))
 			if err != nil {
 				e.logger.Warn().
 					Str("execution_id", execution.ID).
@@ -930,8 +972,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			if err := e.saveCheckpoint(ctx, execution, nextStep, completedSteps, state); err != nil {
 				return "", nil, completedSteps, err
 			}
-			_ = e.taskRepo.UpdateStatus(ctx, task.ID, persistence.TaskStatusWaitingForChildren)
-			_ = e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusPaused)
+			if err := e.park(ctx, task, execution, currentStepID, persistence.TaskStatusWaitingForChildren); err != nil {
+				return "", nil, completedSteps, err
+			}
 			// Self-heal the create→flip window for any in-tree child
 			// that terminated before the flip above (bug-sweep
 			// follow-up 2026-06-04). A cross-project callee that isn't
@@ -1053,6 +1096,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				Execution:   execution,
 				StepID:      currentStepID,
 				Step:        &step,
+				Workflow:    plan.workflow,
 				PrevResult:  state.LastResult,
 				StepResults: maps.Clone(state.StepResults),
 			})
@@ -1084,12 +1128,16 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 					// Surface the real handler error in the failed-terminal
 					// "reason:" line (LLD 2026-07-12-system-step-handler-error-
 					// terminal). lastResultMessage ONLY (no lastResultErr → no
-					// %w chain into the failure classifier); prefix names the
+					// %w chain into the failure classifier), a forge's rate
+					// limit excepted; prefix names the
 					// handler. state.LastResult keeps the bare error for the
 					// next step's PrevResult (unchanged shape).
 					// REPLACE, not append — see the sibling failure path above.
 					systemChain.Reset()
 					lastResultMessage = fmt.Sprintf("system step %s failed: %s", step.Handler, sysErr.Error())
+					if _, limited := forge.AsRateLimited(sysErr); limited {
+						lastResultErr = sysErr // the retry waits for it (GitHub #1381)
+					}
 					state.LastResult = errorResultJSON(sysErr)
 					if saveErr := e.saveCheckpoint(ctx, execution, step.OnFail, completedSteps, state); saveErr != nil {
 						return "", nil, completedSteps, saveErr
@@ -1170,6 +1218,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// Propagate errLeadHandoff straight up (mirrors the plan-step handoff
 			// above) so the retry loop's IsLeadHandoff guard finalizes cleanly.
 			if sig, ok := AsPublishBlocked(sysResult.Result); ok {
+				if sig.StepOnly {
+					e.holdPublish(ctx, task, execution, nil)
+				}
 				if hErr := e.handleSystemStepBlocked(ctx, task, execution, currentStepID, sig); hErr != nil {
 					return "", nil, completedSteps, hErr
 				}
@@ -1180,6 +1231,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// hand-off, but with the taint checkpoint (decision.kind=
 			// untrusted_review) + source-set latch (taint-lineage-tracking §4.5).
 			if tsig, ok := AsTaintReview(sysResult.Result); ok {
+				if tsig.SourceSetHash != "" {
+					e.holdPublish(ctx, task, execution, tsig)
+				}
 				if hErr := e.parkForTaintReview(ctx, task, execution, tsig); hErr != nil {
 					return "", nil, completedSteps, hErr
 				}
@@ -1274,9 +1328,10 @@ type agentStepResult struct {
 // sweep. Runs after the checkpoint save so a re-queued parent resumes with its
 // state (incl. the resume guard's view) intact.
 func (e *Executor) pauseAwaitingChildren(ctx context.Context, task *persistence.Task, execution *persistence.Execution, resumeStepID string, completedSteps []string, state *executionState) error {
-	_ = e.taskRepo.UpdateStatus(ctx, task.ID, persistence.TaskStatusWaitingForChildren)
+	if err := e.park(ctx, task, execution, resumeStepID, persistence.TaskStatusWaitingForChildren); err != nil {
+		return err
+	}
 	state.PausedReason = PauseReasonAwaitingChildren
-	_ = e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusPaused)
 	if err := e.saveCheckpoint(ctx, execution, resumeStepID, completedSteps, *state); err != nil {
 		return err
 	}
@@ -1456,9 +1511,15 @@ func (e *Executor) finalizeDelegatingStep(ctx context.Context, executionID, step
 // pins the subtask workflow when the LLM didn't set it per-task — so subtasks
 // run the intended workflow (e.g. issue-subtask) rather than silently falling
 // back to the project default (dev-pipeline).
-func (e *Executor) handleDelegatedTasks(ctx context.Context, task *persistence.Task, execution *persistence.Execution, currentStepID string, step registry.WorkflowStep, result *agentStepResult, state *executionState, completedSteps []string) (bool, error) {
+func (e *Executor) handleDelegatedTasks(ctx context.Context, task *persistence.Task, execution *persistence.Execution, currentStepID string, step registry.WorkflowStep, role *registry.SwarmRole, result *agentStepResult, state *executionState, completedSteps []string) (bool, error) {
 	if len(result.DelegatedTasks) == 0 {
 		return false, nil
+	}
+	// refuseDelegation has already refused these while the step could still be
+	// corrected; this is the last check before a child is stored (#1428).
+	if reason, msg := delegationRefusal(step, role, result.DelegatedTasks); reason != "" {
+		e.recordDelegationRefusal(ctx, task, execution.WorkflowID, currentStepID, step.Role, reason, len(result.DelegatedTasks))
+		return true, &delegationGuardError{reason: reason, msg: msg}
 	}
 	if step.DelegatedWorkflow != "" {
 		for i := range result.DelegatedTasks {
@@ -2005,6 +2066,7 @@ func (e *Executor) dispatchAgentStep(
 		})
 		return "", synthesized, nil
 	}
+	opts.JudgeDelegation = true
 	return e.executeAgentStepWithFallback(ctx, task, execution, plan, currentStepID, step, stepTimeout, opts, roleConfig)
 }
 
@@ -2097,43 +2159,6 @@ func (e *Executor) resolveResumeGuard(ctx context.Context, task *persistence.Tas
 	return true, false, children
 }
 
-// stageResumeChildArtifacts applies the F1 graph-keyed staging gate (design
-// §3.1–§3.4). When ALL of the following hold, it deterministically gathers the
-// step's delegated children's durable output artifacts and stages them onto
-// the step's agent input, injecting the completeness summary as
-// inputArtifactsSummary:
-//
-//   - step.StageChildArtifacts — the step DECLARES the flag (a workflow-graph
-//     property: only the consumer step that runs after a delegatedTasks fan-out
-//     sets it), so staging fires for that step and no other;
-//   - routeAlreadyHandled — this is a resume-after-children re-entry (the guard
-//     is false on the initial decompose pass, so staging never fires before the
-//     children exist);
-//   - len(resumeChildren) > 0 — there is at least one detected child to gather.
-//
-// gatherChildArtifacts itself filters to delegation-engine children
-// (DelegationMode != nil), so checkpoint retries and call_project/spawn_project
-// callees never contribute. The append (not replace) preserves any task-input
-// artifacts already on opts.InputArtifacts. Idempotent per pass: the loop
-// rebuilds opts on every step entry, so a re-resume re-stages from scratch with
-// no accumulation. A no-op unless the gate holds, so a flag-off step, the
-// initial decompose pass, and every non-declaring step stay byte-identical to
-// today (I2).
-// stageResumeChildArtifacts stages the parent's delegated children's output
-// artifacts into a declaring consumer step's inputs. It fires whenever the
-// step declares stage_child_artifacts and the parent has children — NOT gated
-// on routeAlreadyHandled. Rationale (bug fixed 2026-07-20, T-06b5 follow-up):
-// routeAlreadyHandled is true ONLY at the resume_after_children entrypoint
-// (isStrictRouteStep keys on wf.Entrypoint), but the flag lives on the CONSUMER
-// step (e.g. deep-research's `synthesize`, which is decompose.on_success), so
-// the two were mutually exclusive and the gate never fired in production — the
-// findings were harvested to the store but never staged into artifacts/in/.
-// The placement lint (registry.validateStageChildArtifacts) guarantees the flag
-// only sits on a post-fan-out step of a resume_after_children workflow, so by
-// the time that step runs its delegated children have completed; fetching them
-// directly here is the correct, deterministic trigger. gatherChildArtifacts
-// filters to delegation-engine children (DelegationMode != nil), so a
-// checkpoint/call_project child can never be staged.
 // maxForkOriginWalkDepth bounds the FORK→origin walk in
 // resolveStagingRootTask. A fork of a fork is legal (the operator can fork a
 // failed fork), so the walk must iterate — but a corrupt or cyclic
@@ -2198,6 +2223,21 @@ func (e *Executor) resolveStagingRootTask(ctx context.Context, task *persistence
 	return nil, false
 }
 
+// stageResumeChildArtifacts stages the output artifacts of the parent's
+// delegated children into the inputs of a step that declares
+// stage_child_artifacts, with the completeness summary as
+// inputArtifactsSummary (delegated-child-artifact-handoff design §3.1-§3.4).
+//
+// It is not gated on routeAlreadyHandled: that is true only at the entrypoint
+// of a resume_after_children workflow, while the flag stands on a later step,
+// so the two never met and nothing was staged (T-06b5, 2026-07-20). The load
+// check validateStageChildArtifacts allows the flag only on a step after the
+// fan-out, so the children have ended by the time the step runs.
+//
+// gatherChildArtifacts takes delegation-engine children only (DelegationMode
+// != nil), so checkpoint retries and call_project or spawn_project callees
+// never contribute. The artifacts are appended to the task's own inputs, and
+// opts is rebuilt on every step entry, so a second resume adds nothing twice.
 func (e *Executor) stageResumeChildArtifacts(
 	ctx context.Context,
 	task *persistence.Task,
@@ -2464,7 +2504,7 @@ func (e *Executor) resolveTerminalOutcome(
 		if lastResultMessage != "" {
 			reason := lastResultMessage
 			if len(reason) > 500 {
-				reason = reason[:500] + "..."
+				reason = textutil.TruncateBytes(reason, 500) + "..."
 			}
 			detail += fmt.Sprintf(", reason: %s", reason)
 		}
@@ -2572,6 +2612,7 @@ func (e *Executor) runApprovalStep(
 	state.CurrentStepID = currentStepID
 	state.CompletedSteps = append([]string{}, completedSteps...)
 	state.ApprovalPendingStep = currentStepID
+	state.ApprovalPendingSince = time.Now().UTC().Format(time.RFC3339Nano)
 	// Its own reason, not the operator's (outcome-quality LLD §S7 #13): the
 	// release is different (resuming the execution grants the approval), and
 	// a reader must be able to say so. Recover() still does not auto-resume it
@@ -2580,9 +2621,10 @@ func (e *Executor) runApprovalStep(
 	if err := e.saveExecutionState(ctx, execution, *state); err != nil {
 		return "", false, err
 	}
-	_ = e.taskRepo.UpdateStatus(ctx, task.ID, persistence.TaskStatusPending)
-	_ = e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusPaused)
-	e.emitPaused(ctx, execution.ID, PauseReasonAwaitingApproval)
+	if err := e.park(ctx, task, execution, currentStepID, persistence.TaskStatusPending); err != nil {
+		return "", false, err
+	}
+	e.emitApprovalWait(ctx, execution.ID, currentStepID, state.ApprovalPendingSince)
 	return "", true, nil
 }
 
@@ -2774,11 +2816,13 @@ func extractTaskInputArtifacts(payload []byte, maxMediaBytes int64, requireInput
 			continue
 		}
 		base := filepath.Base(path)
+		var limit int64
 		switch {
 		case !extractedBasenames[base]:
 			// Never extracted — staging is the only way the agent sees it.
 		case requireInputArtifacts && withinStageCap(path, requireStageMaxBytes):
 			// Declared dependency, and small enough to hand over.
+			limit = requireStageMaxBytes
 		case requireInputArtifacts:
 			// Declared dependency but over the cap. Staging anyway is how a 32 MB
 			// EPUB blew an agent's context (T-fa9e/T-7f98/T-8889) — the failure this
@@ -2789,17 +2833,27 @@ func extractTaskInputArtifacts(payload []byte, maxMediaBytes int64, requireInput
 			continue
 		case !stageRawAlongsideExtraction(path, base, maxMediaBytes):
 			continue
+		default:
+			limit = maxMediaBytes
 		}
-		out = append(out, map[string]string{
-			"name":       base,
-			"sourcePath": path,
-		})
+		art := map[string]string{"name": base, "sourcePath": path}
+		if limit > 0 {
+			if _, err := os.Stat(path); err != nil {
+				art[stageLimitKey] = strconv.FormatInt(limit, 10)
+			}
+		}
+		out = append(out, art)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
 }
+
+// stageLimitKey carries a size limit from extractTaskInputArtifacts, when the
+// file is not on this disk, to confineTaskInputArtifacts, which knows the size
+// from the artifact's row and removes the key.
+const stageLimitKey = "stageMaxBytes"
 
 // taskInputContext is the slice of a task payload that input staging reads.
 type taskInputContext struct {
@@ -2920,6 +2974,54 @@ func stageRawAlongsideExtraction(path, base string, maxMediaBytes int64) bool {
 	return fi.Size() <= maxMediaBytes
 }
 
+// ResultMessage is the text a finished run's notice carries: the result's own
+// message, or fallback when it has none.
+func ResultMessage(result []byte, fallback string) string {
+	var r struct {
+		Message string `json:"message"`
+	}
+	if len(result) > 0 && json.Unmarshal(result, &r) == nil && r.Message != "" {
+		return r.Message
+	}
+	return fallback
+}
+
+// CompletionNotice is what a person is told about a completed run: the
+// result's own message, after endText when the run ended in a recovery
+// terminal, which says what is missing (GitHub #1268).
+func CompletionNotice(endText string, result []byte) string {
+	if endText == "" {
+		return ResultMessage(result, "Task completed successfully")
+	}
+	// The result is humanised here, before the two are one text: a reader of
+	// the joined text cannot tell a structured result from an answer that
+	// quotes JSON.
+	if own := textutil.HumanizeTaskMessage(ResultMessage(result, "")); own != "" {
+		return endText + "\n\n" + own
+	}
+	return endText
+}
+
+// recoveryEndText is the message of the recovery terminal the run ended in, or
+// "". A model may have written the workflow, and a reminder sends a
+// success without a view, so secrets are redacted here.
+func (e *Executor) recoveryEndText(ctx context.Context, execution *persistence.Execution) string {
+	snapshot, err := e.execRepo.GetWorkflowSnapshot(ctx, execution.ID)
+	if err != nil {
+		e.logger.Warn().Err(err).Str("execution_id", execution.ID).
+			Msg("workflow snapshot could not be read; the completion notice omits what the end says")
+		return ""
+	}
+	end, _ := registry.CompletedEnd(snapshot, execution.CurrentStepID)
+	if !end.Recovery || end.Message == "" {
+		return ""
+	}
+	if redact := e.redactEnumValue(); redact != nil {
+		return redact(end.Message)
+	}
+	return end.Message
+}
+
 // handleSuccess processes a successful execution.
 func (e *Executor) handleSuccess(ctx context.Context, task *persistence.Task, execution *persistence.Execution, containerID string, result []byte) {
 	// Operator-pause guard — same reasoning as handleFailure.
@@ -2960,7 +3062,10 @@ func (e *Executor) handleSuccess(ctx context.Context, task *persistence.Task, ex
 	e.sweepPendingOutcomes(ctx, execution.ID, string(stepoutcome.OK))
 
 	// Update execution record
-	_ = e.execRepo.RecordCompletion(ctx, execution.ID, result)
+	if err := e.recordFinished(ctx, func() error { return e.execRepo.RecordCompletion(ctx, execution.ID, result) }); err != nil {
+		e.logger.Warn().Err(err).Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("handleSuccess: the execution's result could not be written")
+	}
 
 	// Update task status. Mirror the DB write into the in-memory
 	// struct so anything that consumes `task` after this point
@@ -2976,12 +3081,29 @@ func (e *Executor) handleSuccess(ctx context.Context, task *persistence.Task, ex
 	// cannot close that race on its own — a cancel can land between the read
 	// and the write — so the write itself is gated on the row still being
 	// one this execution may finish.
-	if moved, terr := e.taskRepo.TransitionConditional(ctx, task.ID,
-		completableTaskStatuses, persistence.TaskStatusCompleted, persistence.TransitionOpts{}); terr == nil && !moved {
-		if e.deferToForeignTerminal(ctx, task, execution, "handleSuccess") {
-			return
+	// Repeated while the database is locked or away (GitHub #1128, #1395): a
+	// lost write leaves the row RUNNING, and the scheduler would run the
+	// finished work again.
+	lost := false
+	moved, terr := e.recordCompleted(ctx, task.ID, func() (bool, error) {
+		// Each time: the database may have been away for longer than the lease.
+		if lost = e.runLost(ctx, task.ID); lost {
+			return false, nil
 		}
+		return e.taskRepo.TransitionConditional(ctx, task.ID,
+			completableTaskStatuses, persistence.TaskStatusCompleted, persistence.TransitionOpts{})
+	})
+	if lost {
+		e.stoodDown(task, execution)
+		return
 	}
+	if terr != nil {
+		e.logger.Warn().Err(terr).Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("handleSuccess: COMPLETED could not be written; the scheduler may run the task again")
+	} else if !moved && e.deferToForeignTerminal(ctx, task, execution, "handleSuccess") {
+		return
+	}
+	e.clearStalls(task.ID)
 	task.Status = persistence.TaskStatusCompleted
 	// Staged proposals become visible in /inbox only now, and before any
 	// notification, so a front agent released by the completion always
@@ -3038,15 +3160,7 @@ func (e *Executor) handleSuccess(ctx context.Context, task *persistence.Task, ex
 	e.ingestTradingActivity(ctx, task, execution, result)
 
 	// Extract message from result for a meaningful notification.
-	notifyMsg := "Task completed successfully"
-	if len(result) > 0 {
-		var r struct {
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(result, &r) == nil && r.Message != "" {
-			notifyMsg = r.Message
-		}
-	}
+	notifyMsg := CompletionNotice(e.recoveryEndText(ctx, execution), result)
 
 	// Distil a draft skill from this successful task (learning-loop §E1).
 	// Async + best-effort so it never delays completion; a detached
@@ -3295,10 +3409,7 @@ func (e *Executor) ingestOutputArtifacts(ctx context.Context, task *persistence.
 			// convention (research, plan-and-write, adaptive,
 			// trading, …). Nil resolver / unknown workflow falls
 			// back to the old stepIDToRole-only behaviour.
-			var wf *registry.Workflow
-			if e.workflows != nil && execution.WorkflowID != "" {
-				wf = e.workflows.GetWorkflow(execution.WorkflowID)
-			}
+			wf := e.workflowAsRun(task.ProjectID, execution.WorkflowID)
 			scopePtr := memoryscope.Ptr(repoScope)
 			item := &persistence.IngestQueueItem{
 				ProjectID:          memProject,
@@ -3447,10 +3558,7 @@ func (e *Executor) ingestInputArtifacts(ctx context.Context, task *persistence.T
 	// Part 24 §24.2 A2 (#920): an agent namespace's projects share one memory.
 	memProject := e.memoryProject(task.ProjectID)
 	scopePtr := memoryscope.Ptr(repoScope)
-	var wf *registry.Workflow
-	if e.workflows != nil && execution.WorkflowID != "" {
-		wf = e.workflows.GetWorkflow(execution.WorkflowID)
-	}
+	wf := e.workflowAsRun(task.ProjectID, execution.WorkflowID)
 	producer := producerRoleForExecution(execution, wf)
 	if producer == "" {
 		producer = "rag-ingester"
@@ -3602,6 +3710,20 @@ func (e *Executor) projectRepoScope(projectID string) string {
 		return ""
 	}
 	return proj.RepoScope
+}
+
+// workflowAsRun returns a workflow with the roles this project's swarm runs it
+// in, so that what a plan step wrote is credited to the role that wrote it
+// (GitHub #1373). Nil when there is no resolver or no such workflow.
+func (e *Executor) workflowAsRun(projectID, workflowID string) *registry.Workflow {
+	if e.workflows == nil || workflowID == "" {
+		return nil
+	}
+	wf := e.workflows.GetWorkflow(workflowID)
+	if p := e.workflows.GetProject(projectID); p != nil {
+		wf = withLeadRole(wf, e.workflows.GetSwarm(p.SwarmID))
+	}
+	return wf
 }
 
 // producerRoleForExecution best-effort extracts the producing role
@@ -3892,6 +4014,10 @@ func finaliserContext(ctx context.Context) (context.Context, context.CancelFunc)
 // write below was then refused by the database and discarded — the task
 // stayed RUNNING with no last_error (outcome-quality LLD §S1 D1).
 func (e *Executor) handleFailure(ctx context.Context, task *persistence.Task, execution *persistence.Execution, err error) {
+	if e.runLost(ctx, task.ID) {
+		e.stoodDown(task, execution)
+		return
+	}
 	// Name the execution's wall-clock cap when it is what ended the run, so
 	// the operator raises the cap and not a step timeout (outcome-quality LLD
 	// §S7 #2). Read before detaching: the finaliser context carries no cause.
@@ -3906,7 +4032,11 @@ func (e *Executor) handleFailure(ctx context.Context, task *persistence.Task, ex
 	// An execution whose ending call the open circuit fast-rejected reached
 	// no model, so its attempt is not spent (permanent-failure design
 	// §8.8.5, GitHub #492).
-	unspent := attemptNotSpent(err)
+	// Nor is one a locked SQLite database ended (GitHub #1128), within a bound.
+	// Nor one that was refused before any work because the project's
+	// dependencies are not installed (GitHub #1365), within a bound.
+	waits := e.waitsForDependencies(ctx, task, execution, err)
+	unspent := e.stallNotSpent(task, execution, err) || attemptNotSpent(err) || waits
 	// Operator-pause guard. If the task has been flipped to PAUSED
 	// between the goroutine starting and reaching the failure
 	// finaliser (typical case: pause arrived after agent steps
@@ -3996,7 +4126,15 @@ func (e *Executor) handleFailure(ctx context.Context, task *persistence.Task, ex
 	if execErrorCode == "" {
 		execErrorCode = "EXECUTION_ERROR"
 	}
-	_ = e.execRepo.RecordFailure(ctx, execution.ID, errorMsg, execErrorCode)
+	// Repeated while SQLite is locked, as every end written here (GitHub #1517).
+	// Not while PostgreSQL is away: that wait would use up the time the notice
+	// has.
+	if rerr := retryBusy(ctx, func() error {
+		return e.execRepo.RecordFailure(ctx, execution.ID, errorMsg, execErrorCode)
+	}); rerr != nil {
+		e.logger.Warn().Err(rerr).Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("handleFailure: the execution's failure could not be written")
+	}
 
 	// Persist LastError + LastErrorClass for UI / CLI / `vornikctl task
 	// list --class X` filtering — these reflect the LATEST attempt's
@@ -4050,7 +4188,15 @@ func (e *Executor) handleFailure(ctx context.Context, task *persistence.Task, ex
 	// re-read above; that writer owns the settle, the parent unblock and the
 	// notification, so this finaliser stands down. A write error keeps the
 	// old policy (the rest still runs), as with Update.
-	if wrote, werr := e.taskRepo.UpdateIfStatus(ctx, task, completableTaskStatuses); werr == nil && !wrote {
+	var wrote bool
+	werr := retryBusy(ctx, func() (err error) {
+		wrote, err = e.taskRepo.UpdateIfStatus(ctx, task, completableTaskStatuses)
+		return err
+	})
+	if werr != nil {
+		e.logger.Warn().Err(werr).Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("handleFailure: the task's failure could not be written; the scheduler decides from what it knows")
+	} else if !wrote {
 		if !e.deferToForeignTerminal(ctx, task, execution, "handleFailure") {
 			e.logger.Warn().
 				Str("task_id", task.ID).
@@ -4069,7 +4215,11 @@ func (e *Executor) handleFailure(ctx context.Context, task *persistence.Task, ex
 		// admit a call (permanent-failure design §8.8, GitHub #363). Stored
 		// here, inside runExecution and before its deferred cleanup, so it
 		// exists before IsExecuting turns false and the scheduler requeues.
-		e.recordRetryHold(task.ID, err)
+		if waits {
+			e.holdRetry(task.ID, time.Now().Add(dependencyWait), "dependencies", dependencyWaitWhy)
+		} else {
+			e.recordRetryHold(task.ID, err)
+		}
 		if unspent {
 			e.recordUnspentAttempt(task.ID)
 		}
@@ -4169,17 +4319,36 @@ func (e *Executor) handleCancelled(ctx context.Context, task *persistence.Task, 
 	// "ok" when the run was actually aborted mid-flight.
 	e.sweepPendingOutcomes(ctx, execution.ID, string(stepoutcome.Cancelled))
 
-	_ = e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusCancelled)
-	_ = e.taskRepo.UpdateStatus(ctx, task.ID, persistence.TaskStatusCancelled)
-	task.Status = persistence.TaskStatusCancelled
+	if err := retryBusy(ctx, func() error {
+		return e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusCancelled)
+	}); err != nil {
+		e.logger.Warn().Err(err).Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("handleCancelled: the execution's end could not be written")
+	}
+	e.clearStalls(task.ID)
 	e.settleBudgetReservation(ctx, task.ID)
+	// The canceller wrote CANCELLED before this run ended, and both callers
+	// read it. When the row says something else now, a person has retried or
+	// closed the task since (#1540): it, and a new run of it, are not ours.
+	if fresh, err := e.taskRepo.Get(ctx, task.ID); err == nil && fresh != nil && fresh.Status != persistence.TaskStatusCancelled {
+		e.logger.Info().Str("task_id", task.ID).Str("execution_id", execution.ID).Str("status", string(fresh.Status)).
+			Msg("execution cancelled; the task has been retried or closed since")
+		return
+	}
+	task.Status = persistence.TaskStatusCancelled
 	e.cascadeOrphanExecutions(ctx, task.ID)
 	// Inter-project resolve: cancelled-side. Same shape as
 	// the failed branch — callee cancellation translates to
 	// CPC=failed so the caller's on_fail fires.
 	e.resolveCrossProjectCallForTask(ctx, task, false)
 
-	e.notifyCompletion(ctx, task, false, "Task cancelled", true)
+	if e.claimEnd(task.ID) {
+		// Not taskcancel.CancelledNotice: nobody asked for this end (a lost
+		// lease, or a cancel of the task above).
+		e.notifyCompletion(ctx, task, false, "Task stopped before it finished", true)
+	} else { // the canceller tells people (ClaimEndNotice)
+		e.notifyObservers(ctx, task, false, taskcancel.CancelledNotice)
+	}
 
 	// Cancellation is a terminal status like success/failure, so it
 	// must drive the parent-unblock sweep too. Regression context
@@ -4200,7 +4369,7 @@ func truncateStr(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return textutil.TruncateBytes(s, max) + "..."
 }
 
 func lastStepOrUnknown(completedSteps []string) string {
@@ -4228,7 +4397,13 @@ func (e *Executor) cascadeOrphanExecutions(ctx context.Context, taskID string) {
 	if e.execRepo == nil || taskID == "" {
 		return
 	}
-	n, err := e.execRepo.SupersedeNonTerminalForTask(ctx, taskID)
+	// Repeated while SQLite is locked: nothing else ends a RUNNING row of a
+	// finished task before the watchdog's stuck limit (GitHub #1517).
+	var n int64
+	err := retryBusy(ctx, func() (err error) {
+		n, err = e.execRepo.SupersedeNonTerminalForTask(ctx, taskID)
+		return err
+	})
 	if err != nil {
 		e.logger.Warn().
 			Err(err).
@@ -4336,6 +4511,12 @@ func (e *Executor) shouldRetry(err error) bool {
 
 	// Don't retry on context cancellation
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+
+	// A retry here spends an attempt; handleFailure requeues the task with
+	// the attempt kept (GitHub #1128).
+	if sqlite.IsBusy(err) {
 		return false
 	}
 
@@ -4459,11 +4640,17 @@ func (e *Executor) checkParentUnblock(ctx context.Context, task *persistence.Tas
 	// hangs in WAITING_FOR_CHILDREN indefinitely. Cancel the blocked dependents
 	// first so the cohort reaches all-terminal and the parent fails per the
 	// "any subtask failure → FAILED, no PR" contract.
+	e.cancelDependentsOfUnsuccessful(ctx, task)
+	e.unblockParentIfChildrenDone(ctx, *task.ParentTaskID)
+}
+
+// cancelDependentsOfUnsuccessful ends what waits for a task that failed or was
+// cancelled.
+func (e *Executor) cancelDependentsOfUnsuccessful(ctx context.Context, task *persistence.Task) {
 	if task.Status == persistence.TaskStatusFailed || task.Status == persistence.TaskStatusCancelled {
 		reason := fmt.Sprintf("cancelled: upstream subtask %s did not complete (status=%s)", task.ID, task.Status)
 		e.cancelBlockedDependents(ctx, task.ID, reason, map[string]bool{task.ID: true})
 	}
-	e.unblockParentIfChildrenDone(ctx, *task.ParentTaskID)
 }
 
 // unblockParentIfChildrenDone is the parent-wake core shared by
@@ -4482,13 +4669,23 @@ func (e *Executor) checkParentUnblock(ctx context.Context, task *persistence.Tas
 // parent twice (double execution), or clobber a concurrent QUEUED
 // re-queue with FAILED.
 func (e *Executor) unblockParentIfChildrenDone(ctx context.Context, parentID string) {
-	parent, err := e.taskRepo.Get(ctx, parentID)
-	if err != nil || parent.Status != persistence.TaskStatusWaitingForChildren {
+	var parent *persistence.Task
+	var children []*persistence.Task
+	if err := retryBusy(ctx, func() (err error) {
+		parent, err = e.taskRepo.Get(ctx, parentID)
+		return err
+	}); err != nil {
+		e.warnWakeLost(err, parentID)
 		return
 	}
-
-	children, err := e.taskRepo.GetChildren(ctx, parent.ID)
-	if err != nil {
+	if parent.Status != persistence.TaskStatusWaitingForChildren {
+		return
+	}
+	if err := retryBusy(ctx, func() (err error) {
+		children, err = e.taskRepo.GetChildren(ctx, parent.ID)
+		return err
+	}); err != nil {
+		e.warnWakeLost(err, parentID)
 		return
 	}
 	if len(children) == 0 {
@@ -4508,6 +4705,7 @@ func (e *Executor) unblockParentIfChildrenDone(ctx context.Context, parentID str
 	// COMPLETED (design 10-delegation-engine.md §4).
 	anyCompleted := false
 	cancelledChildIDs := make([]string, 0)
+	aborted := abortedByAPerson(children)
 	for _, child := range children {
 		switch child.Status {
 		case persistence.TaskStatusCompleted,
@@ -4571,10 +4769,7 @@ func (e *Executor) unblockParentIfChildrenDone(ctx context.Context, parentID str
 			// proceed==true → the existing success branch: WAITING_FOR_CHILDREN
 			// → QUEUED. The parent resumes at the checkpointed join step;
 			// failed legs are simply absent from the fan-in.
-			moved, _ := e.taskRepo.TransitionConditional(ctx, parent.ID,
-				[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
-				persistence.TaskStatusQueued,
-				persistence.TransitionOpts{})
+			moved := e.moveWaitingParent(ctx, parent.ID, persistence.TaskStatusQueued, persistence.TransitionOpts{})
 			e.logger.Info().
 				Str("parent_task_id", parent.ID).
 				Str("join_policy", joinPolicyOrDefault(pj.Policy)).
@@ -4583,6 +4778,10 @@ func (e *Executor) unblockParentIfChildrenDone(ctx context.Context, parentID str
 				Bool("transitioned", moved).
 				Str("decision_path", "checkParentUnblock.parallelJoin.proceed").
 				Msg("task: parallel join policy satisfied — parent re-queued to resume at join")
+			return
+		}
+		if ids := abortedByAPerson(cohort); len(ids) > 0 {
+			e.cancelWaitingParent(ctx, parent.ID, taskcancel.AbortedReason(fmt.Sprintf("subtask %v", ids)), ids, "checkParentUnblock.parallelJoin.aborted")
 			return
 		}
 		// proceed==false → the existing child-failure bubble-up VERBATIM
@@ -4602,46 +4801,83 @@ func (e *Executor) unblockParentIfChildrenDone(ctx context.Context, parentID str
 		return
 	}
 
-	if anyFailed {
+	switch {
+	case anyFailed && len(aborted) > 0:
+		// A retry would start the work again that a person has just stopped
+		// (GitHub #1409).
+		e.cancelWaitingParent(ctx, parent.ID, taskcancel.AbortedReason(fmt.Sprintf("subtask %v; failed: %v", aborted, failedChildIDs)), aborted, "checkParentUnblock.aborted")
+	case anyFailed:
 		e.bubbleUpChildFailure(ctx, parent, failedChildIDs, nil)
-	} else if !anyCompleted && len(cancelledChildIDs) > 0 {
+	case !anyCompleted && len(cancelledChildIDs) > 0:
 		// #641: every child was cancelled (none completed, none failed).
 		// Resuming would let the resume guard report the cancelled work as
 		// done. The parent ends CANCELLED, naming the children.
 		errMsg := fmt.Sprintf("every delegated subtask was cancelled: %v", cancelledChildIDs)
-		// Through the one CANCELLED primitive (taskcancel), whose teardown
-		// also drives this parent's own parent's unblock.
-		outcome, cerr := taskcancel.CancelWith(ctx, e.taskRepo, e, parent.ID,
-			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
-			persistence.TransitionOpts{LastError: &errMsg})
-		moved := outcome.Transitioned
-		if cerr != nil {
-			e.logger.Warn().Err(cerr).Str("parent_task_id", parent.ID).Msg("task: cancelling the parent of cancelled subtasks failed")
+		if len(aborted) > 0 {
+			errMsg = taskcancel.AbortedReason(errMsg) // so this parent's parent knows it too
 		}
-		e.logger.Info().
-			Str("parent_task_id", parent.ID).
-			Strs("cancelled_child_task_ids", cancelledChildIDs).
-			Bool("transitioned", moved).
-			Str("decision_path", "checkParentUnblock.allCancelled").
-			Msg("task: parent → CANCELLED, every delegated subtask was cancelled")
-		// The chat that asked is waiting on this parent's follow-up: tell it,
-		// as a failure, so it never reads the cancel as done.
-		if moved {
-			if after, gerr := e.taskRepo.Get(ctx, parent.ID); gerr == nil && after != nil {
-				e.notifyCompletion(ctx, after, false, errMsg, true)
-			}
-		}
-	} else {
-		moved, _ := e.taskRepo.TransitionConditional(ctx, parent.ID,
-			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
-			persistence.TaskStatusQueued,
-			persistence.TransitionOpts{})
+		e.cancelWaitingParent(ctx, parent.ID, errMsg, cancelledChildIDs, "checkParentUnblock.allCancelled")
+	default:
+		moved := e.moveWaitingParent(ctx, parent.ID, persistence.TaskStatusQueued, persistence.TransitionOpts{})
 		if !moved {
 			e.logger.Debug().
 				Str("parent_task_id", parent.ID).
 				Msg("task: parent unblock lost the race — already handled by a concurrent child finaliser")
 		}
 	}
+}
+
+// abortedByAPerson names the children that a person ended with the abort option
+// of their question (GitHub #1409).
+func abortedByAPerson(children []*persistence.Task) (ids []string) {
+	for _, c := range children {
+		if c != nil && c.Status == persistence.TaskStatusCancelled && c.LastError != nil && taskcancel.WasAborted(*c.LastError) {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids
+}
+
+// cancelWaitingParent ends a waiting parent because of its cancelled children.
+// It goes through the one CANCELLED primitive (taskcancel), whose teardown also
+// drives this parent's own parent's unblock and tells the chat that waits on
+// this parent, as a failure, so it never reads the cancel as done.
+func (e *Executor) cancelWaitingParent(ctx context.Context, parentID, errMsg string, childIDs []string, path string) {
+	// An error means the write failed and nothing after it was done.
+	var outcome taskcancel.Outcome
+	if err := retryBusy(ctx, func() (err error) {
+		outcome, err = taskcancel.CancelWith(ctx, e.taskRepo, e, parentID,
+			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
+			persistence.TransitionOpts{LastError: &errMsg})
+		return err
+	}); err != nil {
+		e.logger.Warn().Err(err).Str("parent_task_id", parentID).Msg("task: cancelling the parent of cancelled subtasks failed")
+	}
+	e.logger.Info().
+		Str("parent_task_id", parentID).
+		Strs("cancelled_child_task_ids", childIDs).
+		Bool("transitioned", outcome.Transitioned).
+		Str("decision_path", path).
+		Msg("task: parent → CANCELLED, because of its cancelled subtasks")
+}
+
+// moveWaitingParent moves a parent out of WAITING_FOR_CHILDREN and reports
+// whether this call did it. Only the watchdog's sweep repeats a lost wake, a
+// minute later by default, so a locked database is waited out (GitHub #1338).
+func (e *Executor) moveWaitingParent(ctx context.Context, parentID string, to persistence.TaskStatus, opts persistence.TransitionOpts) (moved bool) {
+	if err := retryBusy(ctx, func() (err error) {
+		moved, err = e.taskRepo.TransitionConditional(ctx, parentID,
+			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren}, to, opts)
+		return err
+	}); err != nil {
+		e.warnWakeLost(err, parentID)
+	}
+	return moved
+}
+
+func (e *Executor) warnWakeLost(err error, parentID string) {
+	e.logger.Warn().Err(err).Str("parent_task_id", parentID).
+		Msg("task: a waiting parent could not be woken; the watchdog's next sweep tries again")
 }
 
 // parentAwaitsCallResume reports whether the parent's paused execution
@@ -4720,9 +4956,7 @@ func (e *Executor) bubbleUpChildFailure(ctx context.Context, parent *persistence
 		Str("decision_path", "checkParentUnblock.anyFailed")
 	var moved bool
 	if retryBudgetRemaining {
-		moved, _ = e.taskRepo.TransitionConditional(ctx, parent.ID,
-			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
-			persistence.TaskStatusQueued,
+		moved = e.moveWaitingParent(ctx, parent.ID, persistence.TaskStatusQueued,
 			persistence.TransitionOpts{
 				LastError:      &errMsg,
 				LastErrorClass: &errClass,
@@ -4730,9 +4964,7 @@ func (e *Executor) bubbleUpChildFailure(ctx context.Context, parent *persistence
 			})
 		evt.Bool("transitioned", moved).Msg("task: parent re-queued for retry after child-failure bubble-up")
 	} else {
-		moved, _ = e.taskRepo.TransitionConditional(ctx, parent.ID,
-			[]persistence.TaskStatus{persistence.TaskStatusWaitingForChildren},
-			persistence.TaskStatusFailed,
+		moved = e.moveWaitingParent(ctx, parent.ID, persistence.TaskStatusFailed,
 			persistence.TransitionOpts{
 				LastError:      &errMsg,
 				LastErrorClass: &errClass,
@@ -5123,6 +5355,9 @@ func (e *Executor) taskTerminalBeforeStep(ctx context.Context, task *persistence
 		e.logger.Debug().Err(err).Str("task_id", task.ID).
 			Msg("workflow: step guard could not read the task row — proceeding")
 		return false, nil
+	}
+	if e.lostBy(fresh) {
+		return true, fmt.Errorf("task %s before step %s: %w", task.ID, stepID, errRunLost)
 	}
 	switch fresh.Status {
 	case persistence.TaskStatusCancelled:

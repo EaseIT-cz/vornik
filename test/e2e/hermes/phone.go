@@ -36,6 +36,10 @@ func NewPhone(base string) *Phone {
 	return &Phone{base: strings.TrimRight(base, "/"), client: &http.Client{Jar: jar}, Shown: map[string]string{}}
 }
 
+// MoveTo makes the phone open Vornik at another address, with the cookies it
+// has: the same installation on another machine.
+func (p *Phone) MoveTo(base string) { p.base = strings.TrimRight(base, "/") }
+
 // post sends a form as a same-origin browser POST.
 func (p *Phone) post(path string, form url.Values) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodPost, p.base+path, strings.NewReader(form.Encode()))

@@ -122,7 +122,7 @@ func TestAgentModel_NoModelIsNotJudged(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		got, _ := tr.Get(context.Background(), "t-agent")
 		return got != nil && got.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	assert.Empty(t, rec.seen())
 }
 

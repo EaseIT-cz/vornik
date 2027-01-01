@@ -50,7 +50,7 @@ func TestExtractionAccess(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sw := stagingSwarm(registry.SwarmRole{Name: "r", Permissions: registry.SwarmRolePermissions{AllowedTools: tc.allowed}})
-			able, cause := extractionAccess(sw, tc.role)
+			able, cause := extractionAccess(&executionPlan{swarm: sw}, tc.role)
 			if able != tc.wantAble || cause != tc.wantCause {
 				t.Fatalf("extractionAccess = (%v, %q), want (%v, %q)", able, cause, tc.wantAble, tc.wantCause)
 			}
@@ -66,7 +66,7 @@ func TestExtractionAccess(t *testing.T) {
 			}
 		})
 	}
-	if able, cause := extractionAccess(nil, "r"); able || cause != "unresolved_role" {
+	if able, cause := extractionAccess(&executionPlan{}, "r"); able || cause != "unresolved_role" {
 		t.Fatalf("no swarm must fail closed, got (%v, %q)", able, cause)
 	}
 }

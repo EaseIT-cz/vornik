@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/stepoutcome"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // classifyGateEvalError maps an evaluateGateStep error to the outcome
@@ -201,7 +202,7 @@ func previewAtError(raw json.RawMessage, err error) string {
 func previewJSON(raw json.RawMessage) string {
 	s := string(raw)
 	if len(s) > 300 {
-		return s[:300] + "..."
+		return textutil.TruncateBytes(s, 300) + "..."
 	}
 	return s
 }

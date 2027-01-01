@@ -28,18 +28,20 @@ import (
 // read-only stubs elsewhere do not). The persistence drivers and the repotest
 // suite are test support, not creation paths, and are skipped.
 var wantGoalOriginSites = map[string][]string{
-	"internal/api/handlers.go":                          {"TaskGoalOriginREST", "TaskGoalOriginREST"},
+	"internal/api/handlers.go":                          {"typed TaskGoalOriginREST", "typed TaskGoalOriginREST"},
 	"internal/api/companion_mcp.go":                     {"TaskGoalOriginCompanion"},
-	"internal/ui/project_create_task.go":                {"TaskGoalOriginUI"},
+	"internal/ui/project_create_task.go":                {"typed TaskGoalOriginUI"},
 	"internal/autonomy/manager.go":                      {"TaskGoalOriginAutonomy"},
 	"internal/service/projectdoctor_adapters.go":        {"TaskGoalOriginDoctor"},
 	"internal/api/companion_broker.go":                  {"TaskGoalOriginBroker"},
+	"internal/service/agentadmin_preview.go":            {"TaskGoalOriginBroker"},
 	"internal/service/container_reminders.go":           {"TaskGoalOriginReminder"},
 	"internal/api/webhook_handlers.go":                  {"TaskGoalOriginWebhook"},
 	"internal/service/container_github_task_creator.go": {"TaskGoalOriginGitHub"},
 	"internal/service/container_github_ci_outcomes.go":  {"TaskGoalOriginGitHubCI"},
 	"internal/chat/parser.go":                           {"TaskGoalOriginChat"},
 	"internal/service/container_a2a.go":                 {"TaskGoalOriginA2A"},
+	"internal/missions/tools.go":                        {"TaskGoalOriginMission"},
 	"internal/executor/checkpoint.go":                   {"TaskGoalOriginCheckpoint"},
 	"internal/executor/plan.go":                         {"TaskGoalOriginDelegation", "TaskGoalOriginRoute"},
 	"internal/executor/spawn_project.go":                {"TaskGoalOriginSpawnProject"},
@@ -63,7 +65,7 @@ func TestGoalOrigin_UIIsStampedByOneSite(t *testing.T) {
 	var sites []string
 	for file, consts := range wantGoalOriginSites {
 		for _, c := range consts {
-			if c == "TaskGoalOriginUI" {
+			if strings.Contains(c, "TaskGoalOriginUI") {
 				sites = append(sites, file)
 			}
 		}
@@ -137,6 +139,8 @@ func TestGoalOrigin_EveryCreationSiteStampsAConstant(t *testing.T) {
 				got[rel] = append(got[rel], "<missing>")
 			case isSelectorPrefix(v, "persistence", "TaskGoalOrigin"):
 				got[rel] = append(got[rel], v.(*ast.SelectorExpr).Sel.Name)
+			case typedGoalOrigin(v) != "":
+				got[rel] = append(got[rel], typedGoalOrigin(v))
 			case rel == "internal/taskcreate/creator.go" && isSelector(v, "p", "GoalOrigin"):
 				got[rel] = append(got[rel], "p.GoalOrigin")
 			default:
@@ -202,6 +206,23 @@ func isIdent(e ast.Expr, name string) bool {
 func isSelector(e ast.Expr, pkg, name string) bool {
 	s, ok := e.(*ast.SelectorExpr)
 	return ok && isIdent(s.X, pkg) && s.Sel.Name == name
+}
+
+// typedGoalOrigin reads persistence.TypedGoalOrigin(<constant>, <admin-class
+// check of the request>), the one other form a site may use: the constant says
+// the surface, and the mark of the operator class comes from the caller's
+// authentication and from nothing the caller wrote (GitHub #1406). "" otherwise.
+func typedGoalOrigin(e ast.Expr) string {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || !isSelector(call.Fun, "persistence", "TypedGoalOrigin") || len(call.Args) != 2 ||
+		!isSelectorPrefix(call.Args[0], "persistence", "TaskGoalOrigin") {
+		return ""
+	}
+	check, ok := call.Args[1].(*ast.CallExpr)
+	if !ok || !isSelector(check.Fun, "s", "isAdminClassRequest") && !isSelector(check.Fun, "api", "IsAdminClassRequest") {
+		return ""
+	}
+	return "typed " + call.Args[0].(*ast.SelectorExpr).Sel.Name
 }
 
 func isSelectorPrefix(e ast.Expr, pkg, prefix string) bool {

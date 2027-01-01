@@ -27,7 +27,7 @@ func trustServer792(t *testing.T) *Server {
 	t.Helper()
 	db := sqlitetest.Memory(t)
 	keys := sqlite.NewAPIKeyRepository(db.DB)
-	row := &persistence.APIKey{ID: "akey-ci", ProjectID: "ci-proj", Name: "ci", KeyHash: "h-ci", KeyPrefix: "sk-vornik-x", ClientKind: "github-actions"}
+	row := &persistence.APIKey{ID: "akey-ci", ProjectID: "ci-proj", Name: "ci", KeyHash: "h-ci", KeyPrefix: "sk-vornik-x", ClientKind: "github-actions", CreatedBy: "api_key_id:akey-maker"}
 	require.NoError(t, keys.Create(context.Background(), row))
 	plain := &persistence.APIKey{ID: "akey-plain", ProjectID: "ci-proj", Name: "plain", KeyHash: "h-plain", KeyPrefix: "sk-vornik-y"}
 	require.NoError(t, keys.Create(context.Background(), plain))
@@ -38,6 +38,7 @@ func trustReq792(method, query, body string, projects ...string) *http.Request {
 	r := httptest.NewRequest(method, "/api/v1/companion/trusts"+query, strings.NewReader(body))
 	ctx := context.WithValue(r.Context(), authEnabledKey, true)
 	ctx = context.WithValue(ctx, projectIDKey, projects)
+	ctx = context.WithValue(ctx, apiKeyIDKey, "akey-maker") // whoever made akey-ci
 	return r.WithContext(ctx)
 }
 

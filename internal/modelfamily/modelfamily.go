@@ -52,6 +52,8 @@ var vendorPrefixes = map[string]string{
 	"devstral":  "mistral",
 	"llama":     "meta",
 	"meta":      "meta",
+	"muse":      "meta",
+	"glimmer":   "meta", // Muse Glimmer, as servers shorten it
 	"kimi":      "moonshot",
 	"moonshot":  "moonshot",
 	"minimax":   "minimax",

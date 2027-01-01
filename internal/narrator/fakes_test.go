@@ -251,6 +251,6 @@ func (r *fakeUsageRecorder) all() []*persistence.TaskLLMUsage {
 // keeps cost-cap tests independent of token-count arithmetic.
 type fakePricing struct{ perCall float64 }
 
-func (p fakePricing) CostUSD(_ string, _, _ int) float64 {
+func (p fakePricing) CostUSDWithCache(_ string, _, _ int, _, _ int) float64 {
 	return p.perCall
 }

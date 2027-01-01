@@ -17,7 +17,7 @@ import (
 // Two prerequisites are load-bearing and both are refusals, not warnings:
 //
 //   - the journal durability contract (review R6, plan §7g): SQLite
-//     synchronous=FULL, Postgres synchronous_commit=on. A multi-file apply
+//     synchronous=NORMAL or higher (GitHub #1349), Postgres synchronous_commit=on. A multi-file apply
 //     commits its PREPARED journal row before the first write; without a
 //     durable commit that row is not a recovery record. The feature refuses
 //     to enable rather than silently downgrading to single-file mode.
@@ -87,7 +87,7 @@ func checkJournalDurability(ctx context.Context, d Deps) PrereqResult {
 func durabilityRemediation(driver string) string {
 	switch driver {
 	case "sqlite":
-		return "the daemon opens SQLite with synchronous=FULL from the 2026-09-13 build on; if the PRAGMA is being overridden, remove the override — the apply journal cannot be a recovery record on a non-durable commit"
+		return "the daemon opens SQLite with synchronous=NORMAL and flushes the commits that must last; something set the PRAGMA to OFF: remove that override, because the apply journal cannot be a recovery record on a commit that is never flushed"
 	case "postgres":
 		return "set synchronous_commit=on for the daemon's role/database (ALTER DATABASE … SET synchronous_commit = on) — the apply journal cannot be a recovery record on an asynchronous commit"
 	default:

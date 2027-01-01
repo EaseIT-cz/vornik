@@ -120,11 +120,14 @@ const (
 	// StoreAutonomyEvaluations counts autonomy_evaluations Record writes,
 	// whose proposed_prompt and reason columns the seam scans (GitHub #602).
 	StoreAutonomyEvaluations = "autonomy_evaluations"
+	// StoreIntentVerdicts counts intent_verdicts writes, whose tool_args and
+	// llm_reason columns the seam scans (GitHub #1691).
+	StoreIntentVerdicts = "intent_verdicts"
 )
 
 // SeamStores lists every content store the seam family counts, in the order
 // the doctor reports them.
-var SeamStores = []string{StoreChatAuditLog, StoreChatSystemPrompts, StoreStepPrompts, StoreTaskMessages, StoreExecutionStepOutcomes, StoreMemoryRetrievalAudit, StoreAutonomyEvaluations}
+var SeamStores = []string{StoreChatAuditLog, StoreChatSystemPrompts, StoreStepPrompts, StoreTaskMessages, StoreExecutionStepOutcomes, StoreMemoryRetrievalAudit, StoreAutonomyEvaluations, StoreIntentVerdicts}
 
 // SeamCount is one store's census since boot.
 type SeamCount struct {

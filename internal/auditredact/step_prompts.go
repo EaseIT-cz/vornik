@@ -111,11 +111,6 @@ func (s *StepPrompts) Get(ctx context.Context, hash string) (*persistence.StepPr
 	return s.inner.Get(ctx, hash)
 }
 
-// PruneUnreferenced delegates unchanged.
-func (s *StepPrompts) PruneUnreferenced(ctx context.Context) (int64, error) {
-	return s.inner.PruneUnreferenced(ctx)
-}
-
 func (s *StepPrompts) record(ctx context.Context, counts map[string]int) {
 	if s.audit == nil || len(counts) == 0 {
 		return

@@ -290,7 +290,7 @@ func (s *Server) releaseHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := s.holdReleaser
-	principal := drainPrincipal(r)
+	principal := adminRecordName(r.Context())
 	if err := rel.ReloadConfig(); err != nil {
 		s.holdLastError = "config reload: " + err.Error()
 		s.logger.Error().Err(err).Str("principal", principal).

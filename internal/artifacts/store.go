@@ -19,6 +19,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/pgoutage"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/secrets"
 )
@@ -58,6 +59,9 @@ type Store struct {
 	// findingsCounter (optional) counts every finding by rule and outcome
 	// (GitHub #85, artifact heuristic-redaction design §7). Nil counts nothing.
 	findingsCounter FindingsCounter
+	// localDirs names a project's attachment folders outside basePath
+	// (WithLocalDirs, file.go). Nil: none.
+	localDirs func(projectID string) []string
 }
 
 // StoreOption is a functional option for configuring the Store.
@@ -211,10 +215,10 @@ func (s *Store) SetLogger(l zerolog.Logger) {
 
 // DeleteProjectArtifacts removes every artifact blob stored under
 // the project's key prefix. Used by the archive sweeper to hard-
-// delete an archived project's blobs alongside its DB rows.
+// delete an archived project's blobs alongside its DB rows. It then removes
+// the project's local folders, which hold files on every backend.
 //
-// Works against both the filesystem and S3 backends — the function
-// walks the backend's List(prefix) results and Deletes each key.
+// On S3 it walks the backend's List(prefix) results and deletes each key.
 // Idempotent: nonexistent keys + nonexistent prefixes return nil.
 //
 // Returns the count of keys deleted. errReturn is the first
@@ -227,22 +231,28 @@ func (s *Store) DeleteProjectArtifacts(ctx context.Context, projectID string) (i
 	if projectID == "" {
 		return 0, fmt.Errorf("artifacts: empty projectID would wipe every project's blobs")
 	}
-	// LocalBackend resolves keys under basePath; storage paths in
-	// the DB row record absolute paths under basePath/<projectID>/.
-	// Both backends use the same prefix convention — the prefix
-	// argument is just the project ID.
-	prefix := projectID + "/"
-
+	id, err := safepath.CleanPathComponent(projectID)
+	if err != nil {
+		return 0, fmt.Errorf("artifacts: project id: %w", err)
+	}
+	if id == EmailInboundDir {
+		// The folder of a project with this name holds the e-mail attachments of all.
+		return 0, fmt.Errorf("artifacts: the folder %s is shared by all projects, so the files of the project with this name must be deleted by hand", id)
+	}
 	var (
 		deleted  int
 		firstErr error
 		toDelete []string
 	)
-	if err := s.backend.List(ctx, prefix, func(info ObjectInfo) error {
-		toDelete = append(toDelete, info.Key)
-		return nil
-	}); err != nil {
-		return 0, fmt.Errorf("artifacts: list project prefix %q: %w", prefix, err)
+	// On local storage the folder below is all there is.
+	if !s.usesLocalBackend() {
+		prefix := projectID + "/"
+		if err := s.backend.List(ctx, prefix, func(info ObjectInfo) error {
+			toDelete = append(toDelete, info.Key)
+			return nil
+		}); err != nil {
+			firstErr = fmt.Errorf("artifacts: list project prefix %q: %w", prefix, err)
+		}
 	}
 	for _, key := range toDelete {
 		if err := s.backend.Delete(ctx, key); err != nil {
@@ -252,6 +262,15 @@ func (s *Store) DeleteProjectArtifacts(ctx context.Context, projectID string) (i
 			continue
 		}
 		deleted++
+	}
+	// Local on every backend: the attachments of incoming e-mails and, under
+	// the project's own folder, the text extracted from documents (#1423).
+	for _, tree := range [][]string{{id}, {EmailInboundDir, id}} {
+		n, err := s.removeLocalTree(tree...)
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("artifacts: remove the project's local files: %w", err)
+		}
+		deleted += n
 	}
 	return deleted, firstErr
 }
@@ -302,31 +321,6 @@ func New(opts ...StoreOption) (*Store, error) {
 	}
 
 	return s, nil
-}
-
-// deriveKey turns an artifact's `StoragePath` (the value persisted
-// in the DB) into the relative key the FileBackend expects.
-//
-// Historical filesystem rows have absolute paths under basePath;
-// stripping the basePath prefix yields `{project}/{exec}/{name}`
-// which LocalBackend resolves back to the same absolute path and
-// which S3 Backend uses verbatim as the object key.
-//
-// S3-native rows (artifacts created while the daemon was running
-// against the S3 backend) record the key directly — no prefix to
-// strip — so the value is returned unchanged.
-//
-// Empty input returns empty output; Retrieve guards against that
-// before calling.
-func (s *Store) deriveKey(storagePath string) string {
-	if storagePath == "" || s.basePath == "" {
-		return storagePath
-	}
-	prefix := strings.TrimRight(s.basePath, string(filepath.Separator)) + string(filepath.Separator)
-	if strings.HasPrefix(storagePath, prefix) {
-		return strings.TrimPrefix(storagePath, prefix)
-	}
-	return storagePath
 }
 
 // Store copies a file to the artifact store and creates a database record.
@@ -437,10 +431,15 @@ func (s *Store) StoreFile(ctx context.Context, projectID, executionID, taskID, n
 
 	// Persist to database
 	if s.repo != nil {
-		if err := s.repo.Create(ctx, artifact); err != nil {
+		// The step that made the file has finished and is not run again, so the
+		// row waits for a database that restarts (GitHub #1395).
+		if err := pgoutage.Insert(ctx, nil, func() error { return s.repo.Create(ctx, artifact) }); err != nil {
 			// Clean up via the same backend used for the write so
-			// S3 cleanups don't leave orphans.
-			_ = s.backend.Delete(ctx, storageKey)
+			// S3 cleanups don't leave orphans. Not when the answer was
+			// lost: the row may be there, and it names this file.
+			if !pgoutage.ConnectionLost(err) {
+				_ = s.backend.Delete(ctx, storageKey)
+			}
 			return nil, fmt.Errorf("failed to create artifact record: %w", err)
 		}
 	}
@@ -538,8 +537,7 @@ func (s *Store) storeInput(ctx context.Context, projectID, name, sourcePath stri
 
 // Retrieve reads an artifact from storage via the configured
 // FileBackend. Existing filesystem rows record an absolute path in
-// `StoragePath`; deriveKey strips the basePath prefix so the
-// LocalBackend / S3 Backend sees a relative key.
+// `StoragePath`; OpenFile (file.go) turns it into the backend's key.
 func (s *Store) Retrieve(ctx context.Context, artifactID string) ([]byte, error) {
 	if s.repo == nil {
 		return nil, ErrNoRepository
@@ -558,21 +556,11 @@ func (s *Store) Retrieve(ctx context.Context, artifactID string) ([]byte, error)
 		return nil, fmt.Errorf("artifact %s not found", artifactID)
 	}
 
-	// Re-validate the stored path at read time. Store() guards against
-	// traversal at write time via safepath.JoinUnder, but the DB column is
-	// plain text — a corrupted or manually-edited row could point outside
-	// the artifact root. Skip the basePath-traversal check for S3-shaped
-	// keys (which won't have the basePath prefix).
-	if s.usesLocalBackend() {
-		if err := assertUnderBase(s.basePath, artifact.StoragePath); err != nil {
-			return nil, fmt.Errorf("artifact storage path escapes root: %w", err)
-		}
-	}
-
-	key := s.deriveKey(artifact.StoragePath)
-	rc, err := s.backend.Get(ctx, key)
+	// OpenFile re-validates the path: Store() guards against traversal at
+	// write time, but the column is plain text.
+	rc, err := s.OpenFile(ctx, artifact.ProjectID, artifact.StoragePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read artifact via backend: %w", err)
+		return nil, fmt.Errorf("failed to read artifact: %w", err)
 	}
 	defer func() { _ = rc.Close() }()
 	data, err := io.ReadAll(rc)
@@ -610,12 +598,7 @@ func (s *Store) Open(ctx context.Context, artifactID string) (io.ReadCloser, err
 	if artifact == nil {
 		return nil, fmt.Errorf("artifact %s not found", artifactID)
 	}
-	if s.usesLocalBackend() {
-		if err := assertUnderBase(s.basePath, artifact.StoragePath); err != nil {
-			return nil, fmt.Errorf("artifact storage path escapes root: %w", err)
-		}
-	}
-	return s.backend.Get(ctx, s.deriveKey(artifact.StoragePath))
+	return s.OpenFile(ctx, artifact.ProjectID, artifact.StoragePath)
 }
 
 // Delete removes an artifact from storage and database via the
@@ -634,17 +617,8 @@ func (s *Store) Delete(ctx context.Context, artifactID string) error {
 		return fmt.Errorf("artifact %s not found", artifactID)
 	}
 
-	// Defend against a corrupted/manually-edited row pointing outside the
-	// artifact root — only meaningful for filesystem-shaped paths.
-	if s.usesLocalBackend() {
-		if err := assertUnderBase(s.basePath, artifact.StoragePath); err != nil {
-			return fmt.Errorf("artifact storage path escapes root: %w", err)
-		}
-	}
-
-	key := s.deriveKey(artifact.StoragePath)
-	if err := s.backend.Delete(ctx, key); err != nil {
-		return fmt.Errorf("failed to delete artifact via backend: %w", err)
+	if _, err := s.RemoveFile(ctx, artifact.ProjectID, artifact.StoragePath); err != nil {
+		return fmt.Errorf("failed to delete the artifact's file: %w", err)
 	}
 
 	// Delete database record

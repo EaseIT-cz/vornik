@@ -19,9 +19,11 @@
 // Usage:
 //
 //	reg := registry.New()
-//	if err := reg.Load("/path/to/configs"); err != nil {
-//	    log.Fatalf("failed to load config: %v", err)
+//	warnings, err := reg.LoadUsable("/path/to/configs")
+//	if err != nil {
+//	    log.Fatalf("failed to load config: %v", err) // nothing was loaded
 //	}
+//	// warnings: a project that was left out, or that lost one setting
 //
 //	// Get a project with all its resolved dependencies
 //	project, swarm, workflow, err := reg.ResolveProjectConfig("my-project")

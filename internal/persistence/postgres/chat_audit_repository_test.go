@@ -19,14 +19,16 @@ func TestChatAuditRepository_Insert(t *testing.T) {
 	defer cleanup()
 	repo := NewChatAuditRepository(db)
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_audit_log")).
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO chat_audit_log")).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(),
 			"chat-1", "user-1", "proj-1", "lead", "model-1",
 			"hash", "msg", "[]", "reply", 2, int64(50), 0.01,
 			"", // hallucination_signals_json — empty when no signals fired
 			"", // recipient (migration 267, #473)
 		).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectCommit()
 
 	entry := &persistence.ChatAuditEntry{
 		ChatID: "chat-1", UserID: "user-1", ProjectID: "proj-1",
@@ -110,7 +112,7 @@ func TestChatAuditRepository_PromptCache(t *testing.T) {
 	// store does not hold is unspellable (chat-audit design §3.1).
 	h1 := persistence.HashChatSystemPrompt("body")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_system_prompts")).
-		WithArgs(h1, "body", sqlmock.AnyArg()).
+		WithArgs(h1, "body", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	got1, err := repo.SavePrompt(context.Background(), "body")
 	if err != nil {

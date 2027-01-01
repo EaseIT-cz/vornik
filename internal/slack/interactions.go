@@ -35,6 +35,10 @@ type Interaction struct {
 	// notifier (`steer:<action>:<payload>`). Parsing it is the answer handler's
 	// business, not this package's.
 	ActionValue string
+	// Admitted asks whether the person may use this app now (GitHub #1414).
+	// Call it after the acknowledgement: it may take as long as the whole of
+	// Slack's three seconds. Nil means no.
+	Admitted func() bool
 }
 
 // ErrNotAnInteraction rejects a payload this endpoint does not serve — a
@@ -101,7 +105,8 @@ func (c *Channel) ParseInteraction(r *http.Request, now time.Time) (Interaction,
 	// The signing secret is per-installation, so a payload naming a workspace
 	// this deployment does not serve is not ours to act on — the same team gate
 	// the event and slash paths apply.
-	if _, ok := c.installationsByID[p.Team.ID]; !ok {
+	inst, ok := c.installationsByID[p.Team.ID]
+	if !ok {
 		return Interaction{}, fmt.Errorf("%w: unknown team %q", ErrNotAnInteraction, p.Team.ID)
 	}
 
@@ -116,6 +121,10 @@ func (c *Channel) ParseInteraction(r *http.Request, now time.Time) (Interaction,
 		MessageTS:   p.Message.TS,
 		ResponseURL: p.ResponseURL,
 		ActionValue: value,
+		Admitted: func() bool {
+			_, err := c.resolveSpeakerForInstallation(inst, p.User.ID)
+			return err == nil
+		},
 	}, nil
 }
 

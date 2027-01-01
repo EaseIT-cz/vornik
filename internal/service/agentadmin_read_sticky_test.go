@@ -70,7 +70,7 @@ func TestAgentAdmin481_SuspensionIsStickyUntilReapproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note := setupServerNote(view, "hermes--comms", "mail"); !strings.Contains(note, "search_messages") || !strings.Contains(note, "no longer says so") {
+	if note := setupServerNote(view, "hermes--comms", "mail"); !strings.Contains(note, "search_messages") || !strings.Contains(note, "whatever the server says now") {
 		t.Fatalf("list_my_setup does not say the tool is held: %q", note)
 	}
 	lines := f.c.agentWithheldToolLines(ctx)

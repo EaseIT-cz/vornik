@@ -10,9 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/memory"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -63,13 +61,13 @@ func runMemoryRecheckURLs(_ *cobra.Command, _ []string) error {
 	if recheckURLsProject == "" {
 		return fmt.Errorf("--project is required")
 	}
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

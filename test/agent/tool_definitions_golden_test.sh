@@ -84,7 +84,7 @@ render() {
         source "$ENTRYPOINT"
         trap - EXIT
         set +e
-        tool_definitions | jq -S .
+        if [ -n "${JQ_ORDER:-}" ]; then tool_definitions | jq .; else tool_definitions | jq -S .; fi
     )
     local rc=$?
     rm -rf "$tmp"
@@ -122,6 +122,30 @@ if [ "$names" = "current_time,file_read,tool_result_read" ]; then
 else
     echo "FAIL: all × file-read-only advertised more than file_read + current_time + the exempt tools: $names"; fail=$((fail+1))
 fi
+
+# Key order, which `jq -S` above hides (GitHub #1233, the 2026-12-20 weekly
+# grooming run): llama.cpp builds a tool call's grammar from the schema and
+# accepts optional properties only in schema order, so a sorted schema made
+# forge_list_issues' `page` unreachable once the model had written `state`.
+# Every offered definition must keep its source schema's order.
+# render's `full` allowlist reads FULL, here widened to every declared tool.
+# tool_search is declared but never offered (Advertise Never), hence the - 1.
+SCHEMAS="$REPO_ROOT/internal/agenttools/schemas"
+FULL="$(cd "$SCHEMAS" && printf '%s\n' *.json | sed 's/\.json$//' | jq -Rnc '[inputs]')"
+offered="$(JQ_ORDER=1 render all full)"
+examined=0
+while IFS= read -r def; do
+    name="$(jq -r '.function.name' <<<"$def")"
+    examined=$((examined+1))
+    if [ "$def" = "$(jq -c . "$SCHEMAS/$name.json")" ]; then
+        pass=$((pass+1))
+    else
+        echo "FAIL: $name is offered with its properties out of the source schema's order"; fail=$((fail+1))
+    fi
+done < <(jq -c '.[]' <<<"$offered")
+want=$(( $(jq length <<<"$FULL") - 1 ))
+echo "key order: examined $examined of $want offered definitions"
+if [ "$examined" -ne "$want" ]; then echo "FAIL: key order examined $examined definitions, want $want"; fail=$((fail+1)); fi
 
 echo "tool_definitions golden: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

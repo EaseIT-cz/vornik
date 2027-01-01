@@ -185,7 +185,7 @@ func TestSlackFileShared_Inbound_TranscribesAndDispatches(t *testing.T) {
 		"event": map[string]any{
 			"type":     "file_shared",
 			"user":     "U_alice",
-			"channel":  "C_test",
+			"channel":  "D_test",
 			"event_ts": "1700000010.000200",
 			"ts":       "1700000010.000200",
 			"file":     map[string]string{"id": "F_audio_1"},
@@ -276,7 +276,7 @@ func TestSlackFileShared_NoSTT_Dropped(t *testing.T) {
 		"event": map[string]any{
 			"type":     "file_shared",
 			"user":     "U_alice",
-			"channel":  "C_test",
+			"channel":  "D_test",
 			"event_ts": "1700000020.000200",
 			"file":     map[string]string{"id": "F1"},
 		},
@@ -309,7 +309,7 @@ func TestSlackFileShared_STTFails_Drops(t *testing.T) {
 		"event": map[string]any{
 			"type":     "file_shared",
 			"user":     "U_alice",
-			"channel":  "C_test",
+			"channel":  "D_test",
 			"event_ts": "1700000040.000200",
 			"file":     map[string]string{"id": "F_err"},
 		},
@@ -371,7 +371,7 @@ func TestSlackFileShared_UnknownSender_Dropped(t *testing.T) {
 		"event": map[string]any{
 			"type":     "file_shared",
 			"user":     "U_unknown",
-			"channel":  "C_test",
+			"channel":  "D_test",
 			"event_ts": "1700000060.000200",
 			"file":     map[string]string{"id": "F_unauth"},
 		},
@@ -908,7 +908,7 @@ func TestSlackFileShared_URLPrivateFallback(t *testing.T) {
 		"event": map[string]any{
 			"type":     "file_shared",
 			"user":     "U_alice",
-			"channel":  "C_test",
+			"channel":  "D_test",
 			"event_ts": "1700000010.000200",
 			"file":     map[string]string{"id": "F1"},
 		},
@@ -936,7 +936,7 @@ func TestSlackFileShared_UserIDChannelIDNormalisation(t *testing.T) {
 		"event": map[string]any{
 			"type":       "file_shared",
 			"user_id":    "U_alice",
-			"channel_id": "C_test",
+			"channel_id": "D_test",
 			"event_ts":   "1700000010.000200",
 			"file":       map[string]string{"id": "F_norm"},
 		},
@@ -997,5 +997,23 @@ func TestSlackFileShared_DMBypassesChannelAllowlist(t *testing.T) {
 	// A private channel (G…) must NOT be mistaken for a DM.
 	if channelAllowed(inst, "", "G_PRIVATE") {
 		t.Error("a G… private channel is not a DM and must still be gated")
+	}
+}
+
+// A notice that holds a value to copy goes as text, also after a voice message
+// (GitHub #1383).
+func TestSlackSend_1383_TextOnlyIsNotSpoken(t *testing.T) {
+	tts := &fakeSlackTTS{resp: voice.Audio{Bytes: []byte("x"), MimeType: "audio/mp4", DurationMs: 3000, SampleRateHz: 44100}}
+	vts := newSlackVoiceTestServer(t, "audio/mp4", nil)
+	defer vts.Close()
+	ch := newSlackVoiceChannel(t, vts, VoiceProviders{TTS: tts, SyntheticReplies: true})
+	sessionID := "T123/D_test#1700000010.000200"
+	ch.voiceTracker.MarkVoice(sessionID)
+	if _, err := ch.Send(context.Background(), conversation.ChannelMessage{SessionID: sessionID, Text: "password: `x`",
+		ChannelSpecific: map[string]string{conversation.ChannelSpecificTextOnly: "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	if tts.calls != 0 {
+		t.Errorf("spoken %d times", tts.calls)
 	}
 }

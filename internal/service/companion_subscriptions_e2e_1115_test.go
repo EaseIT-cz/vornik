@@ -144,6 +144,7 @@ func TestCompanionSubscriptionsE2E1115_ApprovalPushesReachOnlyTheSubscriber(t *t
 		t.Fatal("the subscription phase is not wired in the fixture container")
 	}
 	phase.Poll = 20 * time.Millisecond
+	go f.c.subscriptionElector.Run(ctx) // as startBrokerLoops does
 	p := companionpush.New(companionpush.Config{Outbox: f.c.repos.CompanionPushOutbox, Subscriptions: phase, Logger: zerolog.Nop()})
 	var dialer net.Dialer
 	companionpush.DialForTest(p, func(ctx context.Context, network, addr string) (net.Conn, error) {

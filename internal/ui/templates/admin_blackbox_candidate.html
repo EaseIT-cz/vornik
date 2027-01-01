@@ -56,20 +56,20 @@
             <!-- Why should I trust this? motivation + expected effect -->
             {{if .Motivation}}
             <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Why this repair</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Why this repair</h2>
                 <p class="text-sm text-gray-300 whitespace-pre-wrap">{{.Motivation}}</p>
             </div>
             {{end}}
             {{if .ExpectedEffect}}
             <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Expected effect</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Expected effect</h2>
                 <p class="text-sm text-gray-300 whitespace-pre-wrap">{{.ExpectedEffect}}</p>
             </div>
             {{end}}
 
             <!-- Evidence — the failing runs that justified the candidate. -->
             <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Evidence runs</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Evidence runs</h2>
                 {{if .Evidence}}
                 <p class="text-xs text-gray-500">The regressing executions that opened the trigger. Read these to judge whether the repair targets the real failure.</p>
                 <ul class="flex flex-wrap gap-2">
@@ -85,7 +85,7 @@
             <!-- Proposed structural diff. -->
             {{if .ProposalDiff}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
-                <div class="px-4 py-2.5 border-b border-dark-700/60 text-xs uppercase tracking-wider text-gray-500">Proposed workflow change</div>
+                <h2 class="px-4 py-2.5 border-b border-dark-700/60 text-xs font-semibold text-gray-500">Proposed workflow change</h2>
                 <pre class="px-4 py-3 text-xs font-mono text-gray-300 overflow-x-auto whitespace-pre">{{.ProposalDiff}}</pre>
             </div>
             {{end}}
@@ -93,7 +93,7 @@
             <!-- Trial scorecard history — the trust signal. -->
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-4 py-2.5 border-b border-dark-700/60 flex items-center gap-3">
-                    <div class="text-xs uppercase tracking-wider text-gray-500">Trials</div>
+                    <h2 class="text-xs font-semibold text-gray-500">Trials</h2>
                     <span class="text-xs text-gray-600">baseline vs candidate · newest first</span>
                 </div>
                 {{if .Trials}}
@@ -176,7 +176,7 @@
 
             <!-- Operator actions. -->
             <div class="glass rounded-xl border border-dark-700 px-5 py-4 space-y-4">
-                <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Operator actions</h2>
+                <h2 class="text-sm font-semibold text-gray-300">Operator actions</h2>
 
                 {{if .CanRunTrial}}
                 <form method="post" action="/ui/admin/blackbox/candidates/{{.Candidate.ID}}/run-trial" class="flex flex-wrap items-end gap-3">
@@ -201,10 +201,20 @@
                         <button type="submit" class="bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-medium px-4 py-2 rounded-md">Promote to production</button>
                     </form>
                     <span class="text-xs text-gray-500">Promotion is a manual operator action and requires a passing replay trial.</span>
+                    {{else if eq .Candidate.Status "rejected"}}
+                    <span class="text-xs text-gray-500">This candidate was rejected.{{if .ProposalLeftOpen}} Its proposal is still open: close it, so that it cannot be applied by mistake.{{else}} There is nothing left to do.{{end}}</span>
+                    {{else if eq .Candidate.Status "promoted"}}
+                    <span class="text-xs text-gray-500">This candidate was promoted. There is nothing left to do here.</span>
                     {{else if .HasPromoter}}
                     <span class="text-xs text-gray-500">Promotion is unavailable until a <strong>replay</strong> trial passes (status must be <span class="font-mono">trial_passed</span>). A passed static trial validates shape + policy only and leaves the candidate at <span class="font-mono">draft</span> — it does not unlock promotion.</span>
                     {{end}}
 
+                    {{if and .ProposalLeftOpen .HasPromoter}}
+                    <form method="post" action="/ui/admin/blackbox/candidates/{{.Candidate.ID}}/reject" class="inline ml-auto"
+                          data-confirm="Close the proposal of this rejected candidate? The workflow is not changed.">
+                        <button type="submit" class="v-btn v-btn--danger">Close its proposal</button>
+                    </form>
+                    {{end}}
                     {{if .CanReject}}
                     <form method="post" action="/ui/admin/blackbox/candidates/{{.Candidate.ID}}/reject" class="inline ml-auto"
                           data-confirm="Reject this candidate? It will be marked rejected and no longer offered for promotion.">

@@ -89,7 +89,9 @@ type ConnectorOutcome struct {
 	// Failed names the step that stopped the confirm after the install
 	// (credential, tools), with FailedWhy in words.
 	Failed, FailedWhy string
-	Checks            []ConnectorCheck
+	// Paused is how many standing approvals the keys just entered paused.
+	Paused int
+	Checks []ConnectorCheck
 	// SignInURL and SignInCookie start a provider sign-in (design
 	// §19.14.10): the page sets the cookie and sends the browser there.
 	SignInURL    string

@@ -20,7 +20,7 @@ import (
 // (cannot descend into a scalar). Appends go to the end of the parent
 // mapping, so existing keys' comments and ordering are preserved.
 //
-// Supported val types: bool, string, int.
+// Supported val types: bool, string, int, float64.
 //
 // The returned `created` bool reports whether the LEAF key was absent and
 // had to be appended (true) versus updated in place (false). Callers that
@@ -525,6 +525,11 @@ func setNodeValue(node *yaml.Node, val any) error {
 		node.Tag = "!!int"
 		node.Content = nil
 		node.Value = strconv.Itoa(v)
+	case float64:
+		node.Kind = yaml.ScalarNode
+		node.Tag = "!!float"
+		node.Content = nil
+		node.Value = strconv.FormatFloat(v, 'g', -1, 64)
 	case []string:
 		node.Kind = yaml.SequenceNode
 		node.Tag = "!!seq"

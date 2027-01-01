@@ -136,6 +136,9 @@ func parseGrepQuery(env Env, a args) (*grepQuery, string) {
 		if err != nil {
 			return nil, err.Error()
 		}
+		if _, err := os.Stat(resolved); err != nil {
+			return nil, missingPath(p)
+		}
 		q.root = resolved
 	}
 	if q.mode == "" {
@@ -159,6 +162,11 @@ func parseGrepQuery(env Env, a args) (*grepQuery, string) {
 	return q, ""
 }
 
+// missingPath: "(no matches)" would say that something was searched (#1267).
+func missingPath(p string) string {
+	return "ERROR: path not found: " + p
+}
+
 func (q *grepQuery) matchesGlob(rel string) bool {
 	if q.globRE == nil {
 		return true
@@ -169,8 +177,10 @@ func (q *grepQuery) matchesGlob(rel string) bool {
 	return q.globBase != nil && (q.globBase.MatchString(rel) || q.globBase.MatchString(filepath.Base(rel)))
 }
 
-// run walks the tree in os.walk order and returns the result lines (content
-// or file mode) and the per-file counts (count mode).
+// run walks the tree in os.walk order, or searches the one file the path names
+// (#1267), and returns the result lines (content or file mode) and the per-file
+// counts (count mode). Names are relative to the path; a file's own name is
+// relative to the workspace, so the other tools accept it.
 func (q *grepQuery) run() ([]string, map[string]int) {
 	var results []string
 	fileCounts := map[string]int{}
@@ -179,24 +189,30 @@ func (q *grepQuery) run() ([]string, map[string]int) {
 		return results, fileCounts
 	}
 	defer func() { _ = root.Close() }()
+	search := func(fpath, rel string) (stop bool) {
+		if !q.matchesGlob(rel) {
+			return false
+		}
+		matched, stop := q.scanFile(root, fpath, rel, &results)
+		if matched > 0 {
+			switch q.mode {
+			case "files_with_matches":
+				results = append(results, rel)
+				stop = stop || len(results) >= q.head
+			case "count":
+				fileCounts[rel] = matched
+			}
+		}
+		return stop
+	}
+	if !isDir(q.root) {
+		search(q.root, relTo(q.workspace, q.root))
+		return results, fileCounts
+	}
 	walkDirs(q.root, func(dir string, files []string) bool {
 		for _, name := range files {
 			fpath := filepath.Join(dir, name)
-			rel := relTo(q.root, fpath)
-			if !q.matchesGlob(rel) {
-				continue
-			}
-			matched, stop := q.scanFile(root, fpath, rel, &results)
-			if matched > 0 {
-				switch q.mode {
-				case "files_with_matches":
-					results = append(results, rel)
-					stop = stop || len(results) >= q.head
-				case "count":
-					fileCounts[rel] = matched
-				}
-			}
-			if stop {
+			if search(fpath, relTo(q.root, fpath)) {
 				return false
 			}
 		}
@@ -312,6 +328,9 @@ func globTool(env Env, raw json.RawMessage) string {
 		resolved, err := resolvePath(ws, p)
 		if err != nil {
 			return err.Error()
+		}
+		if _, err := os.Stat(resolved); err != nil {
+			return missingPath(p)
 		}
 		root = resolved
 	}

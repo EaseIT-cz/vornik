@@ -2,6 +2,7 @@ package projectwizard
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"vornik.io/vornik/internal/registry"
@@ -342,4 +343,34 @@ func TestAutonomyApplier(t *testing.T) {
 			t.Fatal("expected reject on non-positive interval")
 		}
 	})
+}
+
+// GitHub #1275: the project's tool list narrows its roles. An attached server's
+// tools join a list that exists; no addon starts one, because a new list would
+// take every other tool from the roles.
+func TestAddonsKeepTheProjectToolListOpen_1275(t *testing.T) {
+	server := mcpServerApplier{known: map[string]bool{"slack": true, "github": true}}
+	cp := newCP()
+	for _, args := range []string{`{"name":"slack"}`} {
+		if err := server.Apply(cp, []byte(args)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (chatToolsApplier{}).Apply(cp, []byte(`{"allowed_tools":["grep"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := cp.Project.Permissions.AllowedTools; len(got) != 0 {
+		t.Fatalf("an addon started a restriction: %v", got)
+	}
+
+	cp = newCP()
+	cp.Project.Permissions.AllowedTools = []string{"file_read"}
+	for _, args := range []string{`{"name":"slack"}`, `{"name":"github","allowed_tools":["get_issue"]}`} {
+		if err := server.Apply(cp, []byte(args)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := strings.Join(cp.Project.Permissions.AllowedTools, ","), "file_read,mcp__slack__*,mcp__github__get_issue"; got != want {
+		t.Fatalf("list %s, want %s", got, want)
+	}
 }

@@ -209,7 +209,7 @@ func TestChatCompletions_StampsContextTierHeader(t *testing.T) {
 	body := `{"messages":[{"role":"user","content":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(body))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "degrading", w.Header().Get(HeaderContextTier))
@@ -238,7 +238,7 @@ func TestChatCompletions_NoTierHeaderWhenBudgetUnset(t *testing.T) {
 	body := `{"messages":[{"role":"user","content":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(body))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Empty(t, w.Header().Get(HeaderContextTier))

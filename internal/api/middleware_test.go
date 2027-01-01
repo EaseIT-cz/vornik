@@ -452,7 +452,9 @@ func TestAuthMiddleware_CSRF_BasicSameOriginAllowed(t *testing.T) {
 	// "none" was in this list until GitHub #448 (2026-10-21): it is not a
 	// same-origin signal and now needs a matching Origin
 	// (TestCSRFGate_SecFetchSiteNoneNeedsOrigin_Issue448).
-	for _, site := range []string{"same-origin", "same-site"} {
+	// "same-site" was in it until GitHub #1767 (2026-12-31): no token closes it
+	// for a browser that signed in with a key.
+	for _, site := range []string{"same-origin"} {
 		t.Run(site, func(t *testing.T) {
 			reached = false
 			req := newAuthRequest(t, "/api/v1/projects/proj-a/tasks")

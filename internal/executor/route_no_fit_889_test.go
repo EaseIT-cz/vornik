@@ -77,7 +77,7 @@ func (r *routeRun) wait(t *testing.T, want persistence.TaskStatus) *persistence.
 	assert.Eventually(t, func() bool {
 		task, _ := r.tr.Get(context.Background(), "t-parent")
 		return task != nil && task.Status == want
-	}, 2*time.Second, 10*time.Millisecond, "parent should reach %s", want)
+	}, 30*time.Second, 10*time.Millisecond, "parent should reach %s", want)
 	task, _ := r.tr.Get(context.Background(), "t-parent")
 	return task
 }

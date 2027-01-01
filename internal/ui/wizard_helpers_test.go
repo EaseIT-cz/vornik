@@ -56,7 +56,7 @@ func TestWizardGenerate_GETMethodNotAllowed(t *testing.T) {
 
 func TestWizardGenerate_NoRegistryReturns500(t *testing.T) {
 	srv := NewServer()
-	req := httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil))
 	rec := httptest.NewRecorder()
 	srv.WizardGenerate(rec, req, "p1")
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -66,7 +66,7 @@ func TestWizardGenerate_InvalidProjectIDReturns404(t *testing.T) {
 	root := writeSwarmFixture(t)
 	srv, _ := swarmEditServer(t, root)
 	for _, bad := range []string{"", "../etc", "foo/bar"} {
-		req := httptest.NewRequest(http.MethodPost, "/projects/"+bad+"/wizard", nil)
+		req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/"+bad+"/wizard", nil))
 		rec := httptest.NewRecorder()
 		srv.WizardGenerate(rec, req, bad)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "bad id %q should return 404", bad)
@@ -76,7 +76,7 @@ func TestWizardGenerate_InvalidProjectIDReturns404(t *testing.T) {
 func TestWizardGenerate_UnknownProjectReturns404(t *testing.T) {
 	root := writeSwarmFixture(t)
 	srv, _ := swarmEditServer(t, root)
-	req := httptest.NewRequest(http.MethodPost, "/projects/unknown/wizard", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/unknown/wizard", nil))
 	rec := httptest.NewRecorder()
 	srv.WizardGenerate(rec, req, "unknown")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -94,7 +94,7 @@ func TestWizardGenerate_NoBriefReturns400(t *testing.T) {
 		p.Autonomy.Enabled = true
 		p.Autonomy.RequireApproval = false
 	}
-	req := httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil))
 	rec := httptest.NewRecorder()
 	srv.WizardGenerate(rec, req, "p1")
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -106,7 +106,7 @@ func TestWizardGenerate_AutonomyDisabledReturns403(t *testing.T) {
 	root := writeSwarmFixture(t)
 	srv, _ := swarmEditServer(t, root)
 	// fixture has autonomy off — direct request should 403.
-	req := httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/p1/wizard", nil))
 	rec := httptest.NewRecorder()
 	srv.WizardGenerate(rec, req, "p1")
 	// The brief check fires first when Brief is nil, so this will

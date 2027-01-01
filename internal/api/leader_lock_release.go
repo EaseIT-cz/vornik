@@ -128,7 +128,7 @@ func (s *Server) LeaderLockRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req leaderLockReleaseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, defaultJSONBodyLimit)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "BAD_REQUEST", "body must be JSON: {worker_ids | all_orphaned, reason}")
 		return
 	}
@@ -250,10 +250,7 @@ func (s *Server) auditLeaderLockRelease(ctx context.Context, r *http.Request, ro
 		"holder_id": row.HolderID, "epoch": row.Epoch, "expires_at": row.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		"reason": reason, "bulk": bulk,
 	})
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
 		Principal: principal, Source: "api", Action: "leader_lock.release", Target: row.WorkerID,
 		After: string(after), IP: clientIPFromRequest(r), UserAgent: r.UserAgent(),

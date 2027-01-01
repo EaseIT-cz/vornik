@@ -58,6 +58,10 @@ const (
 	// path (#657). Counted beside the skip outcome, so labels do not sum to
 	// files walked.
 	MirrorRetired = "retired"
+	// MirrorKeptOut: a disclosure mark keeps the file out of this project, on
+	// every pass and not only when it is first read (#1316). Counted beside
+	// the outcome, like retired.
+	MirrorKeptOut = "kept_out"
 	MirrorCapped  = "capped"
 	MirrorFailed  = "failed"
 	MirrorNoClone = "no_clone"
@@ -68,6 +72,9 @@ type MirrorProject struct {
 	ProjectID string
 	RepoScope string
 	Paths     []string
+	// IncludeMarked: the project's readers may see the files that disclosure
+	// marks keep from customers, so the marks keep nothing out (#1316).
+	IncludeMarked bool
 }
 
 // MirrorFile is one version the mirror ingests.
@@ -141,24 +148,39 @@ func (s *ProvenanceSweeper) LastMirrors() []MirrorResult {
 // mirrorSkipState remembers, per (project, path), the one blob last read and
 // skipped after its read (never_marked, too_large), so it is not read again
 // (review 385f F1, 87b2 N2). It lives on the sweeper, for the daemon's life.
+type mirrorSkip struct {
+	blob   string
+	marked bool // kept out by a disclosure mark, not by its size
+}
+
 type mirrorSkipState struct {
 	mu   sync.Mutex
-	last map[string]string // project\x00path -> blob
+	last map[string]mirrorSkip // by mirrorSkipKey
 }
 
-func (s *mirrorSkipState) skipped(project, path, blob string) bool {
+func (s *mirrorSkipState) skipped(mp MirrorProject, path, blob string) (skipped, marked bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.last[project+"\x00"+path] == blob
+	last := s.last[mirrorSkipKey(mp, path)]
+	return last.blob == blob, last.marked
 }
 
-func (s *mirrorSkipState) remember(project, path, blob string) {
+func (s *mirrorSkipState) remember(mp MirrorProject, path, blob string, marked bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.last == nil {
-		s.last = map[string]string{}
+		s.last = map[string]mirrorSkip{}
 	}
-	s.last[project+"\x00"+path] = blob
+	s.last[mirrorSkipKey(mp, path)] = mirrorSkip{blob: blob, marked: marked}
+}
+
+// mirrorSkipKey keeps the two settings apart: a file kept out while marked
+// files are off must be read again once they are on (a config reload).
+func mirrorSkipKey(mp MirrorProject, path string) string {
+	if mp.IncludeMarked {
+		return mp.ProjectID + "\x00marked\x00" + path
+	}
+	return mp.ProjectID + "\x00" + path
 }
 
 // MirrorArtifactID derives a version's artifact id from its project, scope,
@@ -311,15 +333,9 @@ func (s *ProvenanceSweeper) mirrorWalk(ctx context.Context, dir, head, prefix st
 	walk(treeID, prefix)
 }
 
-// mirrorOne decides and, when due, ingests one version (M2 steps 3 and 4).
-func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir string, e mirrorEntry, counts map[string]int) string {
-	if !canonicalRepoPath(e.path) {
-		return MirrorNotCanonical
-	}
-	if s.mirrorSkips.skipped(mp.ProjectID, e.path, e.blob) {
-		return MirrorUnchanged
-	}
-	id := MirrorArtifactID(mp.ProjectID, mp.RepoScope, e.path, e.blob)
+// mirrorHeld is the outcome for a version the project already has an answer
+// for, or "" when it is due.
+func (s *ProvenanceSweeper) mirrorHeld(ctx context.Context, mp MirrorProject, id string) string {
 	rec, err := s.Mirror.Provenance(ctx, mp.ProjectID, id)
 	if err != nil {
 		return MirrorFailed
@@ -337,6 +353,24 @@ func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir
 	} else if q {
 		return MirrorQuarantined
 	}
+	return ""
+}
+
+// mirrorOne decides and, when due, ingests one version (M2 steps 3 and 4).
+func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir string, e mirrorEntry, counts map[string]int) string {
+	if !canonicalRepoPath(e.path) {
+		return MirrorNotCanonical
+	}
+	if skipped, marked := s.mirrorSkips.skipped(mp, e.path, e.blob); skipped {
+		if marked {
+			counts[MirrorKeptOut]++
+		}
+		return MirrorUnchanged
+	}
+	id := MirrorArtifactID(mp.ProjectID, mp.RepoScope, e.path, e.blob)
+	if held := s.mirrorHeld(ctx, mp, id); held != "" {
+		return held
+	}
 	if !isHexID(e.blob) {
 		return MirrorFailed
 	}
@@ -345,7 +379,7 @@ func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir
 		return MirrorFailed
 	}
 	if len(content) > mirrorMaxFileBytes {
-		s.mirrorSkips.remember(mp.ProjectID, e.path, e.blob)
+		s.mirrorSkips.remember(mp, e.path, e.blob, false)
 		return MirrorTooLarge
 	}
 	// Fail closed (security review 2026-11-05): an unreadable mark, a never
@@ -359,6 +393,15 @@ func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir
 		keptOut = MirrorNeverMarked
 	case len(exclude) > 0:
 		keptOut = MirrorHasExclusions
+	}
+	if keptOut != "" && mp.IncludeMarked {
+		// An id of its own: with the setting off again, the plain id has no
+		// record, so the file is read, kept out and retired like any other.
+		id = MirrorArtifactID(mp.ProjectID, mp.RepoScope, e.path+"\x00marked", e.blob)
+		if held := s.mirrorHeld(ctx, mp, id); held != "" {
+			return held
+		}
+		keptOut = ""
 	}
 	if keptOut != "" {
 		// A version kept out retires what the project already holds of the
@@ -378,7 +421,8 @@ func (s *ProvenanceSweeper) mirrorOne(ctx context.Context, mp MirrorProject, dir
 					Msg("provenance sweep: mirror retired the chunks of a path its current version keeps out")
 			}
 		}
-		s.mirrorSkips.remember(mp.ProjectID, e.path, e.blob)
+		s.mirrorSkips.remember(mp, e.path, e.blob, true)
+		counts[MirrorKeptOut]++
 		return keptOut
 	}
 	if err := s.Mirror.Ingest(ctx, MirrorFile{ProjectID: mp.ProjectID, RepoScope: mp.RepoScope,

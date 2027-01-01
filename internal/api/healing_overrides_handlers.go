@@ -86,7 +86,7 @@ func (s *Server) AdminHealingOverridesList(w http.ResponseWriter, r *http.Reques
 	}
 	if s.healingOverrideRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing override repository not wired on this deployment")
+			"healing overrides are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	limit := 200
@@ -124,7 +124,7 @@ func (s *Server) AdminHealingOverrideUpsert(w http.ResponseWriter, r *http.Reque
 	}
 	if s.healingOverrideRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing override repository not wired on this deployment")
+			"healing overrides are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	var body HealingOverrideUpsertRequest
@@ -160,7 +160,7 @@ func (s *Server) AdminHealingOverrideUpsert(w http.ResponseWriter, r *http.Reque
 			"threshold_override must be > 0 (stored as relative delta, not percent)")
 		return
 	}
-	principal := APIKeyFromContext(r.Context())
+	principal := RequestPrincipal(r.Context()) // never the key itself (GitHub #1431)
 	if principal == "" {
 		principal = "api"
 	}
@@ -224,7 +224,7 @@ func (s *Server) AdminHealingOverrideDelete(w http.ResponseWriter, r *http.Reque
 	}
 	if s.healingOverrideRepo == nil {
 		respondError(w, http.StatusServiceUnavailable, "BLACKBOX_DISABLED",
-			"workflow-healing override repository not wired on this deployment")
+			"healing overrides are not available on this installation: they need a PostgreSQL database")
 		return
 	}
 	var body HealingOverrideDeleteRequest

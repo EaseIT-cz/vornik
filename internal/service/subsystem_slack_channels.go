@@ -122,6 +122,8 @@ func (s *SlackChannelsSubsystem) Start(ctx context.Context) error {
 			// error text raw; every other turn reads it scrubbed.
 			OperatorView:  ch.OperatorView,
 			TaskPrincipal: ch.TaskPrincipal, // #499
+			MissionTalk:   c.missionTalkForReceiver(),
+			TaskReplies:   c.slackTaskReplies(ch),
 		}
 		s.logger.Info().
 			Str("project_id", project.ID).

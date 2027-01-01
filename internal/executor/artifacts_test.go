@@ -47,6 +47,10 @@ func (r *recordingArtifactStore) StoreFile(ctx context.Context, projectID, execu
 	return r.Store(ctx, projectID, executionID, taskID, name, src.Name())
 }
 
+func (r *recordingArtifactStore) StoreInput(context.Context, string, string, string) (*persistence.Artifact, error) {
+	return nil, errors.New("recordingArtifactStore: StoreInput not implemented in this test")
+}
+
 // Retrieve satisfies the wider ArtifactStore interface that gained
 // a read method when the executor started routing memory-ingest
 // reads through the backend-aware Store. Tests in this file don't
@@ -67,7 +71,7 @@ func TestRecordLLMUsageFromResult(t *testing.T) {
 		m := NewMetrics(registry)
 		e := &Executor{metrics: m, logger: zerolog.Nop()}
 
-		body := []byte(`{"usage":{"prompt_tokens":1200,"completion_tokens":450,"cache_creation_tokens":100,"cache_read_tokens":800,"iterations":7}}`)
+		body := []byte(`{"usage":{"prompt_tokens":1200,"completion_tokens":450,"cache_creation_tokens":100,"cache_read_tokens":800,"prompt_tokens_exclude_cache":true,"iterations":7}}`)
 		e.recordLLMUsageFromResult(context.Background(), task, exec, "step_1", "coder", "qwen-coder", body)
 
 		assert.Equal(t, 1200.0, testutil.ToFloat64(m.LLMTokensTotal.WithLabelValues("p1", "coder", "qwen-coder", "prompt")))
@@ -138,7 +142,7 @@ models:
 
 		e := &Executor{metrics: m, pricing: table, logger: zerolog.Nop(),
 			spend: llmspend.New(repo, table, persistence.TaskLLMUsageSourceWorkflowStep, "worker")}
-		body := []byte(`{"usage":{"prompt_tokens":1000000,"completion_tokens":500000,"cache_creation_tokens":100000,"cache_read_tokens":200000,"iterations":3}}`)
+		body := []byte(`{"usage":{"prompt_tokens":1000000,"completion_tokens":500000,"cache_creation_tokens":100000,"cache_read_tokens":200000,"prompt_tokens_exclude_cache":true,"iterations":3}}`)
 		e.recordLLMUsageFromResult(context.Background(), task, exec, "step_42", "coder", "qwen-coder", body)
 
 		require.Len(t, repo.rows, 1)

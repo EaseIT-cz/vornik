@@ -110,6 +110,7 @@ type Service struct {
 	revokeMu       sync.Mutex
 	afterLiveCount func()
 	mu             sync.RWMutex
+	previews       PreviewPages // GitHub #992; nil: none offered
 	effects        map[string]Effect
 	onReject       map[string]func(ctx context.Context, r persistence.AgentApprovalRequestRow)
 	terminal       map[string][]TerminalObserver
@@ -131,6 +132,8 @@ type Service struct {
 	// Standing approvals page (broker write-actions design, tier 2).
 	offers   map[string]GrantOfferFunc
 	standing StandingPages
+	// schedules backs the Scheduled runs page (schedules.go, GitHub #1155).
+	schedules SchedulePages
 	// memory backs the memory page (LLD 22, "Memory the user can see").
 	memory MemoryView
 	// connectors backs the connector pages (GitHub #314; connectors.go).
@@ -274,8 +277,10 @@ func (s *Service) notifyTerminal(ctx context.Context, r persistence.AgentApprova
 // P4.2). It decides the request itself (Decide, then store), so entering
 // the value is the approval. It returns ErrNotDecidable when the decision
 // was refused (nothing stored), or ErrValueNotStored when the request was
-// approved but the value could not be kept.
-type ValueEntry func(ctx context.Context, d *Device, r persistence.AgentApprovalRequestRow, shownSHA string, value []byte) error
+// approved but the value could not be kept. paused is how many standing
+// approvals are paused by it, also when the value was not stored; the page
+// reports it.
+type ValueEntry func(ctx context.Context, d *Device, r persistence.AgentApprovalRequestRow, shownSHA string, value []byte) (paused int, err error)
 
 // ErrValueNotStored means a value-entry request was approved, but its value
 // was not stored; the request records why and the agent asks again.
@@ -288,16 +293,25 @@ const MaxValueBytes = 16 << 10
 // Description is what the approval page shows first for a request (design
 // §18.7 of the agent-administered design): a plain summary and a risk level
 // with its reasons, produced by the requester from the approved document,
-// never by an LLM or the requesting agent.
+// never by an LLM or the requesting agent (CallerText alone is its text).
 type Description struct {
 	Summary string
 	Level   string
 	Reasons []string
+	// CallerText is the requester's own text, shown marked as not checked.
+	// It never goes into a Sentence, which is pushed as Vornik's (#1737).
+	CallerText []CallerText
 	// Group, when set, puts the request with the others of the same group
 	// (for writes: the task that drafted them) so they are reviewed together
 	// and decided in one pass (approval fatigue, tier 1). GroupTitle names
 	// the group on the list. Only [a-z0-9_] in Group.
 	Group, GroupTitle string
+}
+
+// CallerText is one text of the requester and Vornik's words for what it is.
+type CallerText struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
 }
 
 // Describer reads a request of one kind and returns its Description, or nil
@@ -399,9 +413,24 @@ func (s *Service) FileRequest(ctx context.Context, r persistence.AgentApprovalRe
 	if err := s.repo.CreateRequest(ctx, r); err != nil {
 		return err
 	}
+	s.pushRequest(ctx, r)
+	return nil
+}
+
+// FileRequestCapped is FileRequest within limit, which counts the requests of
+// r's namespace and kind (persistence.ErrApprovalCapPending and
+// ErrApprovalCapRecent). Over it nothing is stored or pushed.
+func (s *Service) FileRequestCapped(ctx context.Context, r persistence.AgentApprovalRequestRow, limit persistence.ApprovalCap) error {
+	if err := s.repo.CreateRequestCapped(ctx, r, limit, s.now()); err != nil {
+		return err
+	}
+	s.pushRequest(ctx, r)
+	return nil
+}
+
+func (s *Service) pushRequest(ctx context.Context, r persistence.AgentApprovalRequestRow) {
 	s.push(ctx, "Vornik: your assistant is asking for approval",
 		fmt.Sprintf("%s\nReview it on your approver device: %s/ui/approve/%s\n%s", r.Sentence, s.origin, r.ID, browserLine))
-	return nil
 }
 
 // FileRequestBatch files several requests that belong together (the writes

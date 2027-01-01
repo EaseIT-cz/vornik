@@ -23,13 +23,15 @@ func IsDaemonBrokerTool(tool string) bool {
 // closeIssueItemSchema is the daemon's schema for one forge.close_issue batch
 // item. The comment is model-drafted from untrusted issue text, so it is the
 // one x-untrusted leaf, and short: 20 items must fit the 32 KiB file ceiling.
+// repo may be a GitLab project in nested groups (GitHub #1137);
+// ForgeIssueRepoAllowed holds a GitHub project to owner/repo.
 func closeIssueItemSchema() map[string]any {
 	return map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"required":             []any{"repo", "issue", "reason", "comment"},
 		"properties": map[string]any{
-			"repo":         map[string]any{"type": "string", "pattern": `^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`, "maxLength": 256},
+			"repo":         map[string]any{"type": "string", "pattern": `^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*){1,20}$`, "maxLength": 256},
 			"issue":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100000000},
 			"reason":       map[string]any{"enum": []any{"completed", "not_planned", "duplicate"}},
 			"duplicate_of": map[string]any{"type": "integer", "minimum": 1, "maximum": 100000000},

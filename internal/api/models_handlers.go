@@ -62,7 +62,8 @@ type modelEntry struct {
 // sorted by provider then ID) so a CLI can render a single table
 // without re-stitching. Errors mirrors chat.ListModelsResult.Errors —
 // keys are sub-provider names whose ListModels failed; the rest of
-// the response is unaffected.
+// the response is unaffected. The error texts and PricingPath are for an
+// operator only (GitHub #1740).
 type modelsResponse struct {
 	Models      []modelEntry      `json:"models"`
 	Errors      map[string]string `json:"errors,omitempty"`
@@ -177,15 +178,30 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, narrow bool)
 		return
 	}
 
-	resp := modelsResponse{
-		Models:      flat,
-		Errors:      result.Errors,
-		PricingPath: s.pricingPath,
+	// GitHub #1740: a provider's error quotes its address or its reply, and the
+	// price list's path is the host's. Only who may read the operator view of
+	// error text gets them.
+	resp := modelsResponse{Models: flat, Errors: result.Errors, PricingPath: s.pricingPath}
+	if s.errorTextAccess(r) != ErrorTextOperator {
+		resp.Errors, resp.PricingPath = withheldModelErrors(result.Errors), ""
 	}
 
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		s.logger.Warn().Err(err).Msg("models endpoint: response encode failed")
 	}
+}
+
+// modelListFailedText is what a caller other than an operator reads for a
+// provider whose list failed (GitHub #1740).
+const modelListFailedText = "this provider's models could not be listed; an administrator can see why"
+
+// withheldModelErrors keeps which providers failed and drops why.
+func withheldModelErrors(errs map[string]string) map[string]string {
+	out := make(map[string]string, len(errs))
+	for provider := range errs {
+		out[provider] = modelListFailedText
+	}
+	return out
 }
 
 // clientListsProvider reports whether the client model lists show provider:

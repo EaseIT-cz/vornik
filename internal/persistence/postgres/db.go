@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"syscall"
 	"time"
 
@@ -86,25 +85,13 @@ func DefaultConfig() Config {
 func (c Config) DSN() string {
 	return fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		escapeDSNValue(c.Host),
+		persistence.EscapeDSNValue(c.Host),
 		c.Port,
-		escapeDSNValue(c.User),
-		escapeDSNValue(c.Password),
-		escapeDSNValue(c.Database),
-		escapeDSNValue(c.SSLMode),
+		persistence.EscapeDSNValue(c.User),
+		persistence.EscapeDSNValue(c.Password),
+		persistence.EscapeDSNValue(c.Database),
+		persistence.EscapeDSNValue(c.SSLMode),
 	)
-}
-
-func escapeDSNValue(value string) string {
-	if value == "" {
-		return "''"
-	}
-	if !strings.ContainsAny(value, " \t\r\n'\\") {
-		return value
-	}
-	escaped := strings.ReplaceAll(value, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
-	return "'" + escaped + "'"
 }
 
 // DB wraps the PostgreSQL database connection with migration support.

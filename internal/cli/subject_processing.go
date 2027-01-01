@@ -26,6 +26,7 @@ var routerKinds = []struct{ kind, key string }{
 	{"ollama_cloud", "chat.router.ollama_cloud"},
 	{"bedrock", "chat.router.bedrock"},
 	{"claude-subscription", "chat.router.claude_subscription"},
+	{"anthropic", "chat.router.anthropic"},
 	{"codex-subscription", "chat.router.codex_subscription"},
 	{"claude-cli", "chat.router.claude_cli"},
 	{"codex-cli", "chat.router.codex_cli"},
@@ -45,6 +46,8 @@ func routerKindEnabled(r config.ChatRouterConfig, kind string) bool {
 		return r.Bedrock.Enabled
 	case "claude-subscription":
 		return r.ClaudeSubscription.Enabled
+	case "anthropic":
+		return r.Anthropic.Enabled
 	case "codex-subscription":
 		return r.CodexSubscription.Enabled
 	case "claude-cli":
@@ -70,6 +73,10 @@ func subjectRecipients(cfg *config.Config) []datasubject.Recipient {
 				}
 				endpoint, cli, ok := chat.RouterSubEndpoint(cfg.Chat, k.kind)
 				out = append(out, modelRecipient(k.kind, k.key, endpoint, cli, ok, routerRegion(cfg.Chat.Router, k.kind)))
+			}
+			for _, name := range cfg.Chat.Router.EndpointNames() { // GitHub #819
+				endpoint, cli, ok := chat.RouterSubEndpoint(cfg.Chat, config.EndpointKind(name))
+				out = append(out, modelRecipient(config.EndpointKind(name), config.EndpointPath(name), endpoint, cli, ok, ""))
 			}
 		case "claude-cli", "codex-cli":
 			out = append(out, modelRecipient(provider, "chat.provider", "", true, true, ""))
@@ -177,7 +184,7 @@ func subjectRetention(cfg *config.Config) datasubject.RetentionStatement {
 	// second value is the upgrade-dump policy, which holds no personal data
 	// window.
 	floor, floorWarning := retention.ResolveToolAuditFloor(rc.ToolAuditFloorDays, rc.ToolAuditFloorOverride, rc.ToolAuditFloorOverrideBasis)
-	p := retention.Resolve("", retention.Policy{}, retention.DefaultsFromConfig(rc, floor, ""))
+	p := retention.Resolve("", retention.Policy{}, retention.DefaultsFromConfig(rc, floor))
 	g, _ := retention.GlobalFromConfig(rc)
 
 	st := datasubject.RetentionStatement{
@@ -212,7 +219,7 @@ func subjectRetention(cfg *config.Config) datasubject.RetentionStatement {
 	add("uploaded and produced files", []string{"artifacts"}, "artifacts_days", rc.ArtifactsDays, p.ArtifactsDays, false)
 	add("task messages, beyond removal with their task", []string{"task_messages"}, "task_messages_days", rc.TaskMessagesDays, p.TaskMessagesDays, true)
 	add("chat messages", []string{"chat_audit_log"}, "chat_audit_days", rc.ChatAuditDays, p.ChatAuditDays, false)
-	add("tool calls, memory searches and autonomy proposals", []string{"tool_audit_log", "memory_retrieval_audit", "autonomy_evaluations"},
+	add("tool calls and their safety checks, memory searches and autonomy proposals", []string{"tool_audit_log", "intent_verdicts", "memory_retrieval_audit", "autonomy_evaluations"},
 		"tool_audit_days", rc.ToolAuditDays, p.ToolAuditDays, false)
 	if floorWarning != "" {
 		for i := range st.Windows {
@@ -234,6 +241,16 @@ func subjectRetention(cfg *config.Config) datasubject.RetentionStatement {
 		g.EffectiveProjectGistsDays(), false)
 	add("ratings of task output", []string{"execution_ratings"}, "execution_ratings_days", rc.ExecutionRatingsDays,
 		g.EffectiveExecutionRatingsDays(), false)
+
+	st.Windows = append(st.Windows, datasubject.RetentionWindow{Data: "open questions whether to save a chat note for everyone",
+		Tables: []string{"chat_memory_write_confirmations"}, Days: 1, Source: datasubject.WindowDefault,
+		Period: "deleted 1 day after the question expired, which is 15 minutes after it was asked; no setting changes this"})
+	audit := fmt.Sprintf("deleted %d days after you allowed it", retention.ChatMemoryAuditDays)
+	if !rc.Enabled {
+		audit = "kept: the retention sweeper is off (retention.enabled: false), so its fixed period is not applied"
+	}
+	st.Windows = append(st.Windows, datasubject.RetentionWindow{Data: "records of who allowed a chat note to be saved for everyone",
+		Tables: []string{"chat_memory_write_audit"}, Days: retention.ChatMemoryAuditDays, Source: datasubject.WindowDefault, Period: audit})
 
 	// ropa.md §7: data with no window.
 	for _, w := range []datasubject.RetentionWindow{

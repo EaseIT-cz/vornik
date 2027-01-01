@@ -165,9 +165,13 @@ type MetricsSource interface {
 
 // TuneWorker is the leader-gated failed-rate detector.
 type TuneWorker struct {
-	Proposals persistence.ProposalRepository
-	Metrics   MetricsSource
-	Interval  time.Duration
+	// ReclaimLatencies reads the runs a timeout REDUCTION is judged by, over a
+	// longer window than the hourly signals: a slow run is rare by nature
+	// (GitHub #1538). Nil uses Metrics.StepLatencies.
+	ReclaimLatencies func(ctx context.Context) ([]StepLatencySample, error)
+	Proposals        persistence.ProposalRepository
+	Metrics          MetricsSource
+	Interval         time.Duration
 
 	// Threshold is the failed-rate at/above which a project is "breaching"
 	// (default 0.5). LatencyThresholdSeconds is the execution p95 at/above
@@ -571,6 +575,38 @@ func (w *TuneWorker) scanStaleProposals(ctx context.Context) {
 	}
 }
 
+// mergeStepSamples folds the samples of one workflow step into one. A step's
+// timeout is a line of a shared file and binds every project, role and model
+// that runs it, so a reduction needs the evidence of all of them (GitHub #1538:
+// 45 minutes became 188 s from one project's runs). The slowest p95 and the
+// slowest run count, degraded runs add up, and the project with the most runs
+// files the proposal.
+func mergeStepSamples(samples []StepLatencySample) []StepLatencySample {
+	at := map[WorkflowStepKey]int{}
+	var out []StepLatencySample
+	most := map[WorkflowStepKey]int{}
+	for _, st := range samples {
+		key := WorkflowStepKey{Workflow: st.Workflow, Step: st.Step}
+		i, seen := at[key]
+		if !seen {
+			at[key], most[key] = len(out), st.Count
+			out = append(out, st)
+			continue
+		}
+		m := &out[i]
+		if st.Count > most[key] {
+			most[key] = st.Count
+			m.Project, m.Role, m.Model = st.Project, st.Role, st.Model
+		}
+		m.P95Seconds = max(m.P95Seconds, st.P95Seconds)
+		m.MaxSeconds = max(m.MaxSeconds, st.MaxSeconds)
+		m.Count += st.Count
+		m.DegradedCount += st.DegradedCount
+		m.TimeoutCount += st.TimeoutCount
+	}
+	return out
+}
+
 // scanTimeoutReclaim is the reclaim-capacity counterpart to scanLatency:
 // per (workflow, step) it proposes LOWERING an over-provisioned step
 // timeout when observed p95 sits well below the configured value
@@ -586,14 +622,18 @@ func (w *TuneWorker) scanTimeoutReclaim(ctx context.Context) {
 	if w.reclaimStreaks == nil {
 		w.reclaimStreaks = map[WorkflowStepKey]int{}
 	}
-	steps, err := w.Metrics.StepLatencies(ctx)
+	read := w.ReclaimLatencies
+	if read == nil {
+		read = w.Metrics.StepLatencies
+	}
+	samples, err := read(ctx)
 	if err != nil {
 		w.Logger.Warn().Err(err).Msg("tune: failed to read step-latency metrics for reclaim")
 		return
 	}
 	seen := map[WorkflowStepKey]bool{}
-	for _, st := range steps {
-		key := WorkflowStepKey{Project: st.Project, Workflow: st.Workflow, Step: st.Step}
+	for _, st := range mergeStepSamples(samples) {
+		key := WorkflowStepKey{Workflow: st.Workflow, Step: st.Step}
 		current, explicit, cerr := w.Actionize.CurrentStepTimeout(st.Workflow, st.Step)
 		if cerr != nil || !explicit {
 			continue // no timeout to reclaim, or workflow unreadable
@@ -1255,7 +1295,7 @@ func fileRenderedProposal(ctx context.Context, proposals persistence.ProposalRep
 		if rc.BlastRadius != "" {
 			p.BlastRadius = rc.BlastRadius
 		}
-		if merged, merr := mergeChangeEvidence(evidence, rc); merr == nil {
+		if merged, merr := MergeChangeEvidence(evidence, rc); merr == nil {
 			p.Evidence = merged
 		} else {
 			logger.Warn().Err(merr).Str("project", project).Msg("control-plane: evidence merge failed; filing informational")
@@ -1270,9 +1310,9 @@ func fileRenderedProposal(ctx context.Context, proposals persistence.ProposalRep
 		Bool("applyable", rc != nil).Msg("control-plane: raised DRAFT proposal")
 }
 
-// mergeChangeEvidence folds {"base_hash": …, "change": {…}} into the
+// MergeChangeEvidence folds {"base_hash": …, "change": {…}} into the
 // signal's evidence JSON object.
-func mergeChangeEvidence(evidence string, rc *RenderedChange) (string, error) {
+func MergeChangeEvidence(evidence string, rc *RenderedChange) (string, error) {
 	m := map[string]any{}
 	if strings.TrimSpace(evidence) != "" {
 		if err := json.Unmarshal([]byte(evidence), &m); err != nil {

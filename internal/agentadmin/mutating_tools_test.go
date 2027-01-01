@@ -33,10 +33,10 @@ func TestAddMCPServer_WithholdsWhatTheClassifierCallsMutating(t *testing.T) {
 	if strings.Join(c.Withheld, ",") != "gmail_create_draft" {
 		t.Fatalf("withheld %v", c.Withheld)
 	}
-	if !strings.Contains(c.Sentence, "these 1 read tools: search_messages. It also offers 1 tools that change things, which are not included: gmail_create_draft.") {
+	if !strings.Contains(c.Sentence, "these 1 read tools: search_messages. It also offers 1 tools that Vornik cannot tell only read, so they count as changes and are not included: gmail_create_draft.") {
 		t.Fatalf("sentence: %s", c.Sentence)
 	}
-	if c.Plain == nil || !strings.Contains(c.Plain.Summary, "tools that change things; those are not included") {
+	if c.Plain == nil || !strings.Contains(c.Plain.Summary, "tools that may change things; those are not included") {
 		t.Fatalf("plain: %+v", c.Plain)
 	}
 	tr.apply(c)
@@ -48,7 +48,7 @@ func TestAddMCPServer_WithholdsWhatTheClassifierCallsMutating(t *testing.T) {
 	tr2 := commsTree(t)
 	tr2.advert[mailURL] = []string{"search_messages"}
 	c = tr2.render(VerbAddMCPServer, AddMCPServerInput{Project: "comms", Name: "mail", URL: mailURL, Auth: MCPAuthInput{Mode: "none"}})
-	if strings.Contains(c.Sentence, "change things") || strings.Contains(c.Plain.Summary, "change things") || c.Withheld != nil {
+	if strings.Contains(c.Sentence, "cannot tell") || strings.Contains(c.Plain.Summary, "change things") || c.Withheld != nil {
 		t.Fatalf("a clean server is said to change things: %s / %s", c.Sentence, c.Plain.Summary)
 	}
 }
@@ -61,7 +61,7 @@ func TestAddMCPServer_NoVerdictWithholdsEverything(t *testing.T) {
 	tr.reads = map[string][]string{}
 	c := tr.render(VerbAddMCPServer, AddMCPServerInput{Project: "comms", Name: "mail", URL: mailURL, Auth: MCPAuthInput{Mode: "none"}})
 	tr.mustClass(c, Refused)
-	for _, want := range []string{"only tools that change things", "gmail_create_draft, search_messages", "write_tools"} {
+	for _, want := range []string{"no tool that Vornik can tell only reads", "gmail_create_draft, search_messages", "write_tools"} {
 		if !strings.Contains(c.Reason, want) {
 			t.Errorf("reason lacks %q: %s", want, c.Reason)
 		}
@@ -90,10 +90,10 @@ func TestApproveServerTools_WithholdsWhatTheClassifierCallsMutating(t *testing.T
 	if got := strings.Join(c.Grant.Integrations[0].Read, ","); got != "get_balance" {
 		t.Fatalf("read %s", got)
 	}
-	if strings.Join(c.Withheld, ",") != "transfer_money" || !strings.Contains(c.Sentence, "which are not included: transfer_money") {
+	if strings.Join(c.Withheld, ",") != "transfer_money" || !strings.Contains(c.Sentence, "are not included: transfer_money") {
 		t.Fatalf("withheld %v sentence %s", c.Withheld, c.Sentence)
 	}
-	if !strings.Contains(c.Plain.Summary, "tools that change things") {
+	if !strings.Contains(c.Plain.Summary, "tools that may change things") {
 		t.Fatalf("plain: %s", c.Plain.Summary)
 	}
 
@@ -122,7 +122,7 @@ func TestInstallRecipe_RefusesADeclaredReadTheListingCallsMutating(t *testing.T)
 	tr.reads = map[string][]string{probeURL: {"look", "other", "scan"}}
 	c := tr.render(VerbInstallRecipe, probeInstall(nil))
 	tr.mustClass(c, Refused)
-	if !strings.Contains(c.Reason, "offers peek as a tool that changes things; this recipe only reads") {
+	if !strings.Contains(c.Reason, "offers peek, and Vornik cannot tell that it only reads; this recipe only reads") {
 		t.Fatalf("reason: %s", c.Reason)
 	}
 	// Control: the same listing judging both reads installs.
@@ -136,7 +136,7 @@ func TestApproveServerTools_RecipeDeclaredMutatingIsRefused(t *testing.T) {
 	c := tr.render(VerbApproveServerTools, ApproveServerToolsInput{Project: "hermes--personal", Server: "mail",
 		Tools: []string{"gmail_get", "gmail_search", "gmail_send"}, Reads: []string{"gmail_search"}})
 	tr.mustClass(c, Refused)
-	if strings.Join(c.Withheld, ",") != "gmail_get" || !strings.Contains(c.Reason, "gmail_get as tools that change things") {
+	if strings.Join(c.Withheld, ",") != "gmail_get" || !strings.Contains(c.Reason, "gmail_get, and Vornik cannot tell that it only reads") {
 		t.Fatalf("withheld %v reason %s", c.Withheld, c.Reason)
 	}
 }
@@ -153,7 +153,7 @@ func TestInstallRecipe_UpgradeRefusesAnAddedReadTheListingCallsMutating(t *testi
 	tr.reads = map[string][]string{probeURL: {"look", "other", "peek"}}
 	c := tr.render(VerbInstallRecipe, probeInstall(nil))
 	tr.mustClass(c, Refused)
-	if !strings.Contains(c.Reason, "offers scan as a tool that changes things") {
+	if !strings.Contains(c.Reason, "offers scan, and Vornik cannot tell that it only reads") {
 		t.Fatalf("reason: %s", c.Reason)
 	}
 	// Control: the listing calls scan a read.

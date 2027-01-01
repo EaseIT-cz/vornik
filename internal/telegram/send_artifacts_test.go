@@ -64,7 +64,7 @@ func TestSendArtifactsToWatchers_SendsToEachWatcher(t *testing.T) {
 			return []*persistence.Artifact{
 				{Name: "deliverable.md", StoragePath: out1Path, ArtifactClass: persistence.ArtifactClassOutput},
 				{Name: "summary.txt", StoragePath: out2Path, ArtifactClass: persistence.ArtifactClassOutput},
-				{Name: "step-response.md", StoragePath: respPath, ArtifactClass: persistence.ArtifactClassOutput},
+				{Name: "step-response-20261225-ab12.md", StoragePath: respPath, ArtifactClass: persistence.ArtifactClassOutput},
 				{Name: "junk.txt", StoragePath: respPath, ArtifactClass: persistence.ArtifactClassInput},
 			}, nil
 		},
@@ -110,7 +110,11 @@ func TestSendArtifactsToWatchers_SendDocumentErrorContinues(t *testing.T) {
 	}
 
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") { // names the unsent file, #1424
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
 		n := hits.Add(1)
 		if n == 1 {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -134,8 +138,7 @@ func TestSendArtifactsToWatchers_SendDocumentErrorContinues(t *testing.T) {
 	}
 }
 
-// helper that wraps errors.New without importing it (avoids
-// shadowing the local sanitizeTelegramError test rig).
+// errors_New is errors.New without the import.
 func errors_New(msg string) error {
 	return &simpleErr{msg: msg}
 }

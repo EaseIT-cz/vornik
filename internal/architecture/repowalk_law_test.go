@@ -48,9 +48,12 @@ var repoWalkExempt = map[string]struct {
 	"internal/api/cursor_companion_plugin_test.go:TestCursorBundle_NamesNoPrefixedTool": {1, "content: walks the Cursor plugin bundle; its .cursor-plugin directory is shipped content"},
 
 	"internal/architecture/test_env_law_test.go:TestTestEnvLaw_SentinelDataDirUntouchedByServiceTests":               {1, "temp: lists what a run left in its own sentinel data directory"},
+	"test/e2e/journeys/upgrade_test.go:artifactText":                                                                 {1, "temp: finds a task's file in the test installation's own artifact folder"},
+	"internal/service/agentadmin_preview_992_test.go:files992":                                                       {1, "temp: lists what a preview left in the test's own configuration and data directories"},
 	"cmd/vornik-enterprise/provision_561_test.go:treeState":                                                          {1, "temp: lists what provision left in the test's own config directory"},
 	"internal/cli/agent_connect_generic_test.go:TestAgentConnectGeneric_PrintsEntryAndWritesNoFile":                  {1, "temp: lists every file the command wrote under the test's HOME"},
 	"internal/cli/agent_connect_test.go:TestAgentConnect_RoundTrip":                                                  {1, "temp: searches the test's HOME for the key"},
+	"internal/cli/backup_export_workspaces_1669_test.go:TestStageWorkspaces_OnlyAnExportLeavesCredentialsOut_1669":   {1, "temp: searches the test's own staging folder for the planted token"},
 	"internal/cli/companion_desktop_589_test.go:TestCompanionConnect_589_ClaudeDesktop":                              {1, "temp: searches the test's HOME for the companion key"},
 	"internal/cli/companion_cursor_621_test.go:TestCompanionConnectCursor_621_InstallsThePlugin":                     {1, "temp: searches the test's HOME for the companion key; .cursor and .config hold what connect wrote"},
 	"internal/cli/companion_opencode_841_test.go:TestCompanionConnectOpenCode_841_InstallsTheBundle":                 {1, "temp: searches the test's HOME for the companion key; .config/opencode holds what connect wrote"},
@@ -62,9 +65,12 @@ var repoWalkExempt = map[string]struct {
 	"internal/projectdoctor/secret_agent_refusal_test.go:TestAgentCredential_NeverReachesTheFlatEnvironment":         {1, "temp: searches the test's secrets directory for the canary"},
 	"internal/service/agentadmin_credentials_test.go:TestAgentAdmin_CredentialSlotEndToEnd":                          {1, "temp: searches the test's config directory for the canary"},
 	"internal/service/agentadmin_oauth_test.go:TestAgentAdmin_OAuthServerConnectedFromThePhone":                      {1, "temp: searches the test's config directory for the token canaries"},
+	"test/e2e/journeys/backup_test.go:files":                                                                         {1, "temp: digests each file of the test installation's own folders, dot-directories included"},
+	"test/e2e/journeys/two_people_raid_test.go:town.rows":                                                            {1, "temp: lists the files of the test's own daemon"},
 	"test/e2e/hermes/accounts_lane_test.go:accountsWithoutScopedKey":                                                 {1, "temp: copies a lane HOME (its dot-directories are the harness configs) without the key file"},
 	"test/e2e/hermes/agentadmin_lane_test.go:withoutKeys":                                                            {1, "temp: copies a lane HOME (its dot-directories are the harness configs) without key files"},
 	"test/e2e/hermes/agentadmin_lane_test.go:dirContains":                                                            {1, "temp: searches a lane directory, dot-directories included, for a needle"},
+	"test/e2e/journeys/erase_test.go:eraseSearch":                                                                    {1, "temp: searches the test daemon's own folder, dot-files included, for an erased person"},
 	"test/e2e/hermes/recipes_lane_test.go:assertLoopbackOnly":                                                        {1, "temp: reads the lane's own generated project configs"},
 }
 

@@ -57,7 +57,7 @@ func TestSurplusIDRelocatesFromExtraCaseCountToTheCounter(t *testing.T) {
 	if msg == "" {
 		t.Fatal("the backstop admitted a surplus id; nothing was intercepted")
 	}
-	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[1].id"); got != 1 {
+	if got := counterValue(t, e.metrics.OutputEnumViolationTotal, "tester", "testing.cases[].id"); got != 1 {
 		t.Fatalf("violation counter = %v, want 1 — the signal must land in its new home", got)
 	}
 

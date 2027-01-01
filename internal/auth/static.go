@@ -69,7 +69,8 @@ func (b *StaticKeysBackend) Authenticate(_ context.Context, cred Credential) (*I
 	// a dozen entries in practice. For larger sets the stored side
 	// can be pre-hashed at construction — same trade-off documented
 	// on lookupAPIKey.
-	presentedHash := []byte(apikey.Hash(cred.BearerToken))
+	presented := apikey.Hash(cred.BearerToken)
+	presentedHash := []byte(presented)
 	var matchedProjects []string
 	matched := false
 	for k, v := range b.Keys {
@@ -82,36 +83,12 @@ func (b *StaticKeysBackend) Authenticate(_ context.Context, cred Credential) (*I
 		// No opinion — let the next backend try.
 		return nil, ErrNoCredential
 	}
-	// Match found. Subject is a short fingerprint so audit rows
-	// can identify which static key landed the request without
-	// exposing the raw key in logs.
-	subject := "static:" + fingerprintForLog(cred.BearerToken)
+	// The subject is stored and logged, so it holds no character of the key:
+	// the first 16 hex digits of its hash, as config.KeyHashID (GitHub #1431).
+	subject := "static:" + presented[:16]
 	return &Identity{
 		Subject:     subject,
 		Projects:    matchedProjects,
 		DisplayName: subject,
 	}, nil
-}
-
-// fingerprintForLog returns a short stable identifier derived
-// from the first 6 + last 4 chars of the token — enough for
-// operators to tell two configured keys apart in audit rows
-// without leaking the secret. Short keys collapse to "short:N"
-// where N is the length, so a misconfigured 4-char key still
-// has a distinct (but obviously bad) fingerprint.
-func fingerprintForLog(s string) string {
-	if len(s) < 12 {
-		return shortFingerprint(s)
-	}
-	return s[:6] + "…" + s[len(s)-4:]
-}
-
-func shortFingerprint(s string) string {
-	if s == "" {
-		return "empty"
-	}
-	if len(s) <= 4 {
-		return "short:" + s
-	}
-	return "short:" + s[:2] + "…"
 }

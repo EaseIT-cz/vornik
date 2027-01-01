@@ -37,8 +37,11 @@ type Metrics struct {
 	// failed) or chunk_failures (chunks failed) — GitHub #369, §S8.11 7f.
 	CircuitTrippedTotal *prometheus.CounterVec
 	// SkippedTotal counts a graph write that failed and was skipped, by
-	// reason (alias_add_failed) — GitHub #369, §S8.11 6e.
+	// reason (alias_add_failed, edge_properties_invalid) — GitHub #369, §S8.11 6e.
 	SkippedTotal *prometheus.CounterVec
+	// MentionsWithoutSpanTotal counts mentions the extractor gave no usable
+	// place in the text for (GitHub #1499).
+	MentionsWithoutSpanTotal prometheus.Counter
 
 	// Per-stage token attribution for cost dashboards. Labels:
 	// stage (extractor|resolver|relationship|validator), kind
@@ -152,9 +155,17 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 				Namespace: graphNamespace,
 				Subsystem: graphSubsystem,
 				Name:      "skipped_total",
-				Help:      "Graph writes that failed and were skipped, by reason (alias_add_failed).",
+				Help:      "Graph writes that failed and were skipped, by reason: alias_add_failed (the alias is lost, the match stands), edge_properties_invalid (the edge is kept without them).",
 			},
 			[]string{"reason"},
+		),
+		MentionsWithoutSpanTotal: promauto.With(reg).NewCounter(
+			prometheus.CounterOpts{
+				Namespace: graphNamespace,
+				Subsystem: graphSubsystem,
+				Name:      "mentions_without_span_total",
+				Help:      "Mentions recorded without a usable place in the text. A steady rise means the extractor model returns no offsets.",
+			},
 		),
 		StageTokensTotal: promauto.With(reg).NewCounterVec(
 			prometheus.CounterOpts{
@@ -230,7 +241,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 				Namespace: graphNamespace,
 				Subsystem: graphSubsystem,
 				Name:      "chunks_pending",
-				Help:      "Chunks still flagged needs_graph_extraction = TRUE.",
+				Help:      "Chunks the worker has still to read. Replaced and refuted text is not read and not counted.",
 			},
 		),
 		ChunksDone: promauto.With(reg).NewGauge(

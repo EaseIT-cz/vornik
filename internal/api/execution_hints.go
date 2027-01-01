@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/rs/zerolog"
+
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // ExecutionHintRequest is the body shape for POST
@@ -28,7 +32,8 @@ type ExecutionHintResponse struct {
 	Content     string `json:"content"`
 }
 
-const maxHintContentBytes = 4096
+// MaxHintBytes is the longest hint.
+const MaxHintBytes = 4096
 
 // ExecutionHintCreate handles POST
 // /api/v1/executions/{executionId}/hints. The body carries an
@@ -64,23 +69,8 @@ func (s *Server) ExecutionHintCreate(w http.ResponseWriter, r *http.Request, exe
 
 	// Scope check before reading the body so an unauthorised
 	// caller can't probe content sizes.
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		s.logger.Error().Err(err).Str("executionId", executionID).
-			Msg("hint create: failed to load execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load execution")
-		return
-	}
-	if exec == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	exec, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
 
@@ -95,7 +85,7 @@ func (s *Server) ExecutionHintCreate(w http.ResponseWriter, r *http.Request, exe
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "content is required")
 		return
 	}
-	if len(body.Content) > maxHintContentBytes {
+	if len(body.Content) > MaxHintBytes {
 		respondError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE",
 			"hint content exceeds 4 KiB")
 		return
@@ -170,21 +160,8 @@ func (s *Server) ExecutionHintList(w http.ResponseWriter, r *http.Request, execu
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Execution repository not available")
 		return
 	}
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load execution")
-		return
-	}
-	if exec == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-		return
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	exec, ok := s.executionForCaller(w, r, executionID)
+	if !ok {
 		return
 	}
 	// Include task-scoped hints (which carry across retries), not
@@ -251,7 +228,7 @@ func (s *Server) TaskHintCreate(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 	if !requestAllowsProject(r, task.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+		taskNotFound(w)
 		return
 	}
 
@@ -266,41 +243,17 @@ func (s *Server) TaskHintCreate(w http.ResponseWriter, r *http.Request, projectI
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "content is required")
 		return
 	}
-	if len(body.Content) > maxHintContentBytes {
+	if len(body.Content) > MaxHintBytes {
 		respondError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE",
 			"hint content exceeds 4 KiB")
 		return
 	}
-	body.StepID = strings.TrimSpace(body.StepID)
-
-	hint := &persistence.ExecutionHint{
-		ID:        persistence.GenerateID("hint"),
-		TaskID:    taskID,
-		StepID:    body.StepID,
-		Content:   body.Content,
-		CreatedBy: requestOperatorID(r),
-	}
-	if hint.CreatedBy == "" {
-		hint.CreatedBy = "anonymous"
-	}
-	if err := s.hintRepo.Insert(r.Context(), hint); err != nil {
+	hint, err := StoreTaskHint(r.Context(), s.hintRepo, s.projectRegistry, s.taskRepo, s.logger, task,
+		&persistence.ExecutionHint{StepID: strings.TrimSpace(body.StepID), Content: body.Content, CreatedBy: requestOperatorID(r)})
+	if err != nil {
 		s.logger.Error().Err(err).Str("taskId", taskID).Msg("task hint create: insert failed")
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to persist hint")
 		return
-	}
-
-	// Steer keyword: `model: fallback` (or `@fallback`) in the hint
-	// switches every role with a configured modelFallback onto that
-	// fallback for the next retry. The override is written to the task
-	// payload now so the retry the operator fires right after this POST
-	// picks it up. Best-effort — a resolution/persist failure logs but
-	// must not fail the hint that was already stored.
-	if s.projectRegistry != nil && executor.ParseFallbackModelDirective(body.Content) {
-		if applied, oerr := executor.ApplyFallbackModelOverride(r.Context(), s.projectRegistry, s.taskRepo, task); oerr != nil {
-			s.logger.Warn().Err(oerr).Str("taskId", taskID).Msg("task hint: fallback-model override failed")
-		} else if applied {
-			s.logger.Info().Str("taskId", taskID).Msg("task hint: applied fallback-model override from steer keyword")
-		}
 	}
 
 	respondJSON(w, http.StatusCreated, ExecutionHintResponse{
@@ -309,6 +262,33 @@ func (s *Server) TaskHintCreate(w http.ResponseWriter, r *http.Request, projectI
 		StepID:  hint.StepID,
 		Content: hint.Content,
 	})
+}
+
+// StoreTaskHint stores one hint for a task: the task's next step reads it, also
+// in a later run. REST and the mission page call it (GitHub #1295).
+//
+// Steer keyword: `model: fallback` (or `@fallback`) in the hint switches every
+// role with a configured modelFallback onto that fallback for the next retry.
+// The override is written to the task payload now, so a retry fired right after
+// picks it up. Best-effort: a failure there does not fail the stored hint.
+func StoreTaskHint(ctx context.Context, hints persistence.ExecutionHintRepository, reg *registry.Registry, tasks persistence.TaskRepository,
+	log zerolog.Logger, task *persistence.Task, hint *persistence.ExecutionHint,
+) (*persistence.ExecutionHint, error) {
+	hint.ID, hint.TaskID = persistence.GenerateID("hint"), task.ID
+	if hint.CreatedBy == "" {
+		hint.CreatedBy = "anonymous"
+	}
+	if err := hints.Insert(ctx, hint); err != nil {
+		return nil, err
+	}
+	if reg != nil && executor.ParseFallbackModelDirective(hint.Content) {
+		if applied, err := executor.ApplyFallbackModelOverride(ctx, reg, tasks, task); err != nil {
+			log.Warn().Err(err).Str("taskId", task.ID).Msg("task hint: fallback-model override failed")
+		} else if applied {
+			log.Info().Str("taskId", task.ID).Msg("task hint: applied fallback-model override from steer keyword")
+		}
+	}
+	return hint, nil
 }
 
 // TaskHintList handles GET /api/v1/projects/{projectId}/tasks/{taskId}/hints.
@@ -351,7 +331,7 @@ func (s *Server) TaskHintList(w http.ResponseWriter, r *http.Request, projectID,
 		return
 	}
 	if !requestAllowsProject(r, task.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+		taskNotFound(w)
 		return
 	}
 	hints, err := s.hintRepo.ListPendingForTask(r.Context(), taskID)

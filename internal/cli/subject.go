@@ -72,12 +72,26 @@ var subjectCreateCmd = &cobra.Command{
 var subjectIdentifyCmd = &cobra.Command{
 	Use:   "identify <subject-id>",
 	Short: "Record an identifier for a subject (operator-asserted)",
-	Long: `Record something that identifies this subject — an email address, a
-channel handle, a user id.
+	Long: `Record something that identifies this subject: an account, a key, a chat
+identity, an email address, or a name other people use for them (--kind name).
+
+A request finds the subject's chats, tasks and messages by what is recorded here and by
+the sign-ins of their account. Nothing is recorded automatically when they write,
+so record each identity they use without having signed in to an account:
+
+  --kind user_id    the account id
+  --kind api_key    the key id
+  --kind channel    <channel>:<id>, such as telegram:<number>, slack:<user id>
+                    or github:<login>
+  --kind email      the address they write to the assistant from
+  --kind web_chat   the session id of a web chat that is theirs
+
+An erasure removes the recorded identifiers and the subject's --name label from
+records it keeps for other people. A subject made by a person's own memory note
+has their account id as its label: record their name with --kind name.
 
 Recorded with source 'operator_asserted': you are asserting the link, so it is
-trusted but attributable rather than derived. Automatic binding from
-authenticated sessions and email envelopes carries its own provenance.`,
+trusted but attributable rather than derived.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runSubjectIdentify,
 }
@@ -153,8 +167,8 @@ var subjectRequestsCmd = &cobra.Command{
 }
 
 func init() {
-	subjectCreateCmd.Flags().StringVar(&subjectName, "name", "", "operator-facing label for the subject (required)")
-	subjectIdentifyCmd.Flags().StringVar(&subjectIDKind, "kind", "", "identifier kind: email | channel | user_id | operator_id (required)")
+	subjectCreateCmd.Flags().StringVar(&subjectName, "name", "", "the person's name (required); an erasure removes it from records kept for other people")
+	subjectIdentifyCmd.Flags().StringVar(&subjectIDKind, "kind", "", "identifier kind: email | channel | user_id | operator_id | name | web_chat (required)")
 	subjectIdentifyCmd.Flags().StringVar(&subjectIDValue, "value", "", "identifier value (required)")
 	subjectRequestCmd.Flags().StringVar(&subjectRequestKind, "kind", "access", "access | portability | erasure | rectification | restriction | objection")
 	subjectRequestCmd.Flags().StringVar(&subjectReceivedAt, "received-at", "",
@@ -182,7 +196,7 @@ func init() {
 	subjectLinkCmd.Flags().StringVar(&subjectLinkRow, "row", "", "row id (required; channel_sessions: <kind>/<session_id>)")
 	subjectLinkCmd.Flags().StringVar(&subjectLinkProject, "project", "", "project id, for project-scoped tables")
 	subjectLinkCmd.Flags().BoolVar(&subjectLinkShared, "shared", false,
-		"the row also concerns other people (content withheld under Art 15(4))")
+		"the row also concerns other people (an access report lists it without its content)")
 
 	subjectCmd.AddCommand(subjectCreateCmd, subjectIdentifyCmd, subjectLinkCmd, subjectRequestCmd,
 		subjectVerifyCmd, subjectRefuseCmd, subjectExportCmd, subjectEraseCmd, subjectRequestsCmd)
@@ -195,11 +209,11 @@ func init() {
 // verb records itself in (GitHub #961, GDPR design §4.29). A variable so a
 // test can hand a verb its own stores.
 var openSubjectRepo = func(ctx context.Context) (*subjectstore.Repository, persistence.AdminAuditRepository, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open database: %w", err)
 	}
@@ -224,6 +238,7 @@ func runSubjectCreate(_ *cobra.Command, _ []string) error {
 	if strings.TrimSpace(subjectName) == "" {
 		return fmt.Errorf("--name is required")
 	}
+	_ = checkSearchable("label", subjectName) // prints it; a label may be a case number
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	repo, audit, closeFn, err := openSubjectRepo(ctx)
@@ -244,6 +259,19 @@ func runSubjectCreate(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
+// checkSearchable refuses a name that is in everybody's texts, and says of an
+// id of that kind what it is not used for (GitHub #1521).
+func checkSearchable(kind, value string) error {
+	switch {
+	case datasubject.Searchable(value):
+		return nil
+	case kind == "name":
+		return fmt.Errorf("%q is too short to find a person by: it stands in other people's texts. Enter the full name", value)
+	}
+	fmt.Printf("note: %q finds the records stored under it, but it is too short to search texts by\n", value)
+	return nil
+}
+
 func runSubjectIdentify(_ *cobra.Command, args []string) error {
 	if strings.TrimSpace(subjectIDKind) == "" || strings.TrimSpace(subjectIDValue) == "" {
 		return fmt.Errorf("--kind and --value are required")
@@ -255,6 +283,9 @@ func runSubjectIdentify(_ *cobra.Command, args []string) error {
 			return err
 		}
 		value = norm
+	}
+	if err := checkSearchable(subjectIDKind, value); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -326,6 +357,15 @@ func runSubjectLink(_ *cobra.Command, args []string) error {
 		return err
 	}
 	fmt.Printf("linked %s row %s to subject %s (%s)\n", link.Table, link.RowID, args[0], link.Exclusivity)
+	if link.Table == datasubject.TableChannelSessions {
+		owner, err := repo.SessionOwner(ctx, args[0], link.RowID)
+		if err != nil {
+			return fmt.Errorf("the link was made; whose conversation it is could not be read: %w", err)
+		}
+		if s := owner.ForOperator(); s != "" {
+			fmt.Println(s)
+		}
+	}
 	return nil
 }
 
@@ -463,7 +503,7 @@ func runSubjectExport(_ *cobra.Command, args []string) error {
 	}
 	// The report states recipients and retention windows from the
 	// configuration (Art 15(1)(c), (d); GDPR design §4.22, #470).
-	cfg := loadExportConfig(config.Load, os.Stderr)
+	cfg := loadExportConfig(loadConfig, os.Stderr)
 	exp, ids, blob, hash, err := assembleSubjectExport(ctx, repo, req, cfg)
 	if err != nil {
 		return err
@@ -496,7 +536,7 @@ func runSubjectExport(_ *cobra.Command, args []string) error {
 		return err
 	}
 	fmt.Printf("\nrequest %s actioned; report hash %s\n", req.ID, hash)
-	fmt.Printf("%d item(s); %d withheld under Art 15(4)\n", len(exp.Items), countWithheld(exp))
+	fmt.Printf("%d item(s); %d listed without content because they also concern other people: decide on each and tell the person (Art 15(4), Art 12(4))\n", len(exp.Items), countWithheld(exp))
 	warnIfKGUnresolved(ids, req)
 	return nil
 }
@@ -524,7 +564,7 @@ func loadExportConfig(load func() (*config.Config, string, error), w io.Writer) 
 // them stated as unknown, never empty.
 func assembleSubjectExport(ctx context.Context, repo *subjectstore.Repository, req datasubject.Request, cfg *config.Config) (
 	exp *datasubject.Export, ids []datasubject.Identifier, blob []byte, hash string, err error) {
-	links, err := repo.ListLinks(ctx, req.SubjectID)
+	links, err := repo.LinksWithAuthored(ctx, req.SubjectID, datasubject.ExclusiveRow)
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
@@ -532,6 +572,11 @@ func assembleSubjectExport(ctx context.Context, repo *subjectstore.Repository, r
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
+	own, err := repo.PersonRecordItems(ctx, req.SubjectID)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	items = append(items, own...)
 	methods := map[string]bool{}
 	for _, l := range links {
 		methods[string(l.Source)] = true
@@ -545,6 +590,16 @@ func assembleSubjectExport(ctx context.Context, repo *subjectstore.Repository, r
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
+	noAuthor, nameOnly, err := repo.UnattributedMessages(ctx, req.SubjectID)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	exp.Limitations = append(exp.Limitations, datasubject.UnattributedMessages(noAuthor, nameOnly)...)
+	noWriter, modelCalls, err := repo.UnattributedTurns(ctx, req.SubjectID)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	exp.Limitations = append(exp.Limitations, datasubject.UnattributedTurns(noWriter, modelCalls)...)
 	ids, err = repo.ListIdentifiers(ctx, req.SubjectID)
 	if err != nil {
 		return nil, nil, nil, "", err
@@ -558,6 +613,13 @@ func assembleSubjectExport(ctx context.Context, repo *subjectstore.Repository, r
 	}
 	exp.SetReach(reach)
 	if cfg != nil {
+		var chats []string
+		for _, l := range links {
+			if l.Table == datasubject.TableChannelSessions {
+				chats = append(chats, l.RowID)
+			}
+		}
+		exp.Limitations = append(exp.Limitations, telegramSavesFor(cfg).Notes(chats)...)
 		exp.SetRecipients(subjectRecipients(cfg))
 		exp.SetRetention(subjectRetention(cfg))
 	}

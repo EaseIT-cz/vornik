@@ -2,7 +2,7 @@
 workflowId: "deep-research"
 displayName: "Deep Research → Report"
 description: "Long-running decomposed research, mirroring issue-fix for code. A decompose step (lead) splits a complex research request into self-contained sub-questions and emits them as delegatedTasks (SEQUENTIAL, each pinned to research-subtask) — the delegation engine schedules and runs each as its own durable task, so a large investigation can span hours or DAYS and survives daemon restarts. Each subtask writes its findings as a durable output artifact (stored per-task in the artifact store); on resume the writer's synthesize step declares stage_child_artifacts, so the executor deterministically stages every child's findings into artifacts/in/ (job-scoped by task lineage — never another job's), and the writer synthesizes them into one report, artifacts/out/deliverable.md, which is the deliverable. For a simple question the lead emits ONE subtask and it behaves like plain research."
-version: "1.4.2"
+version: "1.6.0"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 # 2026-07-11: gives the assistant a decomposed research path so complex,
@@ -26,6 +26,9 @@ maxStepVisits: 4
 maxIterations: 40
 entrypoint: "decompose"
 maxWallClock: "72h"
+# The files that reach the person; the others stay with the task (#401).
+deliverables:
+  - "deliverable.*"
 steps:
   decompose:
     type: "agent"
@@ -127,9 +130,12 @@ steps:
 
       1. Read `inputArtifactsSummary` in your task context: it reports
          `expected` / `staged` sub-questions plus `missing` (a subtask that
-         never completed) and `empty` (a subtask that completed but produced no
-         findings). You MUST call out every `missing` and `empty` sub-question
-         as an explicit gap in the report — do NOT paper over them.
+         never completed), `empty` (a subtask that completed but produced no
+         findings) and `unread` (a subtask that has findings, but at least one
+         of its files could not be read). You MUST call out every `missing`,
+         `empty` and `unread` sub-question as an explicit gap in the report — do
+         NOT paper over them. For an `unread` one, say that the findings exist and
+         could not be read.
       2. Read EVERY `.md` file in `artifacts/in/`. Each is one sub-question's
          findings.
       3. Write a single, well-structured report to
@@ -137,7 +143,7 @@ steps:
          per sub-question weaving the findings into a narrative, then a
          consolidated `## Sources` section merging the per-file citations
          (deduped). Do NOT drop any sub-question's material, and do NOT invent
-         content for a missing/empty one — note the gap instead.
+         content for a missing/empty/unread one — note the gap instead.
       4. Fetch failures (GitHub #1096). A findings file may list a fetch that
          failed (404 or other) for a page that the same file, or another one,
          read and cites. Check each listed failure against the pages read in
@@ -156,7 +162,7 @@ steps:
 terminals:
   done:
     status: "COMPLETED"
-    message: "Deep research complete — sub-questions researched and synthesized into artifacts/out/deliverable.md."
+    message: "Deep research finished. The report is artifacts/out/deliverable.md."
   failed:
     status: "FAILED"
     message: "Deep research incomplete — a subtask or the synthesis failed."

@@ -35,7 +35,16 @@
 # managed-upgrade_test.sh.
 set -u
 
-: "${MU_STATE_DIR:=/var/lib/vornik/upgrade}"
+# The state folder (GitHub #1410): state.json and the snapshot a rollback
+# restores as root. Root owns it and every folder above it, so no other user
+# can put another folder in its place; check_state_dir looks each time. Until
+# 2027.1.0 it was MU_OLD_STATE_DIR, below the daemon's user's own folder:
+# nothing in there is read, moved or removed. MU_STATE_UID and MU_STATE_TOP
+# (the last folder that is looked at) are for the tests, which are not root.
+: "${MU_STATE_DIR:=/var/lib/vornik-upgrade}"
+: "${MU_OLD_STATE_DIR:=/var/lib/vornik/upgrade}"
+: "${MU_STATE_UID:=0}"
+: "${MU_STATE_TOP:=/}"
 # The image marker (GitHub #1099): managed-image or marketplace-image in
 # MU_MARKER_DIR, trusted only when owned by MU_MARKER_UID, checked by the
 # library the post-install also uses. Like every MU_* override, these are set
@@ -55,6 +64,7 @@ set -u
 : "${MU_SYSTEMCTL:=systemctl}"
 : "${MU_VORNIKCTL:=vornikctl}"
 : "${MU_CURL:=curl}"
+: "${MU_PSQL:=psql}"
 : "${MU_RUNUSER:=runuser}"
 # held_marker: the marker entry exists, a dangling link included.
 held_marker() { [ -e "$MU_HOLD_MARKER" ] || [ -L "$MU_HOLD_MARKER" ]; }
@@ -134,6 +144,46 @@ last_err() { # file
   one_line "$(grep -v '^[[:space:]]*$' "$1" | tail -n 1)"
 }
 
+# check_state_dir answers 0 when only root can have written what is in the
+# state folder: neither it nor a folder above it is a link, another user's, or
+# writable for others. A folder that is not there yet is fine: root makes it
+# (GitHub #1410). It sets state_err.
+state_err=''
+check_state_dir() {
+  local d="$MU_STATE_DIR" about owner mode
+  case "$d/" in /*) ;; *) state_err="$d is not a full path"; return 1 ;; esac
+  case "$d/" in *//*|*/./*|*/../*) state_err="$d is not a plain path"; return 1 ;; esac
+  while :; do
+    if [ -L "$d" ]; then state_err="$d is a link"; return 1; fi
+    if [ -e "$d" ]; then
+      [ -d "$d" ] || { state_err="$d is not a folder"; return 1; }
+      about=$(stat -c '%u %a' "$d") || { state_err="$d cannot be examined"; return 1; }
+      owner=${about% *} mode=${about#* }
+      [ "$owner" = "$MU_STATE_UID" ] || { state_err="$d belongs to uid $owner, not to root"; return 1; }
+      [ $(( 0$mode & 022 )) -eq 0 ] || { state_err="$d is writable for its group or others (mode $mode)"; return 1; }
+      if [ "$d" = "$MU_STATE_DIR" ] && [ $(( 0$mode & 077 )) -ne 0 ]; then
+        state_err="$d is open to others (mode $mode, not 700)"; return 1
+      fi
+    fi
+    [ "$d" != "$MU_STATE_TOP" ] && [ "$d" != / ] || return 0
+    d=${d%/*}
+    d=${d:-/}
+  done
+}
+require_state_dir() { # step
+  check_state_dir || fail "$1" "the state folder is not root's alone: $state_err. Root restores from it, so nothing was read or changed; correct that, then run this again"
+}
+
+# refuse_old_state stops when the old state folder says that an upgrade is in
+# progress. The daemon's user can write there, so root uses none of it. The
+# look tells only that the file is there.
+refuse_old_state() { # step
+  local old="$MU_OLD_STATE_DIR/state.json"
+  if [ -e "$old" ] || [ -L "$old" ]; then
+    fail "$1" "$old says that an earlier version's upgrade is in progress. The daemon's user can change that folder, so root does not use it and nothing was changed. Finish with the managed-upgrade script from the package of the version that began it. Or check by hand that the installed version and its data are the right ones, then remove $old and run this again"
+  fi
+}
+
 # write_state records the phase. "installed" is written BEFORE rpm -U, so a
 # crash during the install is rolled back as an install.
 write_state() { # phase
@@ -197,10 +247,43 @@ write_hold() {
     'umask 077; rm -f "$1" && set -C && cat > "$1" && mv -f "$1" "$2"' write-hold "$MU_HOLD_MARKER.tmp" "$MU_HOLD_MARKER"
 }
 
+# readyz_names prints the check names of a /readyz answer, one per line.
+# Whitespace-tolerant: the daemon answers minified today, but the
+# verification must not depend on it.
+readyz_names() { printf '%s' "$1" | tr -d '\n' | grep -o '"name": *"[^"]*"' | sed 's/"name": *"\(.*\)"/\1/'; }
+# doctor_error_names prints the names of the checks a doctor --json report
+# calls ERROR, one per line: one segment per check, from its "name" on.
+doctor_error_names() {
+  printf '%s' "$1" | tr -d '\n' | sed 's/"name": *"/\n/g' | sed 1d | grep '"status": *"ERROR"' | sed 's/".*//'
+}
+# doctor_report prints what doctor --json says; it exits non-zero on errors.
+doctor_report() { VORNIK_API_URL="$url" VORNIK_API_KEY="$key" "$MU_VORNIKCTL" doctor --json 2>/dev/null; }
+
+# read_before records how the running from-version answers (GitHub #1245):
+# an instance with no model set up yet has no chat_provider check and a
+# doctor error, and neither is the new version's doing. What cannot be read
+# exempts nothing.
+chat_required=1 errors_before=''
+read_before() {
+  local ready names
+  ops_env || return 0
+  # curl prints a cut-off answer too, and exits non-zero.
+  ready=$("$MU_CURL" -s -m 5 "$url/readyz" 2>/dev/null) || ready=''
+  names=$(readyz_names "$ready")
+  # Only an answer that lists its checks says that chat is off.
+  if printf '%s\n' "$names" | grep -qx database && ! printf '%s\n' "$names" | grep -qx chat_provider; then
+    chat_required=0
+    log "chat is off on $from (no chat_provider check): the new version need not have it"
+  fi
+  errors_before=$(doctor_error_names "$(doctor_report)")
+  [ -z "$errors_before" ] ||
+    log "doctor checks already failing before the upgrade: $(one_line "$errors_before")"
+}
+
 # verify_held answers 0 when the held instance is what §13.7 step 2 calls
 # verified; otherwise it sets verify_err.
 verify_held() {
-  local ready='' end names n report bad
+  local ready='' end names n report bad=''
   ops_env || { verify_err="no operations credentials"; return 1; }
   # A deadline, not a count: each curl may take its own 5 s.
   end=$((SECONDS + MU_VERIFY_SECONDS))
@@ -209,8 +292,6 @@ verify_held() {
     [ "$SECONDS" -lt "$end" ] || { verify_err="/readyz did not answer in ${MU_VERIFY_SECONDS}s"; return 1; }
     sleep 1
   done
-  # Whitespace-tolerant: the daemon answers minified today, but the
-  # verification must not depend on it.
   ready=$(printf '%s' "$ready" | tr -d '\n' | sed 's/": */":/g')
   case "$ready" in *'"status":"held"'*) ;; *) verify_err="/readyz is not held: $(one_line "$ready")"; return 1 ;; esac
   case "$ready" in *'"overdue":false'*) ;; *) verify_err="the hold is overdue"; return 1 ;; esac
@@ -218,20 +299,22 @@ verify_held() {
   # The daemon's five checks (deploy idle gate design §13.3). A check the
   # daemon adds later fails here until this list ships with it: the two
   # change together, in one release.
-  names=$(printf '%s' "$ready" | grep -o '"name":"[^"]*"' | sed 's/"name":"\(.*\)"/\1/')
+  names=$(readyz_names "$ready")
   for n in $names; do
     case "$n" in database|scheduler_heartbeat|chat_provider|retention_sweeper|relay_upstream) ;;
       *) verify_err="unknown readiness check $n"; return 1 ;; esac
   done
   for n in database chat_provider; do
+    [ "$n" = chat_provider ] && [ "$chat_required" = 0 ] && continue
     printf '%s\n' "$names" | grep -qx "$n" || { verify_err="readiness check $n is missing"; return 1; }
   done
-  report=$(VORNIK_API_URL="$url" VORNIK_API_KEY="$key" "$MU_VORNIKCTL" doctor --json 2>/dev/null)
+  report=$(doctor_report)
   [ -n "$report" ] || { verify_err="doctor gave no report"; return 1; }
-  # One segment per check, from its "name" on; any ERROR fails. start_held
-  # is WARN while held and ERROR only when overdue, which /readyz refused.
-  bad=$(printf '%s' "$report" | tr -d '\n' | sed 's/"name": *"/\n/g' | sed 1d |
-    grep '"status": *"ERROR"' | sed 's/".*//' | tr '\n' ' ')
+  # Any ERROR the from-version did not already have fails. start_held is
+  # WARN while held and ERROR only when overdue, which /readyz refused.
+  for n in $(doctor_error_names "$report"); do
+    printf '%s\n' "$errors_before" | grep -qxF -- "$n" || bad="$bad$n "
+  done
   [ -z "$bad" ] || { verify_err="doctor reports ERROR: $bad"; return 1; }
 }
 
@@ -268,6 +351,8 @@ if [ -n "$package" ]; then
 fi
 
 if [ "$rollback" = 1 ]; then
+  require_state_dir rollback
+  [ -f "$state" ] || refuse_old_state rollback
   [ -f "$state" ] || { from=''; to=''; fail rollback "no upgrade is in progress (no $state): nothing to roll back; a finished upgrade is a restore"; }
   from=$(state_field from) to=$(state_field to) snapshot=$(state_field snapshot) phase=$(state_field phase)
   # A held unit did no work (#909): it may be rolled back. Held means our
@@ -294,6 +379,15 @@ to=$(signed_version "$package") || fail check "the package's signature does not 
 from=$(installed_version) || fail check "$MU_PACKAGE_NAME is not installed"
 [ "$(vercmp "$to" "$from")" = 1 ] || fail check "$to is not newer than the installed $from; a downgrade is --rollback or a restore"
 [ "$(signed_version "$from_package")" = "$from" ] || fail check "--from-package is not a signed $from package"
+require_state_dir check
+refuse_old_state check
+if [ -d "$MU_OLD_STATE_DIR" ]; then
+  log "$MU_OLD_STATE_DIR is left from an earlier version and no longer used; remove it when you do not need its snapshot"
+fi
+# A rollback restores with psql's restricted mode (GitHub #1410): without it
+# the restore refuses, so find out before anything stops.
+"$MU_PSQL" --help=commands 2>/dev/null | grep '\\restrict' >/dev/null ||
+  fail check "psql is missing or has no restricted mode, which a rollback needs; update the PostgreSQL client to 13.22, 14.19, 15.14, 16.10, 17.6 or later"
 if [ -f "$state" ]; then
   if active && [ "$(state_field to)" = "$from" ]; then
     log "removing a stale $state: the upgrade to $from finished, the run that made it did not remove it"
@@ -331,12 +425,17 @@ if ! deps_out=$(LC_ALL=C "$MU_RPM" -U --test --define '_pkgverify_level signatur
 fi
 [ -z "$deps_out" ] || printf '%s\n' "$deps_out" >&2
 
+read_before
+
 # 2. Wait for idle, drain, stop: nothing is cut, then nothing writes.
 "$MU_GATE" --drain --drain-ttl "$drain_ttl" --config "$MU_CONFIG" >&2 || fail gate "the idle gate did not reach idle (see stderr)"
 "$MU_SYSTEMCTL" stop "$MU_UNIT" >&2 || fail stop "systemctl stop failed; the drain expires by itself"
 
 # 3. Snapshot the stopped instance; earlier snapshots are dropped.
-install -d -m 0700 "$MU_STATE_DIR" || fail snapshot "cannot create $MU_STATE_DIR"
+[ -d "$MU_STATE_DIR" ] || mkdir -m 0700 "$MU_STATE_DIR" || {
+  "$MU_SYSTEMCTL" start "$MU_UNIT" >&2
+  fail snapshot "cannot create $MU_STATE_DIR; nothing was installed and the unit was started again"
+}
 find "$MU_STATE_DIR" -maxdepth 1 -name 'pre-*.tgz' -delete
 snapshot="$MU_STATE_DIR/pre-$from-$to.tgz"
 if ! VORNIK_CONFIG="$MU_CONFIG" "$MU_VORNIKCTL" backup --out "$snapshot" >&2; then

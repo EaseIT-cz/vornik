@@ -80,10 +80,9 @@ func assembleAgentPrompt(task *persistence.Task, stepPromptArg string, opts *age
 		stepPrompt = opts.StepPrompt
 	}
 
-	// hasPreviousResult, not "hasPreviousResult": the flag tests whether a previous
-	// step produced output, which agent→agent transitions have always set and
-	// system→agent ones now do too. The adaptive framing it selects — "follow
-	// your role instructions, not this text verbatim" — is correct exactly when
+	// True when a previous step produced output, be it an agent or a system
+	// step. The adaptive framing it selects — "follow your role
+	// instructions, not this text verbatim" — is correct exactly when
 	// the surrounding text is REFERENCE MATERIAL, which is what both a previous
 	// agent's message and a system handler's message are.
 	hasPreviousResult := opts != nil && opts.PreviousResult != ""
@@ -140,6 +139,12 @@ func assembleAgentPrompt(task *persistence.Task, stepPromptArg string, opts *age
 	// for programmatic consumers). See https://docs.vornik.io §2.
 	if opts.PreviousAttempt != nil {
 		prompt += "\n\n" + buildPreviousAttemptBlock(opts.PreviousAttempt)
+	}
+	if opts.EarlierTries != nil {
+		prompt += "\n\n" + buildPreviousAttemptBlock(opts.EarlierTries)
+	}
+	if opts.EarlierWorkNotOn != "" {
+		prompt += "\n\n" + earlierWorkBlock(opts.EarlierWorkNotOn)
 	}
 	if opts.RecoveryContext != nil {
 		prompt += "\n\n" + buildRecoveryContextBlock(opts.RecoveryContext)

@@ -28,17 +28,11 @@ func TestShutdown_NoActiveExecutionsY(t *testing.T) {
 	defer cancel()
 	require.NoError(t, e.Shutdown(ctx))
 
-	// 2026-05-29 audit fix: Stop() now resets shuttingDown so a
-	// Stop()+Recover() cycle on the same Executor instance
-	// (graceful-restart path, tests) doesn't have its
-	// recoverExecution calls fast-rejected. Shutdown's no-active
-	// fast path falls through to Stop, so shuttingDown ends up
-	// false here. The daemon container constructs a FRESH Executor
-	// on actual daemon-restart so the admission gate that pre-fix
-	// stayed closed across Shutdown→exit→restart is no longer
-	// load-bearing; restart starts from a zero-value Executor.
-	assert.False(t, e.isShuttingDown(),
-		"Stop's reset path must clear shuttingDown so the executor is reusable after Shutdown's no-active fast-path")
+	// It goes on refusing: the HTTP server closes later, and a resume in
+	// between started a run (GitHub #1495). Until then this test asked for the
+	// opposite, so that one executor could be used again; Stop still allows
+	// that (below), and the daemon makes a new one at its next start.
+	assert.True(t, e.isShuttingDown(), "after Shutdown the executor takes no new run")
 }
 
 // TestStop_ResetsShuttingDownFlag — regression for the 2026-05-29

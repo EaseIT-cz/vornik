@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
 	"vornik.io/vornik/internal/ratelimit"
+	"vornik.io/vornik/internal/secrets"
 )
 
 // GitHub #1227 (LLD 25, Amendment 2026-12-21; found at production: a key
@@ -29,6 +31,8 @@ import (
 type memTickets1227 struct {
 	mu   sync.Mutex
 	rows map[string]*persistence.CompanionCallTicket
+	// countErr, when set, is what counting answers.
+	countErr error
 }
 
 func (m *memTickets1227) CreateCallTicket(_ context.Context, t persistence.CompanionCallTicket) error {
@@ -56,6 +60,9 @@ func (m *memTickets1227) ConsumeCallTicket(_ context.Context, h string, now time
 func (m *memTickets1227) CountLiveCallTickets(_ context.Context, keyID string, now time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.countErr != nil {
+		return 0, m.countErr
+	}
 	n := 0
 	for _, t := range m.rows {
 		if t.KeyID == keyID && t.UsedAt == nil && t.ExpiresAt.After(now) {
@@ -68,6 +75,7 @@ func (m *memTickets1227) CountLiveCallTickets(_ context.Context, keyID string, n
 type rig1227 struct {
 	h       http.Handler
 	tickets *memTickets1227
+	keys    *memAPIKeyRepo
 	raw     string
 	logs    *bytes.Buffer
 }
@@ -90,9 +98,12 @@ func newRig1227(t *testing.T, mut func(*persistence.APIKey)) *rig1227 {
 	t.Cleanup(func() { log.Logger = prev })
 	tk := &memTickets1227{}
 	srv.companionCallTickets = tk
+	det, err := secrets.NewMultiDetector(secrets.Config{}) // knows a ticket by name (#1438); call_ticket must still return it whole
+	require.NoError(t, err)
+	srv.secretsDetector = det
 	cfg := AuthConfig{Enabled: true, APIKeyLookup: keyRepo, APIKeyByID: keyRepo, CompanionCallTickets: tk,
 		APIKeyLimiter: ratelimit.NewAPIKeyLimiter()}
-	return &rig1227{h: AuthMiddleware(cfg)(http.HandlerFunc(srv.CompanionMCPHandler)), tickets: tk, raw: raw, logs: logs}
+	return &rig1227{h: AuthMiddleware(cfg)(http.HandlerFunc(srv.CompanionMCPHandler)), tickets: tk, keys: keyRepo, raw: raw, logs: logs}
 }
 
 func (g *rig1227) post(path, bearer string, body any) *httptest.ResponseRecorder {
@@ -231,6 +242,17 @@ func TestCallTicket1227_AMemoryOnlyKeyGetsNoTicket(t *testing.T) {
 }
 
 // The double keeps the registered miss contract (misscontract.go).
+// GitHub #1231 item 7 (found at review): a store error reached the model
+// verbatim. It is logged; the model reads fixed text.
+func TestCallTicket1231_AStoreErrorIsLoggedNotReturned(t *testing.T) {
+	g := newRig1227(t, nil)
+	g.tickets.countErr = errors.New("dial tcp db-host-canary:5432: refused")
+	body := g.post(companionMCPPath, g.raw, call1227("call_ticket", map[string]any{})).Body.String()
+	require.Contains(t, body, "could not make a call ticket")
+	require.NotContains(t, body, "db-host-canary")
+	require.Contains(t, g.logs.String(), "db-host-canary")
+}
+
 func TestMemTickets1227_MissContract(t *testing.T) {
 	repotest.AssertMiss(t, "CompanionCallTickets.ConsumeCallTicket", func() (*persistence.CompanionCallTicket, error) {
 		return (&memTickets1227{}).ConsumeCallTicket(context.Background(), "absent", time.Now())

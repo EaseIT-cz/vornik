@@ -102,3 +102,13 @@ func TestMainUnknownCommand(t *testing.T) {
 		t.Errorf("expected 'unknown' or 'error' in output, got:\n%s", out)
 	}
 }
+
+// GitHub #1567 (found on a trial cluster, 2026-12-27): `cluster status` stood in
+// every guide and in no vornikctl, because no program linked its package. The
+// package's own test passed all along; this one asks the program.
+func TestMainHasClusterStatus(t *testing.T) {
+	out, code := runMainSubprocess(t, "cluster", "status", "--help")
+	if code != 0 || !strings.Contains(out, "vornikctl cluster status") {
+		t.Fatalf("exit code %d; output:\n%s", code, out)
+	}
+}

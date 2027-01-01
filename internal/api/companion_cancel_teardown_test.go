@@ -218,3 +218,6 @@ func TestCompanionCancel_FreesTheSlotForTheNextTask(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, persistence.TaskStatusCancelled, got.Status)
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*cancelTeardownSpy) ClaimEndNotice(string) func(string) { return nil }

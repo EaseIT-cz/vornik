@@ -51,7 +51,7 @@ func TestReleaseLease_HappyPath(t *testing.T) {
 		WithArgs(
 			"task-1", "lease-abc",
 			persistence.TaskStatusCompleted,
-			0, 0, "", "", false,
+			0, 0, "", "", false, false,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -79,7 +79,7 @@ func TestReleaseLease_NoRowMatchedIsErrLeaseNotFound_1066(t *testing.T) {
 		WithArgs(
 			"task-1", "lease-moved",
 			persistence.TaskStatusQueued,
-			0, 0, "", "", false,
+			0, 0, "", "", false, false,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
@@ -109,7 +109,7 @@ func TestReleaseLease_PassesAllReleaseOptions(t *testing.T) {
 		WithArgs(
 			"task-1", "lease-abc",
 			persistence.TaskStatusFailed,
-			3, 5, "boom", "transient", false,
+			3, 5, "boom", "transient", false, false,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectCompanionEvent(mock, "inbox", "task-1", "run_failed")
@@ -337,7 +337,9 @@ func TestTransitionConditional_AllOpts(t *testing.T) {
 	// Args follow the in-source if-chain order: status ($1), then
 	// each opt in turn, then id, then the from-array. SetClosedAtNow
 	// and ClearLease emit literal NOW() / NULLs, so they don't
-	// consume placeholders.
+	// consume placeholders. CLOSED can be a mission's event, so it opens the
+	// same transaction (GitHub #1230).
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks SET")).
 		WithArgs(
 			"CLOSED",                      // $1 status
@@ -351,6 +353,7 @@ func TestTransitionConditional_AllOpts(t *testing.T) {
 			pq.Array([]string{"RUNNING"}), // $9 from-array
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	ok, err := repo.TransitionConditional(
 		context.Background(), "task-1",
@@ -564,9 +567,9 @@ func TestTransitionToCancelled_NoRowsReturnsFalse(t *testing.T) {
 // caller transitions "task-1".
 func expectTaskEventTx(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT status, creation_source, project_id FROM tasks WHERE id = $1 FOR UPDATE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT status, creation_source, project_id, mission_id FROM tasks WHERE id = $1 FOR UPDATE")).
 		WithArgs("task-1").
-		WillReturnRows(sqlmock.NewRows([]string{"status", "creation_source", "project_id"}).AddRow("RUNNING", "USER", "p"))
+		WillReturnRows(sqlmock.NewRows([]string{"status", "creation_source", "project_id", "mission_id"}).AddRow("RUNNING", "USER", "p", nil))
 }
 
 // expectCompanionEvent is Record's lock and insert of one event.
@@ -620,10 +623,12 @@ func verifyTransitionConditionalSQL(
 	defer func() { _ = db.Close() }()
 	repo := NewTaskRepository(db)
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec("ignored").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
-	// CLOSED writes no companion event (#1115), so the call is the one
-	// UPDATE this helper captures.
+	// CLOSED writes no companion event (#1115) and the task has no mission,
+	// so the UPDATE is the last statement this helper captures.
 	_, err = repo.TransitionConditional(
 		context.Background(), "task-1",
 		[]persistence.TaskStatus{"RUNNING"}, "CLOSED", opts,

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // `vornikctl memory audit` — list chunks that haven't been validated.
@@ -81,10 +83,11 @@ func runMemoryAudit(cmd *cobra.Command, args []string) error {
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "CHUNK\tSTATUS\tCLASS\tROLE\tSOURCE\tCREATED\tPREVIEW")
+	defer noteCut(len(rows), memoryAuditLimit)
 	for _, r := range rows {
 		preview := strings.ReplaceAll(r.Preview, "\n", " ⏎ ")
 		if !memoryAuditFullText && len(preview) > 80 {
-			preview = preview[:77] + "..."
+			preview = textutil.TruncateBytes(preview, 77) + "..."
 		}
 		role := r.ProducerRole
 		if role == "" {

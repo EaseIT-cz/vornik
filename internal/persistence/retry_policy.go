@@ -19,9 +19,8 @@ const (
 
 // taskRetryPolicy maps a TASK failure class to its retry mode.
 //
-// EMPTY ON PURPOSE. Which class gets which mode is an operator decision that
-// is still pending (#123, design §8.6); with the table empty every
-// non-terminal class reruns, which is exactly the behaviour before §8. Adding
+// EMPTY ON PURPOSE. The operator decided on 2026-10-13 that every class stays
+// `rerun` (#123, design §8.6), which is exactly the behaviour before §8. Adding
 // an entry is a reviewed, one-line change, like growing terminalFailureClasses.
 // A terminal class is `fail` whatever this table says: the allow-list is a
 // floor (design §4, §8.1).

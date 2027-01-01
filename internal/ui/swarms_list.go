@@ -15,6 +15,7 @@ type SwarmsData struct {
 	Title       string
 	CurrentPage string
 	Rows        []SwarmRow
+	MayCreate   bool // shows the way to /ui/swarms/new
 }
 
 // SwarmRow is one row in the swarms table.
@@ -84,5 +85,7 @@ func (s *Server) SwarmsList(w http.ResponseWriter, r *http.Request) {
 		swarms = s.projectReg.ListSwarms()
 		usage = buildProjectUsage(s.projectReg.ListProjects())
 	}
-	s.render(w, "swarms.html", buildSwarmsData(swarms, usage))
+	data := buildSwarmsData(swarms, usage)
+	data.MayCreate = mayCreate(r, "/swarms/new")
+	s.render(w, "swarms.html", data)
 }

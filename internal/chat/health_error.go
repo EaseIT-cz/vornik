@@ -18,11 +18,18 @@ type ModelUnhealthyError struct {
 	Model     string
 	State     string // "open" | "half_open" — which reject path (observability)
 	OpenSince time.Time
+	// RetryAt is when the circuit next lets a call through. Zero while a
+	// probe is in flight: its outcome decides.
+	RetryAt time.Time
 }
 
 func (e *ModelUnhealthyError) Error() string {
-	return fmt.Sprintf("MODEL_UNHEALTHY: model %q on route %q circuit %s (open since %s)",
-		e.Model, e.Route, e.State, e.OpenSince.Format(time.RFC3339))
+	next := ""
+	if !e.RetryAt.IsZero() {
+		next = ", next try at " + e.RetryAt.Format(time.RFC3339)
+	}
+	return fmt.Sprintf("MODEL_UNHEALTHY: model %q on route %q circuit %s (open since %s%s)",
+		e.Model, e.Route, e.State, e.OpenSince.Format(time.RFC3339), next)
 }
 
 // IsModelUnhealthy reports whether err is (or wraps) a *ModelUnhealthyError.

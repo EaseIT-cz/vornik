@@ -83,7 +83,7 @@ func (f *fakeUsageRecorder) Upsert(_ context.Context, u *persistence.TaskLLMUsag
 // 1k prompt tokens + $2 per 1k completion tokens, regardless of model.
 type fixedPricing struct{}
 
-func (fixedPricing) CostUSD(_ string, prompt, completion int) float64 {
+func (fixedPricing) CostUSDWithCache(_ string, prompt, completion int, _, _ int) float64 {
 	return float64(prompt)/1000 + 2*float64(completion)/1000
 }
 

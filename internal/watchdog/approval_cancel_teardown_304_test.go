@@ -72,3 +72,6 @@ func TestSweepExpiredApprovals_MovedRowTearsNothingDown(t *testing.T) {
 	assert.Empty(t, td.cascaded)
 	assert.Empty(t, td.stopped)
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*recordingTeardown) ClaimEndNotice(string) func(string) { return nil }

@@ -8,6 +8,7 @@ import (
 
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/projectdeps"
 )
 
 // Three rules match a whole word, not a substring (GitHub #878): as
@@ -83,6 +84,10 @@ func ClassifyExecutionFailure(err error, hint string) string {
 		return persistence.TaskFailureClassForgeTargetUnavailable
 	}
 
+	if _, limited := forge.AsRateLimited(err); limited {
+		return persistence.TaskFailureClassRateLimited
+	}
+
 	// Structural classes first — context cancellation / deadline are
 	// the most reliable signals because they come from stdlib errors
 	// rather than string munging.
@@ -105,6 +110,11 @@ func ClassifyExecutionFailure(err error, hint string) string {
 	// (permanent-failure design §10.2 K1–K3). Text cannot produce these.
 	if c := classFromAgentStop(err); c != "" {
 		return c
+	}
+	// Dependencies nobody installed, decided where the mount was refused
+	// (GitHub #1365).
+	if errors.Is(err, projectdeps.ErrNotInstalled) || errors.Is(err, projectdeps.ErrInstalledForOtherImage) {
+		return persistence.TaskFailureClassDependenciesMissing
 	}
 	if isRuntimeStartFailure(err) {
 		return persistence.TaskFailureClassRuntimeError

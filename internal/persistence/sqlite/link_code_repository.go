@@ -83,6 +83,9 @@ func (r *LinkCodeRepository) ConsumeLinkCode(ctx context.Context, codeHash, chan
 	if n == 0 {
 		return nil, persistence.ErrNotFound
 	}
+	if err := flushCommits(ctx, r.db); err != nil {
+		return nil, err
+	}
 	return r.GetLinkCode(ctx, codeHash)
 }
 

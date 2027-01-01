@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -32,7 +33,9 @@ type operatorProposeRequest struct {
 
 type operatorDecideRequest struct {
 	Decision string `json:"decision"` // "approve" | "reject"
-	Actor    string `json:"actor"`
+	// Actor is a name the client gives. It is never recorded as the approver
+	// (#1442); an approval that names the proposer is refused.
+	Actor string `json:"actor"`
 }
 
 // proposalJSON is the wire shape (mirrors the model, camelCase).
@@ -157,6 +160,19 @@ func (s *Server) OperatorProposalItem(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, s.proposalJSONFor(r, p))
 }
 
+// unnamedProposer is the name of a proposal whose caller gave none and had no
+// sign-in. Before 2027.1.0 a signed-in person's proposal got it too.
+const unnamedProposer = "operator"
+
+// ProposerUnknown reports that a proposal does not say which person filed it,
+// so the person of the request may be the one (GitHub #1495). Without sign-in
+// there is one person, and the question does not arise.
+func ProposerUnknown(ctx context.Context, proposedBy string) bool {
+	return proposedBy == unnamedProposer && RequestPrincipal(ctx) != ""
+}
+
+var errProposerUnknown = errors.New("the proposal does not say who filed it")
+
 func (s *Server) operatorPropose(w http.ResponseWriter, r *http.Request) {
 	var req operatorProposeRequest
 	limitJSONBody(w, r)
@@ -170,7 +186,7 @@ func (s *Server) operatorPropose(w http.ResponseWriter, r *http.Request) {
 	}
 	proposedBy := strings.TrimSpace(req.ProposedBy)
 	if proposedBy == "" {
-		proposedBy = "operator"
+		proposedBy = unnamedProposer
 	}
 	// Reserved proposer identities (operator-ui + the control-plane workers) may
 	// only be stamped by in-daemon code — reject a client trying to masquerade
@@ -179,6 +195,11 @@ func (s *Server) operatorPropose(w http.ResponseWriter, r *http.Request) {
 	if controlplane.IsReservedProposer(proposedBy) {
 		respondError(w, http.StatusBadRequest, "RESERVED_PROPOSER", "proposedBy is a reserved system identity")
 		return
+	}
+	// Who signed in is the proposer, or they could approve their own proposal
+	// (#1442). Without sign-in there is one person: the caller's word stays.
+	if person := RequestPrincipal(r.Context()); person != "" {
+		proposedBy = person
 	}
 	p := &persistence.ControlPlaneProposal{
 		ID:          persistence.GenerateID("cpp"),
@@ -239,17 +260,15 @@ func (s *Server) operatorDecide(w http.ResponseWriter, r *http.Request, id strin
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "decision must be 'approve' or 'reject'")
 		return
 	}
-	actor := strings.TrimSpace(req.Actor)
-	if actor == "" {
-		actor = "operator"
-	}
-	err := s.proposalStore.SetStatus(r.Context(), id, target, actor)
+	err := s.decideProposal(r, id, target, strings.TrimSpace(req.Actor))
 	switch {
 	case err == nil:
 		p, _ := s.proposalStore.GetByID(r.Context(), id)
 		respondJSON(w, http.StatusOK, s.proposalJSONFor(r, p))
 	case errors.Is(err, persistence.ErrProposalSelfApprove):
-		respondError(w, http.StatusConflict, "SELF_APPROVAL_FORBIDDEN", "the proposer cannot approve their own proposal")
+		respondError(w, http.StatusConflict, "SELF_APPROVAL_FORBIDDEN", "the proposer cannot approve their own proposal; sign in as somebody else, or use another key")
+	case errors.Is(err, errProposerUnknown):
+		respondError(w, http.StatusConflict, "PROPOSER_UNKNOWN", "this proposal does not say who filed it, so nobody can approve it; reject it and file it again")
 	case errors.Is(err, persistence.ErrProposalNotDraft):
 		respondError(w, http.StatusConflict, "NOT_DRAFT", "proposal is not in DRAFT (cannot re-approve a decided proposal)")
 	case errors.Is(err, persistence.ErrProposalNotPending):
@@ -259,6 +278,29 @@ func (s *Server) operatorDecide(w http.ResponseWriter, r *http.Request, id strin
 	default:
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "decide failed: "+err.Error())
 	}
+}
+
+// decideProposal records the person of the request as the one who decided.
+func (s *Server) decideProposal(r *http.Request, id, target, named string) error {
+	if target == persistence.ProposalStatusApproved {
+		p, err := s.proposalStore.GetByID(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		if named != "" && p.ProposedBy == named {
+			return persistence.ErrProposalSelfApprove
+		}
+		if ProposerUnknown(r.Context(), p.ProposedBy) {
+			return errProposerUnknown
+		}
+	}
+	return s.proposalStore.SetStatus(r.Context(), id, target, s.decider(r))
+}
+
+// decider names the person of the request; without sign-in, the installation's
+// single-user name.
+func (s *Server) decider(r *http.Request) string {
+	return RequestOperatorIDOrSingleTenant(r, SingleTenantOperatorIDFromConfig(s.config))
 }
 
 func (s *Server) operatorApply(w http.ResponseWriter, r *http.Request, id string) {
@@ -271,16 +313,11 @@ func (s *Server) operatorApply(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	var body struct {
-		Actor     string `json:"actor"`
-		AckDaemon bool   `json:"ackDaemon"`
+		AckDaemon bool `json:"ackDaemon"` // "actor" is accepted and ignored (#1442)
 	}
 	limitJSONBody(w, r)
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	actor := strings.TrimSpace(body.Actor)
-	if actor == "" {
-		actor = "operator"
-	}
-	err := s.proposalApplier.Apply(r.Context(), id, actor, body.AckDaemon)
+	err := s.proposalApplier.Apply(r.Context(), id, s.decider(r), body.AckDaemon)
 	s.respondApplyOutcome(w, r, id, err, "apply")
 }
 

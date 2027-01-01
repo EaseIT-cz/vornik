@@ -397,7 +397,7 @@ func TestPrepareRequestForProvider_AddsVertexSkipThoughtSignature(t *testing.T) 
 		}}},
 	}}
 
-	c.prepareRequestForProvider(&req)
+	c.prepareRequestForProvider(context.Background(), &req)
 
 	got := req.Messages[1].ToolCalls[0].ExtraContent
 	if string(got) != `{"google":{"thought_signature":"skip_thought_signature_validator"}}` {
@@ -417,7 +417,7 @@ func TestPrepareRequestForProvider_PreservesExistingVertexThoughtSignature(t *te
 		}}},
 	}}
 
-	c.prepareRequestForProvider(&req)
+	c.prepareRequestForProvider(context.Background(), &req)
 
 	got := req.Messages[0].ToolCalls[0].ExtraContent
 	if string(got) != `{"google":{"thought_signature":"real"}}` {

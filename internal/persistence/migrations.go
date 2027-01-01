@@ -103,7 +103,9 @@ func (r *MigrationRunner) Run(ctx context.Context) error {
 
 	start := time.Now()
 	var applied, pending int
-	err := r.run(ctx, &applied, &pending)
+	progress := StartUpgradeProgress(ctx)
+	err := r.run(ctx, progress, &applied, &pending)
+	progress.End(err)
 	if err == nil || ctx.Err() == nil {
 		return err
 	}
@@ -120,7 +122,7 @@ func (r *MigrationRunner) Run(ctx context.Context) error {
 
 // run is Run's body. It counts the migrations it finds pending and the ones
 // it applies into *pending and *done, for Run's error.
-func (r *MigrationRunner) run(ctx context.Context, done, pending *int) error {
+func (r *MigrationRunner) run(ctx context.Context, progress *UpgradeProgress, done, pending *int) error {
 
 	// Cross-process serialisation. pg_advisory_lock blocks until
 	// the lock is available — when a rolling deploy lands two
@@ -137,13 +139,14 @@ func (r *MigrationRunner) run(ctx context.Context, done, pending *int) error {
 		return fmt.Errorf("failed to get a connection for migrations: %w", err)
 	}
 	defer releaseMigrationConn(ctx, conn)
+	progress.Step("wait for another process that upgrades this database", false)
 	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", migrationLockKey); err != nil {
 		return fmt.Errorf("failed to acquire migration advisory lock: %w", err)
 	}
 	if r.afterLock != nil {
 		r.afterLock()
 	}
-	return r.migrate(ctx, conn, done, pending)
+	return r.migrate(ctx, conn, progress, done, pending)
 }
 
 // releaseMigrationConn unlocks the advisory lock on the connection that took
@@ -162,7 +165,8 @@ func releaseMigrationConn(ctx context.Context, conn *sql.Conn) {
 }
 
 // migrate is run's body once the lock is held, on q, the lock's connection.
-func (r *MigrationRunner) migrate(ctx context.Context, q migrationDB, done, pending *int) error {
+func (r *MigrationRunner) migrate(ctx context.Context, q migrationDB, progress *UpgradeProgress, done, pending *int) error {
+	progress.Step("look for pending migrations", false)
 	// Ensure migrations table exists
 	if err := r.ensureMigrationsTable(ctx, q); err != nil {
 		return fmt.Errorf("failed to ensure migrations table: %w", err)
@@ -197,7 +201,8 @@ func (r *MigrationRunner) migrate(ctx context.Context, q migrationDB, done, pend
 	// ensures none are skipped on ordering grounds.
 	todo := pendingMigrations(applied, r.migrations)
 	*pending = len(todo)
-	for _, m := range todo {
+	for i, m := range todo {
+		progress.Step(fmt.Sprintf("%d of %d: migration %d (%s)", i+1, len(todo), m.Version, m.Name), true)
 		if err := r.applyMigration(ctx, q, m); err != nil {
 			return fmt.Errorf("failed to apply migration %d (%s): %w", m.Version, m.Name, err)
 		}
@@ -470,7 +475,7 @@ func (r *MigrationRunner) Status(ctx context.Context) (*MigrationStatus, error) 
 	appliedVersions := make(map[int]string)
 	rows, err := r.db.QueryContext(ctx,
 		"SELECT version, name FROM migrations ORDER BY version")
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -482,6 +487,9 @@ func (r *MigrationRunner) Status(ctx context.Context) (*MigrationStatus, error) 
 			return nil, err
 		}
 		appliedVersions[version] = name
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	status := &MigrationStatus{
@@ -5604,7 +5612,7 @@ DROP TABLE IF EXISTS secret_redaction_audit;
 		Name:    "task_credentials",
 		// Tool credential carryover
 		// (2026-07-11-tool-credential-carryover-design.md). One row per
-		// operator-facing access credential (e.g. a PageDrop viewing
+		// operator-facing access credential (e.g. a published page's viewing
 		// password) captured deterministically from a trusted tool's
 		// structured output, so it can be surfaced code-formatted + copyable
 		// instead of being redacted as a generic secret.
@@ -10709,5 +10717,522 @@ CREATE TABLE IF NOT EXISTS companion_call_tickets (
 CREATE INDEX IF NOT EXISTS idx_companion_call_tickets_key ON companion_call_tickets (key_id, expires_at);
 `,
 		Down: `DROP TABLE IF EXISTS companion_call_tickets;`,
+	},
+	{
+		Version: 286,
+		Name:    "setup_sessions_drop_keys",
+		// GitHub #1232: the setup handlers stored the typed model keys in the
+		// session row. Nothing read them; new rows leave them blank. SQLite:
+		// Migrate in sqlite.go.
+		Up: `
+UPDATE installation_onboarding_sessions
+   SET proposed_config = proposed_config - 'api_key' - 'embedding_api_key'
+ WHERE jsonb_typeof(proposed_config) = 'object'
+   AND proposed_config ?| ARRAY['api_key', 'embedding_api_key'];
+`,
+		// The removed keys cannot come back, and nothing needs them.
+		Down: `SELECT 1;`,
+	},
+	{
+		Version: 287,
+		Name:    "user_identities_email",
+		// GitHub #1187 (oidc-identity-permissions-design.md, Amendment
+		// 2026-12-23): the address a sign-in provider sent and whether it
+		// verified it. For an admin to read; no account is matched by it.
+		// SQLite: schemaSQL and the additive column list.
+		Up: `
+ALTER TABLE user_identities ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE user_identities ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+`,
+		Down: `
+ALTER TABLE user_identities DROP COLUMN IF EXISTS email_verified;
+ALTER TABLE user_identities DROP COLUMN IF EXISTS email;
+`,
+	},
+	{
+		Version: 288,
+		Name:    "llm_usage_cost_source",
+		// GitHub #1240 (ledger-completeness design, amendment 2026-12-23): what
+		// the provider said a call cost, what Vornik calculated, and which of
+		// them cost_usd is. No backfill: an older row's cost was calculated,
+		// but whether its model was self-hosted is not recorded for all of
+		// them, so its cost_source stays empty. SQLite: schemaSQL and the
+		// additive column list.
+		Up: `
+ALTER TABLE task_llm_usage ADD COLUMN IF NOT EXISTS computed_cost_usd DOUBLE PRECISION;
+ALTER TABLE task_llm_usage ADD COLUMN IF NOT EXISTS provider_cost_usd DOUBLE PRECISION;
+ALTER TABLE task_llm_usage ADD COLUMN IF NOT EXISTS cost_source TEXT NOT NULL DEFAULT '';
+`,
+		Down: `
+ALTER TABLE task_llm_usage DROP COLUMN IF EXISTS cost_source;
+ALTER TABLE task_llm_usage DROP COLUMN IF EXISTS provider_cost_usd;
+ALTER TABLE task_llm_usage DROP COLUMN IF EXISTS computed_cost_usd;
+`,
+	},
+	{
+		Version: 289,
+		Name:    "missions",
+		// GitHub #1230 (LLD 2026-12-23-missions-design.md, section 10): a
+		// mission, its inbox and its transcript. tasks.mission_id has no
+		// foreign key: a mission goes only with its project, whose tasks go
+		// in the same wipe. SQLite: schemaSQL and the additive column list.
+		Up: `
+CREATE TABLE IF NOT EXISTS missions (
+    id                TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL,
+    charter           TEXT NOT NULL,
+    model             TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL CHECK (status IN ('ACTIVE', 'WAITING_OPERATOR', 'PAUSED', 'STOPPED')),
+    turn_no           BIGINT NOT NULL DEFAULT 0,
+    lease_expires_at  TIMESTAMPTZ,
+    next_wake_at      TIMESTAMPTZ,
+    not_before        TIMESTAMPTZ,
+    daily_token_limit BIGINT NOT NULL,
+    tasks_created     BIGINT NOT NULL DEFAULT 0,
+    idle_turns        INTEGER NOT NULL DEFAULT 0,
+    failed_turns      INTEGER NOT NULL DEFAULT 0,
+    notice            TEXT NOT NULL DEFAULT '',
+    notice_sent_at    TIMESTAMPTZ,
+    limit_notice_day  TEXT NOT NULL DEFAULT '',
+    created_by        TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL,
+    updated_at        TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_missions_project ON missions (project_id, created_at);
+CREATE TABLE IF NOT EXISTS mission_events (
+    id            BIGSERIAL PRIMARY KEY,
+    mission_id    TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('task', 'operator')),
+    reference     TEXT NOT NULL,
+    task_id       TEXT NOT NULL DEFAULT '',
+    task_status   TEXT NOT NULL DEFAULT '',
+    body          TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL,
+    consumed_turn BIGINT,
+    UNIQUE (mission_id, kind, reference)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_events_pending ON mission_events (mission_id) WHERE consumed_turn IS NULL;
+CREATE TABLE IF NOT EXISTS mission_messages (
+    mission_id   TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    seq          BIGINT NOT NULL,
+    turn_no      BIGINT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('operator', 'event', 'assistant', 'tool')),
+    content      TEXT NOT NULL,
+    tool_calls   TEXT NOT NULL DEFAULT '',
+    tool_call_id TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (mission_id, seq)
+);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mission_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_tasks_mission ON tasks (mission_id, status) WHERE mission_id IS NOT NULL;
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_tasks_mission;
+ALTER TABLE tasks DROP COLUMN IF EXISTS mission_id;
+DROP TABLE IF EXISTS mission_messages;
+DROP TABLE IF EXISTS mission_events;
+DROP TABLE IF EXISTS missions;
+`,
+	},
+	{
+		Version: 290,
+		Name:    "mission_sources",
+		// GitHub #1230 (LLD 2026-12-23-missions-design.md, 10.16): the outside
+		// text a mission has read, and each new task's own copy of that list.
+		// SQLite: schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS mission_sources (
+    id              BIGSERIAL PRIMARY KEY,
+    mission_id      TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    source_hash     TEXT NOT NULL,
+    requires_review BOOLEAN NOT NULL,
+    sources         JSONB,
+    created_at      TIMESTAMPTZ NOT NULL,
+    cleared_at      TIMESTAMPTZ,
+    cleared_by      TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mission_sources_uncleared ON mission_sources (mission_id, source_hash) WHERE cleared_at IS NULL;
+CREATE TABLE IF NOT EXISTS task_inherited_sources (
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    source_hash     TEXT NOT NULL,
+    requires_review BOOLEAN NOT NULL,
+    sources         JSONB,
+    PRIMARY KEY (task_id, source_hash)
+);
+`,
+		Down: `
+DROP TABLE IF EXISTS task_inherited_sources;
+DROP TABLE IF EXISTS mission_sources;
+`,
+	},
+	{
+		Version: 291,
+		Name:    "mission_summary",
+		// GitHub #1230 (LLD 2026-12-23-missions-design.md, 10.17): what stands
+		// in a mission's context for its older messages. SQLite: schemaSQL and
+		// the additive column list.
+		Up: `
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS summary_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS summary_failures INTEGER NOT NULL DEFAULT 0;
+`,
+		Down: `
+ALTER TABLE missions DROP COLUMN IF EXISTS summary_failures;
+ALTER TABLE missions DROP COLUMN IF EXISTS summary_seq;
+ALTER TABLE missions DROP COLUMN IF EXISTS summary;
+`,
+	},
+	{
+		Version: 292,
+		Name:    "task_observed_sources",
+		// GitHub #1289 (LLD 2026-07-24-taint-lineage-tracking-design.md, 17.3):
+		// the outside text a task has read, stored while its step still runs.
+		// SQLite: schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS task_observed_sources (
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    source_hash TEXT NOT NULL,
+    sources     JSONB NOT NULL,
+    PRIMARY KEY (task_id, source_hash)
+);
+`,
+		Down: `
+DROP TABLE IF EXISTS task_observed_sources;
+`,
+	},
+	{
+		Version: 293,
+		Name:    "write_judgments",
+		// GitHub #1288 (LLD 2026-07-24-taint-lineage-tracking-design.md, 18): the
+		// outside texts and the decisions of mode judge. SQLite: schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS task_outside_texts (
+    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    text_hash  TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    is_cut     BOOLEAN NOT NULL,
+    PRIMARY KEY (task_id, text_hash)
+);
+CREATE TABLE IF NOT EXISTS write_decisions (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    mission_id  TEXT NOT NULL DEFAULT '',
+    surface     TEXT NOT NULL,
+    action_hash TEXT NOT NULL,
+    texts_hash  TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    answer      TEXT NOT NULL DEFAULT '',
+    cause       TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    tokens      BIGINT NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_write_decisions_task ON write_decisions (task_id);
+CREATE INDEX IF NOT EXISTS idx_write_decisions_mission ON write_decisions (mission_id, created_at) WHERE mission_id <> '';
+`,
+		Down: `
+DROP TABLE IF EXISTS write_decisions;
+DROP TABLE IF EXISTS task_outside_texts;
+`,
+	},
+	{
+		Version: 294,
+		Name:    "mission_judge_messages",
+		// GitHub #1288 (LLD 2026-07-24-taint-lineage-tracking-design.md, 18.5):
+		// the message kind of an answer the judge found. SQLite: schemaSQL only,
+		// because no release has the table yet.
+		Up: `
+ALTER TABLE mission_messages DROP CONSTRAINT IF EXISTS mission_messages_kind_check;
+ALTER TABLE mission_messages ADD CONSTRAINT mission_messages_kind_check
+    CHECK (kind IN ('operator', 'event', 'assistant', 'tool', 'judge'));
+`,
+		Down: `
+UPDATE mission_messages SET kind = 'event' WHERE kind = 'judge';
+ALTER TABLE mission_messages DROP CONSTRAINT IF EXISTS mission_messages_kind_check;
+ALTER TABLE mission_messages ADD CONSTRAINT mission_messages_kind_check
+    CHECK (kind IN ('operator', 'event', 'assistant', 'tool'));
+`,
+	},
+	{
+		Version: 295,
+		Name:    "mission_reports",
+		// GitHub #1348 (LLD 2026-12-23-missions-design.md, 10.23): what a mission
+		// told its operator without waiting, and how the operator wants it.
+		// SQLite: schemaSQL and the additive column list.
+		Up: `
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS report_mode TEXT NOT NULL DEFAULT 'each';
+CREATE TABLE IF NOT EXISTS mission_reports (
+    id          BIGSERIAL PRIMARY KEY,
+    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    report_hash TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    outside     BOOLEAN NOT NULL,
+    message_seq BIGINT NOT NULL,
+    delivery    TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL,
+    UNIQUE (mission_id, report_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_reports_waiting ON mission_reports (created_at) WHERE delivery = 'waiting';
+`,
+		Down: `
+DROP TABLE IF EXISTS mission_reports;
+ALTER TABLE missions DROP COLUMN IF EXISTS report_mode;
+`,
+	},
+	{
+		Version: 296,
+		Name:    "broker_key_schedules",
+		// GitHub #1155 (agent-administered design §17.8): the schedules broker
+		// keys propose, and the approval kind a phone decides them by. doc is
+		// the canonical document the person approved, as text because its hash
+		// covers its bytes (JSONB would rewrite them). SQLite: schemaSQL and the
+		// table rebuild with marker 'broker_schedule'.
+		Up: `
+CREATE TABLE IF NOT EXISTS broker_key_schedules (
+    id                 TEXT PRIMARY KEY,
+    project_id         TEXT NOT NULL,
+    api_key_id         TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    workflow_id        TEXT NOT NULL,
+    request_id         TEXT NOT NULL,
+    doc                TEXT NOT NULL,
+    doc_sha256         TEXT NOT NULL,
+    state              TEXT NOT NULL CHECK (state IN ('pending', 'active', 'stopped')),
+    created_at         TIMESTAMPTZ NOT NULL,
+    approved_at        TIMESTAMPTZ,
+    approved_by_device TEXT NOT NULL DEFAULT '',
+    stopped_at         TIMESTAMPTZ,
+    stopped_by         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_broker_key_schedules_key ON broker_key_schedules (api_key_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_broker_key_schedules_active ON broker_key_schedules (created_at) WHERE state = 'active';
+ALTER TABLE agent_approval_requests DROP CONSTRAINT IF EXISTS agent_approval_requests_kind_check;
+ALTER TABLE agent_approval_requests ADD CONSTRAINT agent_approval_requests_kind_check CHECK (kind IN ('device_enrollment','widening_change','credential_slot','broker_action','host_action','memory_retention','config_journal_drift','broker_schedule'));
+`,
+		Down: `
+DELETE FROM agent_approval_requests WHERE kind = 'broker_schedule';
+ALTER TABLE agent_approval_requests DROP CONSTRAINT IF EXISTS agent_approval_requests_kind_check;
+ALTER TABLE agent_approval_requests ADD CONSTRAINT agent_approval_requests_kind_check CHECK (kind IN ('device_enrollment','widening_change','credential_slot','broker_action','host_action','memory_retention','config_journal_drift'));
+DROP TABLE IF EXISTS broker_key_schedules;
+`,
+	},
+	{
+		Version: 297,
+		Name:    "agent_workflow_previews",
+		// GitHub #992 (agent-administered design part 09, correction
+		// 2026-12-25): who started a preview of a waiting workflow, when, how it
+		// ended and what it cost. Never what it read or answered. The enum value
+		// keeps the drivers equal; no row with it is written to this database.
+		// A PostgreSQL enum value cannot be dropped, so Down leaves it.
+		// SQLite: schemaSQL and the table rebuild with marker 'PREVIEW'.
+		Up: `
+ALTER TYPE task_creation_source ADD VALUE IF NOT EXISTS 'PREVIEW';
+CREATE TABLE IF NOT EXISTS agent_workflow_previews (
+    id              TEXT PRIMARY KEY,
+    request_id      TEXT NOT NULL UNIQUE,
+    rendered_sha256 TEXT NOT NULL,
+    namespace       TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    workflow_id     TEXT NOT NULL,
+    device_id       TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('running', 'completed', 'stopped', 'failed')),
+    cost_usd        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    started_at      TIMESTAMPTZ NOT NULL,
+    finished_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_agent_workflow_previews_ns ON agent_workflow_previews (namespace, started_at);
+`,
+		Down: `
+DROP TABLE IF EXISTS agent_workflow_previews;
+`,
+	},
+	{
+		Version: 298,
+		Name:    "mission_switches",
+		// GitHub #1377 (LLD 2026-12-23-missions-design.md, 10.29): which messages
+		// a mission sends its operator. All but "needs you" start off, for the
+		// missions that exist too (they are not released). SQLite: schemaSQL and
+		// sqliteAdditiveColumns with the backfill of missions.notify_needs.
+		Up: `
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS notify_needs BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS notify_jobs BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS notify_status BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE missions ADD COLUMN IF NOT EXISTS notice_type TEXT NOT NULL DEFAULT 'needs';
+ALTER TABLE missions ALTER COLUMN report_mode SET DEFAULT 'none';
+UPDATE missions SET report_mode = 'none';
+UPDATE mission_reports SET delivery = 'off' WHERE delivery = 'waiting';
+ALTER TABLE mission_events ADD COLUMN IF NOT EXISTS delivery TEXT NOT NULL DEFAULT 'off';
+CREATE INDEX IF NOT EXISTS idx_mission_events_waiting ON mission_events (created_at) WHERE delivery = 'waiting';
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_mission_events_waiting;
+ALTER TABLE mission_events DROP COLUMN IF EXISTS delivery;
+ALTER TABLE missions ALTER COLUMN report_mode SET DEFAULT 'each';
+ALTER TABLE missions DROP COLUMN IF EXISTS notice_type;
+ALTER TABLE missions DROP COLUMN IF EXISTS notify_status;
+ALTER TABLE missions DROP COLUMN IF EXISTS notify_jobs;
+ALTER TABLE missions DROP COLUMN IF EXISTS notify_needs;
+`,
+	},
+	{
+		Version: 299,
+		Name:    "mission_chats",
+		// GitHub #1378 (LLD 2026-12-23-missions-design.md, 10.30): the chats
+		// that talk to a mission, the messages a mission sent to a chat, and the
+		// answers it owes there. SQLite: schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS mission_chats (
+    channel    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    bound_by   TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (channel, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chats_mission ON mission_chats (mission_id);
+CREATE TABLE IF NOT EXISTS mission_chat_messages (
+    channel    TEXT NOT NULL,
+    chat       TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    question   TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (channel, chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chat_messages_mission ON mission_chat_messages (mission_id);
+CREATE TABLE IF NOT EXISTS mission_chat_replies (
+    id           BIGSERIAL PRIMARY KEY,
+    mission_id   TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    reference    TEXT NOT NULL,
+    channel      TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    speaker      TEXT NOT NULL,
+    author       TEXT NOT NULL,
+    told         BOOLEAN NOT NULL,
+    ready_seq    BIGINT,
+    delivered_at TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL,
+    UNIQUE (mission_id, reference)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chat_replies_open ON mission_chat_replies (id) WHERE delivered_at IS NULL;
+`,
+		Down: `
+DROP TABLE IF EXISTS mission_chat_replies;
+DROP TABLE IF EXISTS mission_chat_messages;
+DROP TABLE IF EXISTS mission_chats;
+`,
+	},
+	{
+		Version: 300,
+		Name:    "task_chat_messages",
+		// GitHub #1382 (task-lifecycle-conversational-design.md, 20.2): the
+		// messages about a task that left for a chat, so that a reply is known
+		// to be about that task after a restart too. SQLite: schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS task_chat_messages (
+    channel       TEXT NOT NULL,
+    chat          TEXT NOT NULL,
+    message_id    TEXT NOT NULL,
+    thread        TEXT NOT NULL,
+    task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    checkpoint_id TEXT NOT NULL,
+    to_task       BOOLEAN NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (channel, chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_chat_messages_task ON task_chat_messages (task_id);
+CREATE INDEX IF NOT EXISTS idx_task_chat_messages_thread ON task_chat_messages (channel, chat, thread, message_id) WHERE thread <> '';
+`,
+		Down: `
+DROP TABLE IF EXISTS task_chat_messages;
+`,
+	},
+	{
+		Version: 301,
+		Name:    "records_drop_api_keys",
+		// GitHub #1431: records of who acted held API keys or parts of them.
+		// A key becomes the form written today, api_key_sha256:<first 16 hex
+		// of its SHA-256>.
+		//   - Two handlers stored the caller's key as it was. A static key can
+		//     have any form, so every value that is not one the code writes to
+		//     that column is taken for a key, a plain name included.
+		//   - Until 2026.5.8 the REST API wrote "api_key:<key>" in the next
+		//     four tables. "api_key:<key id>" and "api_key:static" name no
+		//     secret and stay.
+		//   - MCP sign-ins kept a key's last four characters, and a CI trust
+		//     the first six and last four of a static key. The key cannot be
+		//     hashed from them, so the characters are dropped.
+		// SQLite: raw_key_actors_1431.go, for the tables it has.
+		Up: `
+UPDATE workflow_proposals
+   SET decided_by = 'api_key_sha256:' || left(encode(sha256(convert_to(decided_by, 'UTF8')), 'hex'), 16)
+ WHERE decided_by <> ''
+   AND decided_by !~ '^(session:.+|api_key_id:.+|api_key_sha256:[0-9a-f]{16}|auth-disabled|anonymous-admin|workflowhealing|unknown)$';
+UPDATE workflow_healing_overrides
+   SET created_by = 'api_key_sha256:' || left(encode(sha256(convert_to(created_by, 'UTF8')), 'hex'), 16)
+ WHERE created_by <> ''
+   AND created_by !~ '^(session:.+|api_key_id:.+|api_key_sha256:[0-9a-f]{16}|auth-disabled|api|unknown)$';
+UPDATE admin_audit
+   SET principal = 'api_key_sha256:' || left(encode(sha256(convert_to(substr(principal, 9), 'UTF8')), 'hex'), 16)
+ WHERE principal ~ '^api_key:.' AND principal !~ '^api_key:(static|akey_[0-9]{14}_[0-9a-f]{16})$';
+UPDATE project_wizard_sessions
+   SET operator_id = 'api_key_sha256:' || left(encode(sha256(convert_to(substr(operator_id, 9), 'UTF8')), 'hex'), 16)
+ WHERE operator_id ~ '^api_key:.' AND operator_id !~ '^api_key:(static|akey_[0-9]{14}_[0-9a-f]{16})$';
+UPDATE execution_hints
+   SET created_by = 'api_key_sha256:' || left(encode(sha256(convert_to(substr(created_by, 9), 'UTF8')), 'hex'), 16)
+ WHERE created_by ~ '^api_key:.' AND created_by !~ '^api_key:(static|akey_[0-9]{14}_[0-9a-f]{16})$';
+UPDATE execution_live_events
+   SET payload = jsonb_set(payload, '{by}', to_jsonb('api_key_sha256:' || left(encode(sha256(convert_to(substr(payload->>'by', 9), 'UTF8')), 'hex'), 16)))
+ WHERE payload->>'by' ~ '^api_key:.' AND payload->>'by' !~ '^api_key:(static|akey_[0-9]{14}_[0-9a-f]{16})$';
+UPDATE admin_audit SET principal = 'api-key:…' WHERE principal ~ '^api-key:….';
+UPDATE admin_audit SET after_state = jsonb_set(after_state, '{actor}', '"api-key:…"')
+ WHERE action LIKE 'mcp.oauth.%' AND after_state->>'actor' ~ '^api-key:….';
+UPDATE mcp_oauth_tokens SET connected_by = 'api-key:…' WHERE connected_by ~ '^api-key:….';
+UPDATE companion_key_oidc_trusts SET created_by = 'static:…'
+ WHERE created_by ~ '^static:' AND created_by !~ '^static:([0-9a-f]{16}|…)$';
+`,
+		// The keys cannot come back, and nothing needs them.
+		Down: `SELECT 1;`,
+	},
+	{
+		Version: 302,
+		Name:    "workflow_proposals_base_hash",
+		// GitHub #1538: the workflow a proposal was written against, so that an
+		// apply can refuse when it changed since. A healing candidate already
+		// recorded it for its proposal; for the rest it is unknown (empty), and
+		// the apply refuses those. SQLite stores no workflow proposals.
+		Up: `
+ALTER TABLE workflow_proposals ADD COLUMN IF NOT EXISTS base_hash TEXT NOT NULL DEFAULT '';
+UPDATE workflow_proposals p SET base_hash = c.baseline_genome_hash
+  FROM workflow_healing_candidates c
+ WHERE c.proposal_id = p.id AND p.base_hash = '' AND c.baseline_genome_hash <> '';
+`,
+		Down: `ALTER TABLE workflow_proposals DROP COLUMN IF EXISTS base_hash;`,
+	},
+	{
+		Version: 303,
+		Name:    "task_end_notices",
+		// GitHub #1520: whether a chat or a webhook was told that its task
+		// ended. SQLite: applyTaskEndNotices.
+		Up: `
+CREATE TABLE IF NOT EXISTS task_end_notices (
+    task_id  TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    told_end TIMESTAMPTZ NOT NULL
+);
+` + TaskEndNoticesBackfill + ` ON CONFLICT (task_id) DO NOTHING;
+`,
+		Down: `DROP TABLE IF EXISTS task_end_notices;`,
+	},
+	{
+		Version: 304,
+		Name:    "mcp_oauth_token_endpoint",
+		// GitHub #1709: the token endpoint a sign-in used, so that a refresh
+		// cannot be sent elsewhere by changed discovery documents. Empty on
+		// existing rows: the first successful refresh records it.
+		// SQLite: the same column in schema.go and sqliteAdditiveColumns.
+		Up:   `ALTER TABLE mcp_oauth_tokens ADD COLUMN IF NOT EXISTS token_endpoint TEXT NOT NULL DEFAULT '';`,
+		Down: `ALTER TABLE mcp_oauth_tokens DROP COLUMN IF EXISTS token_endpoint;`,
 	},
 }

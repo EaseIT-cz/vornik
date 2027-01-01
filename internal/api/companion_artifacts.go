@@ -100,7 +100,7 @@ func (s *Server) artifactAuthorization(ctx context.Context, keyID string, a arti
 		return nil, errArtifactUnavailable
 	}
 	task, err := s.taskRepo.Get(ctx, a.TaskID)
-	if err != nil || task == nil || !keyCoversProject(key, task.ProjectID) || task.Status != persistence.TaskStatusCompleted {
+	if err != nil || task == nil || !keyCoversTask(key, task) || task.Status != persistence.TaskStatusCompleted {
 		return nil, errArtifactUnavailable
 	}
 	execution, err := s.executionRepo.Get(ctx, a.ExecutionID)
@@ -112,7 +112,7 @@ func (s *Server) artifactAuthorization(ctx context.Context, keyID string, a arti
 	if wf == nil {
 		return nil, errArtifactUnavailable
 	}
-	if key.AllowedWorkflows != nil && !artifactContains(key.AllowedWorkflows, wfID) {
+	if key.AllowedWorkflows != nil && len(key.AllowedWorkflows) == 0 { // LLD 15 §11: an empty list reads no files
 		return nil, errArtifactUnavailable
 	}
 	if key.AgentAdmin {
@@ -463,12 +463,9 @@ func (s *Server) verifiedDownloadBytes(ctx context.Context, g *artifactGrant, a 
 
 // completedArtifactRun makes the required immutable run identity discoverable
 // from result; failed/stale/cross-task executions are never advertised.
-func (s *Server) completedArtifactRun(ctx context.Context, task *persistence.Task, out map[string]any) {
-	if s.executionRepo == nil || task.Status != persistence.TaskStatusCompleted {
-		return
-	}
-	e, err := s.executionRepo.GetByTaskID(ctx, task.ID)
-	if err == nil && e != nil && e.TaskID == task.ID && e.ProjectID == task.ProjectID && e.WorkflowID == derefString(task.WorkflowID) && e.Status == persistence.ExecutionStatusCompleted {
+// e is the task's newest run (endedRun).
+func completedArtifactRun(task *persistence.Task, e *persistence.Execution, out map[string]any) {
+	if task.Status == persistence.TaskStatusCompleted && e != nil && e.TaskID == task.ID && e.ProjectID == task.ProjectID && e.WorkflowID == derefString(task.WorkflowID) && e.Status == persistence.ExecutionStatusCompleted {
 		out["execution_id"] = e.ID
 	}
 }

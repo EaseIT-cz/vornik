@@ -239,7 +239,7 @@ func TestInsightsAdoptionPage_DoesNotRenderCallsBesideZeroDays(t *testing.T) {
 	)
 
 	rec := httptest.NewRecorder()
-	s.InsightsAdoption(rec, httptest.NewRequest(http.MethodGet, "/ui/insights/adoption", nil))
+	s.InsightsAdoption(rec, withAdminUI(httptest.NewRequest(http.MethodGet, "/ui/insights/adoption", nil)))
 
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK {

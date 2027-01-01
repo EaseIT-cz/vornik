@@ -66,6 +66,7 @@ type Actor struct {
 var (
 	// System actors for machine paths (rules 3, 4, 6 of design §3.1).
 	Autonomy         = Actor{KindSystem, "autonomy"}
+	Mission          = Actor{KindSystem, "mission"} // a mission's turn; memory verification does not trust it
 	CrossProjectCall = Actor{KindSystem, "cross_project_call"}
 	Counterfactual   = Actor{KindSystem, "counterfactual"}
 	KGExtraction     = Actor{KindSystem, "kg_extraction"}

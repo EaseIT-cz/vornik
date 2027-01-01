@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,10 +21,12 @@ import (
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/mcp"
+	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/taskcancel"
 	"vornik.io/vornik/internal/taskcreate"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Companion MCP server (LLD 21). Thin JSON-RPC face on the daemon's
@@ -329,7 +332,7 @@ func companionToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "status",
-			Description: "Return current task status (QUEUED/LEASED/RUNNING/COMPLETED/FAILED/CANCELLED). For a broker workflow the raw error is never returned; error_class is one of failed, timeout, budget, egress_no_output, egress_oversize, egress_schema, egress_secret. While the task runs, progress gives the running step_id, its step_index of step_count, attempt, step_started_at and last_event_at; tell the user where it is from progress instead of calling task_logs. For a task this key started, spent_usd is the recorded cost of its own steps. A QUEUED task whose project is held by an interrupted config change carries paused: the journal_id, since, a drift class and resolve, which says who decides (the operator; you cannot resolve it).",
+			Description: "Return current task status (QUEUED/LEASED/RUNNING/COMPLETED/FAILED/CANCELLED). For a broker workflow the raw error is never returned; error_class is one of failed, timeout, budget, egress_no_output, egress_oversize, egress_schema; only result can say egress_secret, as egress_error: the document carried a credential and is withheld. While the task runs, progress gives the running step_id, its step_index of step_count, attempt, step_started_at and last_event_at; tell the user where it is from progress instead of calling task_logs. For a task this key started, spent_usd is the recorded cost of its own steps. A QUEUED task whose project is held by an interrupted config change carries paused: the journal_id, since, a drift class and resolve, which says who decides (the operator; you cannot resolve it).",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task_id": map[string]any{"type": "string"}},
@@ -355,7 +358,7 @@ func companionToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "result",
-			Description: "Return a completed task's output artifacts INLINE (non-transcript OUTPUT class; 64 KiB shared budget, truncated entries flagged). This is the only artifact-read surface a companion key has — companion keys cannot reach the REST API. Returns {complete:false} cleanly while the task is still in flight. For a broker workflow it returns only the declared egress document as `output`. wait_seconds (0-25) holds the call open until the task finishes. A {complete:false} answer carries the same progress object as status, and the same paused list when the project is held by an interrupted config change.",
+			Description: "Return a completed task's output artifacts INLINE (non-transcript OUTPUT class; 64 KiB shared budget, truncated entries flagged). This is the only artifact-read surface a companion key has — companion keys cannot reach the REST API. Returns {complete:false} cleanly while the task is still in flight. end_message, when present, is what the workflow says about the way it ended, such as a part that is missing: tell the user. For a broker workflow it returns only the declared egress document as `output`. wait_seconds (0-25) holds the call open until the task finishes. A {complete:false} answer carries the same progress object as status, and the same paused list when the project is held by an interrupted config change.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -476,7 +479,7 @@ func companionToolDefs() []mcpToolDef {
 					},
 					"sufficient": map[string]any{
 						"type":        "boolean",
-						"description": "Optional: use the higher-quality retrieval mode agents use for context assembly — scored-sufficiency widening plus an LLM reranker. Costs one extra model call and is slower, so it is off by default for interactive use. Turn it on when retrieval quality matters more than turnaround, or when the fast path missed something you expect to be there.",
+						"description": "Optional: let a language model re-order the hits by relevance, when the installation has the reranker on (memory.reranker.enabled); retrieval_method says whether it ran. Costs one extra model call and is slower, so it is off by default. Turn it on when retrieval quality matters more than turnaround, or when the fast path missed something you expect to be there.",
 					},
 					"strict_scope": map[string]any{
 						"type":        "boolean",
@@ -738,7 +741,7 @@ func companionToolDefs() []mcpToolDef {
 				"required": []any{"id", "global"},
 			},
 		},
-	}, append(append(append(diagToolDefs(), artifactToolDefs()...), companionReplyToolDef()), companionSubscriptionToolDefs()...)...)
+	}, append(append(append(append(diagToolDefs(), artifactToolDefs()...), companionReplyToolDef()), companionSubscriptionToolDefs()...), companionScheduleToolDefs()...)...)
 }
 
 // handleCompanionToolCall dispatches tools/call to the matching
@@ -883,6 +886,12 @@ func (s *Server) handleCompanionToolCall(w http.ResponseWriter, r *http.Request,
 		result, toolErr = s.companionToolSubscribe(ctx, key, params.Arguments)
 	case "unsubscribe":
 		result, toolErr = s.companionToolUnsubscribe(ctx, key, params.Arguments)
+	case "propose_schedule":
+		result, toolErr = s.companionToolProposeSchedule(ctx, key, params.Arguments)
+	case "list_schedules":
+		result, toolErr = s.companionToolListSchedules(ctx, key, params.Arguments)
+	case "remove_schedule":
+		result, toolErr = s.companionToolRemoveSchedule(ctx, key, params.Arguments)
 	case "list":
 		result, toolErr = s.companionToolList(ctx, key, params.Arguments)
 	case "catalog":
@@ -1128,6 +1137,20 @@ type delegateArgs struct {
 	maxAge        int
 }
 
+// keyAllowsWorkflow is the key's workflow allowlist, for a delegation and for
+// each run of a schedule (GitHub #1155). An empty list allows every workflow.
+func keyAllowsWorkflow(key *persistence.APIKey, workflow string) bool {
+	return len(key.AllowedWorkflows) == 0 || containsString(key.AllowedWorkflows, workflow)
+}
+
+// keyCoversTask reports whether a companion key may read or cancel task: its
+// project is one the key covers, and its workflow is on the key's list. A
+// caller answers a miss as a task that does not exist (GitHub #1743; LLD 21,
+// Amendment 2026-12-31 (#1743)).
+func keyCoversTask(key *persistence.APIKey, task *persistence.Task) bool {
+	return keyCoversProject(key, task.ProjectID) && keyAllowsWorkflow(key, derefString(task.WorkflowID))
+}
+
 func (s *Server) companionToolDelegate(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
 	if s.taskCreator == nil {
 		return "", errors.New("task creator not wired on this daemon")
@@ -1151,17 +1174,8 @@ func (s *Server) companionToolDelegate(ctx context.Context, key *persistence.API
 	// Scope check: workflow must be in the key's allowlist when set.
 	// nil allowlist means "every workflow the project permits" — the
 	// taskCreator's own validator will reject unknown IDs.
-	if len(key.AllowedWorkflows) > 0 {
-		allowed := false
-		for _, wf := range key.AllowedWorkflows {
-			if wf == args.Workflow {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return "", fmt.Errorf("workflow %q not in this key's allowedWorkflows", args.Workflow)
-		}
+	if !keyAllowsWorkflow(key, args.Workflow) {
+		return "", fmt.Errorf("workflow %q not in this key's allowedWorkflows", args.Workflow)
 	}
 
 	// notify is checked before either path creates a task, so a refused
@@ -1281,9 +1295,13 @@ func (s *Server) companionToolDelegate(ctx context.Context, key *persistence.API
 	// error we log and fall open — the project-level budget gate in
 	// taskCreator.Create is the backstop, and a transient DB blip
 	// shouldn't freeze every delegate.
-	if err := s.checkCompanionKeyBudget(ctx, key); err != nil {
+	// The key's open tasks count too, and its other calls wait until this
+	// task is stored (GitHub #1757).
+	release, err := s.checkCompanionKeyBudget(ctx, key, key.ProjectID, "")
+	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	// Build the task payload context. Stamp the companion session
 	// markers (client_kind, session_label, key_id) so list() can
@@ -1436,8 +1454,16 @@ const (
 	recallHintMinPromptChars = 16
 	// recallHintScoreThreshold filters the recall result to "almost
 	// certainly relevant" hits. Lower thresholds would surface noise
-	// and train Claude (and operators) to ignore the hint.
+	// and train Claude (and operators) to ignore the hint. It fits a
+	// reranked score (0 to 1) and a keyword-only one (1 or more when the
+	// note holds every term).
 	recallHintScoreThreshold = 0.7
+	// recallHintFusedThreshold is the same for a hybrid search without a
+	// rerank, when memory.recall_hint_without_reranker is on: its scores are
+	// at most 2/61 = 0.033, so 0.7 never passes (GitHub #1318). 0.03 asks for a high place in both searches. A
+	// fused score is a position, not a relevance, so the hit must also share
+	// the prompt's words (memory.SharesQueryWords).
+	recallHintFusedThreshold = 0.03
 	// recallHintSearchLimit is how many candidates the recall fetches
 	// before threshold filtering. > recallHintTopN so the threshold
 	// has hits to filter from.
@@ -1455,10 +1481,8 @@ const (
 	// silently skip the hint — the delegate result is what matters.
 	//
 	// The hint uses the scored-sufficiency path (reranked recall), whose
-	// LLM rerank call costs several seconds — and the score threshold above
-	// only reads as calibrated [0,1] relevance when reranking ran. So the
-	// budget is generous: this is the non-interactive delegate-setup path,
-	// not interactive chat, and a hint that short-circuits a whole delegation
+	// LLM rerank call costs several seconds. So the budget is generous: this
+	// is the non-interactive delegate-setup path, not interactive chat, and a hint that short-circuits a whole delegation
 	// is worth a few seconds. When reranking is disabled the recall is fast
 	// (RRF) and finishes well within this bound. On timeout the hint is
 	// silently skipped (delegate proceeds), and the sufficiency loop's own
@@ -1490,15 +1514,18 @@ func (s *Server) maybeBuildRecallHint(ctx context.Context, key *persistence.APIK
 
 	hintCtx, cancel := context.WithTimeout(ctx, recallHintTimeout)
 	defer cancel()
+	// What the search did decides the scale of its scores.
+	obs := &memory.RetrievalObservation{}
+	hintCtx = memory.WithRetrievalObservation(hintCtx, obs)
 	results, err := s.memoryCompanion.Recall(hintCtx, key.ProjectID, prompt, RecallOptions{
 		Limit:     recallHintSearchLimit,
 		ActorKind: companionActorKind(key),
 		ActorID:   key.ID,
 		RepoScope: repoScope,
-		// Context-assembly path: route through scored-sufficiency + reranking
-		// so the hint's score threshold reads calibrated [0,1] relevance. This
-		// is non-interactive (background delegate setup), so the rerank latency
-		// is acceptable here — unlike the interactive recall/memory_search path.
+		// Context-assembly path: route through scored-sufficiency + reranking,
+		// when the installation has the reranker on. This is non-interactive
+		// (background delegate setup), so the rerank latency is acceptable here,
+		// unlike the interactive recall/memory_search path.
 		Sufficient: true,
 	})
 	if err != nil {
@@ -1510,12 +1537,12 @@ func (s *Server) maybeBuildRecallHint(ctx context.Context, key *persistence.APIK
 
 	hits := make([]map[string]any, 0, recallHintTopN)
 	for _, r := range results {
-		if r.Score < recallHintScoreThreshold {
+		if !s.recallHintStrong(obs, prompt, r) {
 			continue
 		}
 		snippet := r.Content
 		if len(snippet) > recallHintSnippetChars {
-			snippet = snippet[:recallHintSnippetChars] + "…"
+			snippet = textutil.TruncateBytes(snippet, recallHintSnippetChars) + "…"
 		}
 		hits = append(hits, map[string]any{
 			"chunk_id":    r.ChunkID,
@@ -1537,6 +1564,15 @@ func (s *Server) maybeBuildRecallHint(ctx context.Context, key *persistence.APIK
 			len(hits)),
 		"hits": hits,
 	}
+}
+
+// recallHintStrong decides whether a hit is worth a hint, on the scale of the
+// search that produced it. A fused score counts only when the operator asked.
+func (s *Server) recallHintStrong(obs *memory.RetrievalObservation, prompt string, r MemorySearchResult) bool {
+	if s.recallHintWithoutReranker && obs.Fused && !obs.Reranked {
+		return r.Score >= recallHintFusedThreshold && memory.SharesQueryWords(prompt, r.SourceName+" "+r.Content)
+	}
+	return r.Score >= recallHintScoreThreshold
 }
 
 // ---- tool: status -------------------------------------------------
@@ -1564,10 +1600,9 @@ func (s *Server) companionToolStatus(ctx context.Context, key *persistence.APIKe
 		}
 		return "", fmt.Errorf("lookup: %w", err)
 	}
-	// Cross-project access guard — the key is bound to one project;
-	// a task in another project must look like "not found" (don't
-	// leak existence).
-	if !keyCoversProject(key, task.ProjectID) {
+	// A task the key does not cover (another project, or a workflow off its
+	// list) must look like "not found": don't leak existence.
+	if !keyCoversTask(key, task) {
 		return "", fmt.Errorf("task %s not found", args.TaskID)
 	}
 
@@ -1694,7 +1729,7 @@ func (s *Server) companionToolResult(ctx context.Context, key *persistence.APIKe
 		}
 		return "", fmt.Errorf("lookup: %w", err)
 	}
-	if !keyCoversProject(key, task.ProjectID) {
+	if !keyCoversTask(key, task) {
 		return "", fmt.Errorf("task %s not found", args.TaskID)
 	}
 	task, waitCapped := s.waitForTerminal(ctx, key, task, args.WaitSeconds)
@@ -1742,7 +1777,11 @@ func (s *Server) companionToolResult(ctx context.Context, key *persistence.APIKe
 	// registered and (b) the confinement blocks, a dead-end by
 	// construction (incident 2026-06-07: the architecture-review
 	// verdict was only recoverable via RAG recall).
-	s.completedArtifactRun(ctx, task, out)
+	run := s.endedRun(ctx, task)
+	completedArtifactRun(task, run, out)
+	if m := registry.EndMessage(task, run); m != "" {
+		out["end_message"] = s.scrubbedErrorText(m) // GitHub #1268
+	}
 	out["artifacts"] = s.companionInlineArtifacts(ctx, task.ID)
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return string(b), nil
@@ -1894,7 +1933,7 @@ func (s *Server) companionToolCancel(ctx context.Context, key *persistence.APIKe
 		}
 		return "", fmt.Errorf("lookup: %w", err)
 	}
-	if !keyCoversProject(key, task.ProjectID) {
+	if !keyCoversTask(key, task) {
 		return "", fmt.Errorf("task %s not found", args.TaskID)
 	}
 	// The shared cancel primitive (05-scheduler.md §4.11, LLD 21 §A). This
@@ -2000,7 +2039,7 @@ func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey,
 		st := persistence.TaskStatus(strings.ToUpper(strings.TrimSpace(args.Status)))
 		filter.Status = &st
 	}
-	tasks, err := s.taskRepo.List(ctx, filter)
+	tasks, err := s.listKeyWorkflowTasks(ctx, key, filter)
 	if err != nil {
 		return "", fmt.Errorf("list: %w", err)
 	}
@@ -2029,9 +2068,31 @@ func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey,
 	return companionListJSON(projectID, rows), nil
 }
 
+// listKeyWorkflowTasks runs filter for the workflows key may use, newest first
+// and at most filter.PageSize rows (GitHub #1743). A key with a workflow list
+// gets one query for each workflow, so tasks it may not see do not use up its
+// page.
+func (s *Server) listKeyWorkflowTasks(ctx context.Context, key *persistence.APIKey, filter persistence.TaskFilter) ([]*persistence.Task, error) {
+	if len(key.AllowedWorkflows) == 0 {
+		return s.taskRepo.List(ctx, filter)
+	}
+	var tasks []*persistence.Task
+	for _, wf := range key.AllowedWorkflows {
+		filter.WorkflowID = &wf
+		rows, err := s.taskRepo.List(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, rows...)
+	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].CreatedAt.After(tasks[j].CreatedAt) })
+	return tasks[:min(len(tasks), filter.PageSize)], nil
+}
+
 // companionListByTaskType answers list {task_type} (GitHub #1110; LLD 21,
 // Amendment 2026-12-15): this key's own COMPANION tasks whose payload
-// taskType is exactly tt, in any project, with no date window. limit is
+// taskType is exactly tt, or the runs of its schedule tt, in any project, with
+// no date window. limit is
 // ignored; the answer keeps the newest companionListTaskTypeMax rows.
 func (s *Server) companionListByTaskType(ctx context.Context, key *persistence.APIKey, tt string, args listArgs) (string, error) {
 	// Characters, as the schema's maxLength counts (GitHub #1150 A1a-F1a).
@@ -2041,18 +2102,22 @@ func (s *Server) companionListByTaskType(ctx context.Context, key *persistence.A
 	if strings.TrimSpace(args.Project) != "" {
 		return "", errors.New("list: task_type lists this key's tasks in every project; drop project")
 	}
-	source := persistence.TaskCreationSourceCompanion
 	filter := persistence.TaskFilter{
 		CreatedByAPIKeyID: &key.ID,
-		CreationSource:    &source,
 		TaskType:          &tt,
 		PageSize:          companionListTaskTypeMax + 1,
+	}
+	// A schedule's id also finds its runs, which are SCHEDULED (GitHub #1155). A
+	// delegated task that a client labelled like one is still found.
+	if !strings.HasPrefix(tt, keyScheduleIDPrefix+"_") {
+		source := persistence.TaskCreationSourceCompanion
+		filter.CreationSource = &source
 	}
 	if args.Status != "" {
 		st := persistence.TaskStatus(strings.ToUpper(strings.TrimSpace(args.Status)))
 		filter.Status = &st
 	}
-	tasks, err := s.taskRepo.List(ctx, filter)
+	tasks, err := s.listKeyWorkflowTasks(ctx, key, filter)
 	if err != nil {
 		return "", fmt.Errorf("list: %w", err)
 	}

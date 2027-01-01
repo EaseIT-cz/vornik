@@ -45,13 +45,26 @@ now irrelevant to whether the copy lands.
 
 User's arguments: `$ARGUMENTS`
 
+The shell may print a warning that a here-document was ended by the end of the
+file. It is expected: the arguments come last, and no line in them can end the
+block (GitHub #1723).
+
 ```!
+[ -n "${BASH_VERSION:-}${ZSH_VERSION:-}" ] || { echo "error: this command needs bash or zsh"; exit 1; }
 ARGS_FILE="$(mktemp "${TMPDIR:-/tmp}/vornik-ragingest-args.XXXXXX")"
 trap 'rm -f "$ARGS_FILE"' EXIT
-cat >"$ARGS_FILE" <<'VORNIK_RAGINGEST_ARGS_EOF'
-$ARGUMENTS
-VORNIK_RAGINGEST_ARGS_EOF
+{
+VORNIK_TEXT="$(cat)"
+if [ "${VORNIK_TEXT%VORNIK_ARGS_END}" = "$VORNIK_TEXT" ]; then
+echo "error: the arguments were cut (a line of three backticks ends this block); nothing was sent"
+else
+printf '%s\n' "${VORNIK_TEXT%VORNIK_ARGS_END}" >"$ARGS_FILE"
 VORNIK_URL_OPTION='${user_config.vornik_url}' python3 "${CLAUDE_PLUGIN_ROOT}/scripts/rag_ingest_cmd.py" "$ARGS_FILE"
+fi
+} <<'this warning is expected: the text below is data,
+and no line of it can end this block'
+$ARGUMENTS
+VORNIK_ARGS_END
 ```
 
 ## What just happened

@@ -157,6 +157,7 @@
                 <div class="px-5 py-12 text-center text-gray-500 text-sm">No instincts match the filter.</div>
                 {{end}}
             </div>
+            {{if or .Rows .Paginator.HasPrev}}{{template "pagination" .Paginator}}{{end}}
         </div>
     </main>
 

@@ -56,21 +56,12 @@ Mode: single all-in-one
      make build-agent
      podman push {{ include "vornik.agentImage" . }}
 
-{{- if eq .Values.runtimeMode "privileged" }}
 
-5. Runtime mode: privileged (podman-in-pod).
+5. Runtime: privileged (podman-in-pod).
    The vornik pod has securityContext.privileged: true. If your cluster
    enforces PodSecurityAdmission in `restricted` mode, label the namespace
    `pod-security.kubernetes.io/enforce: privileged` or move vornik to a
    namespace that permits it.
-{{- else if eq .Values.runtimeMode "host-socket" }}
-
-5. Runtime mode: host-socket.
-   The pod mounts {{ .Values.podmanHostSocket }} from its node.
-   Constrain scheduling to nodes that run podman.service via nodeSelector
-   or tolerations — otherwise new pods will CrashLoopBackOff on the
-   entrypoint's socket probe.
-{{- end }}
 
 Troubleshoot:
 
@@ -152,23 +143,18 @@ Troubleshoot:
    Agent image:           {{ include "vornik.agentImage" . }}
 
    Build and push both daemon images before installing:
-     make docker-build-full docker-build-thin DOCKER_REGISTRY=<your-registry>
+     make docker-build, then tag and push as deployments/RKE2.md §11.2 shows
 
 6. Fleet status (after all pods are ready):
 
-     kubectl -n {{ .Release.Namespace }} exec -it {{ include "vornik.workerFullname" . }}-0 -- vornikctl cluster status
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vornik.workerFullname" . }} 8080:8080 &
+     read -rs VORNIK_API_KEY; export VORNIK_API_KEY     # one of secrets.apiKeys
+     VORNIK_API_URL=http://localhost:8080 vornikctl cluster status
 
-{{- if eq .Values.runtimeMode "privileged" }}
 
-7. Runtime mode: privileged (podman-in-pod) applies to worker pods only.
+7. Runtime: privileged (podman-in-pod) applies to worker pods only.
    Label the worker namespace to permit privileged pods if your cluster
    enforces PodSecurityAdmission restricted mode.
-{{- else if eq .Values.runtimeMode "host-socket" }}
-
-7. Runtime mode: host-socket applies to worker pods only.
-   Ensure nodeSelector / tolerations constrain workers to nodes running
-   podman.service with an accessible socket at {{ .Values.podmanHostSocket }}.
-{{- end }}
 
 Troubleshoot:
 

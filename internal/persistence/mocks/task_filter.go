@@ -30,6 +30,11 @@ import "vornik.io/vornik/internal/persistence"
 //     matches); CreatedSince is an INCLUSIVE lower bound on CreatedAt (#617).
 //   - FailedSince is an INCLUSIVE lower bound on FailedAt; a nil FailedAt never
 //     matches, mirroring the repos' `failed_at IS NOT NULL AND failed_at >= ?`.
+//   - DueBy is an INCLUSIVE upper bound on ExpectedBy; a nil ExpectedBy never
+//     matches. The repos' DueBy ordering is not applied here.
+//
+// Not applied: TaskType, CreationSource and HasMessageKind (that one needs the
+// messages table).
 func FilterTasks(tasks []*persistence.Task, f persistence.TaskFilter) []*persistence.Task {
 	out := make([]*persistence.Task, 0, len(tasks))
 	for _, t := range tasks {
@@ -64,10 +69,16 @@ func FilterTasks(tasks []*persistence.Task, f persistence.TaskFilter) []*persist
 		if f.CreatedByAPIKeyID != nil && (t.CreatedByAPIKeyID == nil || *t.CreatedByAPIKeyID != *f.CreatedByAPIKeyID) {
 			continue
 		}
+		if f.MissionID != nil && (t.MissionID == nil || *t.MissionID != *f.MissionID) {
+			continue
+		}
 		if f.WorkflowID != nil && (t.WorkflowID == nil || *t.WorkflowID != *f.WorkflowID) {
 			continue
 		}
 		if f.CreatedSince != nil && t.CreatedAt.Before(*f.CreatedSince) {
+			continue
+		}
+		if f.DueBy != nil && (t.ExpectedBy == nil || t.ExpectedBy.After(*f.DueBy)) {
 			continue
 		}
 		out = append(out, t)

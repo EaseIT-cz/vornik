@@ -86,6 +86,9 @@ func TestRestartOnlySnapshotOf_ReadsTheVerifiedFields(t *testing.T) {
 	cfg.Memory.Classifier.AutoBackfillBatchSize = 5
 	cfg.Memory.Titler.AutoBackfillIntervalSeconds = 300
 	cfg.Memory.Titler.AutoBackfillBatchSize = 25
+	cfg.Runtime.AgentImageUpdate = "off"
+	cfg.TaintLineage.EnforcementMode, cfg.TaintLineage.JudgeModel = "judge", "m1"
+	cfg.TaintLineage.IncludeSubtasks = true
 
 	snap := RestartOnlySnapshotOf(cfg)
 	for path, want := range map[string]string{
@@ -93,6 +96,10 @@ func TestRestartOnlySnapshotOf_ReadsTheVerifiedFields(t *testing.T) {
 		"memory.classifier.auto_backfill_batch_size":       "5",
 		"memory.titler.auto_backfill_interval_seconds":     "300",
 		"memory.titler.auto_backfill_batch_size":           "25",
+		"runtime.agent_image_update":                       "off",
+		"taint_lineage.enforcement_mode":                   "judge",
+		"taint_lineage.judge_model":                        "m1",
+		"taint_lineage.include_subtasks":                   "true",
 	} {
 		if got := snap[path]; got != want {
 			t.Errorf("snapshot[%q] = %q, want %q", path, got, want)

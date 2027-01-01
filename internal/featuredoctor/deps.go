@@ -81,8 +81,9 @@ type TradingSeriesReport struct {
 
 // DurabilityReport is the outcome of probing the active store's commit
 // durability contract (2026-09-13 config-assistant review R6): SQLite must
-// run with synchronous=FULL, Postgres with synchronous_commit=on. The
-// config-assistant feature refuses to enable when the contract cannot be
+// run with synchronous=NORMAL or higher (with WAL and the store's own flush,
+// GitHub #1349), Postgres with a synchronous_commit that waits for the local
+// flush. The config-assistant feature refuses to enable when the contract cannot be
 // established, with no silent single-file fallback.
 type DurabilityReport struct {
 	Driver string // "sqlite" | "postgres" | ""

@@ -76,11 +76,11 @@ func (o Options) Validate() error {
 // same incremental-slice pattern).
 var ErrNotImplemented = errors.New("artifacts/s3: not implemented")
 
-// s3API is the minimum interface from awss3.Client that Backend uses.
+// API is the minimum interface from awss3.Client that Backend uses.
 // Defining it explicitly lets unit tests stub the network entirely;
 // the real client (*awss3.Client) implements this trivially because
 // every method here matches its native signature.
-type s3API interface {
+type API interface {
 	PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error)
 	GetObject(ctx context.Context, in *awss3.GetObjectInput, opts ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
 	DeleteObject(ctx context.Context, in *awss3.DeleteObjectInput, opts ...func(*awss3.Options)) (*awss3.DeleteObjectOutput, error)
@@ -88,19 +88,20 @@ type s3API interface {
 	ListObjectsV2(ctx context.Context, in *awss3.ListObjectsV2Input, opts ...func(*awss3.Options)) (*awss3.ListObjectsV2Output, error)
 }
 
-// Backend is the S3 FileBackend. It holds a configured s3API and
+// Backend is the S3 FileBackend. It holds a configured API and
 // applies the configured prefix to every key it touches.
 type Backend struct {
 	opts   Options
-	client s3API
+	client API
 	// prefix is the cleaned-up Options.Prefix with surrounding slashes
 	// trimmed so resolveKey can join unambiguously.
 	prefix string
 }
 
-// New constructs the S3 Backend. The SDK client is built up front so
-// the daemon fails closed at boot if credentials are bad (rather than
-// at first artifact write).
+// New constructs the S3 Backend. It fails on incomplete options. It does not
+// contact the server: a wrong bucket, address or credential shows only at the
+// first read or write of an artifact.
+// The daemon asks with Reachable at its start.
 func New(ctx context.Context, opts Options) (*Backend, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
@@ -109,21 +110,36 @@ func New(ctx context.Context, opts Options) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Backend{
-		opts:   opts,
-		client: client,
-		prefix: cleanPrefix(opts.Prefix),
-	}, nil
+	return NewWithClient(opts, client), nil
 }
 
-// newWithClient is the test-only constructor that bypasses
-// buildClient. Production callers go through New.
-func newWithClient(opts Options, client s3API) *Backend {
+// NewWithClient builds the Backend on a given client. The product calls New;
+// tests of any package pass s3test.Client.
+func NewWithClient(opts Options, client API) *Backend {
 	return &Backend{
 		opts:   opts,
 		client: client,
 		prefix: cleanPrefix(opts.Prefix),
 	}
+}
+
+// Reachable asks the server for one name under the prefix (GitHub #1497): a
+// wrong bucket, address or credential fails here. It does not write, so a
+// credential that may only read passes.
+func (b *Backend) Reachable(ctx context.Context) error {
+	one, folder := int32(1), b.folder()
+	_, err := b.client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{Bucket: &b.opts.Bucket, Prefix: &folder, MaxKeys: &one})
+	return err
+}
+
+// folder is what every key of this backend begins with: the configured prefix
+// and a slash, or nothing. A credential that may only read "<prefix>/*" is
+// refused a listing without the slash.
+func (b *Backend) folder() string {
+	if b.prefix == "" {
+		return ""
+	}
+	return b.prefix + "/"
 }
 
 // cleanPrefix strips leading and trailing slashes so resolveKey can
@@ -320,11 +336,10 @@ func (b *Backend) List(ctx context.Context, prefix string, fn artifacts.WalkFunc
 	if fn == nil {
 		return errors.New("artifacts/s3: nil walker")
 	}
-	// Build the effective S3-side prefix: bucket-level prefix + the
-	// caller-supplied one. Empty caller prefix degrades to just the
-	// backend's prefix (or no prefix at all for an unconfigured
-	// deployment).
-	s3Prefix := b.prefix
+	// S3 compares a prefix as text, so the slash that ends a folder must reach
+	// it: without it "alpha/" also lists alpha-2, and a project's deletion
+	// removed the files of its namesakes (GitHub #1559).
+	s3Prefix := b.folder()
 	if prefix != "" {
 		callerClean := strings.TrimLeft(prefix, "/")
 		if callerClean != "" {
@@ -333,14 +348,11 @@ func (b *Backend) List(ctx context.Context, prefix string, fn artifacts.WalkFunc
 			if err != nil {
 				return err
 			}
-		}
-		if callerClean != "" {
-			if s3Prefix == "" {
-				s3Prefix = callerClean
-			} else {
-				s3Prefix = s3Prefix + "/" + callerClean
+			if strings.HasSuffix(prefix, "/") {
+				callerClean += "/"
 			}
 		}
+		s3Prefix += callerClean
 	}
 
 	var continuationToken, startAfter *string

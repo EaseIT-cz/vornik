@@ -68,16 +68,15 @@ func TestInbox_RanksAndFiltersItems(t *testing.T) {
 	if !strings.Contains(body, "context_timeout") {
 		t.Error("failure row should surface the error class")
 	}
-	// The Outcome Inbox design's load-bearing invariant: the pinned
-	// attention queue is ONE scoped query, not one List call per status
-	// (§5.2). Task 4.4 adds a SECOND, separate query for the broader
-	// "Your requests" list (any status) — so List is called exactly
-	// twice overall, and the FIRST call is the 4-status attention query.
-	if taskRepo.CallCount.List != 2 {
-		t.Errorf("List called %d times, want exactly 2 (attention query + broader recent-requests query)", taskRepo.CallCount.List)
+	// The attention queue is two scoped queries, not one List call per
+	// status: what waits, and what failed since the cutoff (outcome inbox
+	// design, amendment 2026-12-26, #1421; one query before). The third is
+	// the broader "Your requests" list (task 4.4, any status).
+	if taskRepo.CallCount.List != 3 {
+		t.Errorf("List called %d times, want exactly 3 (two attention queries + broader recent-requests query)", taskRepo.CallCount.List)
 	}
-	if len(filters) < 1 || len(filters[0].Statuses) != 4 {
-		t.Errorf("expected the first (attention) query to request all 4 attention statuses, got %v", filters)
+	if len(filters) < 2 || len(filters[0].Statuses) != 3 || filters[1].Status == nil || *filters[1].Status != persistence.TaskStatusFailed || filters[1].UpdatedSince == nil {
+		t.Fatalf("expected a query for the 3 waiting statuses and one for recent failures, got %v", filters)
 	}
 	for _, st := range filters[0].Statuses {
 		if st == persistence.TaskStatusAwaitingExternal {
@@ -204,7 +203,7 @@ func TestInbox_EmptyState(t *testing.T) {
 }
 
 // TestInbox_AttentionQuery_AllFourKindsScopedExcludingExternal is the
-// Outcome Inbox design's attention-query contract (§5.2/§4): one call
+// Outcome Inbox design's attention-query contract (§5.2/§4): the inbox
 // surfaces all four kinds (approval, input, failed, blocked-on-children)
 // scoped to the viewer; AWAITING_EXTERNAL never appears even though a
 // task in that status exists in the backing store; FAILED honors the
@@ -245,10 +244,10 @@ func TestInbox_AttentionQuery_AllFourKindsScopedExcludingExternal(t *testing.T) 
 	if strings.Contains(body, "/ui/tasks/other-project") {
 		t.Error("a foreign project's row must not leak into a scoped viewer's queue")
 	}
-	// Attention query (4 statuses) + task 4.4's broader recent-requests
-	// query (any status) = 2 List calls total.
-	if taskRepo.CallCount.List != 2 {
-		t.Errorf("List called %d times, want exactly 2 (attention query + broader recent-requests query)", taskRepo.CallCount.List)
+	// Two attention queries + task 4.4's broader recent-requests query (any
+	// status) = 3 List calls total.
+	if taskRepo.CallCount.List != 3 {
+		t.Errorf("List called %d times, want exactly 3 (two attention queries + broader recent-requests query)", taskRepo.CallCount.List)
 	}
 }
 

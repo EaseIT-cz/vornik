@@ -482,3 +482,18 @@ func TestConverse_NewSessionRequiresFailureRef(t *testing.T) {
 func (f *fakeUsageRecorder) Upsert(ctx context.Context, u *persistence.TaskLLMUsage) error {
 	return f.Record(ctx, u)
 }
+
+// GitHub #1400, found by the journey TestTwoPeople: a new session about a task
+// of another project answered "not found", one about a missing task "closed",
+// so the answer told that the id exists.
+func TestConverse_1400_ForeignAndMissingTaskAreOne(t *testing.T) {
+	svc, _, _ := newTestService(t, failedTaskWith(persistence.TaskStatusFailed), svcChatReply{content: envOK})
+	ask := func(id string) error {
+		_, err := svc.Converse(context.Background(), "", "op1", FailureRef{Kind: FailureKindFailedTask, ID: id, ProjectID: "proj-2"}, "help")
+		return err
+	}
+	foreign, missing := ask("t1"), ask("t9")
+	if foreign == nil || missing == nil || foreign.Error() != missing.Error() {
+		t.Fatalf("foreign %v, missing %v: want one refusal", foreign, missing)
+	}
+}

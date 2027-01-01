@@ -75,7 +75,7 @@ func TestRecoveryActionsFor_EveryClassHasOnePrimary(t *testing.T) {
 	}
 	for _, class := range allClasses {
 		t.Run("class="+class, func(t *testing.T) {
-			actions := RecoveryActionsFor(class, "task_test")
+			actions := RecoveryActionsFor(class, "task_test", "p1")
 			require.NotEmpty(t, actions, "every class must produce at least one action")
 			primaries := 0
 			for _, a := range actions {
@@ -94,7 +94,7 @@ func TestRecoveryActionsFor_EveryClassHasOnePrimary(t *testing.T) {
 // rendering bug that loses the task ID must not produce a form
 // posting to /retry (which would 400). Empty taskID = no actions.
 func TestRecoveryActionsFor_EmptyTaskIDReturnsNil(t *testing.T) {
-	actions := RecoveryActionsFor(persistence.TaskFailureClassLLMError, "")
+	actions := RecoveryActionsFor(persistence.TaskFailureClassLLMError, "", "p1")
 	assert.Nil(t, actions)
 }
 
@@ -109,7 +109,7 @@ func TestRecoveryActionsFor_AlwaysIncludesClose(t *testing.T) {
 		persistence.TaskFailureClassSecretLeak,
 		"",
 	} {
-		actions := RecoveryActionsFor(class, "task_x")
+		actions := RecoveryActionsFor(class, "task_x", "p1")
 		last := actions[len(actions)-1]
 		assert.Equal(t, "danger", last.Variant, "class %q must end with danger-variant close action", class)
 		assert.Contains(t, strings.ToLower(last.Label), "close")
@@ -130,7 +130,7 @@ func TestRecoveryActionsFor_AlwaysIncludesSteer(t *testing.T) {
 		persistence.TaskFailureClassChildFailed,
 		"",
 	} {
-		actions := RecoveryActionsFor(class, "task_x")
+		actions := RecoveryActionsFor(class, "task_x", "p1")
 		found := false
 		for _, a := range actions {
 			if strings.Contains(strings.ToLower(a.Label), "steer") {
@@ -152,7 +152,7 @@ func TestRecoveryActionsFor_SafetyClassesDoNotPromoteRetry(t *testing.T) {
 		persistence.TaskFailureClassSecretLeak,
 		persistence.TaskFailureClassHallucinatedPlacement,
 	} {
-		actions := RecoveryActionsFor(class, "task_x")
+		actions := RecoveryActionsFor(class, "task_x", "p1")
 		require.NotEmpty(t, actions)
 		primary := actions[0]
 		assert.NotContains(t, strings.ToLower(primary.Label), "retry",
@@ -170,7 +170,7 @@ func TestRecoveryActionsFor_SafetyClassesDoNotPromoteRetry(t *testing.T) {
 // Verb renamed from "retry" to "requeue" 2026-05-26 refactor B for
 // consistency with the new task-level / execution-level distinction.
 func TestRecoveryActionsFor_RateLimitedRecommendsRequeue(t *testing.T) {
-	actions := RecoveryActionsFor(persistence.TaskFailureClassRateLimited, "task_x")
+	actions := RecoveryActionsFor(persistence.TaskFailureClassRateLimited, "task_x", "p1")
 	require.NotEmpty(t, actions)
 	primary := actions[0]
 	assert.Contains(t, strings.ToLower(primary.Label), "requeue",
@@ -183,7 +183,7 @@ func TestRecoveryActionsFor_RateLimitedRecommendsRequeue(t *testing.T) {
 // a click. Primary must send the operator to the spend / budget
 // surface first.
 func TestRecoveryActionsFor_BudgetBlockedSendsToSpend(t *testing.T) {
-	actions := RecoveryActionsFor(persistence.TaskFailureClassBudgetBlocked, "task_x")
+	actions := RecoveryActionsFor(persistence.TaskFailureClassBudgetBlocked, "task_x", "p1")
 	require.NotEmpty(t, actions)
 	primary := actions[0]
 	assert.Equal(t, "GET", primary.Method)
@@ -205,7 +205,7 @@ func TestRecoveryActionsFor_HelpMeFixThis(t *testing.T) {
 		persistence.TaskFailureClassHallucinatedPlacement,
 		"",
 	} {
-		actions := RecoveryActionsFor(class, "task_x")
+		actions := RecoveryActionsFor(class, "task_x", "p1")
 		require.NotEmpty(t, actions)
 
 		var fixIt *RecoveryAction
@@ -216,7 +216,7 @@ func TestRecoveryActionsFor_HelpMeFixThis(t *testing.T) {
 			}
 		}
 		require.NotNilf(t, fixIt, "class %q: expected a \"Help me fix this\" action", class)
-		assert.Equal(t, "/ui/fixit/failed_task/task_x", fixIt.URL)
+		assert.Equal(t, "/ui/fixit/failed_task/task_x?project=p1", fixIt.URL)
 		assert.Equal(t, "GET", fixIt.Method)
 		assert.Empty(t, fixIt.Confirm, "a GET navigation link should never fire a confirm prompt")
 
@@ -229,7 +229,7 @@ func TestRecoveryActionsFor_HelpMeFixThis(t *testing.T) {
 // TestRecoveryActionsFor_EmptyTaskIDReturnsNil: an empty taskID must not
 // produce a fix-it link pointing at "/ui/fixit/failed_task/" (no ID).
 func TestRecoveryActionsFor_HelpMeFixThis_EmptyTaskID(t *testing.T) {
-	actions := RecoveryActionsFor(persistence.TaskFailureClassLLMError, "")
+	actions := RecoveryActionsFor(persistence.TaskFailureClassLLMError, "", "p1")
 	assert.Nil(t, actions)
 }
 
@@ -243,7 +243,7 @@ func TestRecoveryActionsFor_PostFormsCarryConfirm(t *testing.T) {
 		persistence.TaskFailureClassRateLimited,
 		persistence.TaskFailureClassStuckExecution,
 	} {
-		actions := RecoveryActionsFor(class, "task_x")
+		actions := RecoveryActionsFor(class, "task_x", "p1")
 		for _, a := range actions {
 			if a.Method == "POST" {
 				assert.NotEmpty(t, a.Confirm,

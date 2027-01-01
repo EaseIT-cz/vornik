@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,21 @@ func TestShim_ORMatrix(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// GitHub #1406: an account awaiting access has no project, and an empty list
+// reads as "every project" further on. It is an ordinary no: what is left is
+// what the operator's own list says.
+func TestShim1406_AnAccountWithoutAProjectIsNotAGrant(t *testing.T) {
+	waiting := stubResolver{principals: map[string]*authz.Principal{"telegram:42": {UserID: "u1", Role: authz.RoleUser}}}
+	s, _, _ := newShim(t, waiting)
+	if d := s.Authorize(context.Background(), "telegram", "42", Legacy{}); d.Allowed || d.ResolverUnavailable {
+		t.Errorf("without a list entry: %+v, want a plain refusal", d)
+	}
+	d := s.Authorize(context.Background(), "telegram", "42", Legacy{Allowed: true, Projects: []string{"alpha"}, ConfigKey: "telegram.allowed_users"})
+	if !d.Allowed || !d.ViaLegacyOnly || len(d.Projects) != 1 {
+		t.Errorf("with a list entry: %+v, want the entry's own scope", d)
 	}
 }
 
@@ -347,8 +363,8 @@ func TestMetrics_RecordsDuringAttachAreNotLost(t *testing.T) {
 
 // TestMetrics_NilHolderIsSafe — the container attaches this holder
 // unconditionally in its pass-2 metrics block, and on every deployment
-// without an identity core the holder is nil, because it is created inside
-// chatAuthShim() which returns early in that case.
+// without Telegram or Slack the holder is nil, because it is created inside
+// chatAuthShim(), which only those channels ask for.
 //
 // So the nil case is not an edge, it is the majority configuration, and a
 // panic here would be a startup crash-loop on the deployments least equipped
@@ -380,7 +396,7 @@ func TestMetrics_NilHolderIsSafe(t *testing.T) {
 // line — ErrUnknownIdentity and ErrUserDisabled are ordinary noes, anything
 // else is an outage — and Decision did not carry it out.
 func TestShim_DistinguishesAnOutageFromAnOrdinaryNo(t *testing.T) {
-	linked := map[string]*authz.Principal{"slack:U-linked": {UserID: "user_1"}}
+	linked := map[string]*authz.Principal{"slack:U-linked": {UserID: "user_1", Projects: []string{"alpha"}}}
 
 	// An outage, with NO legacy list: denied, and marked unavailable.
 	s, _, _ := newShim(t, stubResolver{err: errors.New("database is down")})
@@ -459,5 +475,28 @@ func TestShim_EveryOrdinaryNoIsPinned(t *testing.T) {
 	if d := s.Authorize(context.Background(), "slack", "U-x", Legacy{}); !d.ResolverUnavailable {
 		t.Error("authz.ErrResolverUnavailable was not reported as an outage; the one sentinel " +
 			"whose entire purpose is to say so")
+	}
+}
+
+// GitHub #1472: under strict no answer of the legacy list admits, whatever the
+// resolver says, and the refusal keeps its reason.
+func TestShim1472_StrictRefusesEveryLegacyAnswer(t *testing.T) {
+	legacy := Legacy{Allowed: true, Projects: []string{"*"}, ConfigKey: "telegram.allowed_users"}
+	for name, tc := range map[string]struct {
+		resolver Resolver
+		want     Decision
+	}{
+		"unknown": {stubResolver{err: authz.ErrUnknownIdentity}, Decision{}},
+		"outage":  {stubResolver{err: errors.New("down")}, Decision{ResolverUnavailable: true}},
+		"none":    {nil, Decision{}},
+	} {
+		s := New(tc.resolver, NewMetrics(nil), zerolog.Nop())
+		s.SetStrict(func() bool { return true })
+		if got := s.Authorize(context.Background(), "telegram", "1", legacy); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if (*Shim)(nil).Strict() {
+		t.Error("no shim is not strict")
 	}
 }

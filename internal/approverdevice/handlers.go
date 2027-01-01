@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/httpx/realip"
 	"vornik.io/vornik/internal/idfmt"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 //go:embed templates/*.html
@@ -32,7 +34,10 @@ var pageFuncs = template.FuncMap{
 	// identifier. idfmt.Short owns the form, so the console's approvers page
 	// prints the same label (UI design §24, #854).
 	"shortID": idfmt.Short,
-	"when":    func(t time.Time) string { return t.Format("2 Jan 2006 15:04 MST") },
+	// shown is text somebody else wrote, with what is invisible in it or turns
+	// its direction written out (GitHub #1736).
+	"shown": textutil.EscapeControl,
+	"when":  func(t time.Time) string { return t.Format("2 Jan 2006 15:04 MST") },
 	"whenp": func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -69,8 +74,12 @@ func Routes() []Route {
 		{http.MethodPost, "/ui/approve/push/test", true},
 		{http.MethodPost, "/ui/approve/push/off", true},
 		{http.MethodPost, "/ui/approve/apr_example/connect", true},
+		{http.MethodPost, "/ui/approve/apr_example/preview", true}, // #992
 		{http.MethodGet, "/ui/approve/standing", true},
 		{http.MethodPost, "/ui/approve/standing/bsg_example/revoke", true},
+		// The Scheduled runs page (GitHub #1155; design §17.8).
+		{http.MethodGet, "/ui/approve/schedules", true},
+		{http.MethodPost, "/ui/approve/schedules/bks_example/stop", true},
 		// The memory page (LLD 22, "Memory the user can see").
 		{http.MethodGet, "/ui/approve/memory", true},
 		{http.MethodGet, "/ui/approve/memory/proj_example", true},
@@ -339,12 +348,16 @@ func (s *Service) approveRouter(w http.ResponseWriter, r *http.Request) {
 		s.connectorsRouter(w, r, strings.TrimPrefix(rest, "connectors"))
 	case rest == "standing" || strings.HasPrefix(rest, "standing/"):
 		s.standingPage(w, r, strings.TrimPrefix(strings.TrimPrefix(rest, "standing"), "/"))
+	case rest == "schedules" || strings.HasPrefix(rest, "schedules/"):
+		s.schedulesPage(w, r, strings.TrimPrefix(strings.TrimPrefix(rest, "schedules"), "/"))
 	case strings.HasPrefix(rest, "devices/") && strings.HasSuffix(rest, "/revoke"):
 		s.revoke(w, r, strings.TrimSuffix(strings.TrimPrefix(rest, "devices/"), "/revoke"))
 	case strings.HasPrefix(rest, "devices/") && strings.HasSuffix(rest, "/remove"):
 		s.remove(w, r, strings.TrimSuffix(strings.TrimPrefix(rest, "devices/"), "/remove"))
 	case strings.HasSuffix(rest, "/connect") && !strings.Contains(strings.TrimSuffix(rest, "/connect"), "/"):
 		s.connect(w, r, strings.TrimSuffix(rest, "/connect"))
+	case strings.HasSuffix(rest, "/preview") && !strings.Contains(strings.TrimSuffix(rest, "/preview"), "/"):
+		s.startPreview(w, r, strings.TrimSuffix(rest, "/preview"))
 	case strings.HasPrefix(rest, "notices/") && strings.HasSuffix(rest, "/ack") &&
 		!strings.Contains(strings.TrimSuffix(strings.TrimPrefix(rest, "notices/"), "/ack"), "/"):
 		s.acknowledgeNotice(w, r, strings.TrimSuffix(strings.TrimPrefix(rest, "notices/"), "/ack"))
@@ -366,6 +379,8 @@ type listData struct {
 	Pending []persistence.AgentApprovalRequestRow
 	Groups  []listGroup
 	Flash   string
+	// Paused is how many standing approvals the key just entered paused.
+	Paused  int
 	Refused []string
 	Notify  string
 	// Push is this device's Web Push line, empty when Web Push is off.
@@ -377,6 +392,9 @@ type listData struct {
 	// the last 7 days; FailedMore says more exist than are shown (#669).
 	Failed     []ApplyFailedRow
 	FailedMore bool
+	// Schedules counts the live schedules broker keys proposed (#1155); the
+	// page links to them only when there are any.
+	Schedules int
 }
 
 // ApplyFailedRow is one approved request that could not be applied (GitHub
@@ -464,7 +482,13 @@ func (s *Service) listPage(w http.ResponseWriter, r *http.Request) {
 	singles, groups := s.groupPending(pend)
 	var refused []string
 	if v := r.URL.Query().Get("refused"); v != "" {
-		refused = strings.Split(v, ",")
+		// The template links each id under /ui/approve/, so only a shape
+		// the router would ever accept may reach the page.
+		for _, id := range strings.Split(v, ",") {
+			if validGroupKey(id) {
+				refused = append(refused, id)
+			}
+		}
 	}
 	// A read error hides this section; the pending list above it still
 	// loads and stays the page's main job.
@@ -472,9 +496,10 @@ func (s *Service) listPage(w http.ResponseWriter, r *http.Request) {
 	if ferr != nil {
 		log.Printf("approverdevice: approvals page: the failed-apply list could not be read; section hidden: %v", ferr)
 	}
-	s.render(w, http.StatusOK, "list.html", listData{Device: d, Pending: singles, Groups: groups,
-		Flash: r.URL.Query().Get("done"), Refused: refused, Notify: s.notifyLine(), Push: s.pushListLine(r.Context(), d.ID), Withheld: s.Notices(r.Context()),
-		Failed: failed, FailedMore: more})
+	paused, _ := strconv.Atoi(r.URL.Query().Get("paused")) // 0 when absent
+	s.render(w, http.StatusOK, "list.html", listData{Device: d, Paused: max(paused, 0), Pending: singles, Groups: groups,
+		Flash: doneFlash(r.URL.Query().Get("done")), Refused: refused, Notify: s.notifyLine(), Push: s.pushListLine(r.Context(), d.ID), Withheld: s.Notices(r.Context()),
+		Failed: failed, FailedMore: more, Schedules: len(s.liveSchedules(r.Context()))})
 }
 
 // groupPending splits pending requests into groups of two or more (by their
@@ -661,6 +686,8 @@ type requestData struct {
 	// Choices is a registered choice kind's answers instead of approve and
 	// reject (choice_kind.go, GitHub #302).
 	Choices []Choice
+	// Preview is the panel above the decision (GitHub #992), or nil.
+	Preview *PreviewView
 }
 
 func (s *Service) requestPage(w http.ResponseWriter, r *http.Request, id string) {
@@ -701,7 +728,7 @@ func (s *Service) requestDataCtx(ctx context.Context, req *persistence.AgentAppr
 	if req.Kind == persistence.ApprovalKindHostAction {
 		host = s.hostPageData(*req)
 	}
-	d := requestData{Req: req, Pretty: pretty.String(), Notice: notice, TakesValue: takesValue, Connect: connect, Desc: s.describe(*req), Host: host,
+	d := requestData{Req: req, Pretty: textutil.EscapeControl(pretty.String()), Notice: notice, TakesValue: takesValue, Connect: connect, Desc: s.describe(*req), Host: host,
 		Pending: req.Status == persistence.ApprovalPending && now.Before(req.ExpiresAt),
 		Expired: req.Status == persistence.ApprovalExpired || (req.Status == persistence.ApprovalPending && !now.Before(req.ExpiresAt))}
 	d.Withdrawn = req.Status == persistence.ApprovalWithdrawn
@@ -710,6 +737,9 @@ func (s *Service) requestDataCtx(ctx context.Context, req *persistence.AgentAppr
 	}
 	if d.Pending && !takesValue && !connect && host == nil && d.Choices == nil {
 		d.Grant = s.grantOffer(ctx, *req)
+		if p := s.previewPages(); p != nil {
+			d.Preview = p.View(ctx, *req)
+		}
 	}
 	return d
 }
@@ -772,11 +802,15 @@ func (s *Service) decide(w http.ResponseWriter, r *http.Request, req *persistenc
 	defer s.closeShare(r.Context(), d.ID, rot)
 	w = s.withCookie(w, r, rot.token)
 	shown := r.PostFormValue("rendered_sha256")
+	paused := 0
 	if approve && takesValue {
-		err = entry(r.Context(), d, *req, shown, []byte(value))
+		paused, err = entry(r.Context(), d, *req, shown, []byte(value))
 		if errors.Is(err, ErrValueNotStored) {
-			s.renderStatus(w, http.StatusInternalServerError, "Not stored",
-				"You approved this, but the value could not be stored. Ask your assistant to request it again.")
+			msg := "You approved this, but the value could not be stored. Ask your assistant to request it again."
+			if paused > 0 {
+				msg += fmt.Sprintf(" %d standing approval(s) of this assistant are paused until you confirm them on the Standing approvals page.", paused)
+			}
+			s.renderStatus(w, http.StatusInternalServerError, "Not stored", msg)
 			return
 		}
 	} else {
@@ -802,7 +836,11 @@ func (s *Service) decide(w http.ResponseWriter, r *http.Request, req *persistenc
 		verdict = "approved"
 	}
 	// An approval whose effect failed is still approved; the effect is retried.
-	http.Redirect(w, r, "/ui/approve/?done="+verdict, http.StatusSeeOther)
+	to := "/ui/approve/?done=" + verdict
+	if paused > 0 {
+		to += "&paused=" + strconv.Itoa(paused)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // decideHost answers a host_action with one of the choices its page offers

@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 	"testing"
+	"vornik.io/vornik/internal/agenttools"
 )
 
 // Regression, measured 2026-08-16: 58 of 98 grant requests ever made were
@@ -24,7 +25,7 @@ import (
 // already visible to it, so neither reveals anything it cannot see.
 func TestEvaluateToolGrant_RefusalTellsTheAgentHowToSucceed(t *testing.T) {
 	ceiling := []string{"file_read", "grep", "glob"}
-	out := EvaluateToolGrant([]string{"file_read", "file_write", "memory_search"}, ceiling)
+	out := EvaluateToolGrant([]string{"file_read", "file_write", "memory_search"}, agenttools.Allowlist{Role: ceiling})
 
 	if len(out.Accepted) != 0 {
 		t.Fatalf("a request naming anything outside the ceiling is refused whole, got accepted=%v", out.Accepted)
@@ -69,7 +70,7 @@ func TestEvaluateToolGrant_RefusalTellsTheAgentHowToSucceed(t *testing.T) {
 
 // A clean grant stays clean and silent.
 func TestEvaluateToolGrant_AcceptedGrantHasNoRefusalMessage(t *testing.T) {
-	out := EvaluateToolGrant([]string{"file_read"}, []string{"file_read", "grep"})
+	out := EvaluateToolGrant([]string{"file_read"}, agenttools.Allowlist{Role: []string{"file_read", "grep"}})
 	if len(out.Accepted) != 1 || out.Message != "" || len(out.RefusedNames) != 0 {
 		t.Fatalf("a subset grant must be accepted silently: accepted=%v msg=%q refused=%v",
 			out.Accepted, out.Message, out.RefusedNames)

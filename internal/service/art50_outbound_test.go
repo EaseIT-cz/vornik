@@ -49,7 +49,7 @@ type fakeEmailFileTransport struct {
 }
 
 func (f *fakeEmailFileTransport) Name() string { return "email" }
-func (f *fakeEmailFileTransport) SendFile(_ context.Context, _, _ string, _ []byte, caption string) (string, error) {
+func (f *fakeEmailFileTransport) SendFile(_ context.Context, _, _, _ string, _ []byte, caption string) (string, error) {
 	f.calls++
 	f.caption = caption
 	return "id", nil

@@ -22,6 +22,10 @@ An agent can call a server's tool only when three settings allow it:
    role's list names it (`mcp__<server>__<tool>`) or a pattern that covers
    it. A role with no list at all is not narrowed.
 
+   The project file can have a `permissions.allowedTools` list as well. It
+   narrows every role of that project: the tool must then be on both lists.
+   Without that list, or with an empty one, the role's list decides alone.
+
 ## Managing the catalog
 
 **Enterprise Edition.** Use the **MCP servers** tab of the control-plane hub
@@ -36,7 +40,7 @@ An agent can call a server's tool only when three settings allow it:
 - **Use in a project**, on a server's row, puts the server to work: pick a
   project and tick which tools of the server each role of its swarm may
   call. It files one proposal that subscribes the project and updates those
-  roles' tool lists, which you review and apply like any other. When the
+  roles' tool lists (and the project's own, when it has one), which you review and apply like any other. When the
   swarm serves other projects too, the page says so.
 - The tab handles HTTP servers (`sse`, `streamable-http`) only. A **stdio**
   server is a program the daemon runs, so it is registered by editing

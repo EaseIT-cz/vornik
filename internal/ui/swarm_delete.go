@@ -19,8 +19,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"vornik.io/vornik/internal/registry"
 )
 
 // SwarmDelete removes the swarm .md file after verifying no project
@@ -28,8 +31,8 @@ import (
 //
 // On error: re-render the editor with the error banner so the
 // operator sees which projects still point at the swarm.
-// On success: redirect to /ui/swarms with a one-shot ?deleted=<id>
-// query parameter so the list page can show a banner.
+// On success: redirect to /ui/swarms, where a notice says so. (Until GitHub
+// #1541 it carried ?deleted=<id>, which no page read.)
 func (s *Server) SwarmDelete(w http.ResponseWriter, r *http.Request, swarmID string) {
 	data := s.swarmEditData(swarmID)
 	if data.Error != "" {
@@ -55,14 +58,13 @@ func (s *Server) SwarmDelete(w http.ResponseWriter, r *http.Request, swarmID str
 		return
 	}
 
-	_ = s.applyConfigEdit("swarm " + swarmID + " deletion")
-
-	http.Redirect(w, r, "/ui/swarms?deleted="+swarmID, http.StatusSeeOther)
+	http.Redirect(w, r, "/ui/swarms?notice="+s.deletedNotice("swarm", swarmID), http.StatusSeeOther)
 }
 
 // WorkflowDelete removes the workflow .md file after verifying no
-// project still references it as its defaultWorkflowId. POST
-// /ui/workflows/{id}/delete.
+// project uses it (registry.WorkflowsUsedBy: every project setting that
+// names a workflow, and the steps of those workflows; GitHub #1226) and no
+// other workflow names it. POST /ui/workflows/{id}/delete.
 func (s *Server) WorkflowDelete(w http.ResponseWriter, r *http.Request, workflowID string) {
 	data := s.workflowEditData(workflowID)
 	if data.Error != "" {
@@ -74,7 +76,7 @@ func (s *Server) WorkflowDelete(w http.ResponseWriter, r *http.Request, workflow
 	referrers := s.projectsReferencingWorkflow(workflowID)
 	if len(referrers) > 0 {
 		data.Error = fmt.Sprintf(
-			"Cannot delete workflow %q: still referenced by project(s): %s. Update those projects to a different defaultWorkflowId first.",
+			"Cannot delete workflow %q: still used by %s. Point those at a different workflow first.",
 			workflowID, strings.Join(referrers, ", "))
 		w.WriteHeader(http.StatusConflict)
 		s.render(w, "workflow_edit.html", data)
@@ -88,9 +90,16 @@ func (s *Server) WorkflowDelete(w http.ResponseWriter, r *http.Request, workflow
 		return
 	}
 
-	_ = s.applyConfigEdit("workflow " + workflowID + " deletion")
+	http.Redirect(w, r, "/ui/workflows?notice="+s.deletedNotice("workflow", workflowID), http.StatusSeeOther)
+}
 
-	http.Redirect(w, r, "/ui/workflows?deleted="+workflowID, http.StatusSeeOther)
+// deletedNotice applies the deletion to the running daemon and gives the list
+// page's notice: a daemon that could not reload goes on using what was deleted.
+func (s *Server) deletedNotice(kind, id string) string {
+	if res := s.applyConfigEdit(kind + " " + id + " deletion"); res.Level != "success" {
+		return "deleted-not-applied"
+	}
+	return kind + "-deleted"
 }
 
 // projectsReferencingSwarm returns the sorted list of project IDs whose
@@ -114,21 +123,27 @@ func (s *Server) projectsReferencingSwarm(swarmID string) []string {
 	return out
 }
 
-// projectsReferencingWorkflow returns the sorted list of project IDs
-// whose defaultWorkflowId matches workflowID. Today the only project-
-// level reference is defaultWorkflowId; future per-task workflow
-// pinning would also need a check here.
+// projectsReferencingWorkflow names what uses workflowID, sorted: each
+// project that names it in a setting or reaches it through a workflow's
+// steps, and each workflow that names it in a step or a hand-over.
 func (s *Server) projectsReferencingWorkflow(workflowID string) []string {
 	if s.projectReg == nil {
 		return nil
 	}
 	var out []string
 	for _, p := range s.projectReg.ListProjects() {
-		if p == nil {
+		if p == nil || !slices.Contains(s.projectReg.WorkflowsUsedBy(p), workflowID) {
 			continue
 		}
-		if p.DefaultWorkflowID == workflowID {
-			out = append(out, p.ID)
+		how := "through another workflow's step"
+		if fields := registry.ProjectWorkflowRefFields(p, workflowID); len(fields) > 0 {
+			how = strings.Join(fields, ", ")
+		}
+		out = append(out, "project "+p.ID+" ("+how+")")
+	}
+	for _, w := range s.projectReg.ListWorkflows() {
+		if w.ID != workflowID && slices.Contains(registry.WorkflowsNamedBy(w), workflowID) {
+			out = append(out, "workflow "+w.ID)
 		}
 	}
 	sort.Strings(out)

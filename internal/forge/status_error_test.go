@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // A forge returned every non-200 as one flat fmt.Errorf, so a 404 (the PR does
@@ -112,5 +113,33 @@ func TestAsPermanent_IsFalseForOrdinaryErrors(t *testing.T) {
 			t.Errorf("AsPermanent(%v) = true; only a typed *PermanentError may report permanent — "+
 				"text-matching a flattened message is exactly what this replaces", err)
 		}
+	}
+}
+
+// GitHub #1381: an answer that says "rate limited", and a call refused because
+// of it, both say from when on a new try can succeed.
+func TestAsRateLimited_SaysUntilWhen(t *testing.T) {
+	soon := http.Header{"Retry-After": {"90"}}
+	for name, c := range map[string]struct {
+		err  error
+		want time.Duration // 0: not a rate limit
+	}{
+		"a 429":                    {NewStatusError("open PR", 429, soon, "slow down"), 90 * time.Second},
+		"a 403 that asks to wait":  {NewStatusError("open PR", 403, soon, "slow down"), 90 * time.Second},
+		"a 429 without a time":     {NewStatusError("open PR", 429, nil, "slow down"), time.Minute},
+		"wrapped on the way up":    {fmt.Errorf("step failed: %w", NewStatusError("open PR", 429, soon, "")), 90 * time.Second},
+		"a 403 that means no":      {NewStatusError("open PR", 403, nil, "no"), 0},
+		"a 500 with a Retry-After": {NewStatusError("open PR", 500, soon, "down"), 0},
+		"other text":               {errors.New("HTTP 429 rate limit"), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			until, limited := AsRateLimited(c.err)
+			if limited != (c.want > 0) {
+				t.Fatalf("rate limited: %v", limited)
+			}
+			if in := time.Until(until); limited && (in > c.want || in < c.want-5*time.Second) {
+				t.Errorf("until %s from now, want %s", in, c.want)
+			}
+		})
 	}
 }

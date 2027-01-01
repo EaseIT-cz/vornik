@@ -142,7 +142,7 @@ skills, if it reads any.
 
 Ask your agent to store a test note in Vornik, recall it, and then refute
 it. To check the same path without an agent, run the round trip in
-[`AGENTS.md`](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS.md),
+[`AGENTS-SETUP.md`](https://github.com/EaseIT-cz/vornik/blob/main/AGENTS-SETUP.md),
 Runbook B4.
 
 ## Disconnect

@@ -169,6 +169,34 @@ func grantConfirmAccount(t *testing.T, h *standingHarness) {
 	if got.SuspendedAt != nil || got.ReachHashAtCreation != "reach-2" || got.AccountLabel != "work" || got.AccountIdentity != "bob@corp.example" {
 		t.Fatalf("after ConfirmAccount: %+v", got)
 	}
+
+	// GitHub #1665: the call without a guard does the same for a person's own
+	// grant, and is refused for an agent's.
+	if ok, err := h.grants.Suspend(h.ctx, g.ID, h.now); err != nil || !ok {
+		t.Fatalf("suspend: %v %v", ok, err)
+	}
+	if err := h.grants.ConfirmAccount(h.ctx, g.ID, "reach-3", "work", "bob@corp.example", "home", "dan@corp.example"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.grants.Get(h.ctx, g.ID); got.SuspendedAt != nil || got.ReachHashAtCreation != "reach-3" || got.AccountLabel != "home" || got.AccountIdentity != "dan@corp.example" {
+		t.Fatalf("after ConfirmAccount without a guard: %+v", got)
+	}
+	ns := uniqueID("ns")
+	seed = h.pending(t, ns+"--mail", "wf-mail", `{"to":"a@x.com"}`)
+	agent := h.grantFor(seed, "kh-agent", 5)
+	agent.Namespace, agent.AccountLabel, agent.AccountIdentity = ns, "work", "alice@corp.example"
+	if err := h.createGrant(t, seed.ActionID, seed.ArgsSHA256, agent, 10, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.grants.Suspend(h.ctx, agent.ID, h.now); err != nil || !ok {
+		t.Fatalf("suspend: %v %v", ok, err)
+	}
+	if err := h.grants.ConfirmAccount(h.ctx, agent.ID, "reach-2", "work", "alice@corp.example", "work", "bob@corp.example"); !errors.Is(err, persistence.ErrAccountTransition) {
+		t.Fatalf("ConfirmAccount of an agent's grant without a guard: %v, want ErrAccountTransition", err)
+	}
+	if got, _ := h.grants.Get(h.ctx, agent.ID); got.SuspendedAt == nil || got.AccountIdentity != "alice@corp.example" {
+		t.Fatalf("a refused ConfirmAccount changed an agent's grant: %+v", got)
+	}
 }
 
 type standingHarness struct {

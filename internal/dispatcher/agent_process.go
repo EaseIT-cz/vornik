@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/untrusted"
 )
 
 // recordLLMUsage persists one LLM-call row to task_llm_usage with
@@ -38,7 +39,7 @@ func (a *Agent) recordLLMUsage(ctx context.Context, projectID string, chatID int
 	model := resp.Model
 	costUSD := 0.0
 	if a.pricing != nil {
-		costUSD = a.pricing.CostUSD(model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+		costUSD = a.pricing.CostUSDWithCache(model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens)
 	}
 	// Route the row to the configured billing project when one is
 	// set. Operators with a dedicated assistant project use this to
@@ -61,6 +62,8 @@ func (a *Agent) recordLLMUsage(ctx context.Context, projectID string, chatID int
 		SessionID:           &sessionID,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
 }
 
@@ -80,7 +83,7 @@ func (a *Agent) recordLLMUsage(ctx context.Context, projectID string, chatID int
 //
 // systemPrompt is the effective prompt for this turn: MCP tools it
 // names explicitly are pinned always-visible so deferral can never
-// hide a tool the operator documented (2026-07-15 pagedrop incident —
+// hide a tool the operator documented (2026-07-15 incident —
 // see extractPinnedMCPTools). a.deferredToolThreshold overrides the
 // package default when non-zero; negative disables deferral entirely.
 func (a *Agent) allTools(projectID string, sessionKey string, tier chat.ContextTier, systemPrompt string) []chat.Tool {
@@ -153,11 +156,29 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 	audit.captureRequest(systemPrompt, userMsg, roleLabel)
 	defer func() { audit.finish(ctx, req, result) }()
 	tools := a.allTools(req.Project, deferralSessionKey(req), req.ContextTier, systemPrompt)
+	maxCalls := a.maxIterations
+	turn := req.Unattended
+	if turn != nil {
+		ctx = context.WithValue(ctx, unattendedKey{}, turn)
+		tools = turn.offered(a.allTools(req.Project, "", req.ContextTier, systemPrompt))
+		maxCalls = turn.MaxCalls
+	}
 	a.metrics.recordContextTier(req.Project, req.ContextTier, req.ContextHeadroomPct)
 
 	// Work on a local copy so the caller's slice is not mutated.
 	msgs := make([]chat.Message, len(req.Messages))
 	copy(msgs, req.Messages)
+	// add appends one message; an unattended turn stores it first.
+	add := func(m chat.Message) error {
+		if turn != nil {
+			var err error
+			if m, err = turn.Store(ctx, m); err != nil {
+				return err
+			}
+		}
+		msgs = append(msgs, m)
+		return nil
+	}
 	// Malformed citation markers in earlier replies seed the model to copy
 	// them (operator-profile-design.md, 2026-09-28).
 	sanitizeHistoryCitations(msgs)
@@ -166,6 +187,7 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 	turnStart := turnStartIndex(msgs)
 
 	activeProject := req.Project
+	switchedTo := "" // set by switch_project only (GitHub #1473)
 	// guardWarnings accumulates output-guard findings across every
 	// tool call this turn. Rides back on Result so the UI / bot can
 	// render a non-jargon banner. Always present (possibly empty);
@@ -182,13 +204,13 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 
 	statusReads := newStatusReadGuard() // #642: one turn's status reads
 	progress := newTurnProgress(time.Now())
-	for i := 0; i < a.maxIterations; i++ {
+	for i := 0; i < maxCalls; i++ {
 		// #645: messages the user sent while the turn runs join it here.
 		if steered, got := appendSteered(ctx, msgs); got {
 			msgs = steered
 			a.reportTurnStatus(ctx, req, "⏳ reading your new message")
 		}
-		resp, updatedMsgs, err := a.complete(ctx, systemPrompt, msgs, turnStart, tools, i == 0, nil)
+		resp, updatedMsgs, err := a.complete(ctx, systemPrompt, msgs, turnStart, tools, i == 0 && turn == nil, nil)
 		if len(updatedMsgs) < len(msgs) {
 			turnStart = 0 // the gateway retry pruned the list to this turn
 		}
@@ -199,7 +221,11 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 				Messages: msgs,
 			}
 		}
-		a.recordLLMUsage(ctx, activeProject, req.ChatID, resp)
+		if turn != nil {
+			a.recordUnattendedUsage(ctx, turn, activeProject, resp)
+		} else {
+			a.recordLLMUsage(ctx, activeProject, req.ChatID, resp)
+		}
 		audit.recordIteration(resp, modelFromResponse(resp), 0)
 		modelFallback = firstModelFallback(modelFallback, resp)
 		if len(resp.Choices) == 0 {
@@ -213,13 +239,15 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 		// A malformed citation marker on an intermediate (tool-calling) turn
 		// would seed the next iteration of this same call.
 		assistantMsg.Content = sanitizeCitationMarkers(assistantMsg.Content)
-		msgs = append(msgs, assistantMsg)
+		if err := add(assistantMsg); err != nil {
+			return Result{Err: err, Messages: msgs}
+		}
 
 		if len(assistantMsg.ToolCalls) == 0 {
 			// #645: a message that arrived while the model answered is
 			// answered in this turn, unless the iteration cap leaves no step
 			// for it (then it stays in the inbox and runs as its own turn).
-			if i+1 < a.maxIterations {
+			if i+1 < maxCalls {
 				if steered, got := appendSteered(ctx, msgs); got {
 					msgs = steered
 					a.reportTurnStatus(ctx, req, "⏳ reading your new message")
@@ -253,7 +281,9 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 			switch {
 			case v.Retry != "":
 				hallucinationRetried = true
-				msgs = append(msgs, chat.Message{Role: "user", Content: v.Retry})
+				if err := add(chat.Message{Role: "user", Content: v.Retry}); err != nil {
+					return Result{Err: err, Messages: msgs}
+				}
 				continue
 			case v.Banner != "":
 				text = v.Banner + text
@@ -264,7 +294,7 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 			markSteeredAnswered(ctx) // #645: steered messages got their answer
 			return Result{
 				Text:          text,
-				NewProject:    activeProject,
+				NewProject:    switchedTo,
 				Messages:      msgs,
 				GuardWarnings: guardWarnings,
 				ModelFallback: modelFallback,
@@ -282,6 +312,16 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 			// show it does nothing.
 			a.reportTurnStatus(ctx, req, progress.note(tc.Function.Name)) // #642: one summary line per turn
 
+			// GitHub #1230: an unattended turn runs its own tools itself and
+			// refuses what its filter does not allow.
+			if content, answered := turn.answer(ctx, tc); answered {
+				audit.recordToolCall(tc.Function.Name, tc.Function.Arguments, content, "")
+				if err := add(chat.Message{Role: "tool", Content: content, ToolCallID: tc.ID, Name: tc.Function.Name}); err != nil {
+					return Result{Err: err, Messages: msgs}
+				}
+				continue
+			}
+
 			// The pre-tool and post-tool points (pipeline_points.go). The
 			// intent judge runs before execution and never refuses today; the
 			// output guard wraps execution and rewrites what the model sees.
@@ -289,22 +329,28 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 			if refusal, refused := statusReads.check(tc.Function.Name, tc.Function.Arguments); refused {
 				logRefusedCall(a.logger, statusReads, tc.Function.Name)
 				audit.recordToolCall(tc.Function.Name, tc.Function.Arguments, refusal, "")
-				msgs = append(msgs, chat.Message{Role: "tool", Content: refusal, ToolCallID: tc.ID, Name: tc.Function.Name})
+				if err := add(chat.Message{Role: "tool", Content: refusal, ToolCallID: tc.ID, Name: tc.Function.Name}); err != nil {
+					return Result{Err: err, Messages: msgs}
+				}
 				continue
 			}
 			in := ToolCallInput{Tool: tc.Function.Name, Arguments: tc.Function.Arguments, ActiveProject: activeProject, ChatID: req.ChatID}
 			if v := a.points().preTool.Run(ctx, in); v.Refused {
 				a.logger.Warn().Str("tool", tc.Function.Name).Str("participant", v.Participant).Msg("dispatcher: tool call refused before execution")
-				msgs = append(msgs, chat.Message{Role: "tool", Content: v.Reason, ToolCallID: tc.ID, Name: tc.Function.Name})
+				if err := add(chat.Message{Role: "tool", Content: v.Reason, ToolCallID: tc.ID, Name: tc.Function.Name}); err != nil {
+					return Result{Err: err, Messages: msgs}
+				}
 				continue
 			}
 			out, err := a.points().postTool.Run(ctx, in, func(ctx context.Context, in ToolCallInput) (ToolOutcome, error) {
-				tr := a.toolExecutor.Execute(ctx, tc, in.ActiveProject, req.AllowedProjects, req.ChatID, deferralSessionKey(req), req.FileSender)
+				tr := a.toolExecutor.Execute(withOutsideText(ctx, msgs), tc, in.ActiveProject, req.AllowedProjects, req.ChatID, deferralSessionKey(req), req.FileSender)
 				return ToolOutcome{Result: tr, Content: tr.Content}, nil
 			})
 			if err != nil {
 				// A post-tool participant refused the call (none does today).
-				msgs = append(msgs, chat.Message{Role: "tool", Content: err.Error(), ToolCallID: tc.ID, Name: tc.Function.Name})
+				if err := add(chat.Message{Role: "tool", Content: err.Error(), ToolCallID: tc.ID, Name: tc.Function.Name}); err != nil {
+					return Result{Err: err, Messages: msgs}
+				}
 				continue
 			}
 			tr := out.Result
@@ -317,6 +363,7 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 
 			if tr.ProjectSwitch != nil {
 				activeProject = tr.ProjectSwitch.ProjectID
+				switchedTo = activeProject
 				// When switching projects, always use the generic dispatcher
 				// prompt — the lead persona is tied to the original project.
 				systemPrompt = BuildSystemPrompt(activeProject, req.Projects)
@@ -325,13 +372,27 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 				guardWarnings = append(guardWarnings, *out.Warning)
 			}
 
-			msgs = append(msgs, chat.Message{
+			content := out.Content
+			if turn != nil {
+				// Nobody watches this turn: all a tool returns is data, also
+				// where a chat turn reads it bare (GitHub #1230).
+				content = untrusted.WrapLabeled(tc.Function.Name, content)
+			}
+			if err := add(chat.Message{
 				Role:       "tool",
-				Content:    out.Content,
+				Content:    content,
 				ToolCallID: tc.ID,
 				Name:       tc.Function.Name,
-			})
+			}); err != nil {
+				return Result{Err: err, Messages: msgs}
+			}
 		}
+		if turn != nil && turn.Done() {
+			return Result{NewProject: switchedTo, Messages: msgs, GuardWarnings: guardWarnings}
+		}
+	}
+	if turn != nil {
+		return Result{Err: errTurnLimit, Messages: msgs, GuardWarnings: guardWarnings}
 	}
 
 	// Iteration cap reached — return last partial state.
@@ -341,6 +402,7 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 
 	return Result{
 		Text:          "I reached the tool step limit for this turn. Your request may need to be broken into smaller steps, or you can continue from where I left off.",
+		NewProject:    switchedTo,
 		Messages:      msgs,
 		GuardWarnings: guardWarnings,
 		ModelFallback: modelFallback,
@@ -352,6 +414,9 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 // call; between calls (during tool execution) it receives a status line like
 // "[running: create_task]". The final Result is identical to Process.
 func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.StreamCallback) (result Result) {
+	if req.Unattended != nil {
+		return a.Process(ctx, req) // nobody watches: nothing to stream (GitHub #1230)
+	}
 	ctx = withOriginatingChannel(ctx, req.OriginatingChannel, req.OriginatingSessionID)
 	ctx = withOperatorView(ctx, req.OperatorView)   // #480: the task tools' view of stored error text
 	ctx = withTaskPrincipal(ctx, req.TaskPrincipal) // #499: the principal create_task stamps
@@ -403,6 +468,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 	turnStart := turnStartIndex(msgs)
 
 	activeProject := req.Project
+	switchedTo := "" // set by switch_project only (GitHub #1473)
 	var guardWarnings []GuardWarning
 	var modelFallback *ModelFallback // #620: the turn's first fail-over
 	hallucinationRetried := false
@@ -503,7 +569,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 			markSteeredAnswered(ctx) // #645: steered messages got their answer
 			return Result{
 				Text:          text,
-				NewProject:    activeProject,
+				NewProject:    switchedTo,
 				Messages:      msgs,
 				GuardWarnings: guardWarnings,
 				ModelFallback: modelFallback,
@@ -531,7 +597,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 				continue
 			}
 			out, err := a.points().postTool.Run(ctx, in, func(ctx context.Context, in ToolCallInput) (ToolOutcome, error) {
-				tr := a.toolExecutor.Execute(ctx, tc, in.ActiveProject, req.AllowedProjects, req.ChatID, deferralSessionKey(req), req.FileSender)
+				tr := a.toolExecutor.Execute(withOutsideText(ctx, msgs), tc, in.ActiveProject, req.AllowedProjects, req.ChatID, deferralSessionKey(req), req.FileSender)
 				return ToolOutcome{Result: tr, Content: tr.Content}, nil
 			})
 			if err != nil {
@@ -549,6 +615,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 
 			if tr.ProjectSwitch != nil {
 				activeProject = tr.ProjectSwitch.ProjectID
+				switchedTo = activeProject
 				// When switching projects, always use the generic dispatcher
 				// prompt — the lead persona is tied to the original project.
 				systemPrompt = BuildSystemPrompt(activeProject, req.Projects)
@@ -569,6 +636,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 	a.logger.Warn().Int("cap", a.maxIterations).Msg("dispatcher: tool iteration cap reached")
 	return Result{
 		Text:          "I reached the tool step limit for this turn. Your request may need to be broken into smaller steps, or you can continue from where I left off.",
+		NewProject:    switchedTo,
 		Messages:      msgs,
 		GuardWarnings: guardWarnings,
 		ModelFallback: modelFallback,
@@ -648,14 +716,23 @@ func (a *Agent) doChatCall(
 	callMsgs := make([]chat.Message, 0, len(sent)+1)
 	callMsgs = append(callMsgs, chat.Message{Role: "system", Content: systemPrompt})
 	callMsgs = append(callMsgs, sent...)
-	ctx = chat.WithRequestPriority(ctx, 0)
+	client := a.chatClient
+	if u := unattendedFrom(ctx); u != nil {
+		// Behind people's turns: the queue's default priority, not 0.
+		var err error
+		if ctx, client, err = u.client(ctx, client); err != nil {
+			return nil, err
+		}
+	} else {
+		ctx = chat.WithRequestPriority(ctx, 0)
+	}
 	// Billed by recordLLMUsage; labelled so the log can tell a chat turn from
 	// a workflow step (ledger-completeness design §13).
 	ctx = chat.WithDefaultCallSite(ctx, "dispatcher.turn")
 	if onText != nil {
-		return a.chatClient.CompleteWithToolsStream(ctx, callMsgs, tools, onText)
+		return client.CompleteWithToolsStream(ctx, callMsgs, tools, onText)
 	}
-	return a.chatClient.CompleteWithTools(ctx, callMsgs, tools)
+	return client.CompleteWithTools(ctx, callMsgs, tools)
 }
 
 // projectIDsFromRegistry pulls the IDs out of a registry.Project

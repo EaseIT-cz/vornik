@@ -35,7 +35,6 @@ import (
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/ratelimit"
-	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/runtime"
 	"vornik.io/vornik/internal/sandboxtool"
 	"vornik.io/vornik/internal/scheduler"
@@ -71,8 +70,79 @@ func warnAgentLLMDirectRoute(logger zerolog.Logger, resolvedEndpoint string) {
 			"Run `vornikctl doctor` (agent_llm_topology).")
 }
 
+// toolCredentialNames returns the tools secrets.tool_credentials names, and
+// the tools the connected MCP servers offer to the projects now.
+func (c *Container) toolCredentialNames() (mappings, offered []string) {
+	for _, tc := range c.Config.Secrets.NormalizedToolCredentials() {
+		mappings = append(mappings, tc.Tool)
+	}
+	if c.mcpManager == nil || c.Registry == nil {
+		return mappings, nil
+	}
+	for _, p := range c.Registry.ListProjects() {
+		for _, t := range c.mcpManager.Tools(p.ID) {
+			offered = append(offered, t.Function.Name)
+		}
+	}
+	return mappings, offered
+}
+
+// toolCredentialMappings compiles secrets.tool_credentials for the executor.
+// Text-mode patterns take precedence; a bad regexp drops only that mapping
+// (loud, not fatal).
+func (c *Container) toolCredentialMappings() []executor.ToolCredentialMapping {
+	var mappings []executor.ToolCredentialMapping
+	for _, tc := range c.Config.Secrets.NormalizedToolCredentials() {
+		m := executor.ToolCredentialMapping{
+			Tool:            tc.Tool,
+			CredentialField: tc.CredentialField,
+			ArtifactField:   tc.ArtifactField,
+			Label:           tc.Label,
+		}
+		if tc.CredentialPattern != "" {
+			re, err := regexp.Compile(tc.CredentialPattern)
+			if err != nil {
+				c.Logger.Warn().Err(err).Str("tool", tc.Tool).
+					Msg("secrets: invalid credential_pattern — skipping this tool_credentials mapping")
+				continue
+			}
+			m.CredRE = re
+			if tc.ArtifactPattern != "" {
+				if are, err := regexp.Compile(tc.ArtifactPattern); err != nil {
+					c.Logger.Warn().Err(err).Str("tool", tc.Tool).
+						Msg("secrets: invalid artifact_pattern — capturing credential without artifact URL")
+				} else {
+					m.ArtRE = are
+				}
+			}
+		}
+		mappings = append(mappings, m)
+	}
+	return mappings
+}
+
+// checkArtifactBackend logs an error at the start when the artifact bucket does
+// not answer (GitHub #1497). Before, the first sign was a task that lost its
+// files. The daemon starts all the same: an outage of the bucket may be short.
+func (c *Container) checkArtifactBackend(backend artifacts.FileBackend) {
+	b, ok := backend.(interface{ Reachable(context.Context) error })
+	if !ok {
+		return // files on this machine
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := b.Reachable(ctx); err != nil {
+		c.Logger.Error().Err(err).Str("bucket", c.Config.Storage.S3.Bucket).
+			Msg("the artifact bucket cannot be listed: tasks will fail to store and read their files. Check storage.s3 (endpoint, region, bucket, credentials)")
+	}
+}
+
 // initScheduler initializes the task scheduler.
 func (c *Container) initScheduler() error {
+	c.warnWarmPool()
+	if warning := config.DefaultNetworkWarning(c.Config.Runtime.DefaultNetwork); warning != "" {
+		c.Logger.Warn().Msg(warning)
+	}
 	// Resolve the FileBackend named by Config.Storage.Backend
 	// (filesystem | s3). The local filesystem default is preserved
 	// when nothing is configured. OpenArtifactBackend is the single
@@ -86,7 +156,11 @@ func (c *Container) initScheduler() error {
 	if err != nil {
 		return fmt.Errorf("failed to open artifact backend: %w", err)
 	}
+	go c.checkArtifactBackend(backend) // a slow bucket must not hold the start
 	storeOpts = append(storeOpts, artifacts.WithBackend(backend))
+	if c.Registry != nil {
+		storeOpts = append(storeOpts, artifacts.WithLocalDirs(c.Registry.EmailAttachmentDirs))
+	}
 	artifactStore, err := artifacts.New(storeOpts...)
 	if err != nil {
 		_ = backend.Close()
@@ -161,7 +235,7 @@ func (c *Container) initScheduler() error {
 	if c.Config.Runtime.DefaultNetwork != "" {
 		// Network policy for roles that don't set runtime.network. New
 		// installs ship "daemon-only" (zero-egress by default); roles
-		// needing egress opt out with network:host.
+		// needing egress opt out with network:egress.
 		runtimeOptions = append(runtimeOptions, runtime.WithDefaultNetwork(c.Config.Runtime.DefaultNetwork))
 	}
 	if registry := c.observabilityRegistry(); registry != nil {
@@ -242,7 +316,7 @@ func (c *Container) initScheduler() error {
 			ev = c.Logger.Warn()
 		}
 		ev.Float64("factor", f).Bool("clamped_at_max", clamped).
-			Msg("step timeouts scaled for measured inference speed (time only; warm roles are never shrunk)")
+			Msg("step timeouts scaled for measured inference speed (time only)")
 	}
 
 	// Producer-success gate (LLD 2026-07-12-rag-ingest-producer-success-gate):
@@ -318,24 +392,7 @@ func (c *Container) initScheduler() error {
 					Msg("agent_llm.timeout (or chat.timeout) is not a valid Go duration — using agent default")
 			}
 		}
-		if len(llm.ModelLimits) > 0 {
-			executorConfig.ModelLimits = make(map[string]executor.ModelLimit, len(llm.ModelLimits))
-			for model, limit := range llm.ModelLimits {
-				reasoning := limit.Reasoning
-				if !registry.ValidReasoningLevel(reasoning) {
-					// Ignored, not fatal: the model keeps its default, as
-					// an unknown level on a request does (GitHub #869).
-					c.Logger.Warn().Str("model", model).Str("reasoning", reasoning).
-						Msg("agent_llm.model_limits reasoning is not one of off, low, medium, high; ignored")
-					reasoning = ""
-				}
-				executorConfig.ModelLimits[model] = executor.ModelLimit{
-					MaxTokens:   limit.MaxTokens,
-					ContextSize: limit.ContextSize,
-					Reasoning:   reasoning,
-				}
-			}
-		}
+		executorConfig.ModelLimits = executorModelLimits(llm, c.Logger)
 	}
 	// Raw media staged alongside a lossy extraction is bounded by an
 	// operator-set size; 0 = unbounded (see MediaConfig).
@@ -589,6 +646,11 @@ func (c *Container) initScheduler() error {
 	// subsystem gets (dispatcher/autonomy/api/ui) — without this the executor's
 	// soft AND hard alerts are dead no-ops.
 	// The executor also writes the #1115 budget_near_cap event.
+	if c.repos.Missions != nil {
+		executorOpts = append(executorOpts, executor.WithMissionLimit(c.repos.Missions), // GitHub #1230
+			executor.WithCalledSources(c.repos.Missions, c.taintModeForProject), // GitHub #1308
+			executor.WithSubtaskSources(c.taintIncludesSubtasks))                // GitHub #1311
+	}
 	if n := c.budgetNotifier(); n != nil {
 		executorOpts = append(executorOpts, executor.WithBudgetNotifier(n))
 	}
@@ -653,37 +715,8 @@ func (c *Container) initScheduler() error {
 			// Credential carryover: capture operator-facing access credentials
 			// from trusted tools' output into the store, for code-formatted +
 			// copyable surfacing. Requires both the mappings and the store.
-			if tcs := c.Config.Secrets.NormalizedToolCredentials(); len(tcs) > 0 && c.repos != nil && c.repos.TaskCredentials != nil {
-				mappings := make([]executor.ToolCredentialMapping, 0, len(tcs))
-				for _, tc := range tcs {
-					m := executor.ToolCredentialMapping{
-						Tool:            tc.Tool,
-						CredentialField: tc.CredentialField,
-						ArtifactField:   tc.ArtifactField,
-						Label:           tc.Label,
-					}
-					// Text-mode patterns take precedence; a bad regexp drops
-					// only that mapping (loud, not fatal).
-					if tc.CredentialPattern != "" {
-						re, err := regexp.Compile(tc.CredentialPattern)
-						if err != nil {
-							c.Logger.Warn().Err(err).Str("tool", tc.Tool).
-								Msg("secrets: invalid credential_pattern — skipping this tool_credentials mapping")
-							continue
-						}
-						m.CredRE = re
-						if tc.ArtifactPattern != "" {
-							if are, err := regexp.Compile(tc.ArtifactPattern); err != nil {
-								c.Logger.Warn().Err(err).Str("tool", tc.Tool).
-									Msg("secrets: invalid artifact_pattern — capturing credential without artifact URL")
-							} else {
-								m.ArtRE = are
-							}
-						}
-					}
-					mappings = append(mappings, m)
-				}
-				if len(mappings) > 0 {
+			if c.repos != nil && c.repos.TaskCredentials != nil {
+				if mappings := c.toolCredentialMappings(); len(mappings) > 0 {
 					executorOpts = append(executorOpts, executor.WithToolCredentials(mappings, c.sealedTaskCredentials()))
 					c.Logger.Info().Int("tool_credentials", len(mappings)).
 						Msg("secrets: capturing operator-facing credentials from these tools' output (credential carryover)")
@@ -734,28 +767,7 @@ func (c *Container) initScheduler() error {
 	// when the same caller hits both surfaces.
 	c.apiKeyLimiter = ratelimit.NewAPIKeyLimiter()
 
-	// Warm container pool
-	if c.Config.Runtime.WarmPool.Enabled {
-		poolCfg := runtime.DefaultPoolConfig()
-		if c.Config.Runtime.WarmPool.MaxPerRole > 0 {
-			poolCfg.MaxPerRole = c.Config.Runtime.WarmPool.MaxPerRole
-		}
-		if c.Config.Runtime.WarmPool.IdleTimeout != "" {
-			if d, err := time.ParseDuration(c.Config.Runtime.WarmPool.IdleTimeout); err == nil && d > 0 {
-				poolCfg.IdleTimeout = d
-			}
-		}
-		poolOpts := []runtime.PoolOption{
-			runtime.WithPoolLogger(c.Logger),
-			runtime.WithPoolEnvVars(executorConfig.AgentLLMEnv),
-		}
-		// No workspace path: a warm container mounts no project directory
-		// (process-spawn law S6-D5).
-		pool := runtime.NewWarmPool(runtimeManager, poolCfg, poolOpts...)
-		pool.Start()
-		c.warmPool = pool
-		executorOpts = append(executorOpts, executor.WithWarmPool(pool))
-	}
+	c.agentImage = c.newAgentImageCheck()
 
 	// System-step handler registry, shared across subsystems. Forge handlers
 	// (forge.open_change_request / forge.post_review) wire here independent of
@@ -770,7 +782,11 @@ func (c *Container) initScheduler() error {
 	// the stored text. Needs only the store and the artifact repository.
 	if c.artifactStore != nil && c.repos != nil && c.repos.Artifacts != nil {
 		sysHandlers.Register(texth.NewReadabilityHandler(c.repos.Artifacts, c.artifactStore))
-		sysHandlers.Register(groomingh.NewCheckLedgerHandler(c.repos.Artifacts, c.artifactStore)) // GitHub #1113
+		sysHandlers.Register(groomingh.NewCheckLedgerHandler(c.repos.Artifacts, c.artifactStore))   // GitHub #1113
+		sysHandlers.Register(groomingh.NewPublishReportHandler(c.repos.Artifacts, c.artifactStore)) // GitHub #1336
+		if c.repos.ToolAudit != nil {
+			sysHandlers.Register(groomingh.NewNextPageHandler(c.repos.Artifacts, c.artifactStore, c.repos.ToolAudit)) // GitHub #1239
+		}
 	}
 	if forgeResolver := c.newForgeResolver(); forgeResolver != nil {
 		forgeSrc := &forgePublishSource{workspacePath: executorConfig.ProjectWorkspacePath}
@@ -779,7 +795,10 @@ func (c *Container) initScheduler() error {
 		// refuse to publish if it ever isn't: a pull request and a review comment
 		// each reach a human outside the channel chokepoint, so both carry the
 		// Art 50(1) notice (G6 findings A and C).
-		sysHandlers.Register(forgeh.NewOpenChangeRequestHandler(forgeResolver, forgeSrc, c.artifactStore, c.newTaintReviewer(), c.AIDisclosure))
+		sysHandlers.Register(forgeh.NewOpenChangeRequestHandler(forgeResolver, forgeSrc, c.artifactStore, c.newTaintReviewer(), c.AIDisclosure).
+			WithMissions(missionPublisher{c}).
+			WithSecretsDetector(c.secretsDetector). // GitHub #1300
+			WithUsage(c.repos.LLMUsage))            // GitHub #1306
 		// The review-state store carries two things: the ABSORBING → CLOSING
 		// transition at the diff fetch (a review's comparison point, after
 		// which it must stop absorbing pushes), and the incremental baseline
@@ -835,20 +854,7 @@ func (c *Container) initScheduler() error {
 	// Memory subsystem (must be initialized before executor so we can
 	// pass WithMemoryIndexer to the executor options).
 	if c.Config.Memory.Enabled {
-		memCfg := memory.Config{
-			Enabled:               true,
-			EmbeddingProvider:     c.Config.Memory.EmbeddingProvider,
-			EmbeddingModel:        c.Config.Memory.EmbeddingModel,
-			BedrockRegion:         c.Config.Memory.Bedrock.Region,
-			EmbeddingDimension:    c.Config.Memory.EmbeddingDimension,
-			ChunkTokens:           c.Config.Memory.ChunkTokens,
-			ChunkOverlap:          c.Config.Memory.ChunkOverlap,
-			WorkerConcurrency:     c.Config.Memory.WorkerConcurrency,
-			EmbeddingCacheEnabled: c.Config.Memory.EmbeddingCacheEnabled,
-			ResponseCacheEnabled:  c.Config.Memory.ResponseCacheEnabled,
-			RetrievalRouting:      retrievalRoutingConfig(c.Config.Memory.RetrievalRouting),
-			PublicSourcePrefixes:  c.Config.Memory.PublicSourcePrefixes,
-		}
+		memCfg := memoryConfig(c.Config)
 		// Wire pricing so the Phase E cache's CacheStats can surface
 		// a TotalSavingsUSD headline on /ui/spend. nil pricing leaves
 		// the cache still functional — savings just render as $0.
@@ -899,7 +905,11 @@ func (c *Container) initScheduler() error {
 			extReg := c.ExtractorRegistry()
 			extRunner := c.ExtractorRunner()
 			if extReg != nil && extRunner != nil && c.repos != nil && c.repos.Artifacts != nil && c.repos.ExtractedDocuments != nil {
-				sysHandlers.Register(rag.NewExtractHandler(extReg, extRunner, c.repos.Artifacts))
+				extract := rag.NewExtractHandler(extReg, extRunner, c.repos.Artifacts)
+				if c.artifactStore != nil {
+					extract.WithFiles(c.artifactStore)
+				}
+				sysHandlers.Register(extract)
 				// WithProjectScope: when a task payload carries no repo_scope —
 				// every creation path except a companion delegate() — fall back to
 				// the project's configured default instead of landing the chunks
@@ -1557,6 +1567,25 @@ func (c *Container) initScheduler() error {
 	// Part 24 §24.3 (#920): a completed agent job may start the next.
 	executorOpts = append(executorOpts, executor.WithHandOverFirer(handOverFirer{c: c}))
 
+	cfg := scheduler.DefaultConfig()
+	cfg.MaxConcurrency = c.Config.Scheduler.MaxConcurrentTasks
+	if c.Config.Scheduler.LeaseTimeout != "" {
+		if leaseTimeout, err := time.ParseDuration(c.Config.Scheduler.LeaseTimeout); err == nil && leaseTimeout > 0 {
+			cfg.LeaseDurationSeconds = int(leaseTimeout.Seconds())
+		}
+	}
+	// The lease is the FIRST budget to break on slow hardware: replaying 702 real
+	// step shapes at 12 tok/s put 16% of them past the 5m default, against 0% on
+	// a 206 tok/s host (LLD 6.2.1). Scaling step timeouts while this stayed fixed
+	// would change nothing for exactly those steps — the task is re-leased
+	// mid-flight and the container dies regardless.
+	cfg.LeaseDurationSeconds = c.scaleLeaseForSpeed(cfg.LeaseDurationSeconds)
+	if leases, ok := taskRepo.(persistence.TaskLeaseTaker); ok {
+		executorOpts = append(executorOpts, executor.WithNode(leases, executor.Node{
+			ID: c.daemonHolderID(), LeaseSeconds: cfg.LeaseDurationSeconds, Nodes: c.clusterHeartbeats()}))
+	}
+
+	c.executorConfig = executorConfig // a workflow preview's executor copies parts of it (#992)
 	c.Executor = executor.NewWithOptions(
 		runtimeManager,
 		execRepo,
@@ -1567,8 +1596,7 @@ func (c *Container) initScheduler() error {
 	)
 
 	// Item 2 (dynamic-tool-budget follow-ups §2, 2026-07-18): surface tool-budget
-	// config foot-guns ONCE at startup when the feature is enabled — a warm role
-	// (its budgets stay static by design) or a role with no base
+	// config foot-guns ONCE at startup when the feature is enabled — a role with no base
 	// VORNIK_MAX_TOOL_ITERATIONS (falls back to the daemon default before
 	// scaling). Advisory WARN only; never fatal. Deduped across swarms.
 	if c.Config != nil && c.Config.ToolBudget.Enabled && c.Registry != nil {
@@ -1576,9 +1604,8 @@ func (c *Container) initScheduler() error {
 		for _, sw := range c.Registry.ListSwarms() {
 			for _, role := range sw.Roles {
 				views = append(views, toolbudget.RoleLintView{
-					Name:          role.Name,
-					RuntimePolicy: role.RuntimePolicy,
-					HasBaseLimit:  strings.TrimSpace(role.Runtime.EnvVars["VORNIK_MAX_TOOL_ITERATIONS"]) != "",
+					Name:         role.Name,
+					HasBaseLimit: strings.TrimSpace(role.Runtime.EnvVars["VORNIK_MAX_TOOL_ITERATIONS"]) != "",
 				})
 			}
 		}
@@ -1607,25 +1634,12 @@ func (c *Container) initScheduler() error {
 			Msg("instinct auto-apply ARMED (recovery remediations may be surfaced as prompt-level directives)")
 	}
 
-	cfg := scheduler.DefaultConfig()
-	cfg.MaxConcurrency = c.Config.Scheduler.MaxConcurrentTasks
-	if c.Config.Scheduler.LeaseTimeout != "" {
-		if leaseTimeout, err := time.ParseDuration(c.Config.Scheduler.LeaseTimeout); err == nil && leaseTimeout > 0 {
-			cfg.LeaseDurationSeconds = int(leaseTimeout.Seconds())
-		}
-	}
-	// The lease is the FIRST budget to break on slow hardware: replaying 702 real
-	// step shapes at 12 tok/s put 16% of them past the 5m default, against 0% on
-	// a 206 tok/s host (LLD 6.2.1). Scaling step timeouts while this stayed fixed
-	// would change nothing for exactly those steps — the task is re-leased
-	// mid-flight and the container dies regardless.
-	cfg.LeaseDurationSeconds = c.scaleLeaseForSpeed(cfg.LeaseDurationSeconds)
-
 	schedulerOptions := []scheduler.Option{
 		scheduler.WithLogger(c.Logger),
 		scheduler.WithRuntimeManager(runtimeManager),
 		scheduler.WithExecutionRepository(execRepo),
 		scheduler.WithExecutor(c.Executor),
+		scheduler.WithLeaseHolder(c.daemonHolderID()),
 		scheduler.WithArtifactStore(artifactStore),
 	}
 	if c.livePub != nil {
@@ -1645,8 +1659,18 @@ func (c *Container) initScheduler() error {
 		schedulerOptions = append(schedulerOptions, scheduler.WithConfigBlocked(gate))
 	}
 
+	// The task drain (GitHub #1340). The API server is built after the
+	// scheduler and before it starts, so it is read per lease.
+	schedulerOptions = append(schedulerOptions, scheduler.WithTaskStartsHeld(func() bool {
+		return c.apiServer != nil && c.apiServer.TaskStartsHeld()
+	}))
+
 	if c.runtimeManager != nil && taskRepo != nil {
-		schedulerOptions = append(schedulerOptions, scheduler.WithOrphanSweep(orphanSweep(c.runtimeManager, taskRepo)))
+		sweep := orphanSweep(c.runtimeManager, taskRepo, c.repos.WorkflowPreviews)
+		schedulerOptions = append(schedulerOptions, scheduler.WithOrphanSweep(func(ctx context.Context) {
+			sweep(ctx)
+			c.Executor.AdoptStopped(ctx)
+		}))
 	}
 
 	c.Scheduler = scheduler.NewWithOptions(taskRepo, cfg, schedulerOptions...)
@@ -2156,4 +2180,44 @@ func agentContainerLLM(cfg *config.Config) config.AgentLLMConfig {
 	llm := cfg.ResolvedAgentLLM()
 	llm.Endpoint = cfg.AgentContainerLLMEndpoint()
 	return llm
+}
+
+// executorModelLimits is runtime.agent_llm.model_limits as the executor takes
+// it. An unknown reasoning level is logged and ignored: the model keeps its
+// default, as with an unknown level on a request (GitHub #869). A thinking cap
+// that will not work as set is logged (GitHub #1259).
+func executorModelLimits(llm config.AgentLLMConfig, logger zerolog.Logger) map[string]executor.ModelLimit {
+	if len(llm.ModelLimits) == 0 {
+		return nil
+	}
+	out := make(map[string]executor.ModelLimit, len(llm.ModelLimits))
+	for model, limit := range llm.ModelLimits {
+		level, known := config.ModelReasoningLevel(limit.Reasoning)
+		if !known {
+			logger.Warn().Str("model", model).Str("reasoning", limit.Reasoning).
+				Msg("runtime.agent_llm.model_limits: reasoning is not one of " + config.ReasoningLevelList() + "; ignored, the model runs at its own default")
+		}
+		replyLimit := llm.MaxTokens
+		if limit.MaxTokens > 0 {
+			replyLimit = limit.MaxTokens
+		}
+		if w := config.ReasoningBudgetWarning(level, limit.ReasoningBudgetTokens, replyLimit); w != "" {
+			logger.Warn().Str("model", model).Int("reasoning_budget_tokens", limit.ReasoningBudgetTokens).
+				Msg("runtime.agent_llm.model_limits: " + w)
+		}
+		out[model] = executor.ModelLimit{
+			MaxTokens:             limit.MaxTokens,
+			ContextSize:           limit.ContextSize,
+			Reasoning:             level,
+			ReasoningBudgetTokens: limit.ReasoningBudgetTokens,
+		}
+	}
+	return out
+}
+
+// warnWarmPool says that a setting this configuration turned on does nothing.
+func (c *Container) warnWarmPool() {
+	if c.Config.Runtime.WarmPool.Enabled {
+		c.Logger.Warn().Msg("runtime.warm_pool has no effect since 2027.1.0: every step gets its own container (GitHub #1362); remove the setting")
+	}
 }

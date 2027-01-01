@@ -3,9 +3,10 @@
 // https://docs.vornik.io). Because the body is
 // posted to a PUBLIC repo, it is anonymized in TWO tiers: secret redaction
 // (internal/secrets) on every free-text field PLUS a stricter public scrubber
-// that strips emails, home paths, LAN IPs, and the machine hostname. The body is
-// built from a FIXED template that never interpolates project/swarm identifiers;
-// every interpolated value passes through the scrubber (single choke point).
+// that strips emails, home paths, addresses, host names, URLs, paths and the names
+// of projects, swarms and workflows (names.go). The body is built from a FIXED
+// template; every interpolated value passes through the scrubber (single choke
+// point).
 // Fail-closed: a scrubber-construction error yields a static error and no body.
 package report
 
@@ -20,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"vornik.io/vornik/internal/secrets"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/version"
 )
 
@@ -57,8 +59,12 @@ const (
 	// maxCheckItems caps rendered supporting lines per check, so one noisy check
 	// cannot crowd the rest of the report out of the URL budget.
 	maxCheckItems = 8
-	// maxCheckItemBytes caps a single rendered line.
+	// maxCheckItemBytes caps a single rendered line, after the scrubber.
 	maxCheckItemBytes = 200
+	// maxJournalLineBytes caps a line where it is collected. It is well above what
+	// is rendered: a line cut first and scrubbed then hides the end of a key or a
+	// host name from the rule that knows it (#1727).
+	maxJournalLineBytes = 4000
 )
 
 // BodyInput is everything the public issue body is built from.
@@ -72,6 +78,9 @@ type BodyInput struct {
 	DaemonUp  bool
 	Checks    []Check
 	Symptom   string // the user's --summary free text (scrubbed too, #2)
+	// Names are replaced wherever they stand. Empty where the caller must not read
+	// them or cannot; the rules by shape still apply.
+	Names Names
 }
 
 // EditionTag is the short CE/EE marker.
@@ -134,14 +143,15 @@ var (
 	// The installer scrubber already catches these (sk- 12+, AKIA, JWT); mirror it
 	// so daemon-up reporting is no weaker than the install-time path.
 	reJWT       = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	reKeyShapes = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{12,}|ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})`)
+	reKeyShapes = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-(?:vornik|swarmd)-[A-Za-z0-9_.-]{12,}|vo_(?:at|rt|tk)_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{12,}|ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})`)
 	// rePEM takes a PEM block — and everything up to its END marker, or to the end
 	// of the line if there is no END marker — in one bite.
 	//
 	// FOUND BY PROBE 2026-08-03 (design review-20260803-1094, D9): a key whose
 	// newlines a JSON logger has collapsed onto ONE line survived every other net
-	// here. secrets.Redact recognises a multi-line PEM block; this is the collapsed
-	// and the truncated form, which is exactly the shape a journal line carries.
+	// here. Since GitHub #1426 secrets.Redact takes private key blocks whole, also
+	// collapsed or truncated; this net stays for what a public issue must not
+	// carry either: odd labels, lower case, and the body to the end of the text.
 	// The installer's bash scrubber has covered PEM since review-20260725-a9da #3 —
 	// the Go scrubber must not be the weaker of the two (same reasoning as
 	// reKeyShapes).
@@ -157,11 +167,11 @@ var (
 	// nothing — the `-----BEGIN`/`-----END` anchors are specific enough that
 	// over-matching prose is not a realistic risk.
 	rePEM = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 -]{0,40}-----[\s\S]*?(?:-----END [A-Z0-9 -]{0,40}-----|$)`)
-	// rePEMResidue catches the SECOND form of the same leak: secrets.Redact
-	// replaces a single-line PEM's BEGIN header with its own marker and leaves the
-	// key material in place, which also destroys the anchor rePEM needs. So rePEM
-	// runs FIRST (below) and this net cleans up any marker-plus-material residue —
-	// e.g. from a detector version that redacts the header only.
+	// rePEMResidue catches the SECOND form of the same leak: a detector before
+	// GitHub #1426 replaced only a PEM's BEGIN header with its marker and left the
+	// key material in place, which also destroys the anchor rePEM needs. Text
+	// stored then still has that shape, so this net cleans up a marker with
+	// material behind it.
 	// The material class deliberately excludes WHITESPACE (review-20260803-0e1b #1,
 	// CRITICAL): with `\s` in the class the net consumed newlines and went on eating
 	// every base64-ish line that followed a marker, which silently deleted the log
@@ -328,31 +338,34 @@ func encodedVariants(line string) (variants []string, exhausted bool) {
 	return variants, decodeOnce(cur) != cur
 }
 
-func scrubber(hostname string) (func(string) string, error) {
-	det, err := newDetector()
-	if err != nil || det == nil {
-		return nil, errAnonymize
-	}
-	return scrubberWith(det, hostname), nil
+func scrubberWith(det *secrets.MultiDetector, hostname string) func(string) string {
+	identity := scrubIdentity(hostname)
+	return func(s string) string { return identity(redactSecrets(det, s)) }
 }
 
-func scrubberWith(det *secrets.MultiDetector, hostname string) func(string) string {
+// redactSecrets is the first tier: every key and token goes before a rule that
+// could cut one in two.
+func redactSecrets(det *secrets.MultiDetector, s string) string {
+	// PEM FIRST, before the detector: the detector's marker would destroy
+	// the anchor this net matches on (probe 2026-08-03).
+	s = rePEM.ReplaceAllString(s, "<redacted-pem>")
+	s = string(secrets.Redact([]byte(s), det.Scan([]byte(s))))
+	s = rePEMResidue.ReplaceAllString(s, "<redacted-pem>")
+	// Belt-and-suspenders key-shape nets (see reKeyShapes) — before the
+	// path/email passes so a token that happens to embed `/` or `@` is gone.
+	s = reJWT.ReplaceAllString(s, "<redacted-jwt>")
+	return reKeyShapes.ReplaceAllString(s, "<redacted-key>")
+}
+
+// scrubIdentity is the second tier: e-mail, home paths, addresses and this
+// machine's name.
+func scrubIdentity(hostname string) func(string) string {
 	host := strings.TrimSpace(hostname)
 	var hostPattern *regexp.Regexp
 	if host != "" {
 		hostPattern = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(host))
 	}
 	return func(s string) string {
-		// PEM FIRST, before the detector: secrets.Redact replaces a single-line
-		// block's BEGIN header with its own marker and leaves the key material
-		// behind, which destroys the anchor this net matches on (probe 2026-08-03).
-		s = rePEM.ReplaceAllString(s, "<redacted-pem>")
-		s = string(secrets.Redact([]byte(s), det.Scan([]byte(s))))
-		s = rePEMResidue.ReplaceAllString(s, "<redacted-pem>")
-		// Belt-and-suspenders key-shape nets (see reKeyShapes) — before the
-		// path/email passes so a token that happens to embed `/` or `@` is gone.
-		s = reJWT.ReplaceAllString(s, "<redacted-jwt>")
-		s = reKeyShapes.ReplaceAllString(s, "<redacted-key>")
 		s = reEmail.ReplaceAllString(s, "<email>")
 		s = reHome.ReplaceAllString(s, "<path>")
 		s = reIPv4.ReplaceAllString(s, "<ip>")
@@ -367,25 +380,29 @@ func scrubberWith(det *secrets.MultiDetector, hostname string) func(string) stri
 }
 
 // AnonymizeBody builds the PUBLIC-safe markdown issue body. Every interpolated
-// value goes through the scrubber; the template interpolates no project/swarm
-// identifiers of its own. Returns errAnonymize (static) if the scrubber can't be
+// value goes through the scrubber, and what names the reporter's organisation gets
+// a placeholder (names.go). Returns errAnonymize (static) if the scrubber can't be
 // built (fail-closed).
 func AnonymizeBody(in BodyInput) (string, error) {
-	scrub, err := scrubber(in.Hostname)
-	if err != nil {
+	det, err := newDetector()
+	if err != nil || det == nil {
 		return "", errAnonymize
 	}
+	names, identity := newPlaceholders(in.Hostname, in.Names), scrubIdentity(in.Hostname)
+	scrub := func(s string) string { return identity(names.replace(redactSecrets(det, s))) }
 	inline := func(s string) string { return strings.ReplaceAll(scrub(s), "\n", " ") }
+	// The program's own words: a project called "database" must not rename the check.
+	own := func(s string) string { return strings.ReplaceAll(identity(redactSecrets(det, s)), "\n", " ") }
 
 	var b strings.Builder
 	b.WriteString("### vornik problem report\n\n")
-	fmt.Fprintf(&b, "- **version:** %s\n", inline(in.Version))
+	fmt.Fprintf(&b, "- **version:** %s\n", own(in.Version))
 	// Edition and build are NOT scrubbed: EditionLabel maps them onto a
 	// two-value enum, and an empty build date says "unknown" rather than
 	// nothing, so a report never silently omits which build produced it.
 	fmt.Fprintf(&b, "- **edition:** %s\n", EditionLabel(in.Edition))
-	fmt.Fprintf(&b, "- **build:** %s\n", inline(buildDateOrUnknown(in.BuildDate)))
-	fmt.Fprintf(&b, "- **platform:** %s/%s\n", inline(in.OS), inline(in.Arch))
+	fmt.Fprintf(&b, "- **build:** %s\n", own(buildDateOrUnknown(in.BuildDate)))
+	fmt.Fprintf(&b, "- **platform:** %s/%s\n", own(in.OS), own(in.Arch))
 	fmt.Fprintf(&b, "- **daemon:** %s\n\n", upDown(in.DaemonUp))
 
 	if s := strings.TrimSpace(in.Symptom); s != "" {
@@ -394,7 +411,7 @@ func AnonymizeBody(in BodyInput) (string, error) {
 	if len(in.Checks) > 0 {
 		b.WriteString("**Doctor findings**\n\n")
 		for _, c := range in.Checks {
-			line := fmt.Sprintf("- `%s` = %s", inline(c.Name), inline(c.Status))
+			line := fmt.Sprintf("- `%s` = %s", own(c.Name), own(c.Status))
 			if m := strings.TrimSpace(c.Message); m != "" {
 				line += " — " + inline(m)
 			}
@@ -511,7 +528,7 @@ func writeCheckItems(b *strings.Builder, items []string, inline func(string) str
 			continue
 		}
 		if len(s) > maxCheckItemBytes {
-			s = s[:maxCheckItemBytes] + "…"
+			s = textutil.TruncateBytes(s, maxCheckItemBytes) + "…"
 		}
 		fmt.Fprintf(b, "  - `%s`\n", s)
 		rendered++

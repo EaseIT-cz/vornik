@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
+	"vornik.io/vornik/internal/scheduler"
 	"vornik.io/vornik/internal/secrets"
 )
 
@@ -326,6 +328,10 @@ func newIntegrationDB(t *testing.T) *DB {
 	return db
 }
 
+// NewIntegrationDB is newIntegrationDB for this directory's external test
+// package, whose tests import packages that import this one.
+func NewIntegrationDB(t *testing.T) *DB { return newIntegrationDB(t) }
+
 // TestTaskWatcherRepository_PostgresContract runs the shared
 // task_watchers contract suite against the Postgres implementation.
 // Rows are created with test-unique task IDs (via repotest's
@@ -630,6 +636,7 @@ func TestAPIKeyAttributable_PostgresContract(t *testing.T) {
 	repotest.RunAPIKeyDeleteRetiredSuite(t, NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyRepoScopeSuite(t, NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyBudgetCapSuite(t, NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyAllowedWorkflowsSuite(t, NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_PostgresContract(t *testing.T) {
@@ -1303,7 +1310,7 @@ func TestApproverDevice_PostgresContract(t *testing.T) {
 	// miss surfaced only as constraint/column errors deep in the suite. The
 	// guard below fails up front, naming the migration, instead.
 	approverMigrations := map[int]bool{206: true, 207: true, 209: true, 211: true, 212: true, 215: true, 227: true, 228: true, 249: true, 255: true}
-	partial := map[int]bool{217: true}
+	partial := map[int]bool{217: true, 296: true}
 	approverTables := []string{"agent_approval_requests", "approver_devices", "approver_pairings", "approver_push_subscriptions", "approver_notice_acks"}
 	namesApproverTable := func(sql string) bool {
 		for _, tbl := range approverTables {
@@ -1486,7 +1493,7 @@ func TestChatAudit_PostgresContract(t *testing.T) {
 
 func TestChunkGraphExtraction_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)
-	repotest.RunChunkGraphExtractionSuite(t, NewChunkGraphExtractionRepository(db.DB), seedChunkForSuite(db))
+	repotest.RunChunkGraphExtractionSuite(t, NewChunkGraphExtractionRepository(db.DB), seedChunkForSuite(db), db.DB)
 }
 
 // Knowledge-graph LLD §3.3b (after #284): targeted re-flag of quarantined
@@ -1509,8 +1516,18 @@ func TestClusterNode_PostgresContract(t *testing.T) {
 }
 
 func TestLeaderLock_PostgresContract(t *testing.T) {
-	repotest.RunLeaderLockSuite(t, NewLeaderLockRepository(newIntegrationDB(t).DB))
-	repotest.RunLeaderLockBoundarySuite(t, NewLeaderLockRepository(newIntegrationDB(t).DB), time.Microsecond)
+	db := newIntegrationDB(t)
+	// The lock keeps time by the database's clock (GitHub #1539).
+	age := func(t *testing.T, workerID string, d time.Duration) {
+		t.Helper()
+		if _, err := db.ExecContext(context.Background(), `UPDATE daemon_leader_locks
+			SET acquired_at = acquired_at - make_interval(secs => $2), renewed_at = renewed_at - make_interval(secs => $2),
+			    expires_at = expires_at - make_interval(secs => $2) WHERE worker_id = $1`, workerID, d.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repotest.RunLeaderLockSuite(t, NewLeaderLockRepository(db.DB), age)
+	repotest.RunLeaderLockBoundarySuite(t, NewLeaderLockRepository(db.DB), time.Microsecond, age)
 }
 
 func TestEntityMention_PostgresContract(t *testing.T) {
@@ -1834,4 +1851,100 @@ func TestCompanionEventSites_PostgresContract(t *testing.T) {
 		Epochs:  NewAccountTransitionRepository(db.DB),
 		Tasks:   NewTaskRepository(db.DB),
 	})
+}
+
+// TestExternalWaitScan_1248_PostgresContract — GitHub #1248, the Postgres half
+// of the external-wait and closure-grace scans (see the SQLite twin).
+func TestExternalWaitScan_1248_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	msgs := NewTaskMessageRepository(db.DB)
+	repotest.RunExternalWaitScanSuite(t, NewTaskRepository(db.DB),
+		func(tasks persistence.TaskRepository) func() {
+			m := scheduler.NewExternalWaitMonitor(tasks, tasks, msgs, nil, 50*time.Millisecond, zerolog.Nop())
+			m.Start(context.Background())
+			return m.Stop
+		},
+		func(q string) error { _, err := db.DB.Exec(q); return err })
+}
+
+// TestMissions_PostgresContract runs the missions suite (GitHub #1230) on the
+// production lane.
+func TestMissions_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunMissionSuite(t, NewMissionRepository(db.DB), repotest.MissionHarness{DB: db.DB, On: NewMissionRepository,
+		Usage: NewTaskLLMUsageRepository(db.DB), Steps: NewExecutionStepOutcomeRepository(db.DB),
+		Tasks: func(x persistence.DBTX) persistence.TaskRepository { return NewTaskRepository(x) }})
+}
+
+// TestTaskChatMessages_1382_PostgresContract: the messages about tasks (GitHub
+// #1382), on PostgreSQL.
+func TestTaskChatMessages_1382_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	tasks := NewTaskRepository(db.DB)
+	ids := [2]string{"task_1382_a", "task_1382_b"}
+	clean := func() {
+		for _, id := range ids {
+			_ = tasks.Delete(context.Background(), id)
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	for _, id := range ids {
+		if err := tasks.Create(context.Background(), &persistence.Task{ID: id, ProjectID: "p-1382", Status: persistence.TaskStatusQueued, Payload: []byte(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repotest.RunTaskChatMessageSuite(t, persistence.NewTaskChatMessages(db.DB), ids[0], ids[1], func() {
+		if err := tasks.Delete(context.Background(), ids[0]); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestTaskEndNotices_1520_PostgresContract: which ends were told (GitHub #1520),
+// on PostgreSQL.
+func TestTaskEndNotices_1520_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunTaskEndNoticeSuite(t, persistence.NewTaskEndNotices(db.DB), NewTaskRepository(db.DB), NewA2APushConfigRepository(db.DB))
+}
+
+// TestBrokerKeySchedule_PostgresContract: the schedules broker keys propose
+// (GitHub #1155), on PostgreSQL.
+func TestBrokerKeySchedule_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunBrokerKeyScheduleSuite(t, NewBrokerKeyScheduleRepository(db.DB), NewAPIKeyRepository(db.DB))
+}
+
+// TestQuality1349_Postgres: the same aggregates on the Postgres lane.
+func TestQuality1349_Postgres(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunQualitySuite(t, repotest.QualityHarness{Quality: NewQualityRepository(db.DB), Tasks: NewTaskRepository(db.DB),
+		Outcomes: NewExecutionStepOutcomeRepository(db.DB), Usage: NewTaskLLMUsageRepository(db.DB)})
+}
+
+// TestWorkflowPreview_PostgresContract: the previews' record (GitHub #992).
+func TestWorkflowPreview_PostgresContract(t *testing.T) {
+	repotest.RunWorkflowPreviewSuite(t, NewWorkflowPreviewRepository(newIntegrationDB(t).DB))
+}
+
+// TestUntestedReads_PostgresContract (GitHub #1665): the same figures on both
+// drivers.
+func TestUntestedReads_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	tasks := NewTaskRepository(db.DB)
+	repotest.RunProjectHealthSuite(t, NewExecutionRepository(db.DB), tasks)
+	repotest.RunTaskBudgetSuite(t, NewTaskLLMUsageRepository(db.DB), tasks)
+}
+
+// TestPostgresOnlyReads_Contract (GitHub #1665): self-healing and proposal
+// edits exist on Postgres only; the SQLite stubs are in stub_contract_test.go.
+func TestPostgresOnlyReads_Contract(t *testing.T) {
+	db := newIntegrationDB(t)
+	triggers := NewWorkflowHealingTriggerRepository(db.DB)
+	t.Run("healing_triggers", func(t *testing.T) { repotest.RunHealingTriggerSuite(t, triggers) })
+	t.Run("healing_overrides", func(t *testing.T) { repotest.RunHealingOverrideSuite(t, NewWorkflowHealingOverrideRepository(db.DB)) })
+	t.Run("healing_begin_trial", func(t *testing.T) {
+		repotest.RunHealingBeginTrialSuite(t, NewWorkflowHealingCandidateRepository(db.DB), triggers)
+	})
+	t.Run("proposal_edit", func(t *testing.T) { repotest.RunWorkflowProposalEditSuite(t, NewWorkflowProposalRepository(db.DB)) })
 }

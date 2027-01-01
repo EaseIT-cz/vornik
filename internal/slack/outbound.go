@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/codespan"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/ratelimit"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // ErrOutboundNotConfigured is returned by Send when the resolved
@@ -112,12 +114,13 @@ func (c *Channel) sendChatPostMessage(ctx context.Context, msg conversation.Chan
 		return "", err
 	}
 
+	text := exactCode(msg.Text)
 	body, err := json.Marshal(chatPostMessageRequest{
 		Channel:  channelID,
-		Text:     msg.Text,
+		Text:     text,
 		ThreadTs: threadRoot,
-		Blocks:   buildBlocks(msg.Text, msg.Buttons),
-		Metadata: c.markText(ctx, msg.Text),
+		Blocks:   buildBlocks(text, msg.Buttons),
+		Metadata: c.markText(ctx, text),
 	})
 	if err != nil {
 		return "", fmt.Errorf("slack channel: marshal request: %w", err)
@@ -167,6 +170,27 @@ func (c *Channel) sendChatPostMessage(ctx context.Context, msg conversation.Chan
 		return "", errors.New("slack channel: chat.postMessage response missing ts")
 	}
 	return parsed.Ts, nil
+}
+
+// exactCode writes the code in a message so that Slack shows, and copies, each
+// value unchanged (GitHub #1383): `&`, `<` and `>` in it are escaped. Slack has
+// no inline form for a value that holds a backtick, so it goes in a block. Text
+// outside code is left alone: there `<...>` is Slack's own markup for a link or
+// a mention. A value with three backticks in a row cannot be shown exactly.
+func exactCode(text string) string {
+	var b strings.Builder
+	last := 0
+	for _, r := range codespan.Find(text) {
+		b.WriteString(text[last:r.Start])
+		if v := slackEscape(r.Value); r.Block || strings.Contains(v, "`") {
+			b.WriteString("```\n" + v + "\n```")
+		} else {
+			b.WriteString("`" + v + "`")
+		}
+		last = r.End
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // acquireOutboundToken consumes one token from the per-(team,
@@ -304,7 +328,7 @@ func parseSlackSessionID(s string) (teamID, channelID, threadRoot string, err er
 // so logs stay greppable.
 func truncateBody(s string) string {
 	if len(s) > errorBodyExcerpt {
-		return s[:errorBodyExcerpt] + "..."
+		return textutil.TruncateBytes(s, errorBodyExcerpt) + "..."
 	}
 	return s
 }

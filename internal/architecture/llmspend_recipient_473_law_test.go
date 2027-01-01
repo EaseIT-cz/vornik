@@ -101,3 +101,92 @@ func isSel(e ast.Expr, pkg, name string) bool {
 	id, ok := sel.X.(*ast.Ident)
 	return ok && id.Name == pkg
 }
+
+// recipientByModel lists the usage rows whose recipient is looked up from the
+// model name, with the reason. Every other row is written from a reply.
+var recipientByModel = map[string]string{
+	"internal/executor/artifacts.go": "the agent reports its step's usage under its role's model name, which is the name that was routed",
+}
+
+// GitHub #819: a reply's model name is the server's choice, so a lookup by it
+// can name a provider that never got the prompt. A row that takes the
+// provider's cost from a reply must take the recipient from it too.
+func TestLLMSpendInputsFromAReplyCarryItsRecipient(t *testing.T) {
+	root := moduleRoot(t)
+	examined := 0
+	used := map[string]bool{}
+	base := filepath.Join(root, "internal")
+	err := filepath.Walk(base, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if repowalk.SkipDir(base, path, info.Name(), "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, perr := parser.ParseFile(fset, path, nil, 0)
+		if perr != nil {
+			return perr
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		// The metrics structs in between (graph stages, the judge) are covered
+		// here: a file that reads a reply's cost reads its recipient too.
+		readsCost, readsRecipient := false, false
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.SelectorExpr); ok && x.Sel.Name == "Usage" && sel.Sel.Name == "ProviderCostUSD" {
+					readsCost = true
+				}
+				readsRecipient = readsRecipient || sel.Sel.Name == "Recipient"
+			}
+			return true
+		})
+		if readsCost && !readsRecipient && recipientByModel[rel] == "" && !strings.HasPrefix(rel, "internal/chat/") {
+			t.Errorf("%s reads a reply's ProviderCostUSD but not its Recipient (GitHub #819)", rel)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok || !isSel(lit.Type, "llmspend", "Input") {
+				return true
+			}
+			fields := map[string]bool{}
+			for _, e := range lit.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					if id, ok := kv.Key.(*ast.Ident); ok {
+						fields[id.Name] = true
+					}
+				}
+			}
+			if !fields["ProviderCostUSD"] {
+				return true
+			}
+			examined++
+			if fields["Recipient"] {
+				return true
+			}
+			if recipientByModel[rel] != "" {
+				used[rel] = true
+				return true
+			}
+			t.Errorf("%s:%d: llmspend.Input takes ProviderCostUSD but no Recipient; pass the reply's Recipient (GitHub #819)", rel, fset.Position(lit.Pos()).Line)
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireExamined(t, "llmspend reply recipient law", "llmspend.Input literals with a provider cost", examined, 10)
+	for f := range recipientByModel {
+		if !used[f] {
+			t.Errorf("%s no longer needs its recipientByModel entry; remove it", f)
+		}
+	}
+}

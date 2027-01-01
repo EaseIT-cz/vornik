@@ -117,7 +117,7 @@ func (r *reminderRepoForTools) MarkTaskSpawned(_ context.Context, _, _ string, _
 func (r *reminderRepoForTools) ClaimDelivery(_ context.Context, _ string) (*persistence.Reminder, bool, error) {
 	return nil, false, nil
 }
-func (r *reminderRepoForTools) FinalizeDelivery(_ context.Context, _, _ string, _ bool) error {
+func (r *reminderRepoForTools) FinalizeDelivery(_ context.Context, _, _ string, _ bool, _ *time.Time) error {
 	return nil
 }
 func (r *reminderRepoForTools) CountTaskByOperator(_ context.Context, _ string) (int, error) {
@@ -149,6 +149,14 @@ func (r *reminderRepoForTools) Resume(_ context.Context, id string, nextFireAt t
 	return nil
 }
 
+// ListAwaitingEnded is not used here (GitHub #1258).
+func (r *reminderRepoForTools) ClaimEnded(context.Context, string, persistence.TaskStatus, time.Time) (*persistence.Reminder, bool, error) {
+	return nil, false, nil
+}
+func (r *reminderRepoForTools) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return nil, nil
+}
+
 // ReclaimStuckFiring is Task 14's crash-recovery sweep addition. Not
 // exercised by the pause/resume/cancel tool tests — compile stub only.
 func (r *reminderRepoForTools) ReclaimStuckFiring(_ context.Context, _ time.Time, _ int) ([]*persistence.Reminder, error) {
@@ -169,7 +177,7 @@ func TestCancelReminderTool_HappyPath(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "cancel_reminder",
 		Arguments: `{"reminder_id":"rem_xyz","rationale":"user said never mind"}`}}
-	res := te.Execute(sharedCtx(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(sharedCtx(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -186,7 +194,7 @@ func TestCancelReminderTool_UnknownID(t *testing.T) {
 	te := &ToolExecutor{reminderRepo: repo}
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "cancel_reminder",
 		Arguments: `{"reminder_id":"rem_missing","rationale":"r"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 	if !strings.Contains(strings.ToLower(res.Content), "not found") {
 		t.Errorf("expected not-found refusal, got %q", res.Content)
 	}
@@ -208,7 +216,7 @@ func TestCancelReminderTool_RefusesOtherOperator(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "cancel_reminder",
 		Arguments: `{"reminder_id":"rem_other","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "not yours") &&
 		!strings.Contains(strings.ToLower(res.Content), "different operator") {
@@ -232,7 +240,7 @@ func TestUpdateReminderTool_RescheduleViaSeconds(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_x","fire_in_seconds":1800,"rationale":"move sooner"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -259,7 +267,7 @@ func TestUpdateReminderTool_RescheduleViaRFC3339(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_x","fire_at":"2099-01-01T09:00:00Z","rationale":"explicit"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -286,7 +294,7 @@ func TestUpdateReminderTool_ContentOnly(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_x","content":"updated body","rationale":"fix typo"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -312,7 +320,7 @@ func TestUpdateReminderTool_RefusesNonPending(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_firing","fire_in_seconds":60,"rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "only pending") &&
 		!strings.Contains(strings.ToLower(res.Content), "can't be modified") {
@@ -332,7 +340,7 @@ func TestUpdateReminderTool_RefusesCrossOperator(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_other","fire_in_seconds":60,"rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "not yours") &&
 		!strings.Contains(strings.ToLower(res.Content), "different operator") {
@@ -354,7 +362,7 @@ func TestCancelReminderTool_RepoErrorSurfaces(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "cancel_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"x"}`}}
-	res := te.Execute(sharedCtx(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(sharedCtx(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "disk full") &&
 		!strings.Contains(strings.ToLower(res.Content), "failed") {
@@ -394,7 +402,7 @@ func TestPauseReminderTool_HappyPath(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "pause_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"traveling this week"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -420,7 +428,7 @@ func TestPauseReminderTool_MidRunFriendlyMessage(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "pause_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(res.Content, "mid-run") {
 		t.Errorf("expected mid-run friendly message, got %q", res.Content)
@@ -439,7 +447,7 @@ func TestPauseReminderTool_RefusesOtherOperator(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "pause_reminder",
 		Arguments: `{"reminder_id":"rem_other","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "not yours") &&
 		!strings.Contains(strings.ToLower(res.Content), "different operator") {
@@ -463,7 +471,7 @@ func TestResumeReminderTool_RecurringComputesNextFire(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "resume_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"back from vacation"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -476,23 +484,22 @@ func TestResumeReminderTool_RecurringComputesNextFire(t *testing.T) {
 	}
 }
 
-// TestResumeReminderTool_OneShotRefused — one-shot reminders
-// (empty CronExpr) can't be paused/resumed meaningfully; the
-// tool must refuse rather than call repo.Resume.
+// TestResumeReminderTool_OneShotRefused: a one-shot reminder whose time has
+// passed has nothing to be resumed to (GitHub #1541).
 func TestResumeReminderTool_OneShotRefused(t *testing.T) {
 	repo := newReminderRepoForTools()
 	repo.rows["rem_x"] = &persistence.Reminder{
 		ID: "rem_x", OperatorID: "telegram:42", ChannelRef: "42",
-		Status: persistence.ReminderStatusPending, FireAt: time.Now().Add(time.Hour),
+		Status: persistence.ReminderStatusPaused, FireAt: time.Now().Add(-time.Hour),
 	}
 	te := &ToolExecutor{reminderRepo: repo}
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "resume_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
-	if !strings.Contains(strings.ToLower(res.Content), "one-shot") {
-		t.Errorf("expected one-shot refusal, got %q", res.Content)
+	if !strings.Contains(strings.ToLower(res.Content), "time passed") {
+		t.Errorf("expected a refusal, got %q", res.Content)
 	}
 	if len(repo.resumes) != 0 {
 		t.Errorf("Resume should NOT have fired for a one-shot reminder")
@@ -511,7 +518,7 @@ func TestResumeReminderTool_RefusesOtherOperator(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "resume_reminder",
 		Arguments: `{"reminder_id":"rem_other","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "not yours") &&
 		!strings.Contains(strings.ToLower(res.Content), "different operator") {
@@ -538,7 +545,7 @@ func TestResumeReminderTool_NotPausedFriendlyMessage(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "resume_reminder",
 		Arguments: `{"reminder_id":"rem_x","rationale":"x"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if !strings.Contains(strings.ToLower(res.Content), "isn't paused") {
 		t.Errorf("expected not-paused friendly message, got %q", res.Content)
@@ -564,7 +571,7 @@ func TestUpdateReminderTool_EditsTaskKindContent(t *testing.T) {
 
 	tc := chat.ToolCall{Function: chat.FunctionCall{Name: "update_reminder",
 		Arguments: `{"reminder_id":"rem_task","content":"daily news digest, focus on AI + markets","rationale":"refine prompt"}`}}
-	res := te.Execute(context.Background(), tc, "", nil, 42, "42", nil)
+	res := te.Execute(context.Background(), tc, "", []string{"*"}, 42, "42", nil)
 
 	if strings.Contains(strings.ToLower(res.Content), "error") {
 		t.Errorf("expected success, got %q", res.Content)
@@ -816,3 +823,5 @@ func TestUpdateReminderTool_CarryForwardIgnoresStaleFireAt(t *testing.T) {
 func (r *reminderRepoForTools) MarkAttemptFailed(context.Context, string, string, persistence.ReminderAttemptOutcome) error {
 	return nil
 }
+
+func (r *reminderRepoForTools) MarkSendStarted(context.Context, string) error { return nil }

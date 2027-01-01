@@ -208,7 +208,9 @@ func (h *Checker) checkAgentImageUID(ctx context.Context) Check {
 	// keep-id needs?) independent of whether any config directory or agent
 	// image is configured yet. Gating it behind the configDir=="" guard
 	// below would let a keep-id host with no configDir report a false OK.
-	if h.usernsMode == "keep-id" {
+	// Not for a root daemon: it maps the ids itself (spawn.rootKeepID).
+	_, _, daemonRootless := h.identity()
+	if h.usernsMode == "keep-id" && daemonRootless {
 		subuidOK := h.subuidOKFunc
 		if subuidOK == nil {
 			subuidOK = subuidProvisioned
@@ -219,7 +221,7 @@ func (h *Checker) checkAgentImageUID(ctx context.Context) Check {
 				Status: "ERROR",
 				Message: "userns_mode=keep-id but /etc/subuid|/etc/subgid entries or newuidmap are missing; " +
 					"agent containers will fail to start. Fix: `sudo usermod --add-subuids 100000-165535 " +
-					"--add-subgids 100000-165535 $USER` then `podman system migrate`.",
+					"--add-subgids 100000-165535 $USER` then `podman system migrate`, which stops every container of this user.",
 			}
 		}
 	}
@@ -239,11 +241,7 @@ func (h *Checker) checkAgentImageUID(ctx context.Context) Check {
 		return Check{Name: name, Status: "SKIPPED", Message: "no agent image configured"}
 	}
 
-	identity := h.hostIdentityFunc
-	if identity == nil {
-		identity = realHostIdentity
-	}
-	uid, gid, rootless := identity()
+	uid, gid, rootless := h.identity()
 
 	verdict, runUID, known := h.agentUIDVerdict(ctx, image, uid, gid, rootless)
 	verdict.Name = name
@@ -273,6 +271,10 @@ func (h *Checker) agentUIDVerdict(ctx context.Context, image string, uid, gid in
 			if bad := configuredUIDVerdict(h.usernsMode, runUser, runUID, uid, gid); bad != nil {
 				return *bad, 0, false
 			}
+		} else if agentuser.IsKeepID(h.usernsMode) {
+			// A root daemon's keep-id shows its own files as the agent's
+			// (GitHub #1565), so the mounts are read as the daemon's user.
+			runUID = uid
 		}
 		return c, runUID, true
 	}
@@ -544,4 +546,12 @@ func configuredUIDVerdict(usernsMode, runUser string, runUID, daemonUID, daemonG
 		// (re-review 0406 B2).
 		return nil
 	}
+}
+
+// identity is the user the checks run as, through its seam.
+func (h *Checker) identity() (uid, gid int, rootless bool) {
+	if h.hostIdentityFunc != nil {
+		return h.hostIdentityFunc()
+	}
+	return realHostIdentity()
 }

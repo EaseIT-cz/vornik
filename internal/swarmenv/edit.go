@@ -21,9 +21,9 @@ func leadingSpaces(s string) int {
 
 // SetRoleEnv sets role→runtime.envVars[key]=value in a SWARM.md file's content,
 // updating the key in place if present or inserting it into that role's envVars
-// block if absent. Value is emitted quoted. Everything else (comments, other
-// roles, ordering) is preserved. Errors if the role or its envVars block is not
-// found.
+// block if absent. A role without the block (or without runtime) gets one.
+// Value is emitted quoted. Everything else (comments, other roles, ordering) is
+// preserved. Errors if the role is not found, or its runtime is written inline.
 func SetRoleEnv(content, role, key, value string) (string, error) {
 	lines := strings.Split(content, "\n")
 
@@ -55,7 +55,7 @@ func SetRoleEnv(content, role, key, value string) (string, error) {
 		}
 	}
 	if envIdx < 0 {
-		return "", fmt.Errorf("swarmenv: role %q has no envVars block", role)
+		return addEnvVars(lines, roleStart, roleEnd, role, key, value)
 	}
 
 	// 3. Scan the envVars block: update the key in place if present; else record
@@ -89,4 +89,43 @@ func SetRoleEnv(content, role, key, value string) (string, error) {
 	out = append(out, newLine)
 	out = append(out, lines[envIdx+1:]...)
 	return strings.Join(out, "\n"), nil
+}
+
+// addEnvVars gives a role its first runtime.envVars key. An envVars block is
+// optional in a swarm, and the cost/quality worker failed every hour on the
+// roles without one (production log, 2026-12-26: hunter-a, hunter-b).
+func addEnvVars(lines []string, roleStart, roleEnd int, role, key, value string) (string, error) {
+	field := strings.Repeat(" ", strings.Index(lines[roleStart], "name:"))
+	at := roleStart
+	var block []string
+	for i := roleStart + 1; i < roleEnd; i++ {
+		if !strings.HasPrefix(lines[i], field+"runtime:") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(lines[i], field+"runtime:"))
+		if rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", fmt.Errorf("swarmenv: role %q writes runtime inline; write it as a block first", role)
+		}
+		at = i
+		break
+	}
+	sub := field + "  "
+	if at == roleStart {
+		block = append(block, field+"runtime:")
+	} else {
+		// Siblings under runtime must share one indent.
+		for i := at + 1; i < roleEnd; i++ {
+			if t := strings.TrimSpace(lines[i]); t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if n := leadingSpaces(lines[i]); n > len(field) {
+				sub = strings.Repeat(" ", n)
+			}
+			break
+		}
+	}
+	block = append(block, sub+"envVars:", sub+"    "+key+`: "`+value+`"`)
+	out := append([]string{}, lines[:at+1]...)
+	out = append(out, block...)
+	return strings.Join(append(out, lines[at+1:]...), "\n"), nil
 }

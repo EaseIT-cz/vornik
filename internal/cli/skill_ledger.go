@@ -69,6 +69,9 @@ type SkillLedgerEntry struct {
 type SkillLedgerMaterialised struct {
 	Workflows []string `yaml:"workflows,omitempty" json:"workflows,omitempty"`
 	Swarms    []string `yaml:"swarms,omitempty" json:"swarms,omitempty"`
+	// Hashes holds the SHA-256 of each file as installed, by its name. Without one
+	// (installed before 2027.1.0) an edit cannot be told (GitHub #1530).
+	Hashes map[string]string `yaml:"hashes,omitempty" json:"hashes,omitempty"`
 }
 
 // DefaultSkillLedgerPath returns the canonical ledger location,

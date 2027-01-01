@@ -328,7 +328,7 @@ const (
 
 	// ClassOutputCap — the agent failed the step because the model's
 	// responses were cut off at the output token limit (finish_reason=length)
-	// three times, after two nudges.
+	// twice in a row, or three times in the step (GitHub #1252).
 	// Before 2026-10-03 such a step COMPLETED on an earlier turn's text: incident
 	// task_20261003135506_c7bec90cfe425d9e, a critic that spent its whole
 	// 16384-token cap on reasoning and produced a false clean review. Charged
@@ -446,6 +446,8 @@ var errorClasses = []string{
 	ClassContainerStartFailed,
 	ClassAgentMountUnusable,
 	ClassWorkspaceUnavailable,
+	ClassModelUnhealthy,
+	ClassOutputCap,
 }
 
 // ErrorClasses returns every declared error class, sorted, for operator-facing

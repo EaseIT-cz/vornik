@@ -2,6 +2,7 @@ package repotest
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -59,9 +60,16 @@ func runJudgmentContract(t *testing.T, replays persistence.InstinctReplayReposit
 	t.Helper()
 	ctx := context.Background()
 	runs := []persistence.InstinctReplayRun{{Arm: "lesson", TaskID: "r1", Passed: true}, {Arm: "placebo", TaskID: "r3", Reason: "visible_failed"}}
+	held := map[string]*persistence.InstinctReplay{}
 	claim := func(id, project string) bool {
-		ok, err := replays.Claim(ctx, &persistence.InstinctReplay{InstinctID: id, ProjectID: project,
-			SourceTaskID: "t-1069", SourceExecutionID: "e-1069", SourceStepID: "implement", BaseCommit: "abc123"})
+		j := &persistence.InstinctReplay{InstinctID: id, ProjectID: project,
+			SourceTaskID: "t-1069", SourceExecutionID: "e-1069", SourceStepID: "implement", BaseCommit: "abc123"}
+		ok, err := replays.Claim(ctx, j)
+		if ok {
+			held[id] = j
+		} else if !j.ClaimedAt.IsZero() {
+			t.Fatalf("a refused claim of %s set a claim time", id)
+		}
 		if err != nil {
 			t.Fatalf("claim %s: %v", id, err)
 		}
@@ -82,16 +90,19 @@ func runJudgmentContract(t *testing.T, replays persistence.InstinctReplayReposit
 	if got, err := replays.Judged(ctx, "i-admit"); err != nil || !got {
 		t.Fatalf("a pending judgment counts as judged: %v %v", got, err)
 	}
-	if err := replays.SaveRuns(ctx, "i-admit", runs[:1]); err != nil {
-		t.Fatal(err)
+	held["i-admit"].Runs = runs[:1]
+	for range 2 { // the renewed claim is still held
+		if err := replays.SaveRuns(ctx, held["i-admit"]); err != nil {
+			t.Fatal(err)
+		}
 	}
-	runPendingContract(t, replays)
-	runFinishContract(t, replays, runs, now)
+	runPendingContract(t, replays, held)
+	runFinishContract(t, replays, held, runs, now)
 }
 
 // runPendingContract: pending judgments list only once abandoned, keep their
 // saved runs, and are reclaimed by one daemon only.
-func runPendingContract(t *testing.T, replays persistence.InstinctReplayRepository) {
+func runPendingContract(t *testing.T, replays persistence.InstinctReplayRepository, held map[string]*persistence.InstinctReplay) {
 	t.Helper()
 	ctx := context.Background()
 	// A fresh claim is live, not abandoned: listed only once its claim is
@@ -105,15 +116,25 @@ func runPendingContract(t *testing.T, replays persistence.InstinctReplayReposito
 	}
 	// Reclaim: refused while the claim is live; of two takeovers of an
 	// abandoned claim, only the first wins.
-	if ok, err := replays.Reclaim(ctx, "i-reject", time.Now().Add(-time.Hour)); err != nil || ok {
+	if ok, err := replays.Reclaim(ctx, held["i-reject"], time.Now().Add(-time.Hour)); err != nil || ok {
 		t.Fatalf("a live claim was reclaimed: %v %v", ok, err)
 	}
 	before := time.Now()
-	if ok, err := replays.Reclaim(ctx, "i-reject", time.Now().Add(time.Minute)); err != nil || !ok {
+	lost := *held["i-reject"]
+	if ok, err := replays.Reclaim(ctx, held["i-reject"], time.Now().Add(time.Minute)); err != nil || !ok {
 		t.Fatalf("an abandoned claim could not be reclaimed: %v %v", ok, err)
 	}
-	if ok, err := replays.Reclaim(ctx, "i-reject", before.Add(-time.Millisecond)); err != nil || ok {
+	if ok, err := replays.Reclaim(ctx, held["i-reject"], before.Add(-time.Millisecond)); err != nil || ok {
 		t.Fatalf("a second daemon took over a judgment just reclaimed: %v %v", ok, err)
+	}
+	// GitHub #1173: the daemon that lost the claim writes neither runs nor a
+	// decision.
+	lost.Decision, lost.DecidedAt = persistence.InstinctReplayAdmitted, time.Now()
+	if err := replays.SaveRuns(ctx, &lost); !errors.Is(err, persistence.ErrInstinctReplayClaimLost) {
+		t.Fatalf("SaveRuns under a lost claim: %v", err)
+	}
+	if err := replays.Finish(ctx, &lost); !errors.Is(err, persistence.ErrInstinctReplayClaimLost) {
+		t.Fatalf("Finish under a lost claim: %v", err)
 	}
 	for _, j := range pend {
 		if j.InstinctID == "i-admit" && (len(j.Runs) != 1 || j.Runs[0].TaskID != "r1" || j.BaseCommit != "abc123" || j.SourceStepID != "implement" || j.SourceTaskID != "t-1069") {
@@ -127,15 +148,17 @@ func runPendingContract(t *testing.T, replays persistence.InstinctReplayReposito
 
 // runFinishContract: a pending judgment is finished once; Judged and
 // Admitted report the decisions.
-func runFinishContract(t *testing.T, replays persistence.InstinctReplayRepository, runs []persistence.InstinctReplayRun, now time.Time) {
+func runFinishContract(t *testing.T, replays persistence.InstinctReplayRepository, held map[string]*persistence.InstinctReplay, runs []persistence.InstinctReplayRun, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	for id, d := range map[string]string{"i-admit": persistence.InstinctReplayAdmitted, "i-reject": persistence.InstinctReplayRejected, "i-other": persistence.InstinctReplayAdmitted} {
-		if err := replays.Finish(ctx, &persistence.InstinctReplay{InstinctID: id, Runs: runs, Decision: d, DecidedAt: now}); err != nil {
+		j := held[id]
+		j.Runs, j.Decision, j.DecidedAt = runs, d, now
+		if err := replays.Finish(ctx, j); err != nil {
 			t.Fatalf("finish %s: %v", id, err)
 		}
 	}
-	if err := replays.Finish(ctx, &persistence.InstinctReplay{InstinctID: "i-admit", Decision: persistence.InstinctReplayRejected, DecidedAt: now}); err == nil {
+	if err := replays.Finish(ctx, held["i-admit"]); err == nil {
 		t.Fatal("a decided judgment cannot be finished again")
 	}
 	if pend, _ := replays.Pending(ctx, "p-1069", time.Now().Add(time.Minute)); len(pend) != 0 {

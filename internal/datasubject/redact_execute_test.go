@@ -3,6 +3,7 @@ package datasubject
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,10 @@ func (r *recordingDeleter) DeleteRow(_ context.Context, _ LinkableTable, id stri
 }
 
 type noArtifacts struct{}
+
+func (noArtifacts) EraseDocument(context.Context, string) (ArtifactErasureCounts, string, error) {
+	return ArtifactErasureCounts{}, "", nil
+}
 
 func (noArtifacts) EraseArtifact(context.Context, string) (ArtifactErasureCounts, error) {
 	return ArtifactErasureCounts{}, nil
@@ -600,6 +605,21 @@ func TestExecute_LoadFailureIsRecorded(t *testing.T) {
 	}
 	if len(res.Failed) != 1 || !strings.Contains(res.Failed[0].Err, "load chunk") {
 		t.Fatalf("the failure must name the load step, got %+v", res.Failed)
+	}
+}
+
+// Erasing a person's file deletes the memory made from it, and the memory may be
+// in the same plan. Its absence is then the result, not a failure that leaves
+// the request open. Found by test/e2e/journeys TestErase, GitHub #1381.
+func TestExecute_AChunkThatIsGoneIsErased(t *testing.T) {
+	r := newFakeRedactor()
+	r.loadErr = fmt.Errorf("store: chunk c1: %w", ErrRowGone)
+	w := &fakeRewriter{out: "x"}
+	e, _ := redactExecutor(r, w, []string{"jane@example.com"}, approveAll)
+
+	res, err := e.Execute(context.Background(), redactPlan("c1"))
+	if err != nil || !res.Complete() || len(res.Deleted) != 1 || res.Deleted[0].RowID != "c1" {
+		t.Fatalf("result = %+v, %v", res, err)
 	}
 }
 

@@ -113,7 +113,7 @@ func (r *ApproverDeviceRepository) RedeemPairing(ctx context.Context, codeHash, 
 			return false, err
 		}
 	}
-	return first, tx.Commit()
+	return first, flushed(ctx, r.db, tx.Commit())
 }
 
 type execer interface {
@@ -182,7 +182,7 @@ func (r *ApproverDeviceRepository) CompletePairing(ctx context.Context, claimHas
 	if err := insertApproverDevice(ctx, tx, d); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return flushed(ctx, r.db, tx.Commit())
 }
 
 // RemintEnrollmentToken implements persistence.ApproverDeviceRepository. One
@@ -200,7 +200,7 @@ func (r *ApproverDeviceRepository) RemintEnrollmentToken(ctx context.Context, cl
 	if err != nil {
 		return nil, err
 	}
-	return &d, nil
+	return &d, flushCommits(ctx, r.db)
 }
 
 const approverDeviceCols = `id, label, token_hash, paired_at, paired_by, last_used_at, revoked_at,
@@ -287,7 +287,7 @@ func (r *ApproverDeviceRepository) RotateToken(ctx context.Context, id, presente
 	if n, _ := res.RowsAffected(); n == 0 {
 		return persistence.ErrNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // AdmitShare implements persistence.ApproverDeviceRepository.
@@ -317,7 +317,7 @@ func (r *ApproverDeviceRepository) ConfirmToken(ctx context.Context, id, current
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE approver_devices SET dead_reason = 'confirmed'
 		WHERE id = ? AND token_hash = ? AND prev_token_hash IS NULL AND dead_reason = 'expired'`, id, currentHash)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // CloseShare implements persistence.ApproverDeviceRepository.
@@ -325,7 +325,7 @@ func (r *ApproverDeviceRepository) CloseShare(ctx context.Context, id, nonce str
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE approver_devices SET share_until = ?
 		WHERE id = ? AND rotation_nonce = ? AND share_until > ?`, sqliteTime(until), id, nonce, sqliteTime(until))
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // ExpireShares implements persistence.ApproverDeviceRepository.
@@ -369,7 +369,7 @@ func (r *ApproverDeviceRepository) ResumeDevice(ctx context.Context, codeHash, d
 	if _, err := tx.ExecContext(ctx, `UPDATE approver_pairings SET device_id = ? WHERE code_hash = ?`, d.ID, codeHash); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := flushed(ctx, r.db, tx.Commit()); err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -397,7 +397,7 @@ func (r *ApproverDeviceRepository) RevokeDevice(ctx context.Context, id string, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM approver_push_subscriptions WHERE device_id = ?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return flushed(ctx, r.db, tx.Commit())
 }
 
 // DeleteRevokedDevice implements persistence.ApproverDeviceRepository
@@ -418,7 +418,7 @@ func (r *ApproverDeviceRepository) DeleteRevokedDevice(ctx context.Context, id s
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 1 {
-		return tx.Commit()
+		return flushed(ctx, r.db, tx.Commit())
 	}
 	var one int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM approver_devices WHERE id = ?`, id).Scan(&one); errors.Is(err, sql.ErrNoRows) {

@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/actor"
+	"vornik.io/vornik/internal/aimark"
 	"vornik.io/vornik/internal/budget"
 	forgeh "vornik.io/vornik/internal/executor/handlers/forge"
 	"vornik.io/vornik/internal/forge"
@@ -27,6 +29,7 @@ import (
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/secrets"
 	"vornik.io/vornik/internal/secretstore"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const maxWebhookBodyBytes = 2 << 20
@@ -128,6 +131,20 @@ func (s *Server) IngestWebhook(w http.ResponseWriter, r *http.Request) {
 	s.enqueueVerifiedWebhook(r.Context(), w, project, source, body, webhookDeliveryID(r))
 }
 
+// withoutAIMarks drops the guesses (never a known secret shape) that are part
+// of an AI mark. Vornik ends every text it posts to a forge with one, and the
+// forge sends that text back in its next event (GitHub #1381; Art 50 design,
+// "a mark comes back in a webhook").
+func withoutAIMarks(body []byte, findings []secrets.Finding) []secrets.Finding {
+	if len(findings) == 0 {
+		return nil
+	}
+	marks := aimark.Spans(body)
+	return slices.DeleteFunc(findings, func(f secrets.Finding) bool {
+		return secrets.IsHeuristicType(f.Type) && slices.ContainsFunc(marks, func(m [2]int) bool { return m[0] <= f.Start && f.End <= m[1] })
+	})
+}
+
 // enqueueVerifiedWebhook runs the post-signature-verification pipeline:
 // secret-scan → JSON parse → task-type template → idempotency/dedup →
 // admission (rate-limit + budget) → task create → audit → response. It is
@@ -147,7 +164,7 @@ func (s *Server) enqueueVerifiedWebhook(ctx context.Context, w http.ResponseWrit
 	// signed payload formats that legitimately carry long
 	// high-entropy tokens (delivery IDs etc.).
 	if s.secretsDetector != nil && !source.AllowSecrets {
-		if findings := s.secretsDetector.Scan(body); len(findings) > 0 {
+		if findings := withoutAIMarks(body, s.secretsDetector.Scan(body)); len(findings) > 0 {
 			action := secrets.ResolveAction(secrets.CheckpointWebhook, s.secretsActions)
 			counts := secrets.CountByType(findings)
 			s.recordSecretFindings(projectID, "", secrets.CheckpointWebhook, counts)
@@ -515,6 +532,9 @@ func (s *Server) createWebhookTask(ctx context.Context, project *registry.Projec
 		}
 	}
 	if err := s.taskRepo.Create(ctx, task); err != nil {
+		if serr := budget.Release(ctx, s.reservRepo, task.ID); serr != nil {
+			s.logger.Warn().Err(serr).Str("project_id", project.ID).Msg("webhook: no task was created; its budget reservation stays until the stale sweep")
+		}
 		if existing, getErr := s.taskRepo.GetByIdempotencyKey(ctx, project.ID, idempotencyKey); getErr == nil && existing != nil {
 			return existing, nil
 		}
@@ -627,7 +647,7 @@ func truncateWebhookAuditField(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return textutil.TruncateBytes(s, max) + "..."
 }
 
 func extractWebhookPath(r *http.Request) (string, string) {

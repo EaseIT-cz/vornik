@@ -17,6 +17,7 @@ func IsKnownTaskFailureClass(s string) bool {
 		TaskFailureClassCancelled,
 		TaskFailureClassChildFailed,
 		TaskFailureClassDelegationGuard,
+		TaskFailureClassDependenciesMissing,
 		TaskFailureClassGateFailed,
 		TaskFailureClassHallucinatedPlacement,
 		TaskFailureClassInvalidOutput,

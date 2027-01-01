@@ -48,27 +48,53 @@ func (r *InstinctReplayRepository) Claim(ctx context.Context, j *persistence.Ins
 	if err != nil {
 		return false, err
 	}
+	claimed := persistence.InstinctReplayClaimTime()
 	res, err := r.db.ExecContext(ctx, `INSERT INTO instinct_replays
 		(instinct_id, project_id, source_task_id, source_execution_id, source_step_id, base_commit, runs, decision, claimed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (instinct_id) DO NOTHING`,
-		j.InstinctID, j.ProjectID, j.SourceTaskID, j.SourceExecutionID, j.SourceStepID, j.BaseCommit, runs, persistence.InstinctReplayPending, sqliteTime(time.Now()))
+		j.InstinctID, j.ProjectID, j.SourceTaskID, j.SourceExecutionID, j.SourceStepID, j.BaseCommit, runs, persistence.InstinctReplayPending, sqliteTime(claimed))
 	if err != nil {
 		return false, fmt.Errorf("claim instinct replay %s: %w", j.InstinctID, err)
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	j.ClaimedAt = claimed
+	return true, nil
 }
 
-// SaveRuns records the replays started so far on a pending judgment.
-func (r *InstinctReplayRepository) SaveRuns(ctx context.Context, instinctID string, runs []persistence.InstinctReplayRun) error {
-	js, err := runsJSON(runs)
+// SaveRuns records the replays started so far and renews the held claim.
+func (r *InstinctReplayRepository) SaveRuns(ctx context.Context, j *persistence.InstinctReplay) error {
+	js, err := runsJSON(j.Runs)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `UPDATE instinct_replays SET runs = ? WHERE instinct_id = ? AND decision = ?`,
-		js, instinctID, persistence.InstinctReplayPending)
-	return err
+	claimed := persistence.InstinctReplayClaimTime()
+	res, err := r.db.ExecContext(ctx, `UPDATE instinct_replays SET runs = ?, claimed_at = ?
+		WHERE instinct_id = ? AND decision = ? AND claimed_at = ?`,
+		js, sqliteTime(claimed), j.InstinctID, persistence.InstinctReplayPending, sqliteTime(j.ClaimedAt))
+	if err := heldClaim("save", j.InstinctID, res, err); err != nil {
+		return err
+	}
+	j.ClaimedAt = claimed
+	return nil
+}
+
+// heldClaim turns an update made under a claim into its error: no row means
+// the claim is no longer this holder's.
+func heldClaim(op, id string, res sql.Result, err error) error {
+	if err == nil {
+		var n int64
+		if n, err = res.RowsAffected(); err == nil && n != 1 {
+			err = persistence.ErrInstinctReplayClaimLost
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s instinct replay %s: %w", op, id, err)
+	}
+	return nil
 }
 
 // Finish records a pending judgment's runs and decision.
@@ -78,14 +104,9 @@ func (r *InstinctReplayRepository) Finish(ctx context.Context, j *persistence.In
 		return err
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE instinct_replays SET runs = ?, decision = ?, decided_at = ?
-		WHERE instinct_id = ? AND decision = ?`, js, j.Decision, sqliteTime(j.DecidedAt), j.InstinctID, persistence.InstinctReplayPending)
-	if err != nil {
-		return fmt.Errorf("finish instinct replay %s: %w", j.InstinctID, err)
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return fmt.Errorf("finish instinct replay %s: no pending judgment", j.InstinctID)
-	}
-	return nil
+		WHERE instinct_id = ? AND decision = ? AND claimed_at = ?`,
+		js, j.Decision, sqliteTime(j.DecidedAt), j.InstinctID, persistence.InstinctReplayPending, sqliteTime(j.ClaimedAt))
+	return heldClaim("finish", j.InstinctID, res, err)
 }
 
 // Pending lists a project's pending judgments, oldest claim first.
@@ -114,15 +135,20 @@ func (r *InstinctReplayRepository) Pending(ctx context.Context, projectID string
 }
 
 // Reclaim renews an abandoned pending claim; only one caller wins.
-func (r *InstinctReplayRepository) Reclaim(ctx context.Context, instinctID string, staleBefore time.Time) (bool, error) {
+func (r *InstinctReplayRepository) Reclaim(ctx context.Context, j *persistence.InstinctReplay, staleBefore time.Time) (bool, error) {
+	claimed := persistence.InstinctReplayClaimTime()
 	res, err := r.db.ExecContext(ctx, `UPDATE instinct_replays SET claimed_at = ?
 		WHERE instinct_id = ? AND decision = ? AND (claimed_at IS NULL OR claimed_at < ?)`,
-		sqliteTime(time.Now()), instinctID, persistence.InstinctReplayPending, sqliteTime(staleBefore))
+		sqliteTime(claimed), j.InstinctID, persistence.InstinctReplayPending, sqliteTime(staleBefore))
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	j.ClaimedAt = claimed
+	return true, nil
 }
 
 // Judged reports whether a lesson has a judgment, pending or decided.

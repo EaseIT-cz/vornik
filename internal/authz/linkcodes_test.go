@@ -156,8 +156,8 @@ func TestIssueLinkCode_ShapeAndHashOnlyStorage(t *testing.T) {
 	if stored.UserID != f.user.ID {
 		t.Errorf("stored.UserID = %q, want %q", stored.UserID, f.user.ID)
 	}
-	if want := f.now.Add(linkCodeTTL); !stored.ExpiresAt.Equal(want) {
-		t.Errorf("ExpiresAt = %v, want %v (TTL %s)", stored.ExpiresAt, want, linkCodeTTL)
+	if want := f.now.Add(DefaultLinkCodeTTL); !stored.ExpiresAt.Equal(want) {
+		t.Errorf("ExpiresAt = %v, want %v (TTL %s)", stored.ExpiresAt, want, DefaultLinkCodeTTL)
 	}
 	// The raw code must not be recoverable from the store under any key.
 	for hash, lc := range f.codes.codes {
@@ -243,7 +243,7 @@ func TestRedeemLinkCode_OneErrorForEveryFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueLinkCode: %v", err)
 	}
-	f.now = f.now.Add(linkCodeTTL + time.Second)
+	f.now = f.now.Add(DefaultLinkCodeTTL + time.Second)
 
 	for _, tc := range []struct{ name, code string }{
 		{"never existed", "ABCD2345"},

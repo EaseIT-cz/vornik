@@ -28,7 +28,7 @@ func TestParseCodexStream(t *testing.T) {
 	require.Len(t, resp.Choices, 1)
 	assert.Equal(t, "Hello, world", resp.Choices[0].Message.Content)
 	assert.Equal(t, "tid-1", resp.ID)
-	assert.Equal(t, 42, resp.Usage.PromptTokens)
+	assert.Equal(t, 22, resp.Usage.PromptTokens, "fresh input only (#1236)")
 	assert.Equal(t, 9, resp.Usage.CompletionTokens)
 	assert.Equal(t, 51, resp.Usage.TotalTokens)
 	assert.Equal(t, 20, resp.Usage.CacheReadTokens, "cached_input_tokens surfaced for cost observability")

@@ -69,3 +69,13 @@ func TestPropose_922_SecondTruncationRefusesAndSaysItRetried(t *testing.T) {
 		t.Fatalf("efforts = %v, want low then off", p.efforts)
 	}
 }
+
+// GitHub #1259: xhigh and max both step to high. A model may treat the two as
+// one level, so max to xhigh could retry the same request.
+func TestLowerReasoning_1259(t *testing.T) {
+	for from, want := range map[string]string{"max": "high", "xhigh": "high", "high": "medium", "medium": "low", "low": "off", "": "low", "off": ""} {
+		if got, ok := lowerReasoning(from); got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", from, got, ok, want)
+		}
+	}
+}

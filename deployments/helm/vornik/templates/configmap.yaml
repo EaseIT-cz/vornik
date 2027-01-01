@@ -17,6 +17,8 @@ metadata:
 data:
   config.yaml: |
     server:
+      # An agent with no network of its own reaches the daemon here.
+      unix_socket: /run/vornik/vornik.sock
       address: {{ .Values.server.address | quote }}
       read_timeout: {{ .Values.server.readTimeout }}
       write_timeout: {{ .Values.server.writeTimeout }}
@@ -44,8 +46,7 @@ data:
       level: {{ .Values.logging.level | quote }}
       format: {{ .Values.logging.format | quote }}
 
-    api:
-      auth_enabled: {{ .Values.api.authEnabled }}
+    {{- include "vornik.apiAuthConfig" . | nindent 4 }}
 
     metrics:
       enabled: {{ .Values.metrics.enabled }}
@@ -55,16 +56,20 @@ data:
       # run_as_user forces non-root agent execution regardless of what
       # the image's USER directive says. 1000:1000 matches the default
       # `make build-agent` uid/gid.
+      # Agents run as uid 1000, which the daemon maps to its own user, so an agent
+      # can read and write its task's files (GitHub #1565).
       run_as_user: "1000:1000"
+      userns_mode: "keep-id"
       project_workspace_path: /var/lib/vornik/workspaces
       agent_llm:
-        endpoint: {{ .Values.agentLLM.endpoint | quote }}
+        endpoint: {{ include "vornik.agentLLMEndpoint" . | quote }}
         model: {{ .Values.agentLLM.model | quote }}
         api_key: "${VORNIK_AGENT_LLM_API_KEY}"
         context_size: {{ .Values.agentLLM.contextSize }}
         max_tokens: {{ .Values.agentLLM.maxTokens }}
 
     chat:
+      enabled: {{ or (ne (.Values.chat.endpoint | default "") "") (not (has (.Values.chat.provider | default "http") (list "http" "openai"))) }}
       {{- if .Values.chat.provider }}
       provider: {{ .Values.chat.provider | quote }}
       {{- end }}
@@ -117,66 +122,5 @@ data:
     {{- with .Values.extraConfig }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-
-{{/*
-Registry subdirectories — three ConfigMaps (projects, swarms, workflows),
-only created when an existing one isn't referenced and at least one
-entry is defined. Each map key becomes a file named "<key>.yaml" under
-/etc/vornik/configs/<subdir>/.
-*/}}
-
-{{- if and (not .Values.registry.existingProjectsConfigMap) .Values.registry.projects }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-projects
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.projects }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if and (not .Values.registry.existingSwarmsConfigMap) .Values.registry.swarms }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-swarms
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.swarms }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if and (not .Values.registry.existingWorkflowsConfigMap) .Values.registry.workflows }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-workflows
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-{{- range $name, $body := .Values.registry.workflows }}
-  {{ $name }}.yaml: |
-{{ $body | indent 4 }}
-{{- end }}
-{{- end }}
-
-{{- if .Values.pricing.override }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "vornik.fullname" . }}-pricing
-  labels: {{- include "vornik.labels" . | nindent 4 }}
-data:
-  pricing.yaml: |
-{{ .Values.pricing.override | indent 4 }}
-{{- end }}
 
 {{- end }}{{/* cluster.enabled=false guard */}}

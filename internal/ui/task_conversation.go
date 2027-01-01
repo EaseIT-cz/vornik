@@ -19,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/scheduler"
 	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/taskcancel"
@@ -63,15 +64,17 @@ type TaskConversationView struct {
 }
 
 // CheckpointView mirrors the executor's CheckpointPayload but
-// flattened for templates.
+// flattened for templates. The lead's default_if_no_response is left out:
+// nothing applies it (GitHub #1409).
 type CheckpointView struct {
-	Kind                string
-	Question            string
-	Options             []CheckpointOptionView
-	TaskForHuman        string
-	Draft               string
-	ExpectedBy          string
-	DefaultIfNoResponse string
+	Kind         string
+	Question     string
+	Options      []CheckpointOptionView
+	TaskForHuman string
+	Draft        string
+	ExpectedBy   string
+	// AsksBudget: the option "increase" needs an amount (budget_usd).
+	AsksBudget bool
 }
 
 // CheckpointOptionView is one row in a decision checkpoint.
@@ -175,7 +178,7 @@ func mergeHintsIntoMessages(msgs []*persistence.TaskMessage, hints []*persistenc
 		}
 		applied := "pending"
 		if h.AppliedAt != nil {
-			applied = "applied " + h.AppliedAt.Format("Jan 02 15:04")
+			applied = "applied " + h.AppliedAt.Format("Jan 02 15:04 MST")
 		}
 		// Compact two-line content: state badge first, then the
 		// hint body. The template's renderMarkdown handles the
@@ -205,13 +208,12 @@ func mergeHintsIntoMessages(msgs []*persistence.TaskMessage, hints []*persistenc
 
 func parseCheckpointView(meta []byte) *CheckpointView {
 	var raw struct {
-		Kind                string `json:"kind"`
-		Question            string `json:"question"`
-		TaskForHuman        string `json:"task_for_human"`
-		Draft               string `json:"draft"`
-		ExpectedBy          string `json:"expected_by"`
-		DefaultIfNoResponse string `json:"default_if_no_response"`
-		Options             []struct {
+		Kind         string `json:"kind"`
+		Question     string `json:"question"`
+		TaskForHuman string `json:"task_for_human"`
+		Draft        string `json:"draft"`
+		ExpectedBy   string `json:"expected_by"`
+		Options      []struct {
 			ID    string `json:"id"`
 			Label string `json:"label"`
 		} `json:"options"`
@@ -220,12 +222,12 @@ func parseCheckpointView(meta []byte) *CheckpointView {
 		return nil
 	}
 	out := &CheckpointView{
-		Kind:                raw.Kind,
-		Question:            raw.Question,
-		TaskForHuman:        raw.TaskForHuman,
-		Draft:               raw.Draft,
-		ExpectedBy:          raw.ExpectedBy,
-		DefaultIfNoResponse: raw.DefaultIfNoResponse,
+		Kind:         raw.Kind,
+		Question:     raw.Question,
+		TaskForHuman: raw.TaskForHuman,
+		Draft:        raw.Draft,
+		ExpectedBy:   raw.ExpectedBy,
+		AsksBudget:   api.IsBudgetCheckpoint(meta),
 	}
 	for _, o := range raw.Options {
 		out.Options = append(out.Options, CheckpointOptionView{ID: o.ID, Label: o.Label})
@@ -367,7 +369,8 @@ func (s *Server) TaskConversationAction(w http.ResponseWriter, r *http.Request) 
 	// posts, any future integration) are unaffected: no HX-Request
 	// header, same 303 as before this task.
 	if r.Header.Get("HX-Request") != "" {
-		s.renderInboxItemFragment(ctx, w, taskID)
+		tellHTMX(w, taskNotices[notice])
+		s.renderInboxItemFragment(w, r.WithContext(ctx), taskID)
 		return
 	}
 
@@ -433,8 +436,7 @@ func (s *Server) uiPostMessage(ctx context.Context, task *persistence.Task, r *h
 	//    RequeueTerminalTask resets attempt=1 (granting a fresh
 	//    max_attempts budget), preserves max_attempts, and
 	//    clears last_error / last_error_class atomically. CLOSED
-	//    is intentionally excluded — archival is one-way; use
-	//    /retry to revive a closed task.
+	//    is intentionally excluded — archival is one-way.
 	requeued := false
 	switch task.Status {
 	case persistence.TaskStatusAwaitingInput,
@@ -447,7 +449,10 @@ func (s *Server) uiPostMessage(ctx context.Context, task *persistence.Task, r *h
 	case persistence.TaskStatusFailed,
 		persistence.TaskStatusCancelled,
 		persistence.TaskStatusCompleted:
-		ok, _ := s.taskRepo.RequeueTerminalTask(ctx, task.ID, 1, task.MaxAttempts)
+		ok, detachErr, err := taskcancel.Reopen(ctx, s.taskRepo, s.cancelTeardown(), task)
+		if detachErr != nil || err != nil {
+			s.logger.Warn().Err(errors.Join(detachErr, err)).Str("task_id", task.ID).Msg("uiPostMessage: re-queue of an ended task")
+		}
 		requeued = ok
 	}
 	if requeued {
@@ -518,7 +523,16 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 	// records the D7 latch then re-runs; "cancel" blocks.
 	var taintAllow, taintCancel bool
 	var taintSourceSetHash, taintExecutionID string
-	if cp, cerr := s.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID); cerr == nil && cp != nil {
+	// The abort option of a recovery question ends the task (GitHub #1409).
+	var aborts bool
+	var question json.RawMessage
+	cp, cerr := s.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID)
+	if cerr != nil && !errors.Is(cerr, persistence.ErrNotFound) {
+		s.logger.Error().Err(cerr).Str("task_id", task.ID).Msg("uiAnswerCheckpoint: the question could not be read")
+		return "answer-failed"
+	}
+	if cp != nil {
+		question = cp.Metadata
 		switch {
 		case api.IsBudgetCheckpoint(cp.Metadata):
 			switch choice {
@@ -538,6 +552,8 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 			if cp.ExecutionID != nil {
 				taintExecutionID = *cp.ExecutionID
 			}
+		default:
+			_, aborts = taskanswer.Aborts(cp.Metadata, choice, content)
 		}
 	}
 	if taintAllow {
@@ -557,6 +573,18 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 			return "budget-value-required"
 		}
 		budgetNewUSD, budgetClampHit = s.clampTaskBudget(task.ProjectID, reqBudget)
+		// Before anything is written: a refusal after the answer left the task
+		// waiting with its question closed, so nobody could answer it any more.
+		var project *registry.Project
+		if s.projectReg != nil {
+			project = s.projectReg.GetProject(task.ProjectID)
+		}
+		if budgetNewUSD <= budget.EffectiveTaskBudgetUSD(project, task.BudgetUSD) {
+			if budgetClampHit {
+				return "budget-clamped-no-increase"
+			}
+			return "budget-not-raised"
+		}
 	}
 
 	// Choice-only answers must still carry readable Content: the chat
@@ -567,10 +595,8 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 	// metadata; fall back to the raw choice id when it doesn't resolve.
 	if content == "" && choice != "" {
 		content = choice
-		if cp, err := s.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID); err == nil && cp != nil {
-			if label := persistence.CheckpointOptionLabel(cp.Metadata, choice); label != "" {
-				content = label
-			}
+		if label := persistence.CheckpointOptionLabel(question, choice); label != "" {
+			content = label
 		}
 	}
 	answerMeta := map[string]any{"choice": choice}
@@ -581,8 +607,9 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 	// The one answer write path (GitHub #1114 part 2). A failed resolve now
 	// stops here, as the REST answer does, instead of resuming a task whose
 	// checkpoint is still open.
-	if _, err := taskanswer.Record(ctx, s.taskMessageRepo, taskanswer.Input{
-		TaskID: task.ID, CheckpointID: checkpointID, Content: content, Metadata: meta, Principal: authorID}); err != nil {
+	answerID, err := taskanswer.Record(ctx, s.taskMessageRepo, taskanswer.Input{
+		TaskID: task.ID, CheckpointID: checkpointID, Content: content, Metadata: meta, Principal: authorID})
+	if err != nil {
 		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiAnswerCheckpoint: answer write failed")
 		return "answer-failed"
 	}
@@ -614,7 +641,13 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 	// Budget "abandon", and taint-review "cancel" (blocking the write):
 	// cancel the parked task.
 	if budgetAbandon || taintCancel {
-		return s.cancelParkedForAnswer(ctx, task.ID)
+		outcome, err := taskcancel.Cancel(ctx, s.taskRepo, s.cancelTeardown(), task.ID,
+			[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput})
+		return s.parkedCancelled(task.ID, "task-cancelled", outcome, err)
+	}
+	if aborts {
+		outcome, err := taskanswer.Abort(ctx, s.taskRepo, s.taskMessageRepo, s.cancelTeardown(), task.ID, question, choice, answerID)
+		return s.parkedCancelled(task.ID, "task-aborted", outcome, err)
 	}
 
 	// Taint-review "allow" (admin-class, gated above): record the D7 latch for
@@ -730,10 +763,6 @@ func (s *Server) uiAmendBrief(ctx context.Context, task *persistence.Task, r *ht
 // goroutine to cancel; the bare TransitionConditional path is
 // correct.
 func (s *Server) uiPauseTask(ctx context.Context, task *persistence.Task) string {
-	// The same set the page offers Pause for (taskStatusControls, GitHub
-	// #375), so the button and the handler cannot drift.
-	from := uiPausableTaskStatuses()
-
 	// Ask the executor's live map FIRST, whatever the status snapshot says
 	// (05-scheduler.md §4.8). executor.Pause stops the container, flips
 	// execution_status + task.Status to PAUSED atomically, cancels ctx, and
@@ -747,24 +776,13 @@ func (s *Server) uiPauseTask(ctx context.Context, task *persistence.Task) string
 		switch {
 		case err == nil:
 			// executor.Pause already flipped task.Status to PAUSED.
-			meta, _ := json.Marshal(map[string]any{"kind": "paused", "from": string(task.Status)})
-			_ = s.taskMessageRepo.Insert(ctx, &persistence.TaskMessage{
-				TaskID:      task.ID,
-				AuthorKind:  persistence.TaskMessageAuthorOperator,
-				MessageKind: persistence.TaskMessageKindSystem,
-				Content:     "task paused by operator",
-				Metadata:    meta,
-				CreatedAt:   time.Now().UTC(),
-			})
+			s.recordFlip(ctx, task, "paused")
 			if s.sseBus != nil {
 				s.sseBus.Publish(task.ID, SSEEvent{Kind: "status", Data: string(persistence.TaskStatusPaused)})
 			}
 			return "paused"
 		case errors.Is(err, executor.ErrNoActiveExecution):
-			// Nothing running here: the bare flip below may pause a task
-			// that has not started, but never a RUNNING row it could not
-			// stop.
-			from = executor.PausableWithoutExecution
+			// Nothing running here: the bare flip below.
 		default:
 			// There WAS a live execution and stopping it failed. A PAUSED
 			// row over a running container is the state §4.8 forbids;
@@ -774,57 +792,49 @@ func (s *Server) uiPauseTask(ctx context.Context, task *persistence.Task) string
 		}
 	}
 
-	// Nothing running (or no executor wired) — bare conditional transition.
-	return s.uiSimpleFlip(ctx, task, from, persistence.TaskStatusPaused, "paused", false)
+	// Nothing running here, or no executor: the console node of a cluster, whose
+	// tasks run on a worker (GitHub #1573). The bare flip may pause a task that
+	// has not started, but never a RUNNING row that it could not stop.
+	notice := s.uiSimpleFlip(ctx, task, executor.PausableWithoutExecution, persistence.TaskStatusPaused, "paused", false)
+	if s.executor == nil && notice == "paused-stale" && task.Status == persistence.TaskStatusRunning {
+		return "paused-elsewhere"
+	}
+	return notice
 }
 
-// uiResumeTask is the resume-specific handler. Tasks paused by
-// executor.Pause have an existing PAUSED execution that must be
-// continued in place; flipping to QUEUED instead creates a NEW
-// execution via the scheduler's dispatch path while the PAUSED
-// row sits forever (operator-observed 2026-05-26 — the paused
-// execution stayed parked and a new one started running on
-// resume).
-//
-// Resolution: try executor.Resume first. That path loads the
-// existing PAUSED execution row, flips it to RUNNING, and
-// re-invokes runExecution on the SAME row so the checkpoint /
-// step pointer / lineage data are preserved. Fall back to the
-// bare flip-to-QUEUED only when there's no resumable execution
-// (e.g. task paused before any execution started, or the
-// execution was orphaned).
+// uiResumeTask ends the task's pause. The executor decides what that means, as
+// for REST and vornikctl (executor.ResumeTask, 05-scheduler.md §4.8).
 func (s *Server) uiResumeTask(ctx context.Context, task *persistence.Task) string {
-	if s.executor != nil && task.Status == persistence.TaskStatusPaused {
-		if err := s.executor.ResumeTask(task.ID); err == nil {
-			meta, _ := json.Marshal(map[string]any{"kind": "resumed", "from": string(task.Status)})
-			_ = s.taskMessageRepo.Insert(ctx, &persistence.TaskMessage{
-				TaskID:      task.ID,
-				AuthorKind:  persistence.TaskMessageAuthorOperator,
-				MessageKind: persistence.TaskMessageKindSystem,
-				Content:     "task resumed by operator",
-				Metadata:    meta,
-				CreatedAt:   time.Now().UTC(),
-			})
-			if s.sseBus != nil {
-				s.sseBus.Publish(task.ID, SSEEvent{Kind: "status", Data: string(persistence.TaskStatusRunning)})
-			}
-			return "resumed"
-		} else {
-			// Common benign cases:
-			//   - "no paused execution exists"      — task paused before any execution started
-			//   - "execution is not paused"         — race with a daemon-startup recover
-			//   - "task is already being executed"  — already resumed
-			// All three are handled by falling through to the bare
-			// flip-to-QUEUED, which lets the scheduler dispatch a
-			// fresh execution. Real failures (DB blip, missing repo)
-			// are also tolerated here — operator can re-click.
-			s.logger.Info().Err(err).Str("task_id", task.ID).
-				Msg("uiResumeTask: executor.Resume not applicable; falling through to flip-to-QUEUED")
+	if s.executor == nil {
+		switch ran, err := executor.HasRun(ctx, s.execRepo, task.ID); {
+		case err != nil:
+			s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiResumeTask: its runs could not be read")
+			return "resumed-failed"
+		case ran: // only a worker can go on with it; the queue starts it again (GitHub #1573)
+			return "resumed-elsewhere"
 		}
 	}
-	return s.uiSimpleFlip(ctx, task,
-		[]persistence.TaskStatus{persistence.TaskStatusPaused},
-		persistence.TaskStatusQueued, "resumed", true)
+	if s.executor == nil || task.Status != persistence.TaskStatusPaused {
+		return s.uiSimpleFlip(ctx, task,
+			[]persistence.TaskStatus{persistence.TaskStatusPaused},
+			persistence.TaskStatusQueued, "resumed", true)
+	}
+	to, err := s.executor.ResumeTask(task.ID)
+	if errors.Is(err, executor.ErrResumeRefused) {
+		return "resumed-stale"
+	}
+	if err != nil {
+		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiResumeTask: executor.ResumeTask failed")
+		return "resumed-failed"
+	}
+	s.recordFlip(ctx, task, "resumed")
+	if to != persistence.TaskStatusRunning && s.rescheduler != nil {
+		s.rescheduler.Wake()
+	}
+	if s.sseBus != nil {
+		s.sseBus.Publish(task.ID, SSEEvent{Kind: "status", Data: string(to)})
+	}
+	return "resumed"
 }
 
 // uiApproveTask releases an autonomy task parked in AWAITING_APPROVAL
@@ -836,15 +846,15 @@ func (s *Server) uiApproveTask(ctx context.Context, task *persistence.Task) stri
 		persistence.TaskStatusQueued, "approved", true)
 }
 
-// cancelParkedForAnswer cancels a task parked in AWAITING_INPUT for a
-// checkpoint answer (budget "abandon", taint-review "cancel") through the
-// cancel primitive (05-scheduler §4.11, GitHub #304): the conditional write,
-// then the parent unblock and the child cascade. The lease is cleared by the
-// write itself (a CANCELLED row holds none, §4.9).
-func (s *Server) cancelParkedForAnswer(ctx context.Context, taskID string) string {
-	outcome, err := taskcancel.Cancel(ctx, s.taskRepo, s.cancelTeardown(), taskID,
-		[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput})
+// parkedCancelled is what the console says and logs after an answer cancelled
+// a task parked in AWAITING_INPUT (budget "abandon", taint-review "cancel", a
+// recovery question's "abort") through the cancel primitive (05-scheduler
+// §4.11, GitHub #304): the conditional write, then the parent unblock and the
+// child cascade. The lease is cleared by the write itself (a CANCELLED row
+// holds none, §4.9).
+func (s *Server) parkedCancelled(taskID, notice string, outcome taskcancel.Outcome, err error) string {
 	if err != nil {
+		s.logger.Error().Err(err).Str("task_id", taskID).Msg("checkpoint cancel: the task could not be cancelled")
 		return "answer-failed"
 	}
 	if !outcome.Transitioned {
@@ -857,7 +867,7 @@ func (s *Server) cancelParkedForAnswer(ctx context.Context, taskID string) strin
 	if s.sseBus != nil {
 		s.sseBus.Publish(taskID, SSEEvent{Kind: "status", Data: "CANCELLED"})
 	}
-	return "task-cancelled"
+	return notice
 }
 
 // uiRejectTask declines an approval-gated task — it never runs.
@@ -867,21 +877,18 @@ func (s *Server) uiRejectTask(ctx context.Context, task *persistence.Task) strin
 		persistence.TaskStatusCancelled, "rejected", false)
 }
 
+// recordFlip writes who paused, resumed, approved or rejected a task, after
+// the change (taskanswer.RecordDecision). A record that cannot be written is logged.
+func (s *Server) recordFlip(ctx context.Context, task *persistence.Task, did string) {
+	author, _ := api.TaskMessageAuthor(ctx, "")
+	if err := taskanswer.RecordDecision(ctx, s.taskMessageRepo, taskanswer.Decision{TaskID: task.ID, Did: did, From: task.Status, Author: author}); err != nil {
+		s.logger.Error().Err(err).Str("task_id", task.ID).Str("author", author).Msg(did + ": done, but its record could not be written")
+	}
+}
+
 func (s *Server) uiSimpleFlip(ctx context.Context, task *persistence.Task,
 	from []persistence.TaskStatus, to persistence.TaskStatus, verb string, wakeOnSuccess bool,
 ) string {
-	meta, _ := json.Marshal(map[string]any{"kind": verb, "from": string(task.Status)})
-	msg := &persistence.TaskMessage{
-		TaskID:      task.ID,
-		AuthorKind:  persistence.TaskMessageAuthorOperator,
-		MessageKind: persistence.TaskMessageKindSystem,
-		Content:     "task " + verb + " by operator",
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
-	}
-	if err := s.taskMessageRepo.Insert(ctx, msg); err != nil {
-		return verb + "-failed"
-	}
 	var ok bool
 	if to == persistence.TaskStatusCancelled {
 		// A cancel goes through the primitive (05-scheduler §4.11, GitHub
@@ -902,11 +909,16 @@ func (s *Server) uiSimpleFlip(ctx context.Context, task *persistence.Task,
 		if to == persistence.TaskStatusQueued {
 			opts.ClearLease = true
 		}
-		ok, _ = s.taskRepo.TransitionConditional(ctx, task.ID, from, to, opts)
+		var err error
+		if ok, err = s.taskRepo.TransitionConditional(ctx, task.ID, from, to, opts); err != nil {
+			s.logger.Error().Err(err).Str("task_id", task.ID).Msg(verb + ": transition failed")
+			return verb + "-failed"
+		}
 	}
 	if !ok {
 		return verb + "-stale"
 	}
+	s.recordFlip(ctx, task, verb)
 	if wakeOnSuccess && s.rescheduler != nil {
 		s.rescheduler.Wake()
 	}
@@ -928,47 +940,17 @@ func (s *Server) uiCloseTask(ctx context.Context, task *persistence.Task, r *htt
 	if closer == "" {
 		closer = "operator"
 	}
-	body := reason
-	if body == "" {
-		body = "closed by operator"
-	}
-	closeMeta := map[string]any{"kind": "task_closed", "closedBy": closer, "reason": reason}
-	if authorLabel != "" {
-		closeMeta[api.ClientSuppliedAuthorKey] = authorLabel
-	}
-	meta, _ := json.Marshal(closeMeta)
-	msg := &persistence.TaskMessage{
-		TaskID:      task.ID,
-		AuthorKind:  persistence.TaskMessageAuthorSystem,
-		MessageKind: persistence.TaskMessageKindSystem,
-		Content:     body,
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
-	}
-	if err := s.taskMessageRepo.Insert(ctx, msg); err != nil {
-		return "close-failed"
-	}
-	ok, _ := s.taskRepo.TransitionConditional(ctx, task.ID,
-		[]persistence.TaskStatus{
-			persistence.TaskStatusCompleted,
-			persistence.TaskStatusAwaitingInput,
-			persistence.TaskStatusAwaitingExternal,
-			persistence.TaskStatusFailed,
-		},
-		persistence.TaskStatusClosed,
+	// The parent-unblock sweep runs inside: without it a parent of a closed
+	// child sat in WAITING_FOR_CHILDREN forever.
+	ok, _ := taskcancel.Close(ctx, s.taskRepo, s.cancelTeardown(), task.ID,
+		taskcancel.ClosableStatuses(),
 		persistence.TransitionOpts{ClosedBy: &closer, SetClosedAtNow: true, ClearLease: true})
 	if !ok {
 		return "close-stale"
 	}
-	// Drive the parent-unblock sweep when this task is a child of a
-	// parent that's been waiting on it. Without this hook the parent
-	// sits in WAITING_FOR_CHILDREN forever (the executor's auto-sweep
-	// only fires on executor-set terminal statuses, not operator
-	// closure). Best-effort: if the executor isn't wired (rare —
-	// minimal-container builds, tests) the parent is unblocked the
-	// next time the executor sweeps for any other reason.
-	if s.executor != nil && task.ParentTaskID != nil && *task.ParentTaskID != "" {
-		s.executor.NotifyChildTerminal(ctx, task.ID)
+	// Only now, as in the API's CloseTask (GitHub #1558).
+	if err := s.taskMessageRepo.Insert(ctx, api.TaskClosedMessage(task.ID, closer, authorLabel, reason)); err != nil {
+		s.logger.Error().Err(err).Str("taskId", task.ID).Msg("ui: the task is closed, but its conversation could not say so")
 	}
 	if s.sseBus != nil {
 		s.sseBus.Publish(task.ID, SSEEvent{Kind: "status", Data: "CLOSED"})

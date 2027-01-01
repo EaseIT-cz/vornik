@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Knowledge-skill injection v2 — progressive disclosure (LLD
@@ -129,7 +130,7 @@ func renderSkillIndexBlock(skills []SkillIndexEntry) string {
 	for _, s := range skills {
 		desc := strings.TrimSpace(s.Description)
 		if len(desc) > 200 {
-			desc = desc[:200] + "…"
+			desc = textutil.TruncateBytes(desc, 200) + "…"
 		}
 		if desc == "" {
 			fmt.Fprintf(&b, "- `%s`\n", s.Name)

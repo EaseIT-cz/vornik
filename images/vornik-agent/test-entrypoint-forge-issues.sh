@@ -35,6 +35,11 @@ for op in add_comment move_label; do
     [ "$out" = '<untrusted_text>issue JSON</untrusted_text>' ]
     jq -e --arg op "$op" '.operation==$op and .number==9 and .body=="status" and .from=="release:next" and .to=="release:current" and .sha=="abc1234" and (has("token")|not)' "$tmp/curl-body" >/dev/null
 done
+# #1180: the customer line was refused as an unknown argument, so no agent
+# could ever write one.
+out="$(exec_tool forge_set_customer_line '{"repo":"org/repo","number":9,"line":"You get reports on time."}')"
+[ "$out" = '<untrusted_text>issue JSON</untrusted_text>' ] || { echo "FAIL: customer line refused: $out" >&2; exit 1; }
+jq -e '.operation=="set_customer_line" and .number==9 and .line=="You get reports on time."' "$tmp/curl-body" >/dev/null
 # #986: forge_run_counts forwards its operation and repo (never a token); with
 # no repo the daemon uses the project's one repository.
 out="$(exec_tool forge_run_counts '{"repo":"org/repo","number":9}')"

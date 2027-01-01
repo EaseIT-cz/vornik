@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // maxLoggedBodyBytes caps each prompt/response body emitted on the
@@ -298,7 +300,7 @@ func truncateBody(s string) string {
 	if len(s) <= maxLoggedBodyBytes {
 		return s
 	}
-	return s[:maxLoggedBodyBytes] + "…(truncated " +
+	return textutil.TruncateBytes(s, maxLoggedBodyBytes) + "…(truncated " +
 		strconv.Itoa(len(s)-maxLoggedBodyBytes) + " bytes)"
 }
 

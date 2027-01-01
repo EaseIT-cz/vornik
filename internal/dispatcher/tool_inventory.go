@@ -122,8 +122,8 @@ func (a *Agent) inventoryBacking() map[string]toolBacking {
 		// until 2026-09-05 and so rendered as unavailable in the admin
 		// inventory whatever was wired — the gap the two-way test now names.
 		getChannelThreadName: {"ChannelThreads", te != nil && te.channelThreads != nil},
-		"memory_correct":     {"MemoryCorrector", a.memoryCorrector != nil},
-		"memory_forget":      {"MemoryCorrector", a.memoryCorrector != nil},
+		"memory_correct":     {"MemoryCorrector", a.memoryCorrector != nil && te != nil && te.memoryWrite != nil && te.chatMemory != nil},
+		"memory_forget":      {"MemoryCorrector", a.memoryCorrector != nil && te != nil && te.memoryWrite != nil},
 		"set_reminder":       {"ReminderRepository", te != nil && te.reminderRepo != nil},
 		"cancel_reminder": {
 			"ReminderRepository",

@@ -153,7 +153,7 @@ func TestSlackSessionOwner1119_OneAppOnTheTeamIsUsedAsBefore(t *testing.T) {
 
 func TestSlackSessionOwner1119_ReminderFileSenderUsesTheOwner(t *testing.T) {
 	c, _, chB := twoApps1119(t)
-	fs := (&containerReminderFileSenderResolver{c: c}).ResolveReminderFileSender("slack", "T1119/D_OWNED_B#main")
+	fs := (&containerReminderFileSenderResolver{c: c}).ResolveReminderFileSender("slack", "T1119/D_OWNED_B#main", "")
 	got, ok := fs.(slackFileSender)
 	if !ok || got.channel != chB {
 		t.Fatalf("file sender = %#v; want the owning app's channel", fs)

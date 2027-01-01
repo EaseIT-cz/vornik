@@ -30,11 +30,12 @@ the dataset's gold documents). The store is cleared before every run.
 | `2026.11.4-93-g39bb57729` (2026.11.5) | 120 | all 6 | 0.9851 ±0.0000 | 0.9854 ±0.0000 | 0.9958 ±0.0000 | n=3 | `cc29288955b4` |
 | `2026.11.5-43-g9ddc2346b` (2026.11.6) | 120 | all 6 | 0.9851 ±0.0000 | 0.9854 ±0.0000 | 0.9958 ±0.0000 | n=3 | `b2f357f24226` |
 | `2026.11.6-69-ge071d5996` (2026.11.7) | 120 | all 6 | 0.9851 ±0.0000 | 0.9854 ±0.0000 | 0.9958 ±0.0000 | n=3 | `b52c1aa13579` |
+| `2026.12.7-1394-g842a42178` (2027.1.0) | 120 | all 6 | 0.9803 ±0.0000 | 0.9854 ±0.0000 | 0.9958 ±0.0000 | n=3 | `d679697151af` |
 
 Figures from `bench memory aggregate` over three run directories; standard
 deviations are sample (n−1).
 
-**What each row adds.** Every row from the fifth on is identical to the one
+**What each row adds.** Rows 5 to 17 are each identical to the one
 before to four decimal places across three deterministic runs. Its key is new
 only because `daemon_revision` moved (plus `harness_revision` for 2026.10.7
 and 2026.11.1).
@@ -61,6 +62,7 @@ store of 1,897 chunks.
 | 15. 2026.11.5 | No retrieval, ingest, embedding or scoring path changed. The one memory change is an operator verb that retires a document whose file is gone (`vornikctl memory supersede-missing-documents`), which the benchmark never calls. Measured 2026-11-14 on `39bb57729`; the commits after it are a settings-form check, the dispatcher's report-back wording and release documents | The verb's retirement is covered by the daemon's tests only |
 | 16. 2026.11.6 | The verification path changed: a chunk verified only on its own producer's stamp is demoted. Measured 2026-11-16 on `9ddc2346b`; the commits after it are release documents | The benchmark deposits as one client and never re-verifies a chunk, so the demotion itself is covered by the daemon's tests only |
 | 17. 2026.11.7 | The embedding paths changed: a knowledge-graph entity stored without a vector during an embedder outage is re-embedded, a provider outage never quarantines a knowledge-graph chunk, and a managed instance's owner can enable memory with their own key. Measured 2026-11-19 on `e071d5996`; the commits after it are release documents, a settings-form entry, a test and the quickstart's HTTPS front door | The benchmark builds no knowledge graph (0 entities cleared) and its embedder never fails, so the re-embed and the quarantine rule are covered by the daemon's tests only |
+| 18. 2027.1.0 | Recall is 0.0048 lower than in row 17; precision and MRR are the same. Two more of the 20 `multi-session` questions miss one document each (0.9442 to 0.9150). **The cause is not a change in Vornik's code:** the 2026.11.7 code, run once more on the same machine against today's embedding server, misses the same documents and also gives 0.9150. The likely cause is the embedding server (Ollama 0.40.26 on 2026-12-28): its numbers for the same text differ slightly from those stored in August (17 of 17 texts). The older server was not run again. Measured 2026-12-28 on `842a42178`; no memory code changed after it | The key does not record the embedding server's version, so rows 17 and 18 differ in something the key does not show. The new setting `memory.search_candidates_per_arm` was tested on its own ([results](results.md#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus)); the reranker was off in this row |
 
 Rows 2 to 13 carry `retrieval_path_unverified`: the harness trusts the
 daemon's reported recall method rather than observing it.
@@ -234,6 +236,12 @@ each is stated:
 | `2026.12.0` | none | No run was taken. The cycle's memory change is how the memory workers signal that they stopped (once, on every return), which touches no ingestion, embedding, retrieval or scoring path. The agent learning study (four arms, pre-registered) is running at release; its result goes into a later 2026.12 release and is not a row here. |
 | `2026.12.1` | none | No run was taken. The cycle's memory changes record which endpoint received each embedding call (a label on the usage record, GDPR recipients) and read a file's owner portably for the Windows build; neither touches ingestion, embedding output, retrieval or scoring, and no agent prompt changed. The agent learning study's v3 task set is calibrating at release; its arms run on a later build. |
 | `2026.12.2` | none | No run was taken. The cycle's memory-adjacent changes widen what a data-subject restriction withholds and what the subject search reads (chat turns, task messages, extracted documents); neither touches ingestion, embedding, retrieval ranking or scoring, and no agent prompt changed. The gemma4 learning study is published as measured; the qwen4 study's arms are running at release. |
+| `2026.12.3` | none | No run was taken, and no row was written at release; stated late, with 2027.1.0's, as are the four below. The memory code changed only in comments and by the removal of unused code. |
+| `2026.12.4` | none | No run was taken. The memory code did not change. A companion key can carry a default expiry for its notes, which this benchmark does not set. |
+| `2026.12.5` | none | No run was taken. A stored chunk records which key wrote it, and a search can filter on that. Ranking, embedding and scoring did not change. |
+| `2026.12.6` | none | No run was taken. The memory code did not change. |
+| `2026.12.7` | none: **a gap, not a waiver** | No run was taken, and the search filter changed: a chunk whose corpus record is missing is found again. Ranking and embedding did not change, and this benchmark has no such chunk. 2027.1.0's row measures the tree that includes it. |
+| `2027.1.0` | **memory row only** | The memory open axis above, measured on `2026.12.7-1394-g842a42178` (n=3). Recall is lower than 2026.11.7's, and this release's code is not the cause (row 18). **No agent row, and this is a gap, not a waiver:** the release changes what agents are told and which tools they get, and no agent arm was run on it. |
 
 A missing row stated as missing is honest. An absent row is not — which is the whole
 reason this section exists.

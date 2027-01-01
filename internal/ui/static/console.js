@@ -177,6 +177,152 @@
         }
     });
 
+    // The mission page (GitHub #1295, 2026-12-23-missions-design.md 10.18). It
+    // refreshes its lists every 10 seconds; what is open or typed is elsewhere.
+    function missionRoot() { return document.querySelector('.ml-root'); }
+    function draftKey() { var r = missionRoot(); return r ? 'mission-draft:' + r.dataset.mission : ''; }
+    function keepDraft(text) {
+        try { if (text) { sessionStorage.setItem(draftKey(), text); } else { sessionStorage.removeItem(draftKey()); } } catch (err) { /* no storage: the text is only in the box */ }
+    }
+    function missionTab(part) {
+        var r = missionRoot();
+        if (!r) { return; }
+        r.dataset.tab = part;
+        r.querySelectorAll('.ml-tabs a').forEach(function (a) {
+            if (a.dataset.part === part) { a.setAttribute('aria-current', 'true'); } else { a.removeAttribute('aria-current'); }
+        });
+    }
+    // On a phone the page scrolls as a whole: the talk opens at its newest words.
+    function missionEnd() { if (missionRoot().dataset.tab === 'talk') { window.scrollTo(0, document.body.scrollHeight); } }
+    register('mission-tab', function (el) { missionTab(el.dataset.part); missionEnd(); return false; });
+    // On a wide screen: the jobs, the talk, or both. The browser remembers it.
+    function missionView(view, keep) {
+        var r = missionRoot();
+        if (!r) { return; }
+        r.dataset.view = view;
+        r.querySelectorAll('[data-view][data-on-click]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.view === view)); });
+        try { if (keep) { localStorage.setItem('mission-view', view); } } catch (err) { /* it is both next time */ }
+    }
+    register('mission-view', function (el) { missionView(el.dataset.view, true); });
+    register('mission-settings', function () {
+        var d = byID('ml-settings');
+        if (!d) { return true; }
+        if (d.open) { d.close(); } else { d.showModal(); }
+        return false;
+    });
+    // Shows one kind of finished job, in the page or in a part that a refresh brings.
+    function missionFilter(scope) {
+        var kind = missionRoot().dataset.filter || '', shown = 0, rows = scope.querySelectorAll('.ml-result'), none = scope.querySelector('.ml-none');
+        rows.forEach(function (row) { row.hidden = !!kind && row.dataset.kind !== kind; if (!row.hidden) { shown++; } });
+        if (none) { none.hidden = !rows.length || shown > 0; }
+        scope.querySelectorAll('.ml-chips button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.kind === kind)); });
+    }
+    register('mission-filter', function (el) { missionRoot().dataset.filter = el.dataset.kind; missionFilter(missionRoot()); });
+    function growBox() {
+        var box = byID('answer-text');
+        if (box) { grow(box); }
+    }
+    // Every chat box outside the Ask page (chat.js): it grows with its text.
+    function grow(box) { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, 200) + 'px'; }
+    register('chat-grow', function (el) { grow(el); });
+    // A choice under the question goes into the box; only Send sends it.
+    register('mission-answer', function (el) {
+        var box = byID('answer-text'), text = box.value.trim();
+        var chosen = Array.prototype.some.call(document.querySelectorAll('[data-on-click="mission-answer"]'), function (b) { return b.dataset.text === text; });
+        box.value = !text || chosen ? el.dataset.text : box.value + '\n' + el.dataset.text;
+        byID('ml-to').value = '';
+        keepDraft(box.value); growBox(); box.focus();
+    });
+    // Goes to the message box: data-to picks a job, data-text starts the message.
+    register('mission-write', function (el) {
+        var box = byID('answer-text'), to = byID('ml-to');
+        if (!box || !to) { return true; }
+        missionTab('talk');
+        missionEnd();
+        if (missionRoot().dataset.view === 'jobs') { missionView('both'); }
+        var value = el.dataset.to || '';
+        if (value && !Array.prototype.some.call(to.options, function (o) { return o.value === value; })) {
+            to.add(new Option(el.dataset.title || value, value)); // a job that came after the page was loaded
+        }
+        to.value = value;
+        if (value) { to.hidden = false; }
+        if (el.dataset.text && box.value.indexOf(el.dataset.text) < 0) { box.value = el.dataset.text + box.value; keepDraft(box.value); }
+        growBox();
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+        return false;
+    });
+    register('mission-draft', function (el) { keepDraft(el.value); growBox(); });
+    // Once: a second Enter or tap while the first request is on its way would
+    // give the mission the same words again. Released, should the request fail.
+    register('mission-sent', function (el) {
+        if (el.hasAttribute('data-sending')) { return false; }
+        el.setAttribute('data-sending', '');
+        setTimeout(function () { el.removeAttribute('data-sending'); }, 10000);
+        keepDraft('');
+    });
+    // As on the Ask page: with a mouse, Enter sends and Shift+Enter starts a line.
+    register('chat-keys', function (el, e) {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !window.matchMedia('(pointer: fine)').matches) { return true; }
+        el.form.requestSubmit();
+        return false;
+    });
+    register('mission-dirty', function (el) { el.setAttribute('data-dirty', ''); });
+    register('mission-close', function (el) {
+        var back = byID(el.dataset.back), live = document.querySelector('#ml-panel [sse-connect]');
+        if (live && window.htmx) { window.htmx.trigger(live, 'htmx:beforeCleanupElement'); } // ends the live output
+        byID('ml-panel').replaceChildren();
+        if (back) { back.focus(); }
+        return false;
+    });
+    document.addEventListener('DOMContentLoaded', function () {
+        var r = missionRoot(), box = byID('answer-text'), at = r && r.querySelector('[data-focus]');
+        if (!r) { return; }
+        r.setAttribute('data-js', '');
+        var view = 'both', settings = byID('ml-settings');
+        try { view = localStorage.getItem('mission-view') || view; } catch (err) { /* both */ }
+        missionView(view);
+        if (settings && settings.open) { settings.close(); settings.showModal(); } // the server opened it: now over the page
+        if (box && box.hasAttribute('data-kept')) { keepDraft(box.value); }
+        try { if (box && !box.value) { box.value = sessionStorage.getItem(draftKey()) || ''; } } catch (err) { /* as above */ }
+        growBox();
+        missionEnd();
+        if (at) { at.focus(); }
+    });
+    // A list is swapped only when it changed, and what is open in it stays open.
+    document.addEventListener('htmx:oobBeforeSwap', function (e) {
+        var old = e.detail.target, next = e.detail.fragment;
+        if (!missionRoot() || !old || !next || !/^ml-/.test(old.id)) { return; }
+        old.querySelectorAll('details[id][open]').forEach(function (d) {
+            var same = next.querySelector('#' + CSS.escape(d.id));
+            if (same) { same.setAttribute('open', ''); }
+        });
+        missionFilter(next);
+        var fresh = next.id === old.id ? next : next.querySelector('#' + CSS.escape(old.id)) || next;
+        if (fresh.innerHTML === old.innerHTML) { e.detail.shouldSwap = false; return; }
+        // Who reads the newest words goes on to read the newest words.
+        if (old.id === 'ml-says' && window.innerHeight + window.scrollY >= document.body.scrollHeight - 8) { setTimeout(missionEnd); }
+    });
+    // A refused switch comes back with the reason and the switches as they are now.
+    document.addEventListener('htmx:beforeSwap', function (e) {
+        var t = e.detail && e.detail.target;
+        if (t && t.id === 'ml-tells' && /id="ml-tells"/.test(e.detail.serverResponse || '')) { e.detail.shouldSwap = true; e.detail.isError = false; }
+    });
+    function missionPoll(ok) {
+        return function (e) {
+            var lost = byID('ml-lost');
+            if (lost && e.detail && e.detail.elt && e.detail.elt.id === 'ml-poll') { lost.hidden = ok; }
+        };
+    }
+    document.addEventListener('htmx:sendError', missionPoll(false));
+    document.addEventListener('htmx:responseError', missionPoll(false));
+    document.addEventListener('htmx:afterOnLoad', missionPoll(true));
+    document.addEventListener('htmx:afterSwap', function (e) {
+        if (!e.target || e.target.id !== 'ml-panel') { return; }
+        var title = byID('ml-panel-title');
+        if (title) { title.focus(); title.closest('section').scrollIntoView({ block: 'nearest' }); }
+    });
+
     function args(el) {
         var raw = el.getAttribute('data-args');
         if (!raw) { return []; }
@@ -258,6 +404,28 @@
     }
     document.addEventListener('htmx:responseError', panelFailed);
     document.addEventListener('htmx:sendError', panelFailed);
+    // The repair chat (fixit_doctor.html, GitHub #1631): what was sent shows at
+    // once and leaves the box; a message that got no answer goes back into it.
+    var repairSaid = '';
+    document.addEventListener('htmx:beforeSend', function (e) {
+        var box = byID('fixit-text');
+        if (e.target.id !== 'fixit-message' || !box) { return; }
+        var pending = byID('fixit-pending').content.cloneNode(true);
+        repairSaid = box.value;
+        pending.querySelector('[data-said]').textContent = repairSaid;
+        byID('fixit-transcript').appendChild(pending);
+        box.value = '';
+        grow(box);
+        window.scrollTo(0, document.body.scrollHeight);
+    });
+    document.addEventListener('htmx:afterRequest', function (e) {
+        var box = byID('fixit-text'), talk = byID('fixit-transcript');
+        if (e.target.id !== 'fixit-message' || !box) { return; }
+        var waiting = talk.querySelector('[data-pending]');
+        if (waiting) { waiting.remove(); }
+        if ((!e.detail.successful || talk.querySelector('[data-unsent]')) && !box.value) { box.value = repairSaid; grow(box); }
+        window.scrollTo(0, document.body.scrollHeight);
+    });
 
     // Tables that do not fit a phone become cards (GitHub #1089 slice 3;
     // ui-phone-first-design.md, "The change (2026-12-12, GitHub #1089,
@@ -415,6 +583,13 @@
         if (phoneQuery.addEventListener) { phoneQuery.addEventListener('change', onChange); } else if (phoneQuery.addListener) { phoneQuery.addListener(onChange); }
     }
 
+    // A press on Send leaves the focus in the box. Without it the phone's bottom
+    // bar comes back and moves the button away before the press ends, so the
+    // first press sent nothing. The keyboard's way to the button is as before.
+    document.addEventListener('mousedown', function (e) {
+        if (e.target.closest && e.target.closest('.chat-send')) { e.preventDefault(); }
+    });
+
     ['click', 'change', 'input', 'submit', 'keydown'].forEach(function (type) {
         document.addEventListener(type, dispatch);
     });
@@ -518,7 +693,8 @@
    configuration from the console. */
 (function () {
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  async function ready() { try { return (await fetch('/readyz', { cache: 'no-store' })).ok; } catch (e) { return false; } }
+  // The boot id of the daemon that answers ready, '' when none does.
+  async function readyBoot() { try { var r = await fetch('/readyz', { cache: 'no-store' }); return r.ok ? (r.headers.get('X-Vornik-Boot-Id') || 'none') : ''; } catch (e) { return ''; } }
   document.addEventListener('click', async function (ev) {
     var btn = ev.target.closest && ev.target.closest('[data-restart-now]');
     if (!btn || btn.disabled) return;
@@ -533,11 +709,13 @@
       window.alert(why);
       return;
     }
-    var start = Date.now(), wentDown = false;
+    // Back when a daemon other than the one that took the apply answers
+    // ready (GitHub #1176; setup.js waits by the same rule).
+    var start = Date.now(), oldBoot = r.headers.get('X-Vornik-Boot-Id'), down = false;
     while (Date.now() - start < 300000) {
-      var up = await ready();
-      if (!up) wentDown = true;
-      if (up && wentDown) { location.reload(); return; }
+      var boot = await readyBoot();
+      if (!boot) down = true;
+      if (boot && (oldBoot ? boot !== oldBoot : down)) { location.reload(); return; }
       await sleep(2000);
     }
     btn.textContent = 'Still restarting; reload later';

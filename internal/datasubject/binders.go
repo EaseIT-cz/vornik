@@ -50,108 +50,19 @@ const (
 	KindOperatorID = "operator_id"
 	KindChannel    = "channel" // "<channel>:<external id>"
 	KindEmail      = "email"
+	KindName       = "name"
 	KindKGEntity   = "kg_entity"
+	// KindWebChat is a web chat session of the person (the session id of a
+	// "webchat" channel session). An administrator records it when no stored
+	// owner says whose the chat is (GitHub #1398).
+	KindWebChat = "web_chat"
+	// KindAPIKey is the id of a key of the person: the sign-in that says so is
+	// deleted by the erasure (GitHub #1397).
+	KindAPIKey = "api_key"
 )
 
-// BindAuthenticatedIdentity binds a subject from a `user_identities` row: an
-// authenticated user and the channel handle they proved control of.
-//
-// Confidence is `certain` for both identifiers because nothing is inferred —
-// the person demonstrated control of the identity. This is the only binder
-// entitled to that claim, and keeping the entitlement narrow is what stops
-// `certain` becoming meaningless.
-//
-// see LLD § https://docs.vornik.io §4.2
-func BindAuthenticatedIdentity(userID, channel, externalID string) (Binding, error) {
-	userID, channel, externalID = strings.TrimSpace(userID), strings.TrimSpace(channel), strings.TrimSpace(externalID)
-	if userID == "" {
-		return Binding{}, fmt.Errorf("datasubject: user id is required")
-	}
-	b := Binding{Identifiers: []Identifier{{
-		Kind: KindUserID, Value: userID,
-		Source: SourceAuthenticated, Confidence: ConfidenceCertain,
-	}}}
-	// The channel handle is only an identifier when we have both halves; a
-	// bare channel name identifies nobody.
-	if channel != "" && externalID != "" {
-		b.Identifiers = append(b.Identifiers, Identifier{
-			Kind: KindChannel, Value: channel + ":" + externalID,
-			Source: SourceAuthenticated, Confidence: ConfidenceCertain,
-		})
-	}
-	// The identity row itself is data about this person.
-	b.Links = append(b.Links, Link{
-		Table: TableUserIdentities, RowID: userID,
-		Source: SourceAuthenticated, Confidence: ConfidenceCertain,
-		Exclusivity: ExclusiveRow,
-	})
-	return b, b.Validate()
-}
-
-// BindOperatorLink binds a subject from `operator_identity_link`: the operator
-// asserted that a channel speaker is a particular operator, whose profile the
-// assistant keeps.
-//
-// The operator_profile row is EXCLUSIVE — a profile is about one person by
-// construction — which makes it one of the few rows erasure may delete
-// outright without the shared-row decision.
-func BindOperatorLink(operatorID, channelSpeakerID string) (Binding, error) {
-	operatorID, channelSpeakerID = strings.TrimSpace(operatorID), strings.TrimSpace(channelSpeakerID)
-	if operatorID == "" {
-		return Binding{}, fmt.Errorf("datasubject: operator id is required")
-	}
-	b := Binding{Identifiers: []Identifier{{
-		Kind: KindOperatorID, Value: operatorID,
-		Source: SourceOperatorLink, Confidence: ConfidenceCertain,
-	}}}
-	if channelSpeakerID != "" {
-		b.Identifiers = append(b.Identifiers, Identifier{
-			Kind: KindChannel, Value: channelSpeakerID,
-			Source: SourceOperatorLink, Confidence: ConfidenceCertain,
-		})
-	}
-	b.Links = append(b.Links, Link{
-		Table: TableOperatorProfile, RowID: operatorID,
-		Source: SourceOperatorLink, Confidence: ConfidenceCertain,
-		Exclusivity: ExclusiveRow,
-	})
-	return b, b.Validate()
-}
-
-// BindEmailEnvelope binds a subject from an inbound message's From: header.
-//
-// Confidence is `probable`, not `certain`, and the distinction is substantive
-// rather than cautious boilerplate: the ADDRESS is a fact off the wire, but the
-// claim that this address denotes the same human as some other identifier is an
-// inference. A shared mailbox, a delegated assistant, or a role address
-// (billing@) makes the address a poor proxy for a person.
-//
-// The message row is linked as SHARED. An email routinely concerns people other
-// than its sender — the recipients, and anyone discussed in the body — so
-// asserting exclusivity here would authorise deleting their data on the
-// sender's request.
-func BindEmailEnvelope(sender, messageRowID, projectID string) (Binding, error) {
-	addr, err := NormaliseEmail(sender)
-	if err != nil {
-		return Binding{}, err
-	}
-	b := Binding{Identifiers: []Identifier{{
-		Kind: KindEmail, Value: addr,
-		Source: SourceEmailEnvelope, Confidence: ConfidenceProbable,
-	}}}
-	if id := strings.TrimSpace(messageRowID); id != "" {
-		b.Links = append(b.Links, Link{
-			Table: TableTaskMessages, RowID: id, ProjectID: projectID,
-			Source: SourceEmailEnvelope, Confidence: ConfidenceProbable,
-			Exclusivity: SharedRow,
-		})
-	}
-	return b, b.Validate()
-}
-
 // BindKGExtraction binds a subject from a knowledge-graph PERSON entity the
-// resolver matched (chat memory-write design D4.1). It is the FIRST production
-// wiring of this library — a shared chat note that names a resolved third
+// resolver matched (chat memory-write design D4.1): a shared chat note that names a resolved third
 // party links the chunk to that person so an Art 17 erasure for them finds it.
 //
 // matchID is the knowledge_entities row id the resolver returned
@@ -191,7 +102,7 @@ func BindKGExtraction(matchID, chunkID, projectID string, confidence Confidence)
 	}}}
 	// The chunk id is known only after the insert mints it (a post-insert
 	// step, the same shape as backfillClassMetadata); bind the link only when
-	// it is present, mirroring BindEmailEnvelope's optional message-row link.
+	// it is present.
 	if id := strings.TrimSpace(chunkID); id != "" {
 		b.Links = append(b.Links, Link{
 			Table: TableProjectMemoryChunks, RowID: id, ProjectID: projectID,

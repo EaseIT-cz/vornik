@@ -16,6 +16,36 @@ G=${GATE_HOME:-/home/e2e/gate}   # GATE_HOME: test seam (#1072)
 exec 9>"$G/gate.lock"
 flock -n 9 || { echo "run-gate: another gate holds $G/gate.lock; refusing" >&2; exit 75; }
 
+# Every container a gate starts, also through a daemon under test, carries
+# the gate's commit as an annotation: podman reads it from this file (#1144).
+printf '[containers]\nannotations = ["vornik.gate.run=%s"]\n' "$SHA" > "$G/gate-containers.conf"
+marked=yes
+if ! CONTAINERS_CONF_OVERRIDE="$G/gate-containers.conf" timeout 60 podman info >/dev/null 2>&1 9>&-; then
+  : > "$G/gate-containers.conf"; marked=no
+fi
+
+# reap removes what finished gates left behind (#1144): a container that
+# carries the annotation, is exited or created, and is older than the floor.
+# The age keeps one that is between create and start. The lock does not cover
+# the Hermes lanes on this host; their containers carry no annotation.
+# Everything it cannot read or remove is logged and kept.
+reap() {
+  local floor=${GATE_REAP_AFTER_S:-10800} now ids id info run created state n=0 seen=0
+  now=$(date +%s)
+  [ "$marked" = yes ] || echo "reap: podman refuses the annotation setting; this gate's containers carry no mark"
+  ids=$(timeout 60 podman ps -aq --filter status=exited --filter status=created) || { echo "reap: podman ps failed or timed out; nothing removed"; return; }
+  for id in $ids; do
+    seen=$((seen+1))
+    info=$(timeout 30 podman inspect "$id" --format '{{index .Config.Annotations "vornik.gate.run"}}|{{.Created.Unix}}|{{.State.Status}}' 2>/dev/null) || { echo "reap: could not read $id"; continue; }
+    IFS='|' read -r run created state <<< "$info"
+    [[ "$run" =~ ^[0-9a-f]{7,64}$ && "$created" =~ ^[0-9]+$ ]] || continue
+    [ $((now - created)) -ge "$floor" ] || continue
+    if timeout 60 podman rm "$id" >/dev/null 2>&1; then n=$((n+1)); echo "reap: removed $id ($state, gate $run, $((now - created)) s old)"
+    else echo "reap: could not remove $id ($state, gate $run)"; fi
+  done
+  echo "reap: $n removed of $seen stopped container(s) examined"
+}
+
 # gate() runs in this shell, so fd 9 is closed by its one call site,
 # `gate 9>&-`, not by the function. Call it only that way.
 gate() {
@@ -31,11 +61,13 @@ gate() {
     PATH=/home/e2e/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin \
     XDG_RUNTIME_DIR="/run/user/$(id -u)" GOTOOLCHAIN=go1.26.11 \
     TMPDIR="$G/tmp" GOTMPDIR="$G/tmp" GATE_STAMP_DIR="$G/stamps" \
+    CONTAINERS_CONF_OVERRIDE="$G/gate-containers.conf" \
     POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=55432 POSTGRES_USER=vornik_it \
     CE_PARITY_SKIP=1 bash -c 'POSTGRES_PASSWORD="$(cat "$1")" && export POSTGRES_PASSWORD && exec bash scripts/gate-stamp.sh run' _ "$G/pg-password" \
     > "$G/gate-$SHA.log" 2>&1
 }
 gate 9>&-
 rc=$?
+reap >> "$G/gate-$SHA.log" 2>&1 9>&-
 echo "gate exit $rc" >> "$G/gate-$SHA.log"
 exit $rc

@@ -9,8 +9,9 @@ package api
 // a deduplicated WARN log.
 //
 // Dedup: one warn log per distinct (method + routeShape + verdict) key
-// per middleware instance. The metric always increments. A sync.Map is
-// used for the dedup store so it is safe under concurrent requests.
+// per middleware instance, up to 1000 distinct (method + routeShape); the rest
+// share the one signature "other" (#1499). The metric always increments. The
+// dedup store is safe under concurrent requests.
 // Production typically wires two AuthMiddleware instances (data-plane
 // and UI), so at most two WARN lines are emitted per distinct signature.
 //
@@ -32,6 +33,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"vornik.io/vornik/internal/apikey"
 	"vornik.io/vornik/internal/authsession"
+	"vornik.io/vornik/internal/metriclabel"
 )
 
 const (
@@ -66,10 +68,17 @@ func NewDryRunMetrics(registerer prometheus.Registerer) *DryRunMetrics {
 	}
 }
 
-// newDryRunDedup returns a fresh sync.Map for use as a per-middleware-instance
-// dedup store. AuthMiddleware allocates one per call so tests get isolation and
+// dryRunDedup remembers what was logged. The path is the caller's, and no
+// sign-in is needed: without the cap every made-up path was kept for good and
+// wrote a log line (#1499).
+type dryRunDedup struct {
+	shapes metriclabel.Cap
+	logged sync.Map
+}
+
+// newDryRunDedup returns a fresh per-middleware-instance dedup store. AuthMiddleware allocates one per call so tests get isolation and
 // production instances don't cross-contaminate.
-func newDryRunDedup() *sync.Map { return new(sync.Map) }
+func newDryRunDedup() *dryRunDedup { return new(dryRunDedup) }
 
 // dryRunRouteShape collapses a concrete request path to a canonical
 // route-shaped label, reducing cardinality in the dedup store. Reuses
@@ -81,20 +90,24 @@ func dryRunRouteShape(path string) string {
 
 // recordDryRunDenial increments the metric counter and, on the first
 // occurrence of (method + routeShape + verdict) in dedup, emits a WARN log.
-// dedup is the per-middleware-instance sync.Map allocated by AuthMiddleware.
-func (cfg *AuthConfig) recordDryRunDenial(r *http.Request, verdict string, dedup *sync.Map) {
+// dedup is the per-middleware-instance store allocated by AuthMiddleware.
+func (cfg *AuthConfig) recordDryRunDenial(r *http.Request, verdict string, dedup *dryRunDedup) {
 	// Always increment the metric (even if the log is deduped).
 	if cfg.DryRunMetrics != nil {
 		cfg.DryRunMetrics.DenialsTotal.WithLabelValues(verdict).Inc()
 	}
 
 	// Deduplicated warn log: emit once per distinct (method + routeShape + verdict).
-	key := fmt.Sprintf("%s %s %s", r.Method, dryRunRouteShape(r.URL.Path), verdict)
-	if _, loaded := dedup.LoadOrStore(key, struct{}{}); !loaded {
+	method, shape := r.Method, dryRunRouteShape(r.URL.Path)
+	if dedup.shapes.Value(method+" "+shape) == metriclabel.Other {
+		method, shape = metriclabel.Other, metriclabel.Other
+	}
+	key := fmt.Sprintf("%s %s %s", method, shape, verdict)
+	if _, loaded := dedup.logged.LoadOrStore(key, struct{}{}); !loaded {
 		log.Warn().
 			Str("component", "auth-dryrun").
-			Str("method", r.Method).
-			Str("route_shape", dryRunRouteShape(r.URL.Path)).
+			Str("method", method).
+			Str("route_shape", shape).
 			Str("verdict", verdict).
 			Msg("dry-run: would-be auth denial — enable auth_enabled: true to enforce")
 	}

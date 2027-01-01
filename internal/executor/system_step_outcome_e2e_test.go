@@ -85,14 +85,18 @@ func runOutcomeWorkflow(t *testing.T, out json.RawMessage, handlerErr error,
 	})
 	_ = e.Execute(taskID)
 
-	// The agent step, if it runs at all, starts its container synchronously
-	// within Execute — so by here the capture either happened or never will.
-	// A short settle for the same reason the sibling suite polls.
-	for i := 0; i < 40 && rt.latestCapture() == nil; i++ {
-		time.Sleep(25 * time.Millisecond)
+	// Until the agent has started or the task has ended. One second was too
+	// short on a loaded host (seen 2026-12-27).
+	var task *persistence.Task
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var err error
+		task, err = tr.Get(t.Context(), taskID)
+		require.NoError(t, err)
+		ended := task.Status == persistence.TaskStatusCompleted || task.Status == persistence.TaskStatusFailed
+		if rt.latestCapture() != nil || ended || time.Now().After(deadline) {
+			break
+		}
 	}
-	task, err := tr.Get(t.Context(), taskID)
-	require.NoError(t, err)
 	return rt.latestCapture() != nil, string(task.Status)
 }
 

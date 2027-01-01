@@ -154,7 +154,7 @@ func TestChunkGraphExtractionRepositoryStatsAndState(t *testing.T) {
 	}
 
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*) FILTER")).
-		WillReturnRows(sqlmock.NewRows([]string{"pending", "done"}).AddRow(2, 7))
+		WillReturnRows(sqlmock.NewRows([]string{"pending", "done", "replaced_pending", "replaced_done"}).AddRow(2, 7, 1, 3))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*) FROM knowledge_entities")).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*) FROM knowledge_edges")).
@@ -166,6 +166,9 @@ func TestChunkGraphExtractionRepositoryStatsAndState(t *testing.T) {
 	stats, err := repo.Stats(context.Background())
 	if err != nil {
 		t.Fatalf("Stats() error = %v", err)
+	}
+	if pending, total, percent := stats.CurrentText(); pending != 1 || total != 5 || percent != 80 {
+		t.Fatalf("CurrentText() = %d of %d wait, %.1f %% read", pending, total, percent)
 	}
 	if stats.ChunksPending != 2 || stats.ChunksDone != 7 || stats.EntitiesByType["company"] != 2 {
 		t.Fatalf("Stats() = %#v", stats)

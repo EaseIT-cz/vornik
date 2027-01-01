@@ -119,3 +119,16 @@ func TestClient_HostnameResolvingToLoopbackIsRefused(t *testing.T) {
 		t.Fatal("reached a loopback server through a hostname")
 	}
 }
+
+// GitHub #1404: a webhook's address can hold a token, and a refused redirect or
+// a broken connection gave the whole address to the log.
+func TestClient_1404_AFailedPushDoesNotNameTheAddress(t *testing.T) {
+	c := newClient()
+	err := c.post(context.Background(), "http://127.0.0.1:9/hook/SECRET", "", []byte(`{}`), nil)
+	if !errors.Is(err, errRefused) || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("error %v, want the refusal without the path", err)
+	}
+	if err := c.post(context.Background(), "http://127.0.0.1:9/hook/SECRET\n", "", nil, nil); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("an address that does not parse: %v", err)
+	}
+}

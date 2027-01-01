@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/memoryscope"
 
 	"errors"
@@ -63,6 +64,8 @@ type Project struct {
 	MaxConcurrentTasks int `yaml:"maxConcurrentTasks" doc:"Limits parallel execution within this project to this many tasks."`
 	// Autonomy controls autonomous task creation for this project
 	Autonomy ProjectAutonomy `yaml:"autonomy"`
+	// Missions limits what the project's missions may start (GitHub #1262).
+	Missions ProjectMissions `yaml:"missions,omitempty"`
 	// Permissions defines project-level permissions
 	Permissions ProjectPermissions `yaml:"permissions"`
 	// MCP configures Model Context Protocol servers for this project
@@ -199,7 +202,8 @@ type Project struct {
 	// async voice-message MVP (Telegram voice + Slack audio clips).
 	// Zero value disables voice handling — inbound audio is treated
 	// as a non-voice attachment and outbound replies stay text.
-	// See https://docs.vornik.io
+	// See https://docs.vornik.io Has no effect
+	// today: the daemon's own voice block is the one in force (#1472).
 	Voice ProjectVoice `yaml:"voice"`
 	// Memory configures durable chat memory-write for this project
 	// (chat memory-write design §5.1). Its WriteChannels is the
@@ -461,6 +465,11 @@ type ProjectLifecycle struct {
 	// archived via a path that doesn't capture identity (CLI
 	// without admin gate).
 	ArchivedBy string `yaml:"archivedBy,omitempty" doc:"Identifies the principal that triggered the archive, such as an API key label or operator email, when the admin surface captures it. Empty when the archive path does not capture identity, such as the CLI without an admin gate."`
+
+	// RestrictedDeletionConfirmedBy is who confirmed that the deletion may
+	// remove records under a restriction (Art 18, GitHub #1474). Only
+	// delete-now writes it; without it such a deletion waits.
+	RestrictedDeletionConfirmedBy string `yaml:"restrictedDeletionConfirmedBy,omitempty" doc:"Who confirmed, with delete-now, that the deletion may remove records under a restriction (GDPR Art 18). Written by delete-now, not by hand. Without it the deletion of a project with such records waits."`
 }
 
 // IsArchived reports whether the project has been flipped to
@@ -784,7 +793,7 @@ type ProjectWebhookSource struct {
 	// Provider-neutral: keys off the classified forge_job, not an event name.
 	// ReplyWorkflowID answers a comment that mentions the bot but names no
 	// command (GitHub #1134, forge-provider-design.md §10.3a).
-	ReplyWorkflowID         string `yaml:"reply_workflow_id" since:"2026.12.5" doc:"Workflow that answers a comment mentioning the bot without a command; its last step posts the answer in the comment's thread. Only authors with Developer standing (on GitLab) get an answer. Empty filters such mentions, as before."`
+	ReplyWorkflowID         string `yaml:"reply_workflow_id" since:"2026.12.5" doc:"Workflow that answers a comment mentioning the bot without a command; its last step posts the answer in the comment's thread. Only authors with Developer standing get an answer. GitLab only: on GitHub the App channel answers mentions and this key does nothing. Empty filters such mentions, as before."`
 	ChangeRequestWorkflowID string `yaml:"change_request_workflow_id" doc:"Workflow that receives deliveries the forge classifier flags as a change request, such as an opened PR or MR, while issues use workflow_id. Empty sends every delivery to workflow_id."`
 
 	// CIWorkflowID routes a completed CI run
@@ -881,7 +890,7 @@ type ProjectGitHubApp struct {
 
 	// SenderAllowlist lists GitHub logins allowed to trigger the
 	// @vornik reply path. Empty allows every login (dev mode).
-	SenderAllowlist []string `yaml:"sender_allowlist" doc:"GitHub logins allowed to trigger the @-mention reply path. Empty allows every login in development mode."`
+	SenderAllowlist []string `yaml:"sender_allowlist" doc:"GitHub logins allowed to trigger the @-mention reply path. Empty allows EVERY login, on any installation: fill it in when others can comment on the repository."`
 
 	// ReplyWorkflowID names the workflow GitHub-App-driven tasks run
 	// under. Empty falls back to the project's DefaultWorkflowID. Lets
@@ -1007,7 +1016,7 @@ func (g ProjectGitHub) toForge() forge.GitHubConfig {
 // the implementation; the matching credential block is populated. New providers
 // add a field here (and an impl package) with no change to callers.
 type ProjectForge struct {
-	Provider string        `yaml:"provider" doc:"Forge provider to use for this project: github, gitlab, or gitea."` // github | gitlab | gitea
+	Provider string        `yaml:"provider" doc:"Forge provider to use for this project: github or gitlab. Any other value is refused."`
 	GitHub   ProjectGitHub `yaml:"github"`
 	GitLab   ProjectGitLab `yaml:"gitlab" since:"2026.12.5"`
 
@@ -1054,9 +1063,10 @@ type ProjectForge struct {
 // ProjectGitLab is the forge.gitlab block (GitHub #1133,
 // forge-provider-design.md §10.2).
 type ProjectGitLab struct {
-	BaseURL      string   `yaml:"base_url" since:"2026.12.5" doc:"GitLab instance URL. Empty uses https://gitlab.com; set it for a self-managed instance."`
+	BaseURL      string   `yaml:"base_url" since:"2026.12.5" doc:"GitLab instance URL. Empty uses https://gitlab.com; set it for a self-managed instance. Use https: over http the access token travels unencrypted, and the daemon logs a warning at start."`
 	TokenEnv     string   `yaml:"token_env" since:"2026.12.5" doc:"Name of the variable in the daemon's secrets that holds a project or group access token with the api and write_repository scopes. Empty uses GITLAB_TOKEN."`
 	AllowedCIDRs []string `yaml:"allowed_cidrs" since:"2026.12.5" doc:"Private address ranges the GitLab client may reach, for a self-managed instance on a private network. Every other private, loopback and link-local address stays refused."`
+	LabelsOnOpen bool     `yaml:"labels_on_open" since:"2027.1.0" doc:"Lets an issue that is opened with a label already on it start the issue workflow, when its author has the Developer role or higher. Off by default: only a label that is added to an existing issue starts one."`
 }
 
 // Defaults for the forge.gitlab block.
@@ -1071,6 +1081,7 @@ func (g ProjectGitLab) toForge() forge.GitLabConfig {
 		BaseURL:      strings.TrimRight(strings.TrimSpace(g.BaseURL), "/"),
 		TokenEnv:     strings.TrimSpace(g.TokenEnv),
 		AllowedCIDRs: append([]string(nil), g.AllowedCIDRs...),
+		LabelsOnOpen: g.LabelsOnOpen,
 	}
 	if c.BaseURL == "" {
 		c.BaseURL = defaultGitLabBaseURL
@@ -1474,7 +1485,7 @@ type ProjectEmail struct {
 	// addresses ("alice@example.com") or bare domains
 	// ("example.com"). Empty allows every sender (dev-mode
 	// pass-through, matching GitHubApp's SenderAllowlist semantics).
-	SenderAllowlist []string `yaml:"sender_allowlist" doc:"Filters inbound mail by full sender address or bare domain. Empty allows every sender in development mode."`
+	SenderAllowlist []string `yaml:"sender_allowlist" doc:"Filters inbound mail by full sender address or bare domain. Empty allows EVERY sender, on any installation."`
 
 	// PollInterval is the IMAP poll cadence as a Go duration string
 	// ("60s", "2m"). Empty defaults to "60s". Sub-second values are
@@ -1490,12 +1501,10 @@ type ProjectEmail struct {
 	AttachmentSizeCapBytes int64 `yaml:"attachment_size_cap_bytes" doc:"Refuses inbound messages whose total attachment payload exceeds this many bytes. Zero means unlimited."`
 
 	// AttachmentStoreDir is the local directory under which inbound
-	// attachment bytes land (one subdir per Message-ID). Empty
-	// disables attachment persistence even when an ArtifactRepository
-	// is wired — the channel logs and drops attachment bytes in that
-	// mode. Slice-2 wiring sets this to ~/.vornik/data/email-attachments
-	// or the operator-supplied override.
-	AttachmentStoreDir string `yaml:"attachment_store_dir" doc:"Local directory under which inbound attachment bytes are stored, with one subdirectory per Message-ID. Empty disables attachment persistence and drops the attachment bytes after logging, even when an artifact repository is configured."`
+	// attachment bytes land (one subdir per Message-ID). Empty takes a
+	// folder per project under the daemon's default
+	// (Container.emailAttachmentDir).
+	AttachmentStoreDir string `yaml:"attachment_store_dir" doc:"Local directory under which inbound attachment bytes are stored, with one subdirectory per Message-ID. Empty: a folder for the project under email-inbound in storage.artifacts_path."`
 
 	// VerifyInboundAuth turns on the slice-3 HeaderAuthVerifier — the
 	// channel consults Authentication-Results and Received-SPF
@@ -1507,9 +1516,9 @@ type ProjectEmail struct {
 
 	// AuthPolicy selects the HeaderAuthVerifier strictness when
 	// VerifyInboundAuth is true. "relaxed" (default) rejects only
-	// explicit SPF/DKIM fail; "strict" additionally requires at
-	// least one explicit pass.
-	AuthPolicy string `yaml:"auth_policy" doc:"Selects header-authentication strictness when inbound authentication verification is enabled: relaxed (the default) rejects only an explicit SPF or DKIM failure, while strict also requires at least one explicit pass."`
+	// explicit SPF/DKIM fail; "strict" additionally requires a pass
+	// for the From domain (GitHub #1720).
+	AuthPolicy string `yaml:"auth_policy" doc:"Selects header-authentication strictness when inbound authentication verification is enabled: relaxed (the default) rejects only an explicit SPF or DKIM failure, while strict also requires a DMARC pass, or an SPF or DKIM pass for the domain of the From address."`
 
 	// TrustedAuthServers lists the authserv-ids whose
 	// Authentication-Results headers vornik trusts (RFC 8601 §5),
@@ -1584,18 +1593,9 @@ type ProjectSlack struct {
 	// where that is genuinely intended.
 	AllowUnlistedSenders bool `yaml:"allow_unlisted_senders" doc:"Restores fail-open behaviour in which empty channel or sender allowlists admit everyone. Leave false unless every member of the workspace is intentionally allowed to drive the project's dispatcher, spend its budget, and reach its tools."`
 
-	// VerifyInboundSignature when true (the default) enforces the
-	// HMAC + replay-window gate. Setting it to false disables the
-	// signature check — used only for local-dev round-trips against
-	// a self-issued payload. Production deployments MUST leave this
-	// true; a future linter pass will warn on `false`. Pointer so a
-	// missing-from-YAML field defaults to the safe value.
-	//
-	// Note: the channel constructor will fail loudly if signing
-	// secret is empty regardless of this flag. The flag's only role
-	// is to short-circuit the verifier on hot paths in test
-	// fixtures, not to allow unsigned production traffic.
-	VerifyInboundSignature *bool `yaml:"verify_inbound_signature,omitempty" doc:"Checks each inbound request's Slack signature and replay window. Default true; false turns the check off, for local development only, never in production."`
+	// VerifyInboundSignature is read by nothing (#1472): the signature and
+	// the replay window are always checked. Keep it so.
+	VerifyInboundSignature *bool `yaml:"verify_inbound_signature,omitempty" doc:"Has no effect today: the Slack signature and the replay window of each inbound request are always checked, also with false."`
 
 	// PostMessageRPS / PostMessageBurst tune the per-(team, channel)
 	// outbound rate limiter. Zero values fall back to Slack's
@@ -1635,17 +1635,6 @@ func (s ProjectSlack) Enabled() bool {
 		strings.TrimSpace(s.TeamID) != ""
 }
 
-// ProjectVoice configures per-project voice-message handling
-// (transcription on inbound audio attachments, synthesis on outbound
-// replies when the originating message was voice). Zero value disables
-// voice handling for the project — the channel adapter ignores audio
-// attachments on inbound and replies with text on outbound. Mirrors the
-// design-doc §"Configuration shape" structure exactly. See
-// https://docs.vornik.io
-//
-// Slice 1-4 MVP: only the open-weight local providers (whisper.cpp +
-// Piper) are wired. Hosted-provider fields (deepgram-, openai-,
-// elevenlabs-, coqui-) parse but are not honoured until slice 7.
 // ProjectMemory is the per-project durable chat memory-write opt-in
 // (chat memory-write design §5.1). The channel-level grant is what
 // makes a dispatcher-level write defensible: someone with config access
@@ -1663,7 +1652,7 @@ type ProjectMemory struct {
 	// good as the sending domain's SPF/DKIM posture, which this design does
 	// not check (design §5.6.5). Personal-scope writes are fine on any
 	// listed channel.
-	WriteChannels []string `yaml:"write_channels" doc:"Lists channel names (slack, telegram, github, web) that may write durable project memory through the chat remember tool; empty allows none. Personal-scope writes are allowed on any listed channel, while email is not recommended because its sender authentication is not checked."`
+	WriteChannels []string `yaml:"write_channels" doc:"Lists channel names (slack, telegram, github, web) that may change durable project memory from a chat, with the remember, memory_correct and memory_forget tools; empty allows none. Personal-scope writes are allowed on any listed channel, while email is not recommended because its sender authentication is not checked."`
 
 	// ProvenanceClone is an absolute path to a clone of the project's
 	// repository that only the daemon reads (GitHub #499, operator decision
@@ -1684,7 +1673,11 @@ type ProjectMemory struct {
 	// memory from the trusted branch, verified by provenance (#639; design
 	// 22, "Amendment 2026-11-04 (#639)"). A file marked disclosure: never
 	// is skipped. Needs repo_scope. Empty: nothing is mirrored.
-	MirrorPaths []string `yaml:"mirror_paths,omitempty" since:"2026.11.2" doc:"Repository path prefixes, each ending in /, whose Markdown files the hourly provenance sweep ingests into this project's memory from the trusted branch and verifies by provenance. Files marked disclosure: never are skipped; this requires repo_scope, and empty mirrors nothing."`
+	MirrorPaths []string `yaml:"mirror_paths,omitempty" since:"2026.11.2" doc:"Repository path prefixes, each ending in /, whose Markdown files the hourly provenance sweep ingests into this project's memory from the trusted branch and verifies by provenance. Files with a disclosure mark of never, an unreadable mark or excluded sections are kept out, and earlier versions of them leave this memory, unless mirror_marked_files is on; this requires repo_scope, and empty mirrors nothing."`
+	// MirrorMarkedFiles says that whoever can ask this project's memory may
+	// see the files that disclosure marks keep from customers (#1316). Off,
+	// the marks keep a file out and retire the versions held (#657).
+	MirrorMarkedFiles bool `yaml:"mirror_marked_files,omitempty" since:"2027.1.0" doc:"Also mirrors the files that disclosure marks keep out: marked never, with an unreadable mark, or with excluded sections, which are then served whole. For a project that only the repository's own team can ask, never one that answers customers. Off by default; switched off again, those files leave the memory after the next restart or when they change."`
 	// SharedWithNamespace makes an agent project read and write its
 	// namespace's shared memory (<ns>--home) instead of its own (agent-
 	// administered design part 24 §24.6, GitHub #920). Rendered by the admin
@@ -1743,6 +1736,9 @@ func (p *Project) validateCompanionHints(filename string) error {
 // (#639): each entry a valid source prefix, and a repo_scope to mirror from.
 func (p *Project) validateMemoryMirror(filename string) error {
 	if len(p.Memory.MirrorPaths) == 0 {
+		if p.Memory.MirrorMarkedFiles {
+			return ProjectValidationError{File: filename, Field: "memory.mirror_marked_files", Message: "needs memory.mirror_paths: without it nothing is mirrored"}
+		}
 		return nil
 	}
 	if strings.TrimSpace(p.RepoScope) == "" {
@@ -1836,6 +1832,9 @@ func (m ProjectMemory) GrantsMemoryWrite(channel string) bool {
 	return false
 }
 
+// ProjectVoice has no effect today (#1472): voice is configured once, by the
+// `voice:` block of the daemon's config.yaml. The fields stay so that existing
+// files load. See https://docs.vornik.io
 type ProjectVoice struct {
 	// STT is the speech-to-text provider block.
 	STT ProjectVoiceSTT `yaml:"stt"`
@@ -1849,23 +1848,23 @@ type ProjectVoiceSTT struct {
 	// supported value in the MVP; "deepgram" / "openai-whisper" parse
 	// for forward compat and are ignored until slice 7. Empty disables
 	// inbound transcription for the project.
-	Provider string `yaml:"provider" doc:"Speech-to-text implementation; whisper-local is the only supported value, while deepgram and openai-whisper are accepted but ignored. Empty disables inbound transcription for the project."`
+	Provider string `yaml:"provider" doc:"Has no effect today (set voice in config.yaml). Speech-to-text implementation; whisper-local is the only supported value, while deepgram and openai-whisper are accepted but ignored. Empty disables inbound transcription for the project."`
 	// Model is provider-specific. For whisper-local it's the model
 	// file path or a known whisper.cpp model name ("base", "small",
 	// "medium", "large-v3").
-	Model string `yaml:"model" doc:"Provider-specific speech-recognition model: for whisper-local, a model file path or a known whisper.cpp model name such as base, small, medium, or large-v3."`
+	Model string `yaml:"model" doc:"Has no effect today (set voice in config.yaml). Provider-specific speech-recognition model: for whisper-local, a model file path or a known whisper.cpp model name such as base, small, medium, or large-v3."`
 	// BinaryPath is the absolute path to the whisper.cpp `main` CLI
 	// binary. Empty asks exec.LookPath("whisper-cpp") then
 	// exec.LookPath("main").
-	BinaryPath string `yaml:"binary_path" doc:"Absolute path to the whisper.cpp main CLI binary. Empty looks up whisper-cpp, then main, on PATH."`
+	BinaryPath string `yaml:"binary_path" doc:"Has no effect today (set voice in config.yaml). Absolute path to the whisper.cpp main CLI binary. Empty looks up whisper-cpp, then main, on PATH."`
 	// FFmpegPath is the absolute path to ffmpeg. Empty asks
 	// exec.LookPath. Used to normalise inbound audio (OGG/Opus from
 	// Telegram, MP4/M4A from Slack) into the 16 kHz mono PCM that
 	// whisper.cpp expects.
-	FFmpegPath string `yaml:"ffmpeg_path" doc:"Absolute path to ffmpeg, used to normalise inbound audio to the 16 kHz mono PCM that whisper.cpp expects. Empty looks up ffmpeg on PATH."`
+	FFmpegPath string `yaml:"ffmpeg_path" doc:"Has no effect today (set voice in config.yaml). Absolute path to ffmpeg, used to normalise inbound audio to the 16 kHz mono PCM that whisper.cpp expects. Empty looks up ffmpeg on PATH."`
 	// LanguageHint is an optional BCP-47 nudge for the recogniser.
-	// Empty asks whisper.cpp to auto-detect.
-	LanguageHint string `yaml:"language_hint" doc:"Optional BCP-47 language hint for the recogniser. Empty lets whisper.cpp auto-detect the language."`
+	// Empty means English: whisper-cli gets no language and does not detect one.
+	LanguageHint string `yaml:"language_hint" doc:"Has no effect today (set voice in config.yaml). Optional BCP-47 language hint for the recogniser."`
 }
 
 // ProjectVoiceTTS configures the text-to-speech provider.
@@ -1874,27 +1873,27 @@ type ProjectVoiceTTS struct {
 	// supported value in the MVP; "elevenlabs" / "openai" /
 	// "coqui-xtts" parse for forward compat and are ignored until
 	// slice 7. Empty disables outbound synthesis for the project.
-	Provider string `yaml:"provider" doc:"Text-to-speech implementation; piper is the only supported value. Empty disables outbound synthesis for the project."`
+	Provider string `yaml:"provider" doc:"Has no effect today (set voice in config.yaml). Text-to-speech implementation; piper is the only supported value. Empty disables outbound synthesis for the project."`
 	// Voice is the voice-model identifier. For Piper it's the
 	// .onnx file path (or a name the operator's wrapper resolves).
-	Voice string `yaml:"voice" doc:"Voice-model identifier; for Piper it is the .onnx file path or a name the operator's wrapper resolves."`
+	Voice string `yaml:"voice" doc:"Has no effect today (set voice in config.yaml). Voice-model identifier; for Piper it is the .onnx file path or a name the operator's wrapper resolves."`
 	// BinaryPath is the absolute path to the piper binary. Empty
 	// asks exec.LookPath("piper").
-	BinaryPath string `yaml:"binary_path" doc:"Absolute path to the piper binary. Empty looks up piper on PATH."`
+	BinaryPath string `yaml:"binary_path" doc:"Has no effect today (set voice in config.yaml). Absolute path to the piper binary. Empty looks up piper on PATH."`
 	// FFmpegPath is the absolute path to ffmpeg. Empty asks
 	// exec.LookPath. Used to transcode Piper's WAV output into the
 	// channel-native format (ogg-opus for Telegram, mp4-aac for
 	// Slack).
-	FFmpegPath string `yaml:"ffmpeg_path" doc:"Absolute path to ffmpeg, used to transcode Piper's WAV output into the channel-native audio format. Empty looks up ffmpeg on PATH."`
+	FFmpegPath string `yaml:"ffmpeg_path" doc:"Has no effect today (set voice in config.yaml). Absolute path to ffmpeg, used to transcode Piper's WAV output into the channel-native audio format. Empty looks up ffmpeg on PATH."`
 	// Speed tunes the playback speed (1.0 = natural). Range
 	// 0.5–2.0; values outside that are clipped at synthesis time.
 	// Zero falls back to 1.0.
-	Speed float64 `yaml:"speed" doc:"Playback-speed multiplier; 1.0 is natural speed. Values outside 0.5-2.0 are clipped at synthesis time, and zero falls back to 1.0."`
+	Speed float64 `yaml:"speed" doc:"Has no effect today (set voice in config.yaml). Playback-speed multiplier; 1.0 is natural speed. Values outside 0.5-2.0 are clipped at synthesis time, and zero falls back to 1.0."`
 	// MaxTextRunes caps the per-call text length. Zero falls back
 	// to the provider default (1500 runes ~ 90s at conversational
 	// pace, which trips the 1-minute Telegram cap with a small
 	// safety margin).
-	MaxTextRunes int `yaml:"max_text_runes" doc:"Maximum text length per synthesis call, in runes. Zero uses the provider default of 1500 runes."`
+	MaxTextRunes int `yaml:"max_text_runes" doc:"Has no effect today (set voice in config.yaml). Maximum text length per synthesis call, in runes. Zero uses the provider default of 1500 runes."`
 }
 
 // Enabled reports whether the voice block is configured enough to be
@@ -1937,10 +1936,13 @@ func (f ProjectFirewall) Enabled() bool {
 // Zero value means "inherit daemon default" — Mode unset falls through
 // to config.TaintLineage.EnforcementMode.
 type ProjectTaintLineage struct {
-	// Mode is "off" | "advisory" | "enforce" | "" (inherit). Empty /
-	// unset falls through to the daemon default; an invalid value
-	// coerces to advisory (fail-safe) in the resolver.
-	Mode string `yaml:"mode" doc:"Taint-lineage mode: off, advisory, enforce, or empty to inherit. Empty or unset uses the daemon default; an invalid value coerces to advisory as a fail-safe."`
+	// Mode is "off" | "advisory" | "enforce" | "judge" | "" (inherit). The
+	// loader refuses any other value.
+	Mode string `yaml:"mode" doc:"Taint-lineage mode: off, advisory, enforce, judge, or empty to inherit. Empty or unset uses the daemon default; a project file with any other value is refused. judge without a judge_model here or on the daemon runs as enforce."`
+	// JudgeModel overrides taint_lineage.judge_model.
+	JudgeModel string `yaml:"judge_model,omitempty" doc:"The model that decides this project's held writes in mode judge. Empty uses the daemon's. It must be of another model family than the models that do the work, and it receives the goal, the action and the outside text." since:"2027.1.0"`
+	// IncludeSubtasks adds to taint_lineage.include_subtasks; it cannot switch the daemon's off.
+	IncludeSubtasks bool `yaml:"include_subtasks,omitempty" doc:"In mode enforce or judge, also hold a task's write when only a task below it read the outside text: a delegated or routed child, or a task it called in another project. advisory marks such a write. true here adds it to this project; false does not switch off the daemon's. Recommended for a new project with enforce or judge." since:"2027.1.0"`
 }
 
 // Enabled reports whether the per-project taint override should be
@@ -1975,12 +1977,12 @@ type ProjectRetention struct {
 	MemoryRequireApproval bool `yaml:"memory_require_approval" since:"2026.10.5" doc:"When true, protects automatic RAG deletion for this project behind approval from a paired phone."`
 	// MemoryIdleDays defaults to 365 in approval mode; longer chunk TTLs win.
 	MemoryIdleDays   int `yaml:"memory_idle_days" since:"2026.10.5" doc:"Idle window in days for automatic memory deletion in approval mode; it defaults to 365 days in that mode, and a longer chunk TTL takes precedence."`
-	TaskLLMUsageDays int `yaml:"task_llm_usage_days" doc:"Days to retain per-task LLM cost history; default 90 days."`           // cost history; default 90
-	ToolAuditDays    int `yaml:"tool_audit_days" doc:"Days to retain tool audit debug data; default 30 days."`                   // debug data; default 30
-	ChatAuditDays    int `yaml:"chat_audit_days" doc:"Days to retain chat turns and their prompt bodies; default 90 days."`      // chat turns + their prompt bodies; default 90
-	TasksDays        int `yaml:"tasks_days" doc:"Days to retain terminal tasks and their cascaded executions; default 60 days."` // terminal tasks + cascaded executions; default 60
-	ExecutionsDays   int `yaml:"executions_days" doc:"Days to retain terminal executions; default 60 days."`                     // terminal executions; default 60
-	ArtifactsDays    int `yaml:"artifacts_days" doc:"Days to retain artifact database records and files; default 60 days."`      // artifact DB records + files; default 60
+	TaskLLMUsageDays int `yaml:"task_llm_usage_days" doc:"Days to retain per-task LLM cost history; default 90 days."`                                                        // cost history; default 90
+	ToolAuditDays    int `yaml:"tool_audit_days" doc:"Days to retain tool-call audit rows; default 180 days, and a shorter time is raised to the daemon's floor (180 days)."` // audit rows; default and floor 180
+	ChatAuditDays    int `yaml:"chat_audit_days" doc:"Days to retain chat turns and their prompt bodies; default 90 days."`                                                   // chat turns + their prompt bodies; default 90
+	TasksDays        int `yaml:"tasks_days" doc:"Days to retain terminal tasks and their cascaded executions; default 60 days."`                                              // terminal tasks + cascaded executions; default 60
+	ExecutionsDays   int `yaml:"executions_days" doc:"Days to retain terminal executions; default 60 days."`                                                                  // terminal executions; default 60
+	ArtifactsDays    int `yaml:"artifacts_days" doc:"Days to retain artifact database records and files; default 60 days."`                                                   // artifact DB records + files; default 60
 	// TaskMessagesDays prunes rows from task_messages independently
 	// of the parent task. Default 0 → no independent prune (cascade
 	// from tasks still applies). Useful when operators want chat
@@ -2041,8 +2043,9 @@ type ProjectBudget struct {
 	// is safe-side — it refuses sooner, never later; the reservation is
 	// dropped (settled) when the task terminates and its real cost is what
 	// actually counts. Zero falls back to budget.DefaultReservationEstimateUSD.
-	// Only meaningful when a hard cap is set.
-	ReservationEstimateUSD float64 `yaml:"reservation_estimate_usd" doc:"Per-task headroom in USD claimed against the hard cap at admission, before actual spend lands. Zero uses the package default; it is only meaningful when a hard cap is set, and the reservation is settled when the task ends so its real cost is what counts."`
+	// Used when a hard cap is set, and for the cap of an API key, which counts
+	// each open task of the key with it (GitHub #1757).
+	ReservationEstimateUSD float64 `yaml:"reservation_estimate_usd" doc:"Per-task headroom in USD claimed against the hard cap at admission, before actual spend lands. Zero uses the package default, 1 dollar. An API key's spending cap counts each open task of the key with the same figure. For the project itself it is only meaningful when a hard cap is set, and the reservation is settled when the task ends so its real cost is what counts."`
 
 	// DefaultTaskBudgetUSD is the per-task LIFETIME cost ceiling applied to
 	// every task in this project that carries no explicit override. Zero (the
@@ -2117,6 +2120,11 @@ type ProjectAutonomy struct {
 	// market. Go duration string; default "12m" matches the
 	// trading workflow's maxWallClock cap.
 	PreCheckWorkflowMinDuration string `yaml:"preCheckWorkflowMinDuration" doc:"Wall-clock buffer the market-hours pre-check requires between now and market close; if less remains, the tick is skipped so the workflow does not run past the close. Go duration string; defaults to 12m."`
+	// PreCheckAlertAfter is how many consecutive ticks must find a service
+	// the pre-check probes unreachable before the operator is alerted
+	// (GitHub #1166). Absent or 0 means DefaultPreCheckAlertAfter. Ticks the
+	// pre-check refuses for another reason (market closed) do not count.
+	PreCheckAlertAfter int `yaml:"preCheckAlertAfter" since:"2027.1.0" doc:"How many consecutive ticks must find a service the pre-check needs unreachable before the operator is alerted. Absent or 0 means 2; at most 100. Ticks skipped for another reason, such as a closed market, do not count. Alerts go to steering_operator_alert."`
 
 	// ContextFilePath is the workspace-relative path the daemon
 	// reads when injecting project context into the autonomy
@@ -2369,6 +2377,21 @@ func (p *Project) AllowsSpawnTemplate(template string) bool {
 	return false
 }
 
+// Bounds of autonomy.preCheckAlertAfter.
+const (
+	DefaultPreCheckAlertAfter = 2
+	MaxPreCheckAlertAfter     = 100
+)
+
+// ResolvePreCheckAlertAfter returns autonomy.preCheckAlertAfter, or its
+// default when the project does not set it.
+func (p *Project) ResolvePreCheckAlertAfter() int {
+	if p == nil || p.Autonomy.PreCheckAlertAfter <= 0 {
+		return DefaultPreCheckAlertAfter
+	}
+	return p.Autonomy.PreCheckAlertAfter
+}
+
 // NormalizedAutonomyMode returns the project's autonomy mode
 // after defaulting and case-normalising. Always returns one of
 // the AutonomyMode* constants for a project that passed
@@ -2587,9 +2610,11 @@ type MCPServerConfig struct {
 	// BrokerReadOnly is the operator's declaration that every tool listed
 	// in AllowedTools only reads. A broker workflow's role may hold an MCP
 	// tool only from a server that declares it (and only a tool the list
-	// names). The daemon cannot prove an external server is read-only, so
+	// names), and a mission may call those tools (GitHub #1230), except in an
+	// agent-namespace project, where the daemon writes this key itself. The
+	// daemon cannot prove an external server is read-only, so
 	// the claim is explicit and per server. See the broker design §4.2.
-	BrokerReadOnly bool `yaml:"broker_read_only,omitempty" doc:"Declares that every tool listed in allowed_tools only reads, allowing a broker workflow role to hold those listed tools. The daemon cannot verify that an external server is read-only, so the declaration is explicit and per server; unset makes no such declaration."`
+	BrokerReadOnly bool `yaml:"broker_read_only,omitempty" doc:"Declares that every tool listed in allowed_tools only reads, allowing a broker workflow role to hold those listed tools and a mission of the project to call them with nobody watching. A mission may run on a remote model, whose provider then receives what the tools return. In a project an agent administers, missions ignore this key. The daemon cannot verify that an external server is read-only, so the declaration is explicit and per server; unset makes no such declaration."`
 	// OperatorAuthored declares that this server serves only content the
 	// operator wrote. A broker workflow may declare first_party egress only
 	// when every server in its project says so; absent means third party.
@@ -2599,6 +2624,12 @@ type MCPServerConfig struct {
 	// broker role may hold them: an agent never calls a write tool. Mutually
 	// exclusive with BrokerReadOnly. See the broker write-actions design §4.2.
 	BrokerWrite bool `yaml:"broker_write,omitempty" doc:"Declares that the tools in allowed_tools write and may be called by the daemon to execute a broker action approved by a human. No broker role may hold them and an agent never calls a write tool; this is mutually exclusive with broker_read_only."`
+	// GuardedWrites is the operator's statement that the server approves or
+	// limits each write itself; the taint gate then leaves its writes alone
+	// (GitHub #1289; taint-lineage design 17.3).
+	GuardedWrites bool `yaml:"guarded_writes,omitempty" since:"2027.1.0" doc:"States that this server approves or limits each write itself, such as a broker with order limits. With taint_lineage enforce, its writes are then not refused after the task read outside text. Vornik cannot check the statement."`
+	// RequireDeclaredTools: see mcp.ServerConfig (GitHub #1290).
+	RequireDeclaredTools bool `yaml:"require_declared_tools,omitempty" since:"2027.1.0" doc:"Refuses to register this server while it offers a tool that may change something and allowed_tools is empty. A subscription by name also takes the setting from the daemon's entry."`
 	// Account is the label of the account this connection acts as, for an
 	// agent-namespace project only (agent-administered design §22.2.1;
 	// GitHub #119 item 8). Absent means the default account. The agent load
@@ -2606,12 +2637,34 @@ type MCPServerConfig struct {
 	Account string `yaml:"account,omitempty" doc:"Labels the account this connection acts as, for an agent-namespace project only. Absent uses the default account; the agent load rule checks its form and refuses it in an operator project."`
 }
 
+// ProjectMissions limits what the project's missions may start.
+type ProjectMissions struct {
+	Workflows    []string `yaml:"workflows,omitempty" since:"2027.1.0" doc:"The workflows a mission of this project may start; any other is refused. Empty allows every workflow the project can run. A workflow it starts may still hand work to others."`
+	CallProjects []string `yaml:"call_projects,omitempty" since:"2027.1.0" doc:"IDs of the projects that a mission's task running in this project may call with a call_project step. Empty allows none. canCallProjects here and acceptCallsFrom in the called project still apply."`
+	MaxOpenTasks int      `yaml:"max_open_tasks,omitempty" since:"2027.1.0" doc:"How many tasks one mission of this project may have open at a time, 1 to 5. 0 or unset means 5."`
+	// MaxDraftRounds: GitHub #1344, missions design 10.24.
+	MaxDraftRounds int `yaml:"max_draft_rounds,omitempty" since:"2027.1.0" doc:"How many times one mission may work on the comments and failed checks of one draft it opened before each further round waits for your approval, 1 to 10. 0 or unset means 3. Needs forge.issues.open_change_requests."`
+}
+
+const maxDraftRounds = 10
+
+// DraftRounds is how many rounds on one draft start without an approval.
+func (m ProjectMissions) DraftRounds() int {
+	if m.MaxDraftRounds == 0 {
+		return 3
+	}
+	return m.MaxDraftRounds
+}
+
 // ProjectPermissions defines project-level access and permissions
 type ProjectPermissions struct {
 	// Secrets lists secret names this project can access
 	Secrets []string `yaml:"secrets" doc:"Lists the names of secrets this project can access."`
-	// AllowedTools restricts which tools agents can use
-	AllowedTools []string `yaml:"allowedTools" doc:"Restricts which tools agents in this project can use."`
+	// AllowedTools narrows what the project's roles may use: a tool needs
+	// this list and the role's own (GitHub #1275; enforced since 2027.1.0).
+	// Read it through ToolAllowlist, never on its own. The doctor's
+	// project_tool_list check names the tools it takes from a role.
+	AllowedTools []string `yaml:"allowedTools" doc:"Restricts which tools the project's agents can use: a role can use a tool only when this list and its own roles[].permissions.allowedTools in the swarm file both allow it. It gives no role a tool. Entries are tool names, mcp__<server>__<tool>, mcp__<server>__* or mcp__*. Empty means no restriction by the project. memory_search, skill_fetch, current_time, tool_result_read and tool_search are never taken away. The chat assistant and missions are not roles and are not restricted by it. Before 2027.1.0 this list was not enforced."`
 	// APIProviders is the project's allowlist of query_api/list_apis
 	// provider names (matched against the daemon's gateway.providers
 	// config). Unset/empty (nil) means the project may discover + call
@@ -2621,6 +2674,16 @@ type ProjectPermissions struct {
 	// field is currently inert data: dispatcher enforcement lands in a
 	// later task (query_api provider-discovery design §4.2).
 	APIProviders []string `yaml:"api_providers" doc:"Providers (from the daemon's gateway.providers) the project may list and call with list_apis and query_api. Empty allows every provider, and the daemon logs a warning once per project."`
+}
+
+// ToolAllowlist is what role may use in this project: its own list and the
+// project's (GitHub #1275). A nil project adds no restriction.
+func (p *Project) ToolAllowlist(role SwarmRole) agenttools.Allowlist {
+	a := agenttools.Allowlist{Role: role.Permissions.AllowedTools}
+	if p != nil {
+		a.Project = p.Permissions.AllowedTools
+	}
+	return a
 }
 
 // ProjectValidationError represents a validation error for a project
@@ -2658,6 +2721,11 @@ func (p *Project) CompanionPushAllowed() []netip.Prefix {
 }
 
 func (p *Project) Validate(filename string) error {
+	for _, repo := range p.Forge.Issues.Repos {
+		if err := p.validateForgeRepo(repo); err != nil {
+			return ProjectValidationError{File: filename, Field: "forge.issues", Message: err.Error()}
+		}
+	}
 	if err := p.Forge.Issues.Validate(); err != nil {
 		return ProjectValidationError{File: filename, Field: "forge.issues", Message: err.Error()}
 	}
@@ -2703,6 +2771,18 @@ func (p *Project) Validate(filename string) error {
 	}
 	if p.Autonomy.MaxTasksPerHour < 0 {
 		return ProjectValidationError{File: filename, Field: "autonomy.maxTasksPerHour", Message: "cannot be negative"}
+	}
+	if n := p.Missions.MaxOpenTasks; n < 0 || n > persistence.MissionMaxOpenTasks {
+		return ProjectValidationError{File: filename, Field: "missions.max_open_tasks",
+			Message: fmt.Sprintf("must be between 0 and %d (0 means %d)", persistence.MissionMaxOpenTasks, persistence.MissionMaxOpenTasks)}
+	}
+	if n := p.Missions.MaxDraftRounds; n < 0 || n > maxDraftRounds {
+		return ProjectValidationError{File: filename, Field: "missions.max_draft_rounds",
+			Message: fmt.Sprintf("must be between 0 and %d (0 means 3)", maxDraftRounds)}
+	}
+	if n := p.Autonomy.PreCheckAlertAfter; n < 0 || n > MaxPreCheckAlertAfter {
+		return ProjectValidationError{File: filename, Field: "autonomy.preCheckAlertAfter",
+			Message: fmt.Sprintf("must be between 0 and %d (0 means %d)", MaxPreCheckAlertAfter, DefaultPreCheckAlertAfter)}
 	}
 	if err := (projectdeps.Manifest{Entries: p.Dependencies}).Validate(); err != nil {
 		return ProjectValidationError{File: filename, Field: "dependencies", Message: err.Error()}
@@ -2790,7 +2870,7 @@ func (p *Project) Validate(filename string) error {
 	// typo like "enfroce" would silently coerce to advisory in EffectiveMode —
 	// a project the operator set to enforce would run UNPROTECTED with no error.
 	if _, ok := taintlineage.NormalizeMode(p.TaintLineage.Mode); !ok {
-		return ProjectValidationError{File: filename, Field: "taint_lineage.mode", Message: "must be 'off', 'advisory', or 'enforce' (or unset)"}
+		return ProjectValidationError{File: filename, Field: "taint_lineage.mode", Message: "must be 'off', 'advisory', 'enforce' or 'judge' (or unset)"}
 	}
 	// Webhook sources require a name + a secret. The auth middleware
 	// admits unauthenticated webhook requests only when they bear an

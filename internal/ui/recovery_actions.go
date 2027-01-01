@@ -80,7 +80,9 @@ func SteerPrefillFor(class string) string {
 //
 // taskID is required for endpoint URL construction. Empty taskID
 // returns nil — defensive against rendering bugs that lose the ID.
-func RecoveryActionsFor(class string, taskID string) []RecoveryAction {
+//
+//nolint:funlen // A flat table with one entry per failure class; splitting it would hide which class has no action.
+func RecoveryActionsFor(class, taskID, projectID string) []RecoveryAction {
 	if taskID == "" {
 		return nil
 	}
@@ -281,7 +283,7 @@ func RecoveryActionsFor(class string, taskID string) []RecoveryAction {
 	actions = append(actions,
 		RecoveryAction{
 			Label:   "Help me fix this",
-			URL:     "/ui/fixit/failed_task/" + taskID,
+			URL:     fixItHref("failed_task", taskID, projectID),
 			Method:  "GET",
 			Variant: "secondary",
 			Tooltip: "Open a guided repair chat grounded on this failure's history.",

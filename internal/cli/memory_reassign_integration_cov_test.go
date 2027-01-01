@@ -7,6 +7,8 @@ package cli
 // the collision-drop + transactional move, and the empty-source case.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,6 +16,7 @@ import (
 func memoryReassign_reset() {
 	memoryReassignFrom, memoryReassignTo = "", ""
 	memoryReassignDryRun = false
+	memoryReassignNew = true // these projects have no file
 }
 
 func TestIntegration_MemoryReassign_RequiresFromTo(t *testing.T) {
@@ -121,5 +124,62 @@ func TestIntegration_MemoryReassign_MovesAndDropsCollisions(t *testing.T) {
 	_ = db.QueryRow(`SELECT COUNT(*) FROM project_memory_chunks WHERE project_id=$1`, to).Scan(&dstN)
 	if dstN != 2 {
 		t.Errorf("dest count = %d, want 2", dstN)
+	}
+}
+
+// GitHub #1529: a typing error in --to moved all memory of a project out of
+// reach, and neither a move nor a retag left an audit row. Found at: review,
+// observed at integration.
+func TestIntegration_MemoryReassign_KnownProjectAndAudit_1529(t *testing.T) {
+	db := dbcovSetup(t)
+	memoryReassign_reset()
+	t.Setenv("USER", "mover1529")
+	from, to := dbcovUniqueProject("re-known-from"), dbcovUniqueProject("re-known-to")
+	dbcovCleanupProject(t, db, from)
+	dbcovCleanupProject(t, db, to)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM admin_audit WHERE target=$1`, "project:"+from) })
+	dbcovSeedChunk(t, db, from, "k1", "alpha", "")
+	configs := t.TempDir()
+	for _, d := range []string{"projects", "swarms", "workflows"} {
+		if err := os.MkdirAll(filepath.Join(configs, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configs, "projects", to+".yaml"), []byte("projectId: "+to+"\ndisplayName: d\nswarmId: s\ndefaultWorkflowId: w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VORNIK_CONFIGS_DIR", configs)
+	memoryReassignNew = false
+	left := func() (n int) {
+		_ = db.QueryRow(`SELECT COUNT(*) FROM project_memory_chunks WHERE project_id=$1`, from).Scan(&n)
+		return n
+	}
+	for _, wrong := range []string{to + " ", to[:len(to)-1]} {
+		memoryReassignFrom, memoryReassignTo = from, wrong
+		_, err := dbcovCapture(t, func() error { return runMemoryReassign(memoryReassignCmd, nil) })
+		if err == nil || !strings.Contains(err.Error(), "nothing was moved") || left() != 1 {
+			t.Fatalf("--to %q: %v, %d chunks left, want a refusal and 1", wrong, err, left())
+		}
+	}
+	memoryReassignTo = to
+	if _, err := dbcovCapture(t, func() error { return runMemoryReassign(memoryReassignCmd, nil) }); err != nil || left() != 0 {
+		t.Fatalf("a known project: %v, %d chunks left", err, left())
+	}
+	var who, after string
+	if err := db.QueryRow(`SELECT principal, after_state::text FROM admin_audit WHERE action='memory.reassign' AND target=$1`, "project:"+from).Scan(&who, &after); err != nil {
+		t.Fatalf("no audit row of the move: %v", err)
+	}
+	if who != "cli:mover1529" || !strings.Contains(after, `"moved": 1`) || !strings.Contains(after, to) {
+		t.Errorf("audit row: %s %s", who, after)
+	}
+
+	dbcovSeedChunk(t, db, from, "k2", "beta", "")
+	memoryScopeRetagProject, memoryScopeRetagFrom, memoryScopeRetagTo, memoryScopeRetagPattern = from, "", "example.com/a/b", ""
+	memoryScopeRetagDryRun, memoryScopeRetagYes = false, true
+	if _, err := dbcovCapture(t, func() error { return runMemoryScopeRetag(memoryScopeRetagCmd, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT after_state::text FROM admin_audit WHERE action='memory.scope_retag' AND target=$1`, "project:"+from).Scan(&after); err != nil || !strings.Contains(after, `"retagged": 1`) {
+		t.Errorf("audit row of the retag: %q, %v", after, err)
 	}
 }

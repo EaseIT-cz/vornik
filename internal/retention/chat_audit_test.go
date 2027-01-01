@@ -31,12 +31,15 @@ CREATE TABLE chat_audit_log (
 );
 CREATE TABLE chat_system_prompts (
     hash TEXT PRIMARY KEY,
-    body TEXT NOT NULL
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z'
 );
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,
     chat_turn_id TEXT
-);`)
+);
+CREATE TABLE data_subject_restrictions (subject_id TEXT, lifted_at TEXT);
+CREATE TABLE data_subject_links (subject_id TEXT, table_name TEXT, row_id TEXT);`)
 	require.NoError(t, err)
 	return db
 }

@@ -13,7 +13,8 @@ import (
 // each writer's rows are scanned before they are persisted: tool_audit_log, and
 // the content stores — chat_audit_log with chat_system_prompts, step_prompts,
 // task_messages, execution_step_outcomes (its hallucination_signals),
-// memory_retrieval_audit and autonomy_evaluations (its proposed_prompt, #602).
+// memory_retrieval_audit, autonomy_evaluations (its proposed_prompt, #602) and
+// intent_verdicts (a checked call's arguments, #1691).
 //
 // MUST run after the repos exist and BEFORE any consumer captures them — the
 // same ordering constraint initLogship documents for its audit decorators. A
@@ -61,7 +62,7 @@ func (c *Container) initToolAuditRedaction() {
 	} else {
 		d, a, err := buildSecretsDetector(c.Config.Secrets)
 		if err != nil || d == nil {
-			c.Logger.Error().Err(err).Msg("secrets: redaction seams NOT scanning — detector failed to construct; tool_audit_log, chat_audit_log, chat_system_prompts, step_prompts, task_messages, execution_step_outcomes, memory_retrieval_audit and autonomy_evaluations rows may persist plaintext credentials")
+			c.Logger.Error().Err(err).Msg("secrets: redaction seams NOT scanning — detector failed to construct; tool_audit_log, chat_audit_log, chat_system_prompts, step_prompts, task_messages, execution_step_outcomes, memory_retrieval_audit, autonomy_evaluations and intent_verdicts rows may persist plaintext credentials")
 			reason = auditredact.ReasonDetectorUnavailable
 		} else {
 			detector, actions = d, a
@@ -128,7 +129,8 @@ func keepExisting(existing seamDecorator, reason auditredact.Reason) bool {
 }
 
 // wireContentSeams installs (or upgrades) the step-prompt, chat-audit,
-// task-message, step-outcome and recall-audit decorators, in every branch
+// task-message, step-outcome, recall-audit, autonomy-evaluation and
+// intent-verdict decorators, in every branch
 // (§9.2.1).
 func (c *Container) wireContentSeams(reason auditredact.Reason, detector secrets.Detector) {
 	c.wireStepPromptSeam(reason, detector)
@@ -137,6 +139,7 @@ func (c *Container) wireContentSeams(reason auditredact.Reason, detector secrets
 	c.wireStepOutcomeSeam(reason, detector)
 	c.wireRetrievalAuditSeam(reason, detector)
 	c.wireAutonomyEvaluationSeam(reason, detector)
+	c.wireIntentVerdictSeam(reason, detector)
 }
 
 // wireRetrievalAuditSeam installs (or upgrades) the decorator over
@@ -187,6 +190,31 @@ func (c *Container) wireAutonomyEvaluationSeam(reason auditredact.Reason, detect
 	}
 	ae.SetMetrics(c.auditRedactMetrics)
 	c.repos.AutonomyEvaluations = ae
+}
+
+// wireIntentVerdictSeam installs (or upgrades) the decorator over
+// intent_verdicts, which stores the arguments of every checked chat tool call
+// (chat-audit retention and redaction design, amendment 2026-12-30, GitHub
+// #1691).
+func (c *Container) wireIntentVerdictSeam(reason auditredact.Reason, detector secrets.Detector) {
+	base := c.repos.IntentVerdicts
+	if base == nil {
+		return
+	}
+	if existing, ok := base.(*auditredact.IntentVerdicts); ok {
+		if keepExisting(existing, reason) {
+			return
+		}
+		base = existing.Inner()
+	}
+	var iv *auditredact.IntentVerdicts
+	if reason == auditredact.ReasonNone {
+		iv = auditredact.NewIntentVerdicts(base, detector, c.repos.SecretRedaction, &c.Logger)
+	} else {
+		iv = auditredact.NewIntentVerdictsBypassed(base, reason, &c.Logger)
+	}
+	iv.SetMetrics(c.auditRedactMetrics)
+	c.repos.IntentVerdicts = iv
 }
 
 // wireStepOutcomeSeam installs (or upgrades) the decorator over
@@ -329,6 +357,7 @@ func (c *Container) redactionSeamsState() (auditredact.Reason, []string) {
 		{auditredact.StoreExecutionStepOutcomes, c.repos.StepOutcomes != nil, asSeam(c.repos.StepOutcomes)},
 		{auditredact.StoreMemoryRetrievalAudit, c.repos.MemoryRetrievalAudit != nil, asSeam(c.repos.MemoryRetrievalAudit)},
 		{auditredact.StoreAutonomyEvaluations, c.repos.AutonomyEvaluations != nil, asSeam(c.repos.AutonomyEvaluations)},
+		{auditredact.StoreIntentVerdicts, c.repos.IntentVerdicts != nil, asSeam(c.repos.IntentVerdicts)},
 	}
 	worst := auditredact.ReasonNone
 	var stores []string

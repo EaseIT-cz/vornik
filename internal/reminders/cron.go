@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/cronexpr"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // cronParser is the package-scope parser for the 5-field
@@ -73,4 +74,22 @@ func NextFireAt(expr string, after time.Time) (time.Time, error) {
 			ErrInvalidCron, expr, after.UTC().Format(time.RFC3339))
 	}
 	return next.UTC(), nil
+}
+
+// ErrTimePassed means that a one-shot reminder's time went by while it was paused.
+var ErrTimePassed = errors.New("its time passed while it was paused; create a new reminder")
+
+// ResumeAt is when a paused reminder fires after it is resumed: a recurring one
+// at the next occurrence of its rule, a one-shot one at its own time. The API,
+// the console and the chat tool all call it. They refused every one-shot
+// reminder, which they had let the person pause, so that it could only be
+// deleted (GitHub #1541).
+func ResumeAt(rem *persistence.Reminder, now time.Time) (time.Time, error) {
+	if rem.CronExpr != "" {
+		return NextFireAt(rem.CronExpr, now)
+	}
+	if !rem.FireAt.After(now) {
+		return time.Time{}, ErrTimePassed
+	}
+	return rem.FireAt.UTC(), nil
 }

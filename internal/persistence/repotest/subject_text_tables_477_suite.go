@@ -13,7 +13,7 @@ import (
 // driver (GitHub #477).
 type TextTableSeeder interface {
 	// SeedChatTurn writes a chat_audit_log row.
-	SeedChatTurn(ctx context.Context, id, projectID, userMessage, response string, at time.Time) error
+	SeedChatTurn(ctx context.Context, id, projectID, userMessage, response, toolCalls string, at time.Time) error
 	// SeedTaskMessage writes a task_messages row and the task it belongs to.
 	SeedTaskMessage(ctx context.Context, id, projectID, content string, at time.Time) error
 	// Link links subjectID to (table, rowID) with the given source,
@@ -86,17 +86,21 @@ func seedTextTables(ctx context.Context, t *testing.T, seed TextTableSeeder) tex
 	base := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	at := func(i int) time.Time { return base.Add(time.Duration(i) * time.Minute) }
 	marker := f.marker
-	chats := []struct{ key, project, user, resp string }{
-		{"chatUser", projA, "I met " + strings.ToUpper(marker) + " today", "noted"},
-		{"chatResp", projA, "who called?", "It was " + marker + "."},
-		{"chatNone", projA, "nothing", "nothing"},
-		{"chatRestr", projA, "restricted " + marker, ""},
-		{"chatB", projB, marker + " in another project", ""},
-		{"chatWild", projA, "literal 100%_" + marker, ""},
+	chats := []struct{ key, project, user, resp, calls string }{
+		{"chatUser", projA, "I met " + strings.ToUpper(marker) + " today", "noted", "[]"},
+		{"chatResp", projA, "who called?", "It was " + marker + ".", "[]"},
+		{"chatNone", projA, "nothing", "nothing", "[]"},
+		{"chatRestr", projA, "restricted " + marker, "", "[]"},
+		{"chatB", projB, marker + " in another project", "", "[]"},
+		{"chatWild", projA, "literal 100%_" + marker, "", "[]"},
+		// GitHub #1399: named only in what the assistant passed to a tool, the
+		// second time with the letters escaped, as some models write them.
+		{"chatCall", projA, "remember it", "done", `[{"name":"remember","arguments":"{\"content\":\"call ` + marker + `\"}"}]`},
+		{"chatEsc", projA, "remember it", "done", `[{"name":"remember","arguments":"{\"content\":\"call Zo\\u00eb ` + marker + `\"}"}]`},
 	}
 	for i, c := range chats {
 		f.ids[c.key] = uniqueID(c.key)
-		if err := seed.SeedChatTurn(ctx, f.ids[c.key], c.project, c.user, c.resp, at(i)); err != nil {
+		if err := seed.SeedChatTurn(ctx, f.ids[c.key], c.project, c.user, c.resp, c.calls, at(i)); err != nil {
 			t.Fatalf("seed %s: %v", c.key, err)
 		}
 	}
@@ -134,7 +138,7 @@ func seedTextTables(ctx context.Context, t *testing.T, seed TextTableSeeder) tex
 func checkChatMentions(t *testing.T, find func(persistence.SubjectTextQuery) map[string]persistence.SubjectTextMention, f textTablesFixture) {
 	t.Helper()
 	chat := find(persistence.SubjectTextQuery{Table: persistence.TextTableChatAuditLog, Term: f.marker, Limit: 50})
-	for _, k := range []string{"chatUser", "chatResp", "chatB", "chatWild"} {
+	for _, k := range []string{"chatUser", "chatResp", "chatB", "chatWild", "chatCall", "chatEsc"} {
 		if _, ok := chat[f.ids[k]]; !ok {
 			t.Errorf("chat search missed %s", k)
 		}
@@ -146,6 +150,10 @@ func checkChatMentions(t *testing.T, find func(persistence.SubjectTextQuery) map
 	}
 	if m := chat[f.ids["chatResp"]]; !strings.Contains(m.Content, f.marker) {
 		t.Errorf("a match in the response column must carry the response as its text, got %q", m.Content)
+	}
+	esc := find(persistence.SubjectTextQuery{Table: persistence.TextTableChatAuditLog, Term: "Zoë " + f.marker, Limit: 50})
+	if m, ok := esc[f.ids["chatEsc"]]; !ok || len(esc) != 1 || !strings.Contains(m.Content, "Zoë "+f.marker) {
+		t.Errorf("a name with escaped letters in a tool call: %+v", esc)
 	}
 	if m := chat[f.ids["chatUser"]]; m.LinkedHereSource != "operator_asserted" || m.OtherSubjects != 1 || m.ProjectID != f.projA {
 		t.Errorf("chat link columns %+v", m)

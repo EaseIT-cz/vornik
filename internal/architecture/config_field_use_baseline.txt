@@ -1,0 +1,61 @@
+# Settings that TestEverySettingIsUsed_1472 finds no use for, each with the reason
+# it stays. The list only gets shorter: a new setting must be used.
+config.yaml a2a.peers[].insecure_http # the load check reads it: it decides whether an http address is accepted
+config.yaml auth.providers.github.client_secret_file # the loader reads the file it names into the secret beside it
+config.yaml bench.learning.trigger.every # no effect today; its description says so (#1472)
+config.yaml bench.learning.trigger.min_samples # read by vornikctl, which runs the bench trigger
+config.yaml bench.learning.trigger.threshold # read by vornikctl, which runs the bench trigger
+config.yaml doctor.thresholds.cost_attribution_fraction # the doctor is its only user
+config.yaml doctor.thresholds.cost_attribution_min_total # the doctor is its only user
+config.yaml doctor.thresholds.fallback_rung_min_attempts # the doctor is its only user
+config.yaml doctor.thresholds.model_failure_rate # the doctor is its only user
+config.yaml doctor.thresholds.model_min_samples # the doctor is its only user
+config.yaml doctor.thresholds.unclassified_share # the doctor is its only user
+config.yaml doctor.thresholds.unclassified_share_window_days # the doctor is its only user
+config.yaml gateway.token_file # the loader reads the file it names into the secret beside it
+config.yaml github_app_registration.html_url # shown on the GitHub App page
+config.yaml github_app_registrations[].html_url # shown on the GitHub App page
+config.yaml hosting.previous_admin_api_key # the key rotation reads it from the file by its path
+config.yaml identity.enabled # no effect; its description says so (#1472)
+config.yaml identity.link_code_rate_per_hour # no effect; its description says so (#1472)
+config.yaml instinct.consumers.architect_priors # no effect today; its description says so (#1472)
+config.yaml logging.format # no effect today; its description says so (#1472)
+config.yaml runtime.warm_pool.idle_timeout # no effect since 2027.1.0; its description says so (#1362)
+config.yaml runtime.warm_pool.max_per_role # no effect since 2027.1.0; its description says so (#1362)
+config.yaml scheduler.speed_aware_timeouts.min_samples # no effect today; its description says so (#1472)
+config.yaml scheduler.speed_aware_timeouts.window # no effect today; its description says so (#1472)
+config.yaml trading.auth.secret_file # the loader reads the file it names into the secret beside it
+config.yaml workspace_ingest.enabled # not built yet; the description of workspace_ingest.enabled says so
+config.yaml workspace_ingest.sources[].id # not built yet; the description of workspace_ingest.enabled says so
+config.yaml workspace_ingest.sources[].kind # not built yet; the description of workspace_ingest.enabled says so
+config.yaml workspace_ingest.sources[].mime_types # not built yet; the description of workspace_ingest.enabled says so
+config.yaml workspace_ingest.sources[].recursive # not built yet; the description of workspace_ingest.enabled says so
+project assistant.model # read by the console's project assistant
+project lifecycle.archivedAt # a record of the archiving, shown in the console
+project lifecycle.archivedBy # a record of the archiving, shown in the console
+project lifecycle.reason # a record of the archiving, shown in the console
+project slack.verify_inbound_signature # no effect today; its description says so (#1472)
+project trading.regime.max_staleness_days # no effect today; the trading feature is frozen (#1472)
+project voice.stt.binary_path # no effect today; its description says so (#1472)
+project voice.stt.ffmpeg_path # no effect today; its description says so (#1472)
+project voice.stt.language_hint # no effect today; its description says so (#1472)
+project voice.stt.model # no effect today; its description says so (#1472)
+project voice.stt.provider # no effect today; its description says so (#1472)
+project voice.tts.binary_path # no effect today; its description says so (#1472)
+project voice.tts.ffmpeg_path # no effect today; its description says so (#1472)
+project voice.tts.max_text_runes # no effect today; its description says so (#1472)
+project voice.tts.provider # no effect today; its description says so (#1472)
+project voice.tts.speed # no effect today; its description says so (#1472)
+project voice.tts.voice # no effect today; its description says so (#1472)
+swarm copied_from # a record of where the copy came from, shown in the console
+swarm roles[].count # no effect today; its description says so (#1472)
+swarm roles[].permissions.maxDelegations # no effect; its description says so
+swarm roles[].requiredModalities # the load check reads it: the role's model must have them
+swarm roles[].runtime.cpu # recorded, not applied; its description says so (#1467)
+swarm roles[].runtime.memory # recorded, not applied; its description says so (#1467)
+swarm roles[].runtimePolicy # one value is left; the load check reads it
+workflow broker.proposes[].batch # the load check reads it; the staging recognises a list by the tool
+workflow copied_from # a record of where the copy came from, shown in the console
+workflow proposes[].batch # the load check reads it; the staging recognises a list by the tool
+workflow steps[].retry.backoff # one value is implemented; the load check refuses others
+config.yaml runtime.project_workspace_shared # only the doctor reads it (project_folders_shared, #1543), and its description says so

@@ -168,6 +168,19 @@ func TestTranscript_JSONColumnsAreWalkedAndVerified(t *testing.T) {
 	}
 }
 
+// Some models escape the letters of a tool call's arguments, which are JSON
+// inside a string: "Zo\\u00eb" is Zoë and goes too (GitHub #1399).
+func TestTranscript_EscapedLettersInAToolCallAreMasked(t *testing.T) {
+	const call = `[{"name":"remember","arguments":"{\"content\":\"call Zo\\u00eb Quill\"}"}]`
+	masked, err := maskJSON(call, []string{"Zoë Quill"})
+	if err != nil || strings.Contains(masked, "Quill") || !strings.Contains(masked, maskToken) {
+		t.Fatalf("masked = %s, %v", masked, err)
+	}
+	if verifyJSONStrings(call, []string{"Zoë Quill"}) == nil {
+		t.Fatal("the check does not see the name behind the escape")
+	}
+}
+
 func TestTranscript_MetadataThatIsNotJSONIsDeferred(t *testing.T) {
 	f := newFakeTranscripts()
 	f.turns["m3"] = message("m3", "bob", "x", str(`{"to": "anna.novak@mail.test"} trailing`))

@@ -36,16 +36,19 @@ type Metrics struct {
 	// split by traffic class.
 	CacheCreationTokensTotal *prometheus.CounterVec
 	CacheReadTokensTotal     *prometheus.CounterVec
-	// CacheHitRatio is the cumulative cache-read share of cacheable
-	// input tokens (read / (read + creation)) for a (model, role)
-	// pair, set as a gauge from running totals. A ratio near 1.0 means
-	// the prompt prefix is being reused efficiently; a collapse toward
-	// 0 flags a cache-busting prompt change.
+	// CacheHitRatio is the share of all input tokens read from the cache,
+	// read / (plain input + creation + read), for a (model, role) pair, set
+	// as a gauge from running totals: the spend page's formula (GitHub
+	// #1330). A collapse toward 0 flags a cache-busting prompt change.
 	CacheHitRatio *prometheus.GaugeVec
 	// CacheDollarsSavedTotal accumulates the USD value of serving input
 	// tokens from cache instead of at full input rate, per (model,
 	// role). Computed from the pricing table at observation time.
 	CacheDollarsSavedTotal *prometheus.CounterVec
+	// CacheWriteSurchargeDollarsTotal is what cache writes cost above plain
+	// input. A counter cannot fall, so it stands beside the savings instead
+	// of being subtracted from them.
+	CacheWriteSurchargeDollarsTotal *prometheus.CounterVec
 
 	// SubscriptionTokenRefreshTotal counts OAuth token-refresh
 	// outcomes for the subscription providers (2026-06-07 review:
@@ -76,8 +79,8 @@ type Metrics struct {
 	// model (LLD 2026-07-11-model-health §5.3d).
 	OptionalWorkRefused *prometheus.CounterVec
 	// ReasoningRequests counts requests that carried a reasoning level on
-	// the OpenAI-compatible routes, by what happened (GitHub #869): sent or
-	// refused. Other routes are not counted; the reasoning table declares
+	// the OpenAI-compatible routes, by what happened (GitHub #869): sent,
+	// approximated (a lower level, #1259), refused or learned (#1015). Other routes are not counted; the reasoning table declares
 	// what they do.
 	ReasoningRequests *prometheus.CounterVec
 	// ModelFallbackTotal counts router-level non-swarm model fallbacks (the
@@ -125,12 +128,18 @@ func (m *Metrics) RecordModelFallback(primaryModel, fallbackModel string) {
 	m.ModelFallbackTotal.WithLabelValues(primaryModel, fallbackModel).Inc()
 }
 
-// cacheRatioState tracks the running read/creation token totals per
+// cacheRatioState tracks the running read and whole-input token totals per
 // (model, role) so CacheHitRatio can be recomputed on each observation
 // without re-scraping. Guarded by cacheRatioMu.
 type cacheRatioState struct {
-	read     float64
-	creation float64
+	read, input float64
+}
+
+// CacheUsage is what one recorded call adds to the prompt-cache figures. The
+// three token counts are disjoint; Prompt is plain input.
+type CacheUsage struct {
+	Prompt, Creation, Read int64
+	SavedUSD, SurchargeUSD float64
 }
 
 // NewMetrics creates and registers chat metrics.
@@ -202,13 +211,19 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 			Namespace: "vornik",
 			Subsystem: "chat",
 			Name:      "cache_hit_ratio",
-			Help:      "Cumulative cache-read share of cacheable input tokens (read/(read+creation)), by model and role.",
+			Help:      "Share of all input tokens read from the provider prompt cache since the daemon started, read/(plain input+creation+read), by model and role.",
 		}, []string{"model", "role"}),
 		CacheDollarsSavedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "vornik",
 			Subsystem: "chat",
 			Name:      "cache_dollars_saved_total",
-			Help:      "Cumulative USD saved by serving input tokens from cache instead of at full input rate, by model and role.",
+			Help:      "Cumulative USD saved by serving input tokens from cache instead of at full input rate, by model and role. Subtract cache_write_surcharge_dollars_total for the net saving.",
+		}, []string{"model", "role"}),
+		CacheWriteSurchargeDollarsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "vornik",
+			Subsystem: "chat",
+			Name:      "cache_write_surcharge_dollars_total",
+			Help:      "Cumulative USD that writing input tokens to the provider prompt cache cost above the plain input rate, by model and role.",
 		}, []string{"model", "role"}),
 		ModelHealthState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "vornik",
@@ -238,7 +253,7 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 			Namespace: "vornik",
 			Subsystem: "chat",
 			Name:      "reasoning_requests_total",
-			Help:      "Requests that carried a reasoning level, per (model, requested, applied), counted on the OpenAI-compatible routes (http, openrouter, ollama_cloud, vertex): applied = sent | refused.",
+			Help:      "Requests that carried a reasoning level, per (model, requested, applied), counted on the OpenAI-compatible routes (http, openrouter, ollama_cloud, vertex): applied = sent | approximated (a lower level) | refused | learned.",
 		}, []string{"model", "requested", "applied"}),
 		ModelFallbackTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "vornik",
@@ -272,7 +287,7 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		m.RequestsTotal, m.RequestDuration, m.TokensUsed, m.ErrorsTotal,
 		m.QueueDepth, m.QueueInFlight, m.QueueWaitSeconds, m.QueueCallsTotal,
 		m.CacheCreationTokensTotal, m.CacheReadTokensTotal,
-		m.CacheHitRatio, m.CacheDollarsSavedTotal,
+		m.CacheHitRatio, m.CacheDollarsSavedTotal, m.CacheWriteSurchargeDollarsTotal,
 		m.SubscriptionTokenRefreshTotal,
 		m.ModelHealthState, m.ModelHealthTrips, m.BestEffortDeadlines, m.OptionalWorkRefused, m.ReasoningRequests, m.ModelFallbackTotal,
 		m.CallsAbandonedTotal, m.AbandonedCallsInFlight,
@@ -283,12 +298,13 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 // ObserveCacheUsage records one chat call's prompt-cache token usage:
 // it adds the creation/read token counts to their counters (labelled
 // model/role/source), recomputes the running cache-hit ratio gauge for
-// the (model, role) pair, and adds dollarsSaved to the savings counter.
+// the (model, role) pair, and adds the dollars to their counters. A call
+// that used no cache still counts in the ratio.
 //
 // Nil-safe: the api chat-proxy / llm-usage handler call this on every
 // recorded usage row, including in deployments / tests where chat
 // metrics were never wired.
-func (m *Metrics) ObserveCacheUsage(model, role, source string, creationTokens, readTokens int64, dollarsSaved float64) {
+func (m *Metrics) ObserveCacheUsage(model, role, source string, u CacheUsage) {
 	if m == nil {
 		return
 	}
@@ -301,20 +317,23 @@ func (m *Metrics) ObserveCacheUsage(model, role, source string, creationTokens, 
 	if source == "" {
 		source = "unknown"
 	}
-	if m.CacheCreationTokensTotal != nil && creationTokens > 0 {
-		m.CacheCreationTokensTotal.WithLabelValues(model, role, source).Add(float64(creationTokens))
+	if m.CacheCreationTokensTotal != nil && u.Creation > 0 {
+		m.CacheCreationTokensTotal.WithLabelValues(model, role, source).Add(float64(u.Creation))
 	}
-	if m.CacheReadTokensTotal != nil && readTokens > 0 {
-		m.CacheReadTokensTotal.WithLabelValues(model, role, source).Add(float64(readTokens))
+	if m.CacheReadTokensTotal != nil && u.Read > 0 {
+		m.CacheReadTokensTotal.WithLabelValues(model, role, source).Add(float64(u.Read))
 	}
-	if m.CacheDollarsSavedTotal != nil && dollarsSaved > 0 {
-		m.CacheDollarsSavedTotal.WithLabelValues(model, role).Add(dollarsSaved)
+	if m.CacheDollarsSavedTotal != nil && u.SavedUSD > 0 {
+		m.CacheDollarsSavedTotal.WithLabelValues(model, role).Add(u.SavedUSD)
+	}
+	if m.CacheWriteSurchargeDollarsTotal != nil && u.SurchargeUSD > 0 {
+		m.CacheWriteSurchargeDollarsTotal.WithLabelValues(model, role).Add(u.SurchargeUSD)
 	}
 	// Recompute the (model, role) hit ratio from running totals. The
 	// gauge is a ratio, not a cumulative sum, so it can't be derived
 	// from the counters alone without a PromQL rate() — we keep the
 	// running totals here so the panel reads a stable lifetime ratio.
-	if m.CacheHitRatio != nil && (creationTokens > 0 || readTokens > 0) {
+	if input := u.Prompt + u.Creation + u.Read; m.CacheHitRatio != nil && input > 0 {
 		key := model + "\x00" + role
 		m.cacheRatioMu.Lock()
 		st := m.cacheRatioState[key]
@@ -322,13 +341,9 @@ func (m *Metrics) ObserveCacheUsage(model, role, source string, creationTokens, 
 			st = &cacheRatioState{}
 			m.cacheRatioState[key] = st
 		}
-		st.creation += float64(creationTokens)
-		st.read += float64(readTokens)
-		denom := st.read + st.creation
-		var ratio float64
-		if denom > 0 {
-			ratio = st.read / denom
-		}
+		st.input += float64(input)
+		st.read += float64(u.Read)
+		ratio := st.read / st.input
 		m.cacheRatioMu.Unlock()
 		m.CacheHitRatio.WithLabelValues(model, role).Set(ratio)
 	}

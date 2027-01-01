@@ -6,6 +6,7 @@
 package telegram
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -42,44 +43,48 @@ func newGatedTestBot(t *testing.T, cfg BotConfig) *Bot {
 	return bot
 }
 
-// TestAllowedProjectsForUser_NoAllowlistReturnsNil — when no
-// allowlist is configured (dev / fully-trusted) the helper
-// returns nil so downstream code skips the per-tool check.
-func TestAllowedProjectsForUser_NoAllowlistReturnsNil(t *testing.T) {
-	bot := newBareTestBot(t, BotConfig{Token: "t"})
-	if got := bot.AllowedProjectsForUser(42); got != nil {
-		t.Errorf("no allowlist: got %v, want nil", got)
+// TestAllowedProjectsForUser: "every project" is said with a "*"; an empty list
+// is none (GitHub #1412). Before, nil was "every project".
+func TestAllowedProjectsForUser(t *testing.T) {
+	users := map[int64]UserAccess{
+		1: {Allowed: true, Projects: []string{"*"}},
+		2: {Allowed: true, Projects: []string{"alpha"}},
+		3: {Allowed: true, Projects: []string{}},
+		4: {Allowed: false, Projects: []string{"*"}},
+	}
+	for name, tc := range map[string]struct {
+		cfg  BotConfig
+		user int64
+		want []string
+	}{
+		"every project":            {BotConfig{AllowedUsers: users}, 1, []string{"*"}},
+		"one project":              {BotConfig{AllowedUsers: users}, 2, []string{"alpha"}},
+		"may only chat":            {BotConfig{AllowedUsers: users}, 3, nil},
+		"denied":                   {BotConfig{AllowedUsers: users}, 4, nil},
+		"not in the list":          {BotConfig{AllowedUsers: users}, 99, nil},
+		"no list, open to all":     {BotConfig{AllowUnlistedUsers: true}, 42, []string{"*"}},
+		"no list, not open to all": {BotConfig{}, 42, nil},
+	} {
+		tc.cfg.Token = "t"
+		if got := newGatedTestBot(t, tc.cfg).AllowedProjectsForUser(tc.user); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
-// TestAllowedProjectsForUser_DeniedUserReturnsEmpty — a user in
-// the map but with Allowed=false gets an empty non-nil slice
-// (rejected structurally). Belt-and-suspenders behind IsAllowed.
-func TestAllowedProjectsForUser_DeniedUserReturnsEmpty(t *testing.T) {
-	bot := newBareTestBot(t, BotConfig{
-		Token: "t",
-		AllowedUsers: map[int64]UserAccess{
-			42: {Allowed: false},
-		},
-	})
-	got := bot.AllowedProjectsForUser(42)
-	if got == nil || len(got) != 0 {
-		t.Errorf("denied user: got %v, want empty non-nil slice", got)
-	}
-}
-
-// TestAllowedProjectsForUser_WildcardReturnsNil — Projects=["*"]
-// is the "any project" sentinel and again returns nil so the
-// caller skips the check.
-func TestAllowedProjectsForUser_WildcardReturnsNil(t *testing.T) {
-	bot := newBareTestBot(t, BotConfig{
-		Token: "t",
-		AllowedUsers: map[int64]UserAccess{
-			42: {Allowed: true, Projects: []string{"*"}},
-		},
-	})
-	if got := bot.AllowedProjectsForUser(42); got != nil {
-		t.Errorf("wildcard user: got %v, want nil", got)
+// TestNoProject1412_ACommandSaysWhy: a person whose entry is an empty list may
+// chat; /start and /project answer with one sentence instead of a picker with
+// every project's name (GitHub #1412).
+func TestNoProject1412_ACommandSaysWhy(t *testing.T) {
+	bot := newGatedTestBot(t, BotConfig{Token: "t", AllowedUsers: map[int64]UserAccess{7: {Allowed: true, Projects: []string{}}}})
+	bot.registry = oneProjectRegistry(t)
+	for name, got := range map[string]string{
+		"/start":   handleStart(t.Context(), bot, 7, 7),
+		"/project": handleProject(t.Context(), bot, 7, 7),
+	} {
+		if got != NoProjectText {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 
@@ -101,21 +106,6 @@ func TestAllowedProjectsForUser_ScopedReturnsCopy(t *testing.T) {
 	got[0] = "MUTATED"
 	if original[0] != "alpha" {
 		t.Errorf("returned slice must be a copy; caller mutation leaked: %v", original)
-	}
-}
-
-// TestAllowedProjectsForUser_UnknownReturnsEmpty — userID not in
-// the map is treated as denied (Allowed=false default).
-func TestAllowedProjectsForUser_UnknownReturnsEmpty(t *testing.T) {
-	bot := newBareTestBot(t, BotConfig{
-		Token: "t",
-		AllowedUsers: map[int64]UserAccess{
-			42: {Allowed: true, Projects: []string{"alpha"}},
-		},
-	})
-	got := bot.AllowedProjectsForUser(99)
-	if got == nil || len(got) != 0 {
-		t.Errorf("unknown user: got %v, want empty non-nil slice", got)
 	}
 }
 

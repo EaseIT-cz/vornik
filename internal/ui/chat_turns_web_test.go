@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/conversation"
 	"vornik.io/vornik/internal/dispatcher"
@@ -363,7 +364,10 @@ func TestChatTurn_PanicMarksFailed_WebChat(t *testing.T) {
 	s.longWork = func() (func(), bool) { held.Add(1); return func() { held.Add(-1) }, true }
 	_, turn := startTurn(t, s, "c1", "boom")
 	p := pollUntil(t, s, turn, "failed")
-	assert.Equal(t, "Something went wrong.", p.Error)
+	// The receiver turns the panic into the turn's error, so the page says what
+	// the other channels say (GitHub #1635); never the panic's own text.
+	assert.Contains(t, p.Error, "a fault in Vornik ended this chat turn")
+	assert.NotContains(t, p.Error, "goroutine", "the stack is for the log")
 	assert.Equal(t, int32(0), held.Load(), "the gate count is released")
 }
 
@@ -567,4 +571,15 @@ func TestChatTurn_TellsTheDispatcherItCannotReportBack_WebChat(t *testing.T) {
 	defer stub.mu.Unlock()
 	require.Len(t, stub.captured, 1)
 	assert.True(t, stub.captured[0].NoLaterDelivery)
+}
+
+// GitHub #1398: who a web chat turn is recorded for. A key wins over a session,
+// and an installation key names no person.
+func TestChatAuditUser(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	keyed := r.WithContext(api.ContextWithAPIKeyIDForTesting(r.Context(), "k1"))
+	assert.Equal(t, "api_key:k1", chatAuditUser(keyed, ""))
+	assert.Equal(t, "user:u1", chatAuditUser(r, "user:u1"))
+	assert.Empty(t, chatAuditUser(r, "system:static_key:abc"))
+	assert.Empty(t, chatAuditUser(r, ""))
 }

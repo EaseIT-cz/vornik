@@ -55,7 +55,7 @@ func installMorningBriefBothKeys(t *testing.T, f *agentAdminFixture) {
 		if err != nil {
 			t.Fatalf("%s: %v", cred, err)
 		}
-		if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+		if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 			t.Fatal(err)
 		}
 		f.svc.bg.Wait() // mail's listing files first: the order is fixed
@@ -144,7 +144,7 @@ func TestAgentAdmin_WaitingOnOwnToolsApprovalIsNotAskedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *req, req.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

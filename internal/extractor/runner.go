@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/safepath"
 )
@@ -107,6 +108,17 @@ type Runner struct {
 	// vornik_extraction_duration_seconds / vornik_extracted_documents_total
 	// series. Nil = no emission (every call site is nil-safe).
 	Metrics *Metrics
+
+	// Logger names a folder that stays on the disk without a record. Nil = no
+	// logging.
+	Logger *zerolog.Logger
+}
+
+func (r *Runner) warn() *zerolog.Event {
+	if r.Logger == nil {
+		return nil // a nil event does nothing
+	}
+	return r.Logger.Warn()
 }
 
 // Run executes the extractor over a source artifact and persists
@@ -198,6 +210,14 @@ func (r *Runner) Run(ctx context.Context, projectID, sourceArtifactID string, ex
 	if err != nil {
 		return nil, fmt.Errorf("runner: build storage dir: %w", err)
 	}
+	// No row will name the folder of a failed run, so it goes at once: an erasure
+	// finds text by its row (GitHub #1435).
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(storageDir)
+		}
+	}()
 	if err := os.MkdirAll(filepath.Join(storageDir, "sections"), 0o700); err != nil {
 		return nil, fmt.Errorf("runner: mkdir storage: %w", err)
 	}
@@ -242,15 +262,65 @@ func (r *Runner) Run(ctx context.Context, projectID, sourceArtifactID string, ex
 		Status:               persistence.ExtractedDocumentStatusOK,
 		ExtractedAt:          clock(),
 	}
+	previous, err := r.Repo.GetByArtifact(ctx, sourceArtifactID)
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return nil, fmt.Errorf("runner: read the earlier extraction: %w", err)
+	}
 	if err := r.Repo.Upsert(ctx, row); err != nil {
-		// Persistence failed — we already wrote files to disk. Leave
-		// them; the next Upsert attempt (manual or via re-run) will
-		// reuse the same on-disk layout because the path is keyed on
-		// docID, and the failed attempt will be GC'd by the orphan
-		// sweep (future retention work).
-		return nil, fmt.Errorf("runner: upsert row: %w", err)
+		// The answer can be lost after the row was written. The folder goes only
+		// when the stored row does not name it.
+		stored, readErr := r.rowAfterFailedWrite(ctx, sourceArtifactID)
+		switch {
+		case readErr != nil:
+			keep = true
+			r.warn().Err(readErr).Str("path", storageDir).
+				Msg("extractor: cannot tell whether the record of this extraction was written; its folder stays, and may have no record")
+			return nil, fmt.Errorf("runner: upsert row: %w", err)
+		case stored == nil || stored.StoragePath != storageDir:
+			return nil, fmt.Errorf("runner: upsert row: %w", err)
+		}
+		row = stored
+	}
+	keep = true
+	if err := removeReplaced(previous, row, filepath.Dir(storageDir)); err != nil {
+		// The extraction has succeeded: a leftover does not fail it.
+		r.warn().Err(err).Str("path", previous.StoragePath).
+			Msg("extractor: the text was extracted again, and the folder of the earlier extraction stays without a record")
 	}
 	return row, nil
+}
+
+// rowAfterFailedWrite reads the row of the file, also when the caller's context
+// has ended: that can be why the write failed. No row is nil without an error.
+func (r *Runner) rowAfterFailedWrite(ctx context.Context, sourceArtifactID string) (*persistence.ExtractedDocument, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	row, err := r.Repo.GetByArtifact(ctx, sourceArtifactID)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return nil, nil
+	}
+	return row, err
+}
+
+// removeReplaced removes the folder of the extraction that now has its row
+// replaced: the row moved to the new folder, so nothing else names the old one
+// (GitHub #1435). GetByArtifact returns the newest extraction of the file; when
+// another extractor or version wrote after the one replaced, its folder stays.
+// Only a folder directly in the project's own extracted/ is removed: the path
+// comes from the database.
+func removeReplaced(old, row *persistence.ExtractedDocument, extracted string) error {
+	if old == nil || old.ExtractorName != row.ExtractorName || old.ExtractorVersion != row.ExtractorVersion ||
+		old.StoragePath == "" || filepath.Clean(old.StoragePath) == filepath.Clean(row.StoragePath) {
+		return nil
+	}
+	if _, err := os.Lstat(old.StoragePath); errors.Is(err, os.ErrNotExist) {
+		return nil // moved with the artifact folder, or erased
+	}
+	name, err := safepath.CleanPathComponent(filepath.Base(old.StoragePath))
+	if err != nil || filepath.Join(extracted, name) != filepath.Clean(old.StoragePath) {
+		return fmt.Errorf("the folder is not in %s", extracted)
+	}
+	return os.RemoveAll(filepath.Join(extracted, name))
 }
 
 // extractionLockKey builds the per-target serialization key. The

@@ -31,14 +31,15 @@ func (r *Repository) ListChunkIDsByFailedProducer(ctx context.Context, projectID
 	if projectID == "" {
 		return nil, fmt.Errorf("memory repo: project id required")
 	}
-	const q = `
+	q := `
 SELECT c.id
 FROM project_memory_chunks c
 JOIN artifacts a ON c.artifact_id = a.id
 JOIN executions e ON a.execution_id = e.id
 WHERE c.project_id = $1
   AND c.task_id <> ''
-  AND e.status IN ('FAILED', 'CANCELLED')`
+  AND e.status IN ('FAILED', 'CANCELLED')
+  AND ` + persistence.ChunkNotRestrictedSQL("c.id")
 	rows, err := r.db.QueryContext(ctx, q, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("memory repo: list failed-producer chunks: %w", err)
@@ -56,27 +57,6 @@ WHERE c.project_id = $1
 		return nil, fmt.Errorf("memory repo: iterate failed-producer chunks: %w", err)
 	}
 	return ids, nil
-}
-
-// operatorCorrectionRow is the narrow shape insertOperatorCorrection
-// accepts. Kept private — the public surface (Corrector) builds the
-// row from its own inputs; outside callers should go through
-// Corrector.InsertCorrection rather than poking the repo directly.
-type operatorCorrectionRow struct {
-	ID          string
-	ProjectID   string
-	SourceName  string
-	Content     string
-	ContentHash string
-	// RepoScope partitions the correction within the project's
-	// RAG (migration 75). Empty = legacy NULL-scoped (matches
-	// pre-fix behaviour: visible in lenient-scope searches,
-	// invisible in strict-scope searches). Callers that know the
-	// active scope should pass it so the correction surfaces under
-	// the right repo bucket. Added 2026-05-29 to close the gap
-	// where operator corrections were always NULL-scoped + thus
-	// unreachable under strict-scope filtering.
-	RepoScope string
 }
 
 // Refute routes: which entry point refuted a chunk, recorded on
@@ -174,10 +154,10 @@ func isForgetRoute(route string) bool {
 }
 
 // ProducerRoleOperatorCorrection is the producer_role an operator
-// correction carries. It is reserved: insertOperatorCorrection is its only
-// writer, and PatchPolicyByArtifact refuses it, so a claim refute can trust
-// it to mean "the operator's own correction" (GitHub #436, design 22
-// "Amendment 2026-10-21 (#436)").
+// correction carries. It is reserved: nothing writes it since GitHub #1703
+// (a chat's memory_correct did, with a model's words), and
+// PatchPolicyByArtifact refuses it. Stored rows keep their protection from a
+// claim refute (GitHub #436, design 22 "Amendment 2026-10-21 (#436)").
 const ProducerRoleOperatorCorrection = "operator_correction"
 
 // ErrReservedProducerRole is returned when an ingest tries to stamp the
@@ -205,16 +185,20 @@ func isProvenanceVerified(f claimChunkFacts) bool {
 // correction's synthetic artifact carries (GenerateID's "<prefix>_").
 const companionCorrectionArtifactLike = CompanionCorrectionArtifactPrefix + "_"
 
+// chatCorrectionArtifactLike is the same for a correction from a chat.
+const chatCorrectionArtifactLike = ChatCorrectionArtifactPrefix + "_"
+
 // isProtectedCorrection reports whether a chunk is a correction a claim
-// refute must never refute: an operator correction
-// (insertOperatorCorrection), or a companion memory_correct correction (a
-// companion producer role on a daemon-minted correction artifact). The
+// refute must never refute: an operator correction (rows stored before
+// GitHub #1703), or a correction from a companion or a chat (that producer
+// role on a daemon-minted correction artifact). The
 // claim UPDATE in markRefutedByClaim carries the same predicate in SQL.
 func isProtectedCorrection(f claimChunkFacts) bool {
 	if f.ProducerRole == ProducerRoleOperatorCorrection {
 		return true
 	}
-	return strings.HasPrefix(f.ProducerRole, "companion:") && strings.HasPrefix(f.ArtifactID, companionCorrectionArtifactLike)
+	return (strings.HasPrefix(f.ProducerRole, "companion:") && strings.HasPrefix(f.ArtifactID, companionCorrectionArtifactLike)) ||
+		(strings.HasPrefix(f.ProducerRole, "chat:") && strings.HasPrefix(f.ArtifactID, chatCorrectionArtifactLike))
 }
 
 // claimRefuteFacts returns producer_role and validation_status for the
@@ -290,6 +274,8 @@ func (r *Repository) markRefutedByClaim(ctx context.Context, projectID string, c
 		  AND COALESCE(producer_role, '') <> $3
 		  AND NOT (COALESCE(producer_role, '') LIKE 'companion:%%'
 		           AND strpos(COALESCE(artifact_id, ''), $4) = 1)
+		  AND NOT (COALESCE(producer_role, '') LIKE 'chat:%%'
+		           AND strpos(COALESCE(artifact_id, ''), '`+chatCorrectionArtifactLike+`') = 1)
 		  AND NOT (validation_status = 'verified' AND `+provenanceRoleSQL("validator_role")+` AND $5 <> '')
 		  AND (validation_status NOT IN ('refuted', 'superseded')
 		       OR (validation_status = 'refuted'
@@ -344,45 +330,6 @@ func (r *Repository) ChunkPreviewByID(ctx context.Context, projectID, chunkID st
 	default:
 		return "", "", false, fmt.Errorf("memory repo: chunk preview by id: %w", err)
 	}
-}
-
-// insertOperatorCorrection writes a new chunk carrying an
-// operator's authoritative correction. The row lands as
-// validation_status='verified' (so retrieval includes it),
-// content_class='decision' (so role-based boosting treats it
-// authoritatively), and producer_role='operator_correction' (so
-// audit queries can find every operator-induced edit).
-//
-// content_hash is the dedup key on (project_id, content_hash);
-// callers prepend a timestamp header so two corrections with the
-// same body don't collide.
-func (r *Repository) insertOperatorCorrection(ctx context.Context, row *operatorCorrectionRow) error {
-	if r == nil || r.db == nil {
-		return fmt.Errorf("memory repo: not configured")
-	}
-	if row == nil || row.ID == "" || row.ProjectID == "" || row.Content == "" {
-		return fmt.Errorf("memory repo: insertOperatorCorrection: missing required fields")
-	}
-	// GitHub #389 (memory-ingest-paths.md §8.2b): the other writer of
-	// project_memory_chunks gets the same floor as UpsertChunks.
-	if err := ScanTextDamage(row.Content).Err(row.SourceName); err != nil {
-		return err
-	}
-	const q = `
-INSERT INTO project_memory_chunks
-    (id, project_id, source_name, chunk_index, content, content_hash,
-     content_class, validation_status, producer_role, confidence,
-     lifecycle_state, needs_graph_extraction, repo_scope)
-VALUES ($1, $2, $3, 0, $4, $5,
-        'decision', 'verified', 'operator_correction', 0.95,
-        'published', TRUE, $6)`
-	if _, err := r.db.ExecContext(ctx, q,
-		row.ID, row.ProjectID, row.SourceName, row.Content, row.ContentHash,
-		nullableString(row.RepoScope),
-	); err != nil {
-		return fmt.Errorf("insert operator correction: %w", err)
-	}
-	return nil
 }
 
 // ListUnverifiedChunks powers `vornikctl memory audit` — returns
@@ -490,7 +437,11 @@ func (r *EvictionResult) Count() int {
 // back — the chunk row survives so the operator can retry. If the
 // DELETE fails, the audit rows roll back too — no "we evicted X"
 // audit ghost for a chunk that's still there.
-func (r *Repository) HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string) (*EvictionResult, error) {
+//
+// A chunk under a restriction (Art 18) refuses the whole eviction with a
+// persistence.RestrictedMemoryError unless restrictedToo is set; its tombstone
+// then says so (GitHub #1494).
+func (r *Repository) HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string, restrictedToo bool) (*EvictionResult, error) {
 	if err := r.checkEvictArgs(projectID); err != nil {
 		return nil, err
 	}
@@ -537,13 +488,13 @@ func (r *Repository) HardEvict(ctx context.Context, projectID string, chunkIDs [
 		return &EvictionResult{}, nil
 	}
 
-	if err := writeEvictionAudits(ctx, tx, projectID, runID, audit, reason, evictedBy); err != nil {
+	auditedIDs, restricted, err := screenEviction(ctx, tx, audit, restrictedToo)
+	if err != nil {
 		return nil, err
 	}
 
-	auditedIDs := make([]string, 0, len(audit))
-	for _, row := range audit {
-		auditedIDs = append(auditedIDs, row.ChunkID)
+	if err := writeEvictionAudits(ctx, tx, projectID, runID, audit, restricted, reason, evictedBy); err != nil {
+		return nil, err
 	}
 
 	capturedEntities, cacheKeys, quarantined, err :=
@@ -584,6 +535,23 @@ func (r *Repository) HardEvict(ctx context.Context, projectID string, chunkIDs [
 	}
 	committed = true
 	return res, nil
+}
+
+// screenEviction returns the ids of the chunks and which of them are under a
+// restriction, or a RestrictedMemoryError when some are and nobody confirmed it.
+func screenEviction(ctx context.Context, tx *sql.Tx, audit []EvictionAuditRow, restrictedToo bool) ([]string, map[string]bool, error) {
+	ids := make([]string, 0, len(audit))
+	for _, row := range audit {
+		ids = append(ids, row.ChunkID)
+	}
+	restricted, err := persistence.NewSQLRestrictionScreen(tx).RestrictedChunks(ctx, ids)
+	if err != nil {
+		return nil, nil, fmt.Errorf("memory repo: %w", err)
+	}
+	if len(restricted) > 0 && !restrictedToo {
+		return nil, nil, &persistence.RestrictedMemoryError{Entries: len(restricted)}
+	}
+	return ids, restricted, nil
 }
 
 // snapshotChunksForEviction reads the denormalised values the audit rows carry,
@@ -725,6 +693,10 @@ func openEvictionRun(
 	ctx context.Context, tx *sql.Tx, runID, projectID string,
 	requested int, reason, evictedBy string,
 ) error {
+	// Before any other lock (GitHub #1494).
+	if err := persistence.HoldRestrictions(ctx, tx); err != nil {
+		return fmt.Errorf("memory repo: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO memory_eviction_runs
     (id, project_id, chunks_requested, reason, evicted_by)
@@ -794,7 +766,7 @@ func deleteEvictedChunks(
 // non-compliant.
 func writeEvictionAudits(
 	ctx context.Context, tx *sql.Tx, projectID, runID string,
-	audit []EvictionAuditRow, reason, evictedBy string,
+	audit []EvictionAuditRow, restricted map[string]bool, reason, evictedBy string,
 ) error {
 	const insertAudit = `
 INSERT INTO memory_eviction_audit
@@ -804,6 +776,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 	for _, row := range audit {
 		auditID := fmt.Sprintf("evict_%d_%s", time.Now().UnixNano(), row.ChunkID)
+		reason := reason
+		if restricted[row.ChunkID] {
+			reason = strings.TrimSpace(reason + " (under a restriction, GDPR Art 18; deletion confirmed)")
+		}
 		if _, err := tx.ExecContext(ctx, insertAudit,
 			auditID, projectID, row.ChunkID, row.ContentHash, row.SourceName,
 			row.ContentClass, row.ProducerRole, reason, evictedBy, runID,

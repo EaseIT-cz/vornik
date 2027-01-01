@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -26,8 +27,8 @@ type cacheCall struct {
 	dollarsSaved float64
 }
 
-func (s *stubCacheMetrics) ObserveCacheUsage(model, role, source string, creation, read int64, dollars float64) {
-	s.calls = append(s.calls, cacheCall{model, role, source, creation, read, dollars})
+func (s *stubCacheMetrics) ObserveCacheUsage(model, role, source string, u chat.CacheUsage) {
+	s.calls = append(s.calls, cacheCall{model, role, source, u.Creation, u.Read, u.SavedUSD})
 }
 
 // TestWithChatCacheMetrics_WiresAndAllowsNil — the option sets and
@@ -59,7 +60,7 @@ func TestSetChatCacheMetrics(t *testing.T) {
 func TestObserveChatCacheUsage_ForwardsRowFields(t *testing.T) {
 	m := &stubCacheMetrics{}
 	s := &Server{chatCacheMetrics: m}
-	s.observeChatCacheUsage("claude", "external_api", persistence.TaskLLMUsageSourceExternalAPI, 100, 300)
+	s.observeChatCacheUsage("claude", "external_api", persistence.TaskLLMUsageSourceExternalAPI, cacheTokens{0, 100, 300})
 	if assert.Len(t, m.calls, 1) {
 		c := m.calls[0]
 		assert.Equal(t, "claude", c.model)
@@ -81,25 +82,25 @@ func TestObserveChatCacheUsage_ComputesDollarsSavedFromPricing(t *testing.T) {
 
 	m := &stubCacheMetrics{}
 	s := &Server{chatCacheMetrics: m, pricingPath: pricingPath}
-	s.observeChatCacheUsage("claude-test", "external_api", persistence.TaskLLMUsageSourceExternalAPI, 0, 1_000_000)
+	s.observeChatCacheUsage("claude-test", "external_api", persistence.TaskLLMUsageSourceExternalAPI, cacheTokens{0, 0, 1_000_000})
 	require.Len(t, m.calls, 1)
 	// 1M read tokens at input $3 vs cache-read $0.30 (default 0.10×) → $2.70 saved.
 	assert.InDelta(t, 2.70, m.calls[0].dollarsSaved, 1e-6)
 }
 
-// TestObserveChatCacheUsage_SkipsWhenNoCacheTokensOrNoSink — a row with
-// no cache tokens or no wired sink records nothing.
-func TestObserveChatCacheUsage_SkipsWhenNoCacheTokensOrNoSink(t *testing.T) {
+// TestObserveChatCacheUsage_SkipsWhenNoTokensOrNoSink — a row with
+// no input tokens or no wired sink records nothing.
+func TestObserveChatCacheUsage_SkipsWhenNoTokensOrNoSink(t *testing.T) {
 	m := &stubCacheMetrics{}
 	s := &Server{chatCacheMetrics: m}
 
-	s.observeChatCacheUsage("m", "", "", 0, 0) // no cache tokens
+	s.observeChatCacheUsage("m", "", "", cacheTokens{}) // no input tokens
 	assert.Empty(t, m.calls)
 
 	// No sink wired: must not panic. (The old nil-row case is gone — the
 	// signature takes fields now, so "no row" is not expressible.)
 	noSink := &Server{}
 	assert.NotPanics(t, func() {
-		noSink.observeChatCacheUsage("m", "", "", 0, 5)
+		noSink.observeChatCacheUsage("m", "", "", cacheTokens{0, 0, 5})
 	})
 }

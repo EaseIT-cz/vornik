@@ -48,9 +48,20 @@ func Connect(t testing.TB, path string) *sqlite.DB {
 	if err != nil {
 		t.Fatalf("sqlitetest: %v (after %s)", err, time.Since(start).Round(time.Millisecond))
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { closeAndWait(db) })
 	logIfSlow(t, "open", path, time.Since(start))
 	return db
+}
+
+// closeAndWait closes db and waits for what still uses it. Close does not wait
+// for a connection in use, such as that of a request's late "last used" write,
+// which then puts files into a folder the test is about to remove (2026-12-24,
+// TestBareOrigin_ServesTheCompanionEndpointToOAuthClients_1181).
+func closeAndWait(db *sqlite.DB) {
+	_ = db.Close()
+	for end := time.Now().Add(10 * time.Second); db.Stats().OpenConnections > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // Memory is a migrated in-memory database (one connection): a copy of the
@@ -108,8 +119,8 @@ func connect(ctx context.Context, path string) (*sqlite.DB, error) {
 	return sqlite.Connect(ctx, sqlite.FixtureConfig(path))
 }
 
-// slowOpen is the daemon's connect bound: an open or migrate slower than it
-// would have failed the old fixtures, so it leaves a breadcrumb in the test
+// slowOpen: an open or migrate slower than it would have failed the old fixtures,
+// and the daemon until 2026-12-26 (GitHub #1441), so it leaves a breadcrumb in the test
 // log. The 2026-10-03 failures had no per-open timing; the next slow-open
 // class will (review 20261003-982d finding 4). A variable only so the test
 // can lower it.
@@ -118,6 +129,6 @@ var slowOpen = 5 * time.Second
 func logIfSlow(t testing.TB, step, path string, took time.Duration) {
 	t.Helper()
 	if took >= slowOpen {
-		t.Logf("sqlitetest: slow %s of %q: %s (the daemon's connect bound is 5s)", step, path, took.Round(time.Millisecond))
+		t.Logf("sqlitetest: slow %s of %q: %s (slow is %s and more)", step, path, took.Round(time.Millisecond), slowOpen)
 	}
 }

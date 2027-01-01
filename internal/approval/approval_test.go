@@ -59,6 +59,13 @@ func TestCheckRequest(t *testing.T) {
 	if err := CheckRequest(req(http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site"})); !errors.Is(err, ErrCrossSite) {
 		t.Fatalf("cross-site POST must be refused, got %v", err)
 	}
+	// GitHub #1706: a sibling subdomain or another port of the host.
+	if err := CheckRequest(req(http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-site"})); !errors.Is(err, ErrCrossSite) {
+		t.Fatalf("same-site POST must be refused, got %v", err)
+	}
+	if err := CheckRequest(req(http.MethodPost, map[string]string{"Origin": "http://vornik.test"})); err != nil {
+		t.Fatalf("a browser without Sec-Fetch-Site must pass on its own Origin, got %v", err)
+	}
 	if err := CheckRequest(req(http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-origin"})); err != nil {
 		t.Fatalf("same-origin POST must pass, got %v", err)
 	}

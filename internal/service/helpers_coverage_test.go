@@ -155,7 +155,7 @@ func TestCombinedSteeringNotifier_NoneWired(t *testing.T) {
 }
 
 func TestNewRetentionPreviewAdapter_NilSweeper(t *testing.T) {
-	if a := newRetentionPreviewAdapter(nil, config.RetentionConfig{}, "", nil); a != nil {
+	if a := newRetentionPreviewAdapter(nil, config.RetentionConfig{}, nil); a != nil {
 		t.Error("nil sweeper must yield a nil adapter")
 	}
 }
@@ -165,7 +165,7 @@ func TestResolvePolicy_DefaultsWhenNoRegistry(t *testing.T) {
 		TaskLLMUsageDays: 90, ToolAuditDays: 30, TasksDays: 60,
 		ExecutionsDays: 60, ArtifactsDays: 60, TaskMessagesDays: 7, MemoryChunksDays: 14,
 	}
-	a := newRetentionPreviewAdapter(retention.New(nil, zerolog.Nop()), defaults, "/art/root", nil).(*retentionPreviewAdapter)
+	a := newRetentionPreviewAdapter(retention.New(nil, zerolog.Nop()), defaults, nil).(*retentionPreviewAdapter)
 	pol := a.resolvePolicy("proj-x")
 	if pol.ProjectID != "proj-x" {
 		t.Errorf("ProjectID = %q", pol.ProjectID)
@@ -173,9 +173,6 @@ func TestResolvePolicy_DefaultsWhenNoRegistry(t *testing.T) {
 	// With no registry, the policy mirrors the daemon defaults verbatim.
 	if pol.TaskLLMUsageDays != 90 || pol.TasksDays != 60 || pol.MemoryChunksDays != 14 {
 		t.Errorf("policy did not inherit defaults: %+v", pol)
-	}
-	if pol.ArtifactsRoot != "/art/root" {
-		t.Errorf("ArtifactsRoot = %q, want /art/root", pol.ArtifactsRoot)
 	}
 }
 
@@ -185,18 +182,18 @@ func TestResolvePolicy_DefaultsWhenNoRegistry(t *testing.T) {
 // GitHub #117). It must show what the next sweep will do.
 func TestResolvePolicy_GoesThroughResolve_ToolAuditFloor(t *testing.T) {
 	a := newRetentionPreviewAdapter(retention.New(nil, zerolog.Nop()),
-		config.RetentionConfig{ToolAuditDays: 30}, "", nil).(*retentionPreviewAdapter)
+		config.RetentionConfig{ToolAuditDays: 30}, nil).(*retentionPreviewAdapter)
 	if got := a.resolvePolicy("p").ToolAuditDays; got != retention.ToolAuditFloorDays {
 		t.Errorf("ToolAuditDays = %d, want the %d-day floor", got, retention.ToolAuditFloorDays)
 	}
 	unset := newRetentionPreviewAdapter(retention.New(nil, zerolog.Nop()),
-		config.RetentionConfig{}, "", nil).(*retentionPreviewAdapter)
+		config.RetentionConfig{}, nil).(*retentionPreviewAdapter)
 	if got := unset.resolvePolicy("p").TasksDays; got != retention.DefaultTasksDays {
 		t.Errorf("unset TasksDays = %d, want compiled default %d", got, retention.DefaultTasksDays)
 	}
 	// The override is honoured when the operator set it.
 	over := newRetentionPreviewAdapter(retention.New(nil, zerolog.Nop()),
-		config.RetentionConfig{ToolAuditDays: 30, ToolAuditFloorDays: 30, ToolAuditFloorOverride: true, ToolAuditFloorOverrideBasis: "national law X"}, "", nil).(*retentionPreviewAdapter)
+		config.RetentionConfig{ToolAuditDays: 30, ToolAuditFloorDays: 30, ToolAuditFloorOverride: true, ToolAuditFloorOverrideBasis: "national law X"}, nil).(*retentionPreviewAdapter)
 	if got := over.resolvePolicy("p").ToolAuditDays; got != 30 {
 		t.Errorf("override: ToolAuditDays = %d, want 30", got)
 	}

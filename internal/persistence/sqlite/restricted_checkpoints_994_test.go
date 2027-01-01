@@ -37,7 +37,7 @@ func TestRestrictedCheckpoints994(t *testing.T) {
 	}
 	sqlitetest.RestrictRow(t, db.DB, "task_messages", cp.ID, "p")
 	got, err = r.GetOpenCheckpoint(ctx, "t994")
-	if err != nil || got == nil || strings.Contains(got.Content, "SECRET") || got.Metadata != nil ||
+	if err != nil || got == nil || strings.Contains(got.Content, "SECRET") || string(got.Metadata) != `{"kind":"restricted"}` ||
 		!strings.Contains(got.Content, "restricted under Art 18") || got.ID != cp.ID {
 		t.Fatalf("restricted checkpoint: %+v, %v", got, err)
 	}

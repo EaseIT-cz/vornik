@@ -220,11 +220,11 @@ func (b *Bot) handleVoiceAttachment(ctx context.Context, msg *Message, hint voic
 // the daemon.
 func (b *Bot) fetchTelegramBytes(ctx context.Context, telegramPath string) ([]byte, error) {
 	url := fmt.Sprintf("https://api.telegram.org/file/bot%s/%s", b.config.Token, telegramPath)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := newRequest(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("voice: file download failed: %w", err)
 	}
@@ -276,13 +276,13 @@ func (b *Bot) sendVoice(ctx context.Context, chatID int64, audio voice.Audio) (i
 		}
 	}()
 	url := fmt.Sprintf("%s/sendVoice", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, pr)
+	req, err := newRequest(ctx, http.MethodPost, url, pr)
 	if err != nil {
 		_ = pr.Close()
 		return 0, err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return 0, fmt.Errorf("voice: sendVoice request failed: %w", err)
 	}

@@ -41,7 +41,6 @@ func (m *memPromptRepo) Get(_ context.Context, hash string) (*persistence.StepPr
 	}
 	return nil, persistence.ErrNotFound
 }
-func (m *memPromptRepo) PruneUnreferenced(context.Context) (int64, error) { return 0, nil }
 
 func TestMemPromptRepo_KeepsTheMissContract(t *testing.T) {
 	repotest.AssertMissRepo(t, "StepPromptRepository.Get", (&memPromptRepo{bodies: map[string]string{}}).Get)
@@ -104,7 +103,7 @@ func TestGetExecutionStepPrompt_NotRecordedUnknownAndScoped(t *testing.T) {
 	req = req.WithContext(ContextWithProjectScope(req.Context(), "other-project"))
 	rec = httptest.NewRecorder()
 	s.apiV1ExecutionsHandler(rec, req)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusNotFound, rec.Code) // as for a missing id (GitHub #1400)
 
 	// Path shapes that are not the prompt route stay 404.
 	for _, p := range []string{"/api/v1/executions/exec_1/steps/plan", "/api/v1/executions/exec_1/steps//prompt", "/api/v1/executions/exec_1/steps/plan/other"} {

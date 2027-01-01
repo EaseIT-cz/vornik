@@ -102,6 +102,18 @@ if ! grep -q '#21' <<<"$out" && ! grep -q '^pr comment 21 \|^pr close 21 ' "$GH_
 	pass "a PR already shipped is not credited or closed again"
 else fail "replay: out=[$out] log=$(cat "$GH_LOG")"; fi
 
+# GitHub #1285: two syncs back, the record still counts; a clone of depth 1 saw
+# only the last sync's.
+ce_git() { git "$@"; }
+pub="$TMP/public"; git init -q "$pub"; git -C "$pub" config uploadpack.allowFilter true
+for n in 21 30; do
+	git -C "$pub" -c user.name=t -c user.email=t@e commit -q --allow-empty -m "sync: $n" -m "CE-PR-Shipped: EaseIT-cz/vornik#$n"
+done
+ce_clone_public "file://$pub" "$TMP/pubclone" 2>"$TMP/err"
+if [ "$(ce_shipped_prs "$TMP/pubclone" | tr '\n' ' ')" = "21 30 " ]; then
+	pass "the records of every earlier sync are read, not only the last one's"
+else fail "shipped records: [$(ce_shipped_prs "$TMP/pubclone")] $(cat "$TMP/err")"; fi
+
 : > "$GH_LOG"
 out="$(GH_FAIL=1 ce_credit_trailers "$repo" "$FROM" "$TO" 2>"$TMP/err")"; rc=$?
 GH_FAIL=1 ce_close_prs "$repo" "$FROM" "$TO" "u" >/dev/null 2>>"$TMP/err"; rc2=$?

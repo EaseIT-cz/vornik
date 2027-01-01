@@ -111,7 +111,7 @@ func (s *Server) recordLLMExchange(ctx context.Context, r *http.Request, executi
 		if resp.Model != "" {
 			x.Model = resp.Model
 		}
-		x.PromptTokens = resp.Usage.PromptTokens
+		x.PromptTokens = resp.InputTokens()
 		x.CompletionTokens = resp.Usage.CompletionTokens
 	}
 	if err := s.llmExchangeRepo.Record(ctx, x); err != nil {

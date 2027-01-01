@@ -11,6 +11,7 @@ package executor
 import (
 	"testing"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/taintlineage"
 )
@@ -24,6 +25,8 @@ type gateVerdict struct {
 
 var allowlisted = gateVerdict{severity: "none", forgeParks: false, apiRefuses: false, distillerSay: "accept"}
 
+var outside = gateVerdict{severity: "unknown", forgeParks: true, apiRefuses: true, distillerSay: "third_party_tools"}
+
 // gateVerdicts is literal on purpose: never computed from the code under test.
 var gateVerdicts = map[string]gateVerdict{
 	"apply_patch": allowlisted, "bash": allowlisted, "cat": allowlisted,
@@ -35,6 +38,22 @@ var gateVerdicts = map[string]gateVerdict{
 	"task_done": allowlisted, "think": allowlisted, "todo_write": allowlisted,
 	"todowrite": allowlisted, "view": allowlisted, "write_file": allowlisted,
 
+	// GitHub #1296: the agent's tools that touch its workspace or ask the daemon
+	// about itself. Paging a stored result adds nothing: the call that made the
+	// result is judged by itself.
+	"read_many_files": allowlisted, "git_status": allowlisted, "git_diff": allowlisted,
+	"git_log": allowlisted, "git_show": allowlisted, "test_run": allowlisted,
+	"lint_run": allowlisted, "typecheck_run": allowlisted, "document_render": allowlisted,
+	"current_time": allowlisted, "tool_result_read": allowlisted, "tool_search": allowlisted,
+	"backlog_deposit": allowlisted, "skill_fetch": allowlisted, "list_apis": allowlisted,
+	"forge_run_counts": allowlisted,
+
+	// What people outside wrote, or may have.
+	"forge_list_issues": outside, "forge_get_issue": outside, "forge_list_labels": outside,
+	"forge_add_labels": outside, "forge_set_labels": outside, "forge_close_issue": outside,
+	"forge_add_comment": outside, "forge_set_customer_line": outside, "forge_move_label": outside,
+	"forge_diff_part": outside, "get_conversation_window": outside, "summarize_thread": outside,
+
 	"memory_search": {severity: "low", forgeParks: false, apiRefuses: false, distillerSay: "recall"},
 	"web_fetch":     {severity: "high", forgeParks: true, apiRefuses: true, distillerSay: "third_party_tools"},
 	"query_api":     {severity: "high", forgeParks: true, apiRefuses: true, distillerSay: "third_party_tools"},
@@ -45,6 +64,11 @@ func TestGateVerdicts_858(t *testing.T) {
 	for _, tool := range taintlineage.FirstPartyBuiltins() {
 		if _, ok := gateVerdicts[tool]; !ok {
 			t.Errorf("%q is on the first-party allowlist with no row in gateVerdicts: write down its verdict in all three gates (taint-lineage design §16.3)", tool)
+		}
+	}
+	for _, tool := range agenttools.Names() {
+		if _, ok := gateVerdicts[tool]; !ok {
+			t.Errorf("the agent tool %q has no row in gateVerdicts: an unlisted tool counts as an outside source, and mode judge then stops every task that uses it (GitHub #1296)", tool)
 		}
 	}
 	for tool, want := range gateVerdicts {

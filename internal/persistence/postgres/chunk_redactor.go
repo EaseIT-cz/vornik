@@ -55,7 +55,7 @@ func (r *ChunkRedactorRepository) LoadChunk(ctx context.Context, chunkID string)
 		`SELECT content, content_hash FROM project_memory_chunks WHERE id = $1`, chunkID,
 	).Scan(&content, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", fmt.Errorf("postgres: memory chunk %q not found", chunkID)
+		return "", "", fmt.Errorf("postgres: memory chunk %q: %w", chunkID, datasubject.ErrRowGone)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("postgres: load memory chunk %q: %w", chunkID, err)

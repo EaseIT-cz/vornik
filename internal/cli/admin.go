@@ -12,6 +12,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 var (
@@ -43,7 +45,7 @@ Filters compose with AND semantics. Default limit is 50; max is 500.`,
 
 func init() {
 	adminAuditCmd.Flags().IntVarP(&adminAuditLimit, "limit", "n", 50, "Maximum rows to return (1-500)")
-	adminAuditCmd.Flags().StringVar(&adminAuditPrincipal, "principal", "", "Filter by principal (exact match)")
+	adminAuditCmd.Flags().StringVar(&adminAuditPrincipal, "principal", "", "Filter by principal (exact match; a signed-in person, console:<user id>, is also found under the earlier name)")
 	adminAuditCmd.Flags().StringVar(&adminAuditAction, "action", "", "Filter by action verb (e.g. mcp.refresh)")
 	adminAuditCmd.Flags().StringVar(&adminAuditTarget, "target", "", "Filter by target prefix")
 	adminAuditCmd.Flags().BoolVar(&adminAuditJSON, "json", false, "Output JSON instead of table")
@@ -115,13 +117,14 @@ func runAdminAudit(cmd *cobra.Command, args []string) error {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer noteCut(len(out.Entries), adminAuditLimit)
 	defer func() { _ = tw.Flush() }()
 	if _, err := fmt.Fprintln(tw, "TIME\tACTION\tSRC\tPRINCIPAL\tTARGET\tIP"); err != nil {
 		return err
 	}
 	for _, e := range out.Entries {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			truncate(e.Timestamp, 19),
+			trimTS(e.Timestamp),
 			truncate(e.Action, 24),
 			e.Source,
 			truncate(e.Principal, 24),
@@ -144,5 +147,5 @@ func truncate(s string, maxLen int) string {
 	if maxLen <= 1 {
 		return s[:maxLen]
 	}
-	return s[:maxLen-1] + "…"
+	return textutil.TruncateBytes(s, maxLen-1) + "…"
 }

@@ -27,6 +27,15 @@ type DashboardData struct {
 	Title       string
 	CurrentPage string
 
+	// SkillsLink links Learning to /ui/admin/skills, which refuses a
+	// project's user (#1381).
+	SkillsLink bool
+
+	// SeesHealth says the request may read the installation's health: the
+	// doctor's errors and the readiness checks (GitHub #1738). Without it the
+	// page neither shows them nor says that nothing is unhealthy.
+	SeesHealth bool
+
 	// NeedsYou is the first overviewNeedsYouRows of the inbox's rows, built by
 	// inboxData, so they carry the inbox's actions.
 	NeedsYou []inboxItem
@@ -35,6 +44,14 @@ type DashboardData struct {
 	NeedsYouCount int
 	// NeedsYouHidden is how many inbox rows the overview does not show.
 	NeedsYouHidden int
+	// Missions is how many missions wait for an answer (GitHub #1295);
+	// MissionsFailed means that could not be read.
+	Missions       int
+	MissionsFailed bool
+	// Running is the missions that have not ended, those that wait first
+	// (GitHub #1337); RunningMore is how many more there are.
+	Running     []missionRow
+	RunningMore int
 	// WebWrites, BrokerActions and AgentApprovals count the inbox's other
 	// waiting cards; the overview links to them rather than repeating them.
 	WebWrites            int
@@ -106,7 +123,7 @@ type DashboardData struct {
 	DoneToday      int64
 	DoneTodayShown bool
 	NextScheduled  *AutonomyProjectETA
-	RecentDone     []homeRecent
+	Activity       homeActivity // "What happened" (§25, GitHub #250)
 
 	// IsSession is true when the request authenticated via a browser
 	// session cookie (github-login phase 3). Drives the nav logout
@@ -140,11 +157,20 @@ func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// Fresh-install stays ahead of BOTH branches below (design
-	// outcome-inbox-design.md §5.7: "the fresh-install /ui/setup redirect
-	// stays ahead of both") — checked first so a not-yet-configured
-	// instance always reaches the setup wizard, even in the edge case of
-	// a RoleUser session existing before setup completes.
+	// GitHub #560 (M1b B2b): tenant_admin passes this check on purpose: the owner gets the admin's dashboard.
+	if api.SessionRoleFromContext(r.Context()) == auth.RoleUser {
+		// Project-scoped users get the operator dashboard's instance-wide
+		// aggregates gated away, so land them on the Outcome Inbox (task
+		// 4.4, design §5.7) — their day-to-day "what needs me / what did
+		// I ask for" surface — rather than an empty dashboard or the
+		// Projects list. Previously /ui/tasks; the inbox supersedes it as
+		// the non-admin default home.
+		http.Redirect(w, r, "/ui/inbox", http.StatusFound)
+		return
+	}
+	// Whoever may set the instance up reaches the setup wizard first. A RoleUser
+	// session went to the inbox above: the wizard refuses it, so on a fresh
+	// install its homepage was HTTP 403 (#1381).
 	if r.URL.Path == "/" && s.onboardingDetector.Config != nil && s.setupStatus(r).FreshInstall {
 		// GitHub #779: /ui/setup refuses a managed instance's owner, so the
 		// owner of a fresh managed instance connects a model provider instead.
@@ -163,17 +189,6 @@ func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ui/model-provider", http.StatusFound)
 		return
 	}
-	// GitHub #560 (M1b B2b): tenant_admin passes this check on purpose: the owner gets the admin's dashboard.
-	if api.SessionRoleFromContext(r.Context()) == auth.RoleUser {
-		// Project-scoped users get the operator dashboard's instance-wide
-		// aggregates gated away, so land them on the Outcome Inbox (task
-		// 4.4, design §5.7) — their day-to-day "what needs me / what did
-		// I ask for" surface — rather than an empty dashboard or the
-		// Projects list. Previously /ui/tasks; the inbox supersedes it as
-		// the non-admin default home.
-		http.Redirect(w, r, "/ui/inbox", http.StatusFound)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
@@ -183,6 +198,20 @@ func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
 		IsSession:   requestIsSession(r),
 	}
 
+	// What happened is read beside the rest, so that it does not lengthen the
+	// page (§25.2: its task query has no index to use).
+	activity := make(chan homeActivity, 1)
+	go func() {
+		feed := homeActivity{Partial: true}
+		defer func() { // a panic here would stop the daemon, not only this page
+			if p := recover(); p != nil {
+				s.logger.Error().Interface("panic", p).Msg("home: reading the recent activity failed; the page says so")
+			}
+			activity <- feed
+		}()
+		feed = s.loadActivity(ctx, r, time.Now())
+	}()
+
 	// 1. Needs you: the inbox's own rows and count (one implementation).
 	inbox := s.inboxData(r, false)
 	data.NeedsYouCount = inbox.Count
@@ -191,17 +220,24 @@ func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
 		data.NeedsYouHidden = len(data.NeedsYou) - overviewNeedsYouRows
 		data.NeedsYou = data.NeedsYou[:overviewNeedsYouRows]
 	}
+	data.Missions, data.MissionsFailed = len(inbox.Missions), inbox.MissionsFailed
+	data.Running, data.RunningMore = s.homeMissions(r)
 	data.WebWrites = len(inbox.WebWrites)
 	data.BrokerActions = len(inbox.BrokerActions)
 	data.AgentApprovals = len(inbox.AgentApprovals)
 	data.AgentApprovalsFailed = inbox.AgentApprovalsFailed
-	data.Doctor = s.overviewDoctor(time.Now())
+	// The two health blocks name the installation's faults, a raw connection
+	// error included: for whoever may read the operator pages they come from.
+	data.SeesHealth = api.OperatorSurfaceAccessFor(r, s.isAdminKeyForSurface, api.SurfaceOperatorConsoleRead) == api.OperatorSurfaceAllowed
+	if data.SeesHealth {
+		data.Doctor = s.overviewDoctor(time.Now())
+	}
 
 	// 2. Health: problems only.
 	homeSpend := s.loadHomeSpend(ctx, r)
 	data.Spend = homeSpend.DashboardSpend
 	data.SpendSpike, data.SpendSpikeRatio = homeSpend.spike()
-	if s.adminReadiness != nil {
+	if data.SeesHealth && s.adminReadiness != nil {
 		for _, c := range s.adminReadiness.ReadinessChecks(ctx) {
 			if !strings.EqualFold(c.Status, "ok") {
 				data.NotReady = append(data.NotReady, c)
@@ -212,13 +248,14 @@ func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
 	// The badge decides: an informational row (a waiting parent, a retry in
 	// flight, a closed approval) alone does not hide "All clear"; the inbox
 	// page still lists it (outcome-inbox design §5.2a, GitHub #671).
-	nothingWaits := data.NeedsYouCount == 0 && !data.AgentApprovalsFailed
+	nothingWaits := data.NeedsYouCount == 0 && !data.AgentApprovalsFailed && !data.MissionsFailed
 	noDoctorErrors := !data.Doctor.Shown || len(data.Doctor.Errors) == 0
 	healthy := !data.SpendSpike && len(data.NotReady) == 0
 	data.AllClear = nothingWaits && noDoctorErrors && healthy
 
 	// 3. At a glance: the statistics, below (§D).
 	s.loadHome(ctx, r, &data)
+	data.Activity = <-activity
 
 	s.render(w, "dashboard.html", data)
 }
@@ -367,6 +404,11 @@ func sparklinePoints(values []float64, width, height int) (line, filled string) 
 	return lb.String(), fb.String()
 }
 
+// diagnosticsData is DashboardData without NavAttentionCount: this page has
+// not counted what waits, so its bar must not take the zero for the number
+// (GitHub #1421).
+type diagnosticsData DashboardData
+
 // DiagnosticsOverview serves /ui/diagnostics: the At-a-glance tiles that
 // lived on the home page before #756, moved unchanged (§14.2). Every session
 // may open it: loadGlance withholds instance-wide figures from a
@@ -379,9 +421,10 @@ func (s *Server) DiagnosticsOverview(w http.ResponseWriter, r *http.Request) {
 		Title:       "Diagnostics",
 		CurrentPage: "diagnostics-overview",
 		IsSession:   requestIsSession(r),
+		SkillsLink:  api.SessionRoleFromContext(r.Context()) != auth.RoleUser,
 	}
 	s.loadGlance(ctx, r, &data)
-	s.render(w, "diagnostics_overview.html", data)
+	s.render(w, "diagnostics_overview.html", diagnosticsData(data))
 }
 
 // requestIsSession reports whether the request came with a browser session

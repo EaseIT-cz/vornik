@@ -176,8 +176,8 @@ var manifest = append([]Image(nil), baseImages...)
 // distinction the cluster-tag gap collapsed.
 //
 // Currently empty, and that is the accurate state: every Containerfile in the
-// tree is one we build. The nearest candidate, PageDrop, has no Containerfile
-// here at all — deployments/podman/pagedrop/sync.sh clones upstream and builds
+// tree is one we build. The nearest candidate, a host-local service, has no Containerfile
+// here at all: its sync script clones upstream and builds
 // from the upstream Dockerfile, so the file never lands in this repo and the
 // walk never sees it. Adding a row for it would have been dead config masking
 // a real future file.
@@ -190,7 +190,7 @@ var manifest = append([]Image(nil), baseImages...)
 // were deleted together (design 2026-08-25-image-freshness-...-design.md §11).
 //
 // The map stays because the parity walk needs somewhere to put a vendored
-// Containerfile that is deliberately not a release image — the pagedrop case
+// Containerfile that is deliberately not a release image — the host-local case
 // §4 describes. Deleting a working escape hatch because it is momentarily
 // unused would mean re-deriving it the next time one lands.
 //

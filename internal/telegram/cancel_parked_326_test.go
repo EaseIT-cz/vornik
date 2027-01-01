@@ -10,6 +10,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
+	"vornik.io/vornik/internal/taskstatus"
 )
 
 // GitHub #326, operator decision 2026-10-13 (05-scheduler §4.11 "Amended
@@ -61,7 +62,7 @@ func TestHandleCancelCmd_ParkedStatuses_326(t *testing.T) {
 		if row != persistence.TaskStatusAwaitingApproval {
 			t.Fatalf("row = %s; an approval must not be cancelled from /cancel", row)
 		}
-		if !strings.Contains(out, "AWAITING_APPROVAL") || !strings.Contains(out, "approval is answered") {
+		if !strings.Contains(out, "Waiting for approval") || !strings.Contains(out, "approval is answered") {
 			t.Errorf("reply = %q; want the real status and why", out)
 		}
 		if len(spy.calls) != 0 {
@@ -74,8 +75,8 @@ func TestHandleCancelCmd_ParkedStatuses_326(t *testing.T) {
 	} {
 		t.Run(string(st)+" is refused as finished", func(t *testing.T) {
 			out, row, _ := run(t, st)
-			if row != st || !strings.Contains(out, "already "+string(st)) {
-				t.Errorf("row = %s, reply = %q; want %s unchanged and 'already %s'", row, out, st, st)
+			if row != st || !strings.Contains(out, "already "+taskstatus.Label(st)) {
+				t.Errorf("row = %s, reply = %q; want %s unchanged and 'already %s'", row, out, st, taskstatus.Label(st))
 			}
 		})
 	}

@@ -13,6 +13,7 @@ package artifacts
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -80,18 +81,30 @@ func (b *LocalBackend) Put(ctx context.Context, key string, r io.Reader) (int64,
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return 0, fmt.Errorf("artifacts/local: mkdir parent: %w", err)
 	}
-	f, err := os.Create(abs)
+	// Written beside the file and renamed over it: a second write of a key
+	// that fails (a full disk, a source that breaks off) leaves the first
+	// file, whose row is still there (GitHub #1542).
+	tmp := filepath.Join(filepath.Dir(abs), tmpPrefix+rand.Text())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) // #nosec G302 G304 -- the umask decides, as for os.Create; the folder is confined by resolveKey
 	if err != nil {
 		return 0, fmt.Errorf("artifacts/local: create %q: %w", key, err)
 	}
-	defer func() { _ = f.Close() }()
 	n, err := io.Copy(f, r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, abs)
+	}
 	if err != nil {
-		_ = os.Remove(abs)
+		_ = os.Remove(tmp)
 		return 0, fmt.Errorf("artifacts/local: write %q: %w", key, err)
 	}
 	return n, nil
 }
+
+// tmpPrefix starts the name of a file that Put has not finished.
+const tmpPrefix = ".vornik-put-"
 
 // Get opens the file at key for reading. Returns ErrNotFound if the
 // key does not exist.
@@ -205,11 +218,14 @@ func (b *LocalBackend) List(ctx context.Context, prefix string, fn WalkFunc) err
 	}
 
 	absPrefix, _ := b.resolveKey(strings.TrimLeft(prefix, "/"))
+	if absPrefix != "" && strings.HasSuffix(prefix, "/") {
+		absPrefix += string(filepath.Separator) // a folder, not its namesakes (GitHub #1559)
+	}
 	walkErr := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
+		if info.IsDir() || strings.HasPrefix(info.Name(), tmpPrefix) {
 			return nil
 		}
 		// Filter by the original prefix (so "foo/bar" matches both

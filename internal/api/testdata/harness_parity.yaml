@@ -96,6 +96,14 @@ capabilities:
       codex: "pending: offered through tools/list from the daemon to an agent admin key; the vornik-admin skill names it with the bundle's next version (event-subscriptions design, amendment 2026-12-16, section G)"
       hermes: "pending: offered through tools/list from the daemon to an agent admin key; the plugin registers it with its next version (event-subscriptions design, amendment 2026-12-16, section G)"
 
+  # GitHub #1155: phone-approved schedules, ordinary broker keys only.
+  - name: broker-key-schedules
+    tools: [propose_schedule, list_schedules, remove_schedule]
+    exempt_bundles:
+      claude-code: "deliberate: the bundle's key is a memory key on an ordinary project; the tools are offered through tools/list to a broker-project key (agent-administered design §17.8)"
+      codex: "deliberate: the bundle's key is a memory key on an ordinary project; the tools are offered through tools/list to a broker-project key (agent-administered design §17.8)"
+      hermes: "pending: offered through tools/list from the daemon to a broker-project key; the plugin registers them with its next version (agent-administered design §17.8)"
+
   - name: identity
     tools: [whoami]
     bundles:

@@ -76,7 +76,7 @@
                     </div>
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 max-sm:contents">
                         <div class="max-sm:contents">
-                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-accent-400 mb-1.5 px-1 max-sm:hidden">In flight · running through the swarm</div>
+                            <div data-status-group-heading class="text-xs text-accent-400 mb-1.5 px-1 max-sm:hidden">In flight · running through the swarm</div>
                             <div class="grid grid-cols-2 gap-2 max-sm:contents">
                                 {{template "statusFilterCell" (dict "Label" "Queued"    "Status" "QUEUED"               "Active" $active "Count" (index .StatusCounts "QUEUED")               "CountColor" "text-amber-800 dark:text-amber-400"  "ActiveBg" "bg-amber-500/20 ring-amber-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Running"   "Status" "RUNNING"              "Active" $active "Count" (index .StatusCounts "RUNNING")              "CountColor" "text-accent-400" "ActiveBg" "bg-accent-500/20 ring-accent-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
@@ -85,7 +85,7 @@
                             </div>
                         </div>
                         <div class="max-sm:contents">
-                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-amber-700 dark:text-amber-300 mb-1.5 px-1 max-sm:hidden">Blocked · needs you or a deadline</div>
+                            <div data-status-group-heading class="text-xs text-amber-700 dark:text-amber-300 mb-1.5 px-1 max-sm:hidden">Blocked · needs you or a deadline</div>
                             <div class="grid grid-cols-2 gap-2 max-sm:contents">
                                 {{template "statusFilterCell" (dict "Label" (taskStatusLabel "AWAITING_APPROVAL") "Status" "AWAITING_APPROVAL"    "Active" $active "Count" (index .StatusCounts "AWAITING_APPROVAL")    "CountColor" "text-sky-700 dark:text-sky-300"    "ActiveBg" "bg-sky-500/25 ring-sky-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" (taskStatusLabel "AWAITING_INPUT")    "Status" "AWAITING_INPUT"       "Active" $active "Count" (index .StatusCounts "AWAITING_INPUT")       "CountColor" "text-amber-700 dark:text-amber-300"  "ActiveBg" "bg-amber-500/25 ring-amber-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
@@ -95,7 +95,7 @@
                             </div>
                         </div>
                         <div class="max-sm:contents">
-                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-gray-500 mb-1.5 px-1 max-sm:hidden">Done · terminal — no more work</div>
+                            <div data-status-group-heading class="text-xs text-gray-500 mb-1.5 px-1 max-sm:hidden">Done · terminal — no more work</div>
                             <div class="grid grid-cols-2 gap-2 max-sm:contents">
                                 {{template "statusFilterCell" (dict "Label" "Completed" "Status" "COMPLETED" "Active" $active "Count" (index .StatusCounts "COMPLETED") "CountColor" "text-emerald-800 dark:text-emerald-400" "ActiveBg" "bg-emerald-500/20 ring-emerald-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Failed"    "Status" "FAILED"    "Active" $active "Count" (index .StatusCounts "FAILED")    "CountColor" "text-rose-800 dark:text-rose-400"    "ActiveBg" "bg-rose-500/20 ring-rose-400"    "FlatQS" $flatQS "LimitQS" $limitQS)}}
@@ -171,6 +171,7 @@
                         {{if $summary}}{{$summary}}{{else}}{{.ProjectID}} · attempt {{.Attempt}}/{{.MaxAttempts}}{{end}}
                     </div>
                     <div class="text-xs text-gray-500 mt-0.5">{{.ProjectID}} · {{humanizeSince .CreatedAt}}</div>
+                    {{with $.Starter .ID}}<div class="text-xs text-gray-500 mt-0.5 truncate">Started by: <span data-started-by>{{.Short}}</span></div>{{end}}
                 </a>
                 {{end}}
             </div>
@@ -243,6 +244,7 @@
                             {{template "sortHeader" (dict "Label" "Status"   "Key" "status"   "Active" .Sort "Dir" .Dir "BaseURL" .BaseURL "Align" "left")}}
                             <th scope="col" class="px-5 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Summary</th>
                             <th scope="col" class="px-5 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Origin</th>
+                            <th scope="col" class="px-5 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Started by</th>
                             {{template "sortHeader" (dict "Label" "Priority" "Key" "priority" "Active" .Sort "Dir" .Dir "BaseURL" .BaseURL "Align" "left")}}
                             {{template "sortHeader" (dict "Label" "Attempt"  "Key" "attempt"  "Active" .Sort "Dir" .Dir "BaseURL" .BaseURL "Align" "left")}}
                             {{template "sortHeader" (dict "Label" "Created"  "Key" "created"  "Active" .Sort "Dir" .Dir "BaseURL" .BaseURL "Align" "left")}}
@@ -280,9 +282,10 @@
                                     {{if $summary}}{{$summary}}{{else}}<span class="text-gray-600">—</span>{{end}}
                                 </td>
                                 <td class="px-5 py-3 whitespace-nowrap">{{template "taskOriginBadge" .CreationSource}}</td>
+                                {{with $.Starter .ID}}<td class="px-5 py-3 text-sm text-gray-300 max-w-xs truncate" title="{{.Text}}"><span data-started-by>{{.Short}}</span></td>{{end}}
                                 <td class="px-5 py-3 whitespace-nowrap text-sm text-gray-400 tabular-nums">{{.Priority}}</td>
                                 <td class="px-5 py-3 whitespace-nowrap text-sm text-gray-400 tabular-nums">{{.Attempt}}/{{.MaxAttempts}}</td>
-                                <td class="px-5 py-3 whitespace-nowrap text-sm text-gray-500">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+                                <td class="px-5 py-3 whitespace-nowrap text-sm text-gray-500">{{.CreatedAt.Format "2006-01-02 15:04 MST"}}</td>
                             </tr>
                             {{end}}
                         </tbody>

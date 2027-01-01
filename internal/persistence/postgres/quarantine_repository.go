@@ -196,14 +196,17 @@ func (r *MemoryQuarantineRepository) CountByGate(ctx context.Context, projectID 
 // scanQuarantineItem pulls one row into the model.
 func scanQuarantineItem(rows *sql.Rows) (*persistence.MemoryQuarantineItem, error) {
 	item := &persistence.MemoryQuarantineItem{}
+	// NULL once the artifact is deleted (ON DELETE SET NULL).
+	var sourceArtifact sql.NullString
 	if err := rows.Scan(
-		&item.ID, &item.ProjectID, &item.SourceArtifactID, &item.ProducerRole,
+		&item.ID, &item.ProjectID, &sourceArtifact, &item.ProducerRole,
 		&item.IngestExecutionID, &item.Content, &item.ContentHash,
 		&item.ProposedClass, &item.FailedGate, &item.FailureDetail,
 		&item.QuarantinedAt, &item.ReleasedAt, &item.ReleasedChunkID, &item.DroppedAt,
 	); err != nil {
 		return nil, err
 	}
+	item.SourceArtifactID = sourceArtifact.String
 	return item, nil
 }
 

@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/httpx/urlhost"
 )
 
 const (
@@ -125,12 +127,12 @@ func ConvertManifestCode(ctx context.Context, client *http.Client, apiBase, code
 	endpoint := strings.TrimRight(apiBase, "/") + "/app-manifests/" + code + "/conversions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(nil))
 	if err != nil {
-		return nil, fmt.Errorf("github: conversion request: %w", err)
+		return nil, fmt.Errorf("github: conversion request: %w", urlhost.RedactError(err)) // as below
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("github: conversion call failed: %w", err)
+		return nil, fmt.Errorf("github: conversion call failed: %w", urlhost.RedactError(err)) // the address holds the code (#1404)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, manifestResponseCap+1))

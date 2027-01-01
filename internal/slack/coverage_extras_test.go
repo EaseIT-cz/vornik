@@ -200,10 +200,9 @@ func TestHandleMessageEvent_EmptyUser_Drops(t *testing.T) {
 	}
 }
 
-// TestHandleMessageEvent_NoReceiverBound_Drops — events that pass
-// every allowlist but arrive before Start has wired a Receiver are
-// dropped with a warning log. Operator sees the warn; no panic.
-func TestHandleMessageEvent_NoReceiverBound_Drops(t *testing.T) {
+// An event that arrives before Start has wired a Receiver is refused, so that
+// Slack sends it again. Until GitHub #1590 it was acknowledged and dropped.
+func TestHandleMessageEvent_NoReceiverBound_Refuses(t *testing.T) {
 	cfg := validConfig()
 	now := time.Unix(1700000000, 0)
 	ch := makeChannel(t, cfg, now)
@@ -223,8 +222,8 @@ func TestHandleMessageEvent_NoReceiverBound_Drops(t *testing.T) {
 		},
 	}
 	w := postSignedJSON(t, ch, cfg.SigningSecret, now, payload)
-	if w.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200 (no receiver still acks)", w.Code)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", w.Code)
 	}
 }
 

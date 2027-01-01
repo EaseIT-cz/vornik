@@ -225,3 +225,48 @@ func TestCacheIsKeyedPerProjectAndServer(t *testing.T) {
 		t.Fatal("evicting a different key dropped this entry — the cache is not keyed correctly")
 	}
 }
+
+// GitHub #1636 (security): the operator points the server at another address and
+// does not reconnect. The token was answered from memory without the audience
+// check of the uncached path, and a reload keeps the connector and its memory.
+func TestCachedAccessToken1636_IsNotPresentedToAnotherAddress(t *testing.T) {
+	for name, warm := range map[string]func(*Connector){
+		"after a call": func(c *Connector) {
+			if got, err := c.CachedAccessToken(context.Background(), atlassianRef()); err != nil || got != "live-token" {
+				t.Fatalf("warm the cache: %q, %v", got, err)
+			}
+		},
+		"after the sign-in": func(c *Connector) {
+			c.primeCachedToken("vornik-marketing", "atlassian", futureToken(time.Hour))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newCachedConnector(t, futureToken(time.Hour))
+			warm(c)
+			for _, url := range []string{"https://elsewhere.example/mcp", "https://mcp.atlassian.com/v1/other"} {
+				ref := atlassianRef()
+				ref.URL = url
+				if got, err := c.CachedAccessToken(context.Background(), ref); got != "" || !errors.Is(err, ErrNeedsReconnect) {
+					t.Errorf("%s: got %q, %v; want no token", url, got, err)
+				}
+			}
+			if got, err := c.CachedAccessToken(context.Background(), atlassianRef()); err != nil || got != "live-token" {
+				t.Errorf("back at the old address: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// The grant is replaced by one for another address while the caller waits for
+// the refresh lock.
+func TestAccessToken1636_ChecksTheGrantItReadsUnderTheLock(t *testing.T) {
+	c, repo := newCachedConnector(t, futureToken(-time.Minute))
+	repo.onLock = func() {
+		other := futureToken(time.Hour)
+		other.Resource = "https://elsewhere.example/mcp"
+		repo.tok = other
+	}
+	if got, err := c.AccessToken(context.Background(), atlassianRef()); got != "" || !errors.Is(err, ErrNeedsReconnect) {
+		t.Fatalf("got %q, %v; want no token", got, err)
+	}
+}

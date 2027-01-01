@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/workflowtelemetry"
 )
 
@@ -171,7 +172,7 @@ func TestAdminWorkflowProposalDetail_DecidedHidesForm(t *testing.T) {
 	decided := time.Now().UTC()
 	_ = repo.Insert(context.Background(), &persistence.WorkflowProposal{
 		ID: "wpr-decided", WorkflowID: "research",
-		Status:       persistence.WorkflowProposalStatusApproved,
+		Status:       persistence.WorkflowProposalStatusRejected,
 		ProposalYAML: "---\nworkflowId: research\n---\nbody\n",
 		Motivation:   "motivation",
 		DecidedAt:    &decided, DecidedBy: "operator-x",
@@ -188,7 +189,7 @@ func TestAdminWorkflowProposalDetail_DecidedHidesForm(t *testing.T) {
 	if strings.Contains(body, `value="approved"`) {
 		t.Error("decided row should not render approve button")
 	}
-	if !strings.Contains(body, "No further action available") {
+	if !strings.Contains(body, "Rejected proposals cannot be re-decided") {
 		t.Error("decided row should explain no action is available")
 	}
 }
@@ -928,5 +929,29 @@ func TestAdminWorkflowProposalDecide_RepoError(t *testing.T) {
 	}
 	if !strings.Contains(rec.Header().Get("Location"), "decide_error=") {
 		t.Errorf("error should round-trip via query, got %q", rec.Header().Get("Location"))
+	}
+}
+
+// GitHub #1538: an approved proposal whose workflow changed since says so and
+// offers Reject, not Apply; one whose workflow is unchanged offers both.
+func TestAdminWorkflowProposalDetail_StaleApproved_1538(t *testing.T) {
+	const file = "---\nworkflowId: wf\nentrypoint: a\nsteps:\n  a:\n    type: agent\n    role: r\n    prompt: p\n---\n"
+	parsed, err := registry.ParseWorkflowMarkdown([]byte(file), "wf.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for base, stale := range map[string]bool{"": true, "other": true, parsed.Hash(): false} {
+		repo := newStubProposalsRepo()
+		seedWorkflowProposal(repo, "w1", "wf", persistence.WorkflowProposalStatusApproved)
+		repo.rows["w1"].BaseHash = base
+		s := NewServer(WithWorkflowProposalsRepository(repo), WithWorkflowApplierUI(&stubUIApplier{}),
+			WithWorkflowSourceUI(&stubWorkflowSourceUI{yaml: []byte(file)}))
+		rec := httptest.NewRecorder()
+		s.AdminWorkflowProposalDetail(rec, httptest.NewRequest(http.MethodGet, "/ui/admin/workflow-proposals/w1", nil), "w1")
+		body := rec.Body.String()
+		if strings.Contains(body, "changed since this proposal was written") != stale ||
+			strings.Contains(body, "/w1/apply") == stale || !strings.Contains(body, "/w1/decide") {
+			t.Errorf("base %q: stale %v; the page offers the wrong actions", base, stale)
+		}
 	}
 }

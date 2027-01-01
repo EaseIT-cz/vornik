@@ -18,6 +18,7 @@ Rules:
 - "new" should not duplicate the catalog. If unsure between match and new, return "ambiguous".
 - Prefer the more specific name when matching ("PostgreSQL 16" matches "PostgreSQL" only if context confirms).
 - Aliases listed in CATALOG entries count as match targets.
+- A name with a different date, amount, version or other number is a different thing and "new" ("2026-01-02" and "2026-01-03", "1250 EUR" and "1350 EUR", "PostgreSQL 15" and "PostgreSQL 16"), even when the entry lists it among its aliases.
 - merge_aliases is OPTIONAL — only include the candidate name when it adds a new spelling/form not already in the entity's aliases. Empty array is fine.
 - candidate_id MUST be echoed verbatim from the input so the caller can correlate decisions back to candidates by ID.
 - Output STRICT JSON: a `[` ... `]` array. No code fences, no prose.

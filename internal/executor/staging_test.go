@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -227,7 +228,7 @@ func TestStageInputArtifacts_OutputClassReachesNextStep(t *testing.T) {
 		"sourcePath": storedSrc,
 		"class":      "output",
 	}
-	if err := e.stageInputArtifacts(workspaceDir, []map[string]string{art}, allowedRoots); err != nil {
+	if _, _, err := e.stageInputArtifacts(context.Background(), "p", workspaceDir, []map[string]string{art}, allowedRoots); err != nil {
 		t.Fatalf("stageInputArtifacts errored: %v", err)
 	}
 
@@ -265,7 +266,7 @@ func TestStageInputArtifacts_TaskUploadLandsInIn(t *testing.T) {
 		"name":       "spec.pdf",
 		"sourcePath": src,
 	}
-	if err := e.stageInputArtifacts(workspaceDir, []map[string]string{art}, []string{resolved}); err != nil {
+	if _, _, err := e.stageInputArtifacts(context.Background(), "p", workspaceDir, []map[string]string{art}, []string{resolved}); err != nil {
 		t.Fatalf("stageInputArtifacts errored: %v", err)
 	}
 
@@ -305,11 +306,45 @@ func TestStageInputArtifacts_UnresolvableOutputDropped(t *testing.T) {
 		"sourcePath": evil,
 		"class":      "output",
 	}
-	if err := e.stageInputArtifacts(workspaceDir, []map[string]string{art}, []string{resolved}); err != nil {
+	if _, _, err := e.stageInputArtifacts(context.Background(), "p", workspaceDir, []map[string]string{art}, []string{resolved}); err != nil {
 		t.Fatalf("stageInputArtifacts errored: %v", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(workspaceDir, "artifacts", "out", "secret.md")); !os.IsNotExist(err) {
 		t.Fatalf("artifact outside allowed roots must be dropped, not staged")
+	}
+}
+
+// GitHub #1586: a refused file stayed in the list, so the agent was told of a
+// file that it did not get.
+func TestStageInputArtifacts_1586_OnlyStagedFilesAreListed(t *testing.T) {
+	root := t.TempDir()
+	resolved, _ := filepath.EvalSymlinks(root)
+	good, outside := filepath.Join(root, "good.md"), filepath.Join(t.TempDir(), "secret.md")
+	for _, p := range []string{good, outside} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspace := t.TempDir()
+	// A directory in the way of the file: the write fails.
+	if err := os.MkdirAll(filepath.Join(workspace, "artifacts", "in", "blocked.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := &Executor{logger: zerolog.Nop()}
+	kept, unread, err := e.stageInputArtifacts(context.Background(), "p", workspace, []map[string]string{
+		{"name": "secret.md", "sourcePath": outside},
+		{"name": "..", "sourcePath": good},
+		{"name": "blocked.md", "sourcePath": good},
+		{"name": "good.md", "sourcePath": good},
+	}, []string{resolved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0]["name"] != "good.md" {
+		t.Errorf("listed = %v, want good.md only", kept)
+	}
+	if len(unread) != 1 || unread[0] != "blocked.md" {
+		t.Errorf("unread = %v, want blocked.md", unread)
 	}
 }

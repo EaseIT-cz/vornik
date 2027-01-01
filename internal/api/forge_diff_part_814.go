@@ -61,6 +61,11 @@ func (s *Server) ForgeDiffPart(w http.ResponseWriter, r *http.Request) {
 		s.refuseDiffPart(w, http.StatusConflict, "NOT_MASKED", "this execution's workflow has no masked forge.fetch_diff step")
 		return
 	}
+	// The role and the project must both allow the tool (GitHub #1715).
+	if reason := s.agentBuiltinRefusal(r, projectID, "forge_diff_part"); reason != "" {
+		s.refuseDiffPart(w, http.StatusForbidden, "FORBIDDEN", reason)
+		return
+	}
 	var state struct {
 		StepResults map[string]json.RawMessage `json:"stepResults"`
 	}

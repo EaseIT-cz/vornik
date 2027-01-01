@@ -16,6 +16,9 @@ import (
 
 const defaultPerPage = 25
 
+// maxPage is the highest page a request can name.
+const maxPage = 1_000_000
+
 // Paginator is the template-facing pagination model. It is view-only:
 // the caller has already sliced the data to the current page with
 // pageWindow; Paginator renders the "Showing X–Y of Z" summary and the
@@ -74,7 +77,7 @@ func NewPaginator(total, page, perPage int, basePath string, query url.Values) P
 	p.HasPrev = page > 1
 	p.HasNext = page < pages
 
-	p.setURLs(basePath, query)
+	p.setURLs("page", basePath, query)
 	return p
 }
 
@@ -82,6 +85,13 @@ func NewPaginator(total, page, perPage int, basePath string, query url.Values) P
 // be counted: the caller listed page `page` and got `shown` rows. Next is
 // offered when the page came back full; no total or page count is claimed.
 func NewUnknownTotalPaginator(page, perPage, shown int, basePath string, query url.Values) Paginator {
+	return newUnknownTotalPaginatorFor("page", page, perPage, shown, basePath, query)
+}
+
+// newUnknownTotalPaginatorFor is the pager of one list among several on a page:
+// param is the query value that holds this list's page, so the others stay
+// where they are.
+func newUnknownTotalPaginatorFor(param string, page, perPage, shown int, basePath string, query url.Values) Paginator {
 	if perPage <= 0 {
 		perPage = defaultPerPage
 	}
@@ -95,22 +105,22 @@ func NewUnknownTotalPaginator(page, perPage, shown int, basePath string, query u
 	}
 	p.HasPrev = page > 1
 	p.HasNext = shown >= perPage
-	p.setURLs(basePath, query)
+	p.setURLs(param, basePath, query)
 	return p
 }
 
 // setURLs builds PrevURL/NextURL from basePath and query, overwriting only
-// "page" so every other filter survives navigation.
-func (p *Paginator) setURLs(basePath string, query url.Values) {
+// param so every other filter survives navigation.
+func (p *Paginator) setURLs(param, basePath string, query url.Values) {
 	mk := func(n int) string {
 		q := url.Values{}
 		for k, v := range query {
-			if k == "page" {
+			if k == param {
 				continue
 			}
 			q[k] = append([]string(nil), v...)
 		}
-		q.Set("page", strconv.Itoa(n))
+		q.Set(param, strconv.Itoa(n))
 		return basePath + "?" + q.Encode()
 	}
 	if p.HasPrev {
@@ -148,10 +158,13 @@ func pageWindow[T any](items []T, page, perPage int) []T {
 }
 
 // parsePageParam reads the 1-based ?page= query value, defaulting to 1
-// for absent / malformed / non-positive input.
-func parsePageParam(values url.Values) int {
-	if n, err := strconv.Atoi(values.Get("page")); err == nil && n > 0 {
-		return n
+// for absent / malformed / non-positive input. It is capped at maxPage, so
+// that a caller's (page-1)*perPage cannot overflow into a negative offset.
+func parsePageParam(values url.Values) int { return parsePageParamNamed(values, "page") }
+
+func parsePageParamNamed(values url.Values, param string) int {
+	if n, err := strconv.Atoi(values.Get(param)); err == nil && n > 0 {
+		return min(n, maxPage)
 	}
 	return 1
 }

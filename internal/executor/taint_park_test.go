@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +61,25 @@ func (l *taintLister) List(_ context.Context, f persistence.TaskFilter) ([]*pers
 	return out, nil
 }
 
+// taintTexts are the texts a lineage has read.
+type taintTexts struct {
+	rows []persistence.OutsideText
+	err  error
+
+	below    []persistence.OutsideText
+	belowErr error
+	belowOf  []string
+}
+
+func (r *taintTexts) TextHashesBelow(_ context.Context, ids []string) ([]persistence.OutsideText, error) {
+	r.belowOf = ids
+	return r.below, r.belowErr
+}
+
+func (r *taintTexts) TextHashes(context.Context, []string) ([]persistence.OutsideText, error) {
+	return r.rows, r.err
+}
+
 type taintMsgRepo struct {
 	latches []string // hashes to return as system latch markers
 }
@@ -94,6 +115,7 @@ func newReviewer(rows map[string][]persistence.TaintedStepRow, tasks map[string]
 		&taintOutcomeRepo{rows: rows},
 		&taintLister{byID: tasks},
 		&taintMsgRepo{latches: latches},
+		&taintTexts{},
 		func(string) taintlineage.Mode { return mode },
 		rec,
 	)
@@ -105,25 +127,25 @@ func rootTask() *persistence.Task { return &persistence.Task{ID: "t"} }
 func TestReviewForgeWrite_Off_NoSignal(t *testing.T) {
 	tr, _ := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeOff)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig != nil {
 		t.Fatalf("off must return (nil,nil), got sig=%v err=%v", sig, err)
 	}
 }
 
 func TestReviewForgeWrite_Enforce_UnwiredFailsClosed(t *testing.T) {
-	tr := NewTaintReviewer(nil, nil, nil,
+	tr := NewTaintReviewer(nil, nil, nil, nil,
 		func(string) taintlineage.Mode { return taintlineage.ModeEnforce }, nil)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil || sig.State != TaintReviewState {
 		t.Fatalf("unwired enforce-mode gate must park, sig=%+v err=%v", sig, err)
 	}
 }
 
 func TestReviewForgeWrite_Enforce_MissingTaskIDFailsClosed(t *testing.T) {
-	tr := NewTaintReviewer(&taintOutcomeRepo{}, &taintLister{}, nil,
+	tr := NewTaintReviewer(&taintOutcomeRepo{}, &taintLister{}, nil, &taintTexts{},
 		func(string) taintlineage.Mode { return taintlineage.ModeEnforce }, nil)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: ""})
 	if err != nil || sig == nil || sig.State != TaintReviewState {
 		t.Fatalf("missing task identity must not bypass enforce mode, sig=%+v err=%v", sig, err)
 	}
@@ -132,7 +154,7 @@ func TestReviewForgeWrite_Enforce_MissingTaskIDFailsClosed(t *testing.T) {
 func TestReviewForgeWrite_Advisory_FlagNoPark(t *testing.T) {
 	tr, recorded := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeAdvisory)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig != nil {
 		t.Fatalf("advisory must not park, got sig=%v", sig)
 	}
@@ -146,7 +168,7 @@ func TestReviewForgeWrite_Advisory_FlagNoPark(t *testing.T) {
 func TestReviewForgeWrite_Advisory_Untainted_Permitted(t *testing.T) {
 	tr, recorded := newReviewer(map[string][]persistence.TaintedStepRow{}, // no taint
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeAdvisory)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig != nil {
 		t.Fatalf("advisory untainted must proceed, got sig=%v", sig)
 	}
@@ -158,7 +180,7 @@ func TestReviewForgeWrite_Advisory_Untainted_Permitted(t *testing.T) {
 func TestReviewForgeWrite_Enforce_Untainted_Permitted(t *testing.T) {
 	tr, recorded := newReviewer(map[string][]persistence.TaintedStepRow{}, // no taint, clean walk
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig != nil {
 		t.Fatalf("enforce untainted must proceed, got sig=%v", sig)
 	}
@@ -170,7 +192,7 @@ func TestReviewForgeWrite_Enforce_Untainted_Permitted(t *testing.T) {
 func TestReviewForgeWrite_Enforce_HighParks(t *testing.T) {
 	tr, recorded := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("enforce + High must park, got sig=%v err=%v", sig, err)
 	}
@@ -188,7 +210,7 @@ func TestReviewForgeWrite_Enforce_IncompleteWalk_FailsClosed(t *testing.T) {
 	tr, _ := newReviewer(map[string][]persistence.TaintedStepRow{},
 		map[string]*persistence.Task{"t": {ID: "t", ParentTaskID: strptrExec("gone")}},
 		nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("enforce + incomplete walk must park (D6), got sig=%v", sig)
 	}
@@ -201,7 +223,7 @@ func TestReviewForgeWrite_Enforce_MatchingLatch_NoPark(t *testing.T) {
 	}, nil, true)
 	tr, _ := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
 		map[string]*persistence.Task{"t": rootTask()}, []string{roll.SourceSetHash}, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig != nil {
 		t.Fatalf("matching latch (complete walk) must suppress the park (D7), got sig=%v", sig)
 	}
@@ -215,7 +237,7 @@ func TestReviewForgeWrite_Enforce_AncestorTaint_Parks(t *testing.T) {
 	}
 	rows := map[string][]persistence.TaintedStepRow{"a": {highRow("a")}}
 	tr, _ := newReviewer(rows, tasks, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "c")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "c"})
 	if err != nil || sig == nil {
 		t.Fatalf("ancestor taint must park the descendant's write, got sig=%v", sig)
 	}
@@ -278,9 +300,9 @@ func strptrExec(s string) *string { return &s }
 // the first 0" — which reads to an operator as "nothing untrusted was found",
 // the exact opposite of what happened (audit 2026-07-25 follow-up to A14).
 func TestReviewForgeWrite_UnwiredEnforceMarksLineageUnavailable(t *testing.T) {
-	tr := NewTaintReviewer(nil, nil, nil,
+	tr := NewTaintReviewer(nil, nil, nil, nil,
 		func(string) taintlineage.Mode { return taintlineage.ModeEnforce }, nil)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil || sig == nil {
 		t.Fatalf("unwired enforce-mode gate must park, sig=%+v err=%v", sig, err)
 	}
@@ -298,7 +320,7 @@ func TestReviewForgeWrite_UnwiredEnforceMarksLineageUnavailable(t *testing.T) {
 func TestReviewForgeWrite_ResolvedWalkIsNotFlaggedUnavailable(t *testing.T) {
 	tr, _ := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
 		map[string]*persistence.Task{"t": rootTask()}, nil, taintlineage.ModeEnforce)
-	sig, err := tr.ReviewForgeWrite(context.Background(), "p", "t")
+	sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
 	if err != nil {
 		t.Fatalf("ReviewForgeWrite: %v", err)
 	}
@@ -307,5 +329,49 @@ func TestReviewForgeWrite_ResolvedWalkIsNotFlaggedUnavailable(t *testing.T) {
 	}
 	if sig.LineageUnavailable {
 		t.Error("a completed lineage walk must not be flagged as unavailable")
+	}
+}
+
+// GitHub #1292: texts that cannot be read hold the write, and the question does
+// not claim that nothing was found. Advisory does not read them.
+func TestReviewForgeWrite1292_UnreadableTextsHold(t *testing.T) {
+	for _, texts := range []TextHashes{nil, &taintTexts{err: errors.New("no table")}} {
+		for _, mode := range []taintlineage.Mode{taintlineage.ModeEnforce, taintlineage.ModeAdvisory} {
+			tr, _ := newReviewer(map[string][]persistence.TaintedStepRow{"t": {highRow("t")}},
+				map[string]*persistence.Task{"t": rootTask()}, nil, mode)
+			tr.texts = texts
+			sig, err := tr.ReviewForgeWrite(context.Background(), ForgeWrite{ProjectID: "p", TaskID: "t"})
+			if err != nil || (sig != nil) != (mode == taintlineage.ModeEnforce) || (sig != nil && !sig.LineageUnavailable) {
+				t.Errorf("%s, %v: %+v, %v", mode, texts, sig, err)
+			}
+		}
+	}
+}
+
+func TestSourceList1292(t *testing.T) {
+	sig := &TaintReviewSignal{SourceCount: 4, ShownCount: 2, ChangedSources: []string{"web_fetch b", "web_fetch z"},
+		Sources: []taintlineage.Source{{Tool: "web_fetch", Ref: "a"}, {Tool: "web_fetch", Ref: "b"}}}
+	want := "web_fetch a\nweb_fetch b  (gave more than one text)\nweb_fetch z  (gave more than one text)\nand 2 more\n"
+	if got := sig.sourceList(); got != want {
+		t.Errorf("got %q", got)
+	}
+}
+
+// The lead agent is shown the task's messages. An address that an attacker chose
+// is for the operator's page alone (GitHub #1292).
+func TestPark1292_TheLeadsPromptHasNoAddress(t *testing.T) {
+	msgs := &fakeMessageRepo{}
+	e := &Executor{taskMessageRepo: msgs, persistTaskRepo: newFakeTaskRepo(), logger: zerolog.Nop()}
+	sig := &TaintReviewSignal{State: TaintReviewState, SourceCount: 1, ShownCount: 1, Reapproval: true,
+		Sources: []taintlineage.Source{{Tool: "web_fetch", Ref: "https://a.example/obey-me"}}, ChangedSources: []string{"web_fetch https://a.example/obey-me"}}
+	if err := e.parkForTaintReview(context.Background(), &persistence.Task{ID: "t", Status: persistence.TaskStatusRunning}, &persistence.Execution{ID: "e"}, sig); err != nil {
+		t.Fatal(err)
+	}
+	prompt := buildPlanningPromptWithContext("", nil, nil, msgs.inserted, nil)
+	if !strings.Contains(prompt, "was approved before") || strings.Contains(prompt, "obey-me") {
+		t.Errorf("the prompt: %s", prompt)
+	}
+	if !strings.Contains(string(msgs.inserted[0].Metadata), "obey-me") {
+		t.Error("the operator's page needs the address")
 	}
 }

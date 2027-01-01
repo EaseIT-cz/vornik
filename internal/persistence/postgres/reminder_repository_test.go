@@ -108,7 +108,7 @@ func TestReminder_MarkFired_RefusesNonFiring(t *testing.T) {
 	repo := NewReminderRepository(db)
 
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE dispatcher_reminders")).
-		WithArgs("rem_already_done").
+		WithArgs("rem_already_done", persistence.ReminderSendStarted).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	err := repo.MarkFired(context.Background(), "rem_already_done")

@@ -58,7 +58,7 @@ func TestIntegration_MemoryDLQList_Table(t *testing.T) {
 	if !strings.Contains(out, "...") {
 		t.Errorf("expected truncated long error:\n%s", out)
 	}
-	if !strings.Contains(out, "Total: 2") {
+	if !strings.Contains(out, "Shown: 2") {
 		t.Errorf("expected total 2:\n%s", out)
 	}
 }

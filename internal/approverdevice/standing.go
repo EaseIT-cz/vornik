@@ -189,7 +189,7 @@ func (s *Service) standingPage(w http.ResponseWriter, r *http.Request, rest stri
 			s.renderStatus(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
 			return
 		}
-		data := standingData{Grants: views, Flash: r.URL.Query().Get("done")}
+		data := standingData{Grants: views, Flash: doneFlash(r.URL.Query().Get("done"))}
 		if r.URL.Query().Get("status") != "all" {
 			data.Grants = nil
 			for _, v := range views {

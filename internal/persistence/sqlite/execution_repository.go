@@ -557,7 +557,7 @@ func (r *ExecutionRepository) List(ctx context.Context, filter persistence.Execu
 	if filter.NewestCompletedFirst {
 		b.WriteString(" ORDER BY completed_at DESC")
 	} else {
-		b.WriteString(" ORDER BY created_at DESC")
+		b.WriteString(" ORDER BY created_at DESC, id DESC")
 	}
 	if filter.PageSize > 0 {
 		b.WriteString(" LIMIT ?")

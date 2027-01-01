@@ -147,7 +147,7 @@ func (s *Server) daemonLogQuery(ctx context.Context, key *persistence.APIKey, ra
 	}
 	if q.taskID != "" {
 		task, err := s.taskRepo.Get(ctx, q.taskID)
-		if err != nil || task == nil || !keyCoversProject(key, task.ProjectID) {
+		if err != nil || task == nil || !keyCoversTask(key, task) {
 			recordLogToolOutcome("daemon_log", "not_found")
 			return daemonQuery{}, fmt.Errorf("task %s not found", q.taskID)
 		}
@@ -339,7 +339,7 @@ func (s *Server) companionToolTaskExplain(ctx context.Context, key *persistence.
 		return "", err
 	}
 	task, err := s.taskRepo.Get(ctx, args.TaskID)
-	if err != nil || task == nil || !keyCoversProject(key, task.ProjectID) {
+	if err != nil || task == nil || !keyCoversTask(key, task) {
 		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
 			s.logger.Warn().Err(err).Str("task_id", args.TaskID).Msg("task_explain: task lookup failed")
 		}

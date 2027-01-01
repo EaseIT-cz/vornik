@@ -114,6 +114,8 @@ for probe in \
   "ghp_012345678901234567890123456789012345" \
   "ghs_eyJhbGciOi.cGF5bG9hZHBheWxvYWQx.c2lnbmF0dXJlc2ln" \
   "xoxb-123456789012-abcdefghijkl" \
+  "https://api.telegram.org/bot123456789:AAFakeTokenForTestsOnly_0123456-abc/getMe" \
+  "123456789%3AAAFakeTokenForTestsOnly_0123456-abc" \
   "postgresql://user:hunter2@db.internal:5432/app" ; do
   f="$(fixture "secret")"
   out="$(BODY="see $probe for context" run "$f" --title "Finding with a credential")"; rc=$?
@@ -124,6 +126,27 @@ echo "--- a private key block in EVIDENCE is refused too ---"
 f="$(fixture secretev)"
 out="$(run "$f" --title "Finding" --evidence "-----BEGIN RSA PRIVATE KEY-----")"; rc=$?
 [ $rc -eq 4 ] && ok "evidence field is scanned" || bad "rc=$rc, want 4"
+
+echo "--- Vornik's own key is refused by all four scripts, its display prefix is not (GitHub #1433) ---"
+f="$(fixture secretvornik)"
+tail1433="Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" # made up
+for s in "$HERE"/../../*-companion/scripts/vornik-backlog-deposit.sh; do
+  for probe in "sk-vornik-my-proj_2.$tail1433 4" "sk-swarmd-ops.$tail1433 4" "sk-swarmd-ops-$tail1433 4" "sk-vornik-Ab 0" "sk-vornik-<project>.<random> 0" "vo_at_${tail1433}v1Wx3Yz5Ab7 4" "vo_tk_${tail1433}v1Wx3Yz5Ab7 4" "vo_at_<token> 0"; do # vo_: #1438
+    bash "$s" --file "$f" --title "Finding" --allow-duplicate --evidence "see ${probe% *} there" </dev/null >/dev/null 2>&1; rc=$?
+    [ $rc -eq "${probe##* }" ] && ok "$(basename "$(dirname "$(dirname "$s")")"): ${probe:0:16}… gives $rc" || bad "$s: rc=$rc for ${probe:0:16}…, want ${probe##* }"
+  done
+done
+
+echo "--- a PGP private key block is refused, a public one is not (GitHub #1426) ---"
+f="$(fixture secretpgp)"
+out="$(run "$f" --title "Finding" --evidence "-----BEGIN PGP PRIVATE KEY BLOCK-----")"; rc=$?
+[ $rc -eq 4 ] && ok "a PGP private key is refused" || bad "rc=$rc, want 4"
+for s in "$HERE"/../../*-companion/scripts/vornik-backlog-deposit.sh; do
+  bash "$s" --file "$f" --title "Finding" --evidence "-----BEGIN PGP PRIVATE KEY BLOCK-----" </dev/null >/dev/null 2>&1; rc=$?
+  [ $rc -eq 4 ] && ok "refused by $(basename "$(dirname "$(dirname "$s")")")" || bad "$s: rc=$rc, want 4"
+done
+out="$(run "$f" --title "Finding" --evidence "-----BEGIN PGP PUBLIC KEY BLOCK-----")"; rc=$?
+[ $rc -eq 0 ] && ok "a PGP public key is not" || bad "rc=$rc, want 0"
 
 echo "--- ordinary prose mentioning tokens is NOT refused ---"
 f="$(fixture nofalsepos)"

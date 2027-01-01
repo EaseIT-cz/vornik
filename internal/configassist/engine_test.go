@@ -704,7 +704,7 @@ func TestPropose_EntrypointCeilings(t *testing.T) {
 	f.cfg.ChatEntrypoint = true
 	for _, entrypoint := range []string{EntrypointChat, EntrypointAgent} {
 		g := newFixture(t)
-		g.cfg.ChatEntrypoint = true
+		g.cfg.ChatEntrypoint, g.cfg.AgentEntrypoint = true, true
 		shorter(g)
 		req := operatorReq("more often")
 		req.Entrypoint = entrypoint
@@ -728,6 +728,7 @@ func TestPropose_EntrypointCeilings(t *testing.T) {
 	}
 	// Agent entrypoint: class A with opt-in never auto-applies; trace carried.
 	h := newFixture(t)
+	h.cfg.AgentEntrypoint = true
 	h.cfg.AutoApply = map[string]config.AssistantAutoApply{"assistant": {Classes: []string{"A"}}}
 	h.scriptEdit("projects/assistant.yaml", "cadence: 1h", "cadence: 2h")
 	h.scriptJudge("pass", "cadence: 2h")
@@ -890,5 +891,42 @@ func TestJudgePairProblem_891(t *testing.T) {
 	f.engine.Judge = nil
 	if p := f.engine.JudgePairProblem(); p != "" {
 		t.Fatalf("no judge client: nothing to refuse, got %q", p)
+	}
+}
+
+// GitHub #1486: the settings are live, so a pause can arrive while the models
+// work. The proposal is still filed, and nothing is applied on its own.
+func TestPropose_APauseDuringTheRunStopsTheAutoApply1486(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.AutoApply = map[string]config.AssistantAutoApply{"assistant": {Classes: []string{"A"}}}
+	f.scriptEdit("projects/assistant.yaml", "cadence: 1h", "cadence: 2h")
+	f.scriptJudge("pass", "cadence: 2h")
+	f.engine.Config = func() config.AssistantConfig {
+		cfg := f.cfg
+		cfg.Paused = f.judge.Calls() > 0
+		return cfg
+	}
+	res, err := f.engine.Propose(context.Background(), operatorReq("less frequent"))
+	if err != nil || res.Refusal != nil || res.Proposal == nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if res.AutoApplied || len(f.applier.applied) != 0 {
+		t.Fatal("applied on its own while paused")
+	}
+}
+
+// GitHub #1486: the chat door asks its setting at each use.
+func TestChatAdapter_OpenFollowsTheSetting1486(t *testing.T) {
+	f := newFixture(t)
+	a := NewChatAdapter(f.engine)
+	if a.Open() {
+		t.Fatal("open without chat_entrypoint")
+	}
+	f.cfg.ChatEntrypoint = true
+	if !a.Open() {
+		t.Fatal("closed with chat_entrypoint on")
+	}
+	if (*ChatAdapter)(nil).Open() {
+		t.Fatal("a missing assistant is open")
 	}
 }

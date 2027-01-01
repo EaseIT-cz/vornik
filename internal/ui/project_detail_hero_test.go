@@ -417,3 +417,33 @@ func TestPopulateProjectHomepageAutonomy_RepoErrorNoop(t *testing.T) {
 		t.Errorf("repo error must not populate ETA; got %q", data.NextAutonomyTickETA)
 	}
 }
+
+// GitHub #1553: an open failure circuit stopped a project and the page showed
+// only the word CIRCUIT_OPEN. It says why, and when the next task may start.
+func TestProjectDetail_1553_SaysWhyAutonomyStopped(t *testing.T) {
+	const reason = "10 failed; one trial task may start after 2026-12-20 18:00 UTC"
+	outcome := "CIRCUIT_OPEN"
+	srv := NewServer(WithAutonomyEvaluationRepository(&stubAutonomyEvalRepo{
+		ListFunc: func(context.Context, persistence.AutonomyEvaluationFilter) ([]*persistence.AutonomyEvaluation, error) {
+			return []*persistence.AutonomyEvaluation{{ProjectID: "demo", Outcome: outcome, Reason: reason, CreatedAt: time.Now()}}, nil
+		},
+	}))
+	page := func() string {
+		data := ProjectDetailData{View: projectViewSettings, Title: "Project: demo", CurrentPage: "projects",
+			Project: &registry.Project{ID: "demo", SwarmID: "s", Autonomy: registry.ProjectAutonomy{Enabled: true, Goal: "g"}},
+			Swarm:   &registry.Swarm{ID: "s"}}
+		srv.populateProjectHomepageAutonomy(context.Background(), data.Project, "demo", &data)
+		var buf bytes.Buffer
+		if err := srv.templates.ExecuteTemplate(&buf, "project_detail.html", data); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if got := page(); !strings.Contains(got, "No new autonomous task starts: "+reason) {
+		t.Fatal("the page does not say why autonomy stopped")
+	}
+	outcome = "CREATED"
+	if strings.Contains(page(), "data-autonomy-stopped") {
+		t.Fatal("the notice stays although the last tick created a task")
+	}
+}

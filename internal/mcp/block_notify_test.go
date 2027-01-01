@@ -168,7 +168,7 @@ func TestBlockNotify_DeliverFormatsLoginCmdAndScreenshot(t *testing.T) {
 		screenshot: []byte{1, 2, 3},
 	})
 	c := fn.last()
-	if c.loginCmd != "vornikctl scraper login start -p assistant --url https://www.tripadvisor.com/Hotel_Review" {
+	if c.loginCmd != "vornikctl scraper login start -p 'assistant' --url 'https://www.tripadvisor.com/Hotel_Review'" {
 		t.Errorf("unexpected login cmd: %q", c.loginCmd)
 	}
 	if string(c.screenshot) != string([]byte{1, 2, 3}) {
@@ -211,5 +211,23 @@ func TestDecodeDataURI(t *testing.T) {
 		if decodeDataURI(bad) != nil {
 			t.Errorf("expected nil for %q", bad)
 		}
+	}
+}
+
+// GitHub #1646 (security): the address is the agent's, so a page can choose it,
+// and a person pastes the command into a shell on the host. From the blocked
+// call to the notice.
+func TestBlockNotify1646_TheCommandIsQuotedForAShell(t *testing.T) {
+	fn := &fakeNotifier{}
+	bn := newBN(fn)
+	bn.MaybeNotify("assistant", "web_fetch",
+		urlArgs("https://www.tripadvisor.com/x?a=1&b=$(id)'`id`;id"), webFetchResult("captcha", "", ""))
+	if len(bn.queue) != 1 {
+		t.Fatalf("%d notices, want 1", len(bn.queue))
+	}
+	bn.deliver(context.Background(), <-bn.queue)
+	want := `vornikctl scraper login start -p 'assistant' --url 'https://www.tripadvisor.com/x?a=1&b=$(id)'"'"'` + "`id`;id'"
+	if got := fn.last().loginCmd; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }

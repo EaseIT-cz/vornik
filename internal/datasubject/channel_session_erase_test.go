@@ -160,11 +160,43 @@ func TestSessionErase_EmailOwnEntryTombstonedOthersMasked(t *testing.T) {
 func TestSessionErase_WebchatEveryUserEntryIsOwn(t *testing.T) {
 	f := &fakeSessions{rows: session("webchat", "w1", `[{"role":"user","content":"I am in Prague"},{"role":"assistant","content":"ok"}]`)}
 	res := runSessions(t, sessionExecutor(f), Action{Table: TableChannelSessions, RowID: "webchat/w1",
-		Disposition: DispositionRedact, Exclusivity: SharedRow})
+		Disposition: DispositionRedact, Exclusivity: SharedRow, ChatOwnership: ChatOwnedBySubject})
 	got := historyOf(t, f, "webchat/w1")
 	if len(res.Redacted) != 1 || res.Redacted[0].Kind != SessionTombstoned ||
 		!strings.HasPrefix(got[0]["content"].(string), tombstoneStart) || got[1]["content"] != "ok" {
 		t.Fatalf("webchat: %+v %v", res, got)
+	}
+}
+
+// GitHub #1398: a confirmed web chat of another person lost every message that
+// person wrote. Theirs, and one whose owner is not recorded, is masked only,
+// whatever the ground, and the report says which it was.
+func TestSessionErase_AnotherPersonsWebChatIsOnlyMasked(t *testing.T) {
+	for owner, want := range map[ChatOwnership][2]string{
+		ChatOwnedByOther: {ChatOfOther, NarrativeChatOfOther},
+		ChatOwnerUnknown: {ChatOwnerMissing, NarrativeChatOwnerMissing},
+		"":               {ChatOwnerMissing, NarrativeChatOwnerMissing},
+	} {
+		// The second message only looks like an e-mail of hers.
+		f := &fakeSessions{rows: session("webchat", "w1", `[{"role":"user","content":"Ask Jane Doe about it"},`+
+			`{"role":"user","content":"From: jane@example.com\nforwarded by me"},{"role":"assistant","content":"Jane Doe says yes"}]`)}
+		res := runSessions(t, sessionExecutor(f), Action{Table: TableChannelSessions, RowID: "webchat/w1",
+			Disposition: DispositionRedact, Exclusivity: SharedRow, ChatOwnership: owner})
+		got := historyOf(t, f, "webchat/w1")
+		if got[0]["content"] != "Ask [person removed] about it" || got[1]["content"] != "From: [person removed]\nforwarded by me" ||
+			got[2]["content"] != "[person removed] says yes" {
+			t.Errorf("%q: %v", owner, got)
+		}
+		if len(res.Redacted) != 1 || res.Redacted[0].Kind != want[0] || res.Narrative(nil).Entries[0].Outcome != want[1] {
+			t.Errorf("%q: %+v", owner, res.Redacted)
+		}
+	}
+	for _, ground := range []ErasureGround{GroundConsentWithdrawn, GroundUnlawfulProcessing} {
+		a := decideAction(Item{Table: TableChannelSessions, Exclusivity: ExclusiveRow, ChatOwner: ChatOwner{Ownership: ChatOwnedByOther}},
+			ground, ground.RemovesRetentionDiscretion())
+		if a.Disposition != DispositionRedact || a.ChatOwnership != ChatOwnedByOther {
+			t.Errorf("%s: %+v", ground, a)
+		}
 	}
 }
 
@@ -183,6 +215,41 @@ func TestSessionErase_UnattributedSharedSessionIsDeleted(t *testing.T) {
 	}
 	if n := res.Narrative(nil); n.Entries[0].Outcome != NarrativeSessionUnattributed {
 		t.Fatalf("narrative: %+v", n.Entries)
+	}
+}
+
+// GitHub #1398, second part (art17 redact design §15.23): another person's private
+// Telegram chat was deleted because it mentions the subject. The subject wrote
+// nothing in it, so masking is complete, whatever the ground. Without that proof
+// Q5 stands and the conversation goes.
+func TestSessionErase_AnotherPersonsPrivateChatIsMasked(t *testing.T) {
+	const history = `[{"role":"user","content":"Ask Jane Doe about it"},{"role":"user","content":"From: jane@example.com\nforwarded by me"}]`
+	for _, kind := range []string{"slack", "telegram"} {
+		for _, ground := range []ErasureGround{GroundConsentWithdrawn, GroundUnlawfulProcessing} {
+			f := &fakeSessions{rows: session(kind, "77", history)}
+			it := Item{Table: TableChannelSessions, RowID: kind + "/77", Exclusivity: SharedRow, ChatOwner: ChatOwner{Kind: kind, Ownership: ChatOwnedByOther}}
+			a := decideAction(it, ground, ground.RemovesRetentionDiscretion())
+			if p := (&ErasurePlan{Actions: []Action{a}}); !p.MayLeaveResidual() {
+				t.Errorf("%s: what stays needs an assessment", kind)
+			}
+			res := runSessions(t, sessionExecutor(f), a)
+			if f.deletes != 0 || len(f.rows) != 1 {
+				t.Fatalf("%s, %s: the conversation was deleted", kind, ground)
+			}
+			got := historyOf(t, f, kind+"/77")
+			if got[0]["content"] != "Ask [person removed] about it" || got[1]["content"] != "From: [person removed]\nforwarded by me" {
+				t.Errorf("%s: %v", kind, got)
+			}
+			if res.Narrative(nil).Entries[0].Outcome != NarrativeChatOfOther {
+				t.Errorf("%s: %+v", kind, res.Narrative(nil).Entries)
+			}
+			// The same conversation without a proven owner.
+			f = &fakeSessions{rows: session(kind, "77", history)}
+			it.ChatOwner = ChatOwner{Kind: kind}
+			if res := runSessions(t, sessionExecutor(f), decideAction(it, ground, ground.RemovesRetentionDiscretion())); len(f.rows) != 0 || len(res.Deleted) != 1 {
+				t.Errorf("%s, no proven owner, %s: %+v", kind, ground, res)
+			}
+		}
 	}
 }
 
@@ -254,6 +321,27 @@ func TestTelegramSaves_DeletedOnARedactionToo(t *testing.T) {
 	}
 	if len(res.Deleted) != 2 {
 		t.Fatalf("report: %+v", res.Deleted)
+	}
+}
+
+// A saved copy of another person's private chat is masked, and one that cannot
+// be masked stays and is reported (§15.23).
+func TestTelegramSaves_AnotherPersonsAreMasked(t *testing.T) {
+	root := t.TempDir()
+	p := writeSave(t, root, "77", "a", `{"chat_id":77,"messages":[{"role":"assistant","content":"Jane Doe called"}]}`)
+	broken := writeSave(t, root, "77", "b", `{"messages":[{"content":"Jane Doe`)
+	e := sessionExecutor(&fakeSessions{rows: session("telegram", "77", `[]`)})
+	e.TelegramSaves = &TelegramSaves{Root: root}
+	res := runSessions(t, e, Action{Table: TableChannelSessions, RowID: "telegram/77",
+		Disposition: DispositionRedact, Exclusivity: SharedRow, ChatOwnership: ChatOwnedByOther})
+	if b, err := os.ReadFile(p); err != nil || string(b) != `{"chat_id":77,"messages":[{"content":"[person removed] called","role":"assistant"}]}` {
+		t.Errorf("the save reads %s, %v", b, err)
+	}
+	if b, err := os.ReadFile(broken); err != nil || !strings.HasSuffix(string(b), "Jane Doe") {
+		t.Errorf("the save that is no JSON: %s, %v", b, err)
+	}
+	if len(res.Deleted) != 0 || len(res.Redacted) != 2 || len(res.Deferred) != 1 || !strings.Contains(res.Deferred[0].RowID, "saved copy b") || res.Complete() {
+		t.Errorf("report: %+v", res)
 	}
 }
 

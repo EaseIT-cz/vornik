@@ -304,3 +304,24 @@ func nextLink(link, apiBase string) string {
 	}
 	return ""
 }
+
+// redeliverAfterStart is how long Start waits before it asks for the mentions
+// it refused, so that GitHub lists the failed attempts.
+const redeliverAfterStart = 15 * time.Second
+
+// redeliverRefused asks GitHub to send again what this start refused. The
+// minute before covers a difference between the two clocks.
+func (c *Channel) redeliverRefused(ctx context.Context, since time.Time) {
+	select {
+	case <-time.After(c.redeliverDelay):
+	case <-ctx.Done():
+		return
+	}
+	rep := c.RedeliverFailed(ctx, since.Add(-time.Minute), time.Now().Add(time.Minute))
+	ev := c.logger.Info()
+	if rep.State != "done" || rep.NotRedelivered > 0 || len(rep.Errors) > 0 {
+		ev = c.logger.Warn()
+	}
+	ev.Str("state", rep.State).Int("redelivered", rep.Redelivered).Int("not_redelivered", rep.NotRedelivered).
+		Strs("errors", rep.Errors).Msg("github-app: asked GitHub for the mentions refused during the start")
+}

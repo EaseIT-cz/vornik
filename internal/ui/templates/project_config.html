@@ -26,6 +26,7 @@
             {{end}}
 
             <form method="POST" action="/ui/projects/{{.ProjectID}}/config" class="space-y-4">
+                <input type="hidden" name="base_version" value="{{.BaseVersion}}">
                 <label for="yamlContent" class="sr-only">Project YAML</label>
                 <textarea name="content" id="yamlContent" spellcheck="false" class="w-full min-h-[70vh] rounded-lg border border-control bg-dark-900 px-4 py-3 text-sm text-gray-100 font-mono leading-6 outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500">{{.Content}}</textarea>
                 <div class="flex items-center justify-end gap-3">

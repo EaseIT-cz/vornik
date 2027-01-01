@@ -23,21 +23,13 @@ func networkHostAllowed() bool {
 	return false
 }
 
-// LifecyclePolicy defines how containers are managed after task completion.
-type LifecyclePolicy string
-
-const (
-	// PolicyEphemeral means the container is stopped and removed after task completion.
-	PolicyEphemeral LifecyclePolicy = "ephemeral"
-
-	// PolicyWarm means the container may be reused for future tasks.
-	PolicyWarm LifecyclePolicy = "warm"
-)
-
 // Status represents the current state of a container.
 type Status string
 
 const (
+	// StatusCreated is a container that was created but whose process never
+	// started: podman's states created, configured and initialized.
+	StatusCreated  Status = "created"
 	StatusRunning  Status = "running"
 	StatusStopped  Status = "stopped"
 	StatusExited   Status = "exited"
@@ -45,6 +37,22 @@ const (
 	StatusUnknown  Status = "unknown"
 	StatusNotFound Status = "not_found"
 )
+
+// parseStatus maps podman's state, as ps and inspect print it, to a Status.
+func parseStatus(state string) Status {
+	switch strings.ToLower(state) {
+	case "created", "configured", "initialized":
+		return StatusCreated
+	case "running":
+		return StatusRunning
+	case "stopped", "exited":
+		return StatusExited
+	case "paused":
+		return StatusPaused
+	default:
+		return StatusUnknown
+	}
+}
 
 // Container represents a managed agent container.
 type Container struct {
@@ -95,9 +103,6 @@ type ContainerConfig struct {
 
 	// TaskID is the task this container will run.
 	TaskID string `json:"taskId"`
-
-	// LifecyclePolicy determines container reuse behavior.
-	LifecyclePolicy LifecyclePolicy `json:"lifecyclePolicy,omitempty"`
 
 	// EnvVars are environment variables to inject into the container.
 	EnvVars map[string]string `json:"envVars,omitempty"`
@@ -212,7 +217,7 @@ const (
 	// Precondition: daemon-only is correct only when the agent's daemon
 	// + LLM endpoints both point at the daemon (the default deployment
 	// shape). A role whose LLM endpoint is a direct external URL must
-	// use NetworkHost instead — daemon-only would cut its LLM access.
+	// use NetworkEgress instead — daemon-only would cut its LLM access.
 	// The Manager rewrites VORNIK_API_URL / VORNIK_LLM_ENDPOINT to the
 	// mounted socket and fails closed (still --network=none) if no
 	// daemon socket is configured.
@@ -399,7 +404,5 @@ func (c *ContainerConfig) Validate() error {
 
 // DefaultContainerConfig returns a ContainerConfig with sensible defaults.
 func DefaultContainerConfig() *ContainerConfig {
-	return &ContainerConfig{
-		LifecyclePolicy: PolicyEphemeral,
-	}
+	return &ContainerConfig{}
 }

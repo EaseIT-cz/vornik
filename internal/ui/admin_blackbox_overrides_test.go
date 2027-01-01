@@ -212,7 +212,7 @@ func TestAdminBlackBoxOverrideSave_MissingFields(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: %d", rec.Code)
 	}
-	if !strings.Contains(rec.Header().Get("Location"), "action_error=") {
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "kind=action_error") || !strings.Contains(loc, "notice=project%2C+workflow%2C+and+class+are+all+required") {
 		t.Errorf("expected action_error redirect, got %q", rec.Header().Get("Location"))
 	}
 	if repo.lastUpsert != nil {

@@ -128,7 +128,7 @@ func TestAgentAccount_StaticCredentialFreshWithoutReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("rotated")); err != nil {
+	if _, err = f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("rotated")); err != nil {
 		t.Fatal(err)
 	}
 	after, err := cfg.AuthHeaderProvider(ctx)

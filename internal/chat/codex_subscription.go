@@ -16,6 +16,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -232,15 +233,15 @@ var _ Pinger = (*CodexSubscriptionClient)(nil)
 // the streaming variant; the others pass nil.
 
 func (c *CodexSubscriptionClient) Complete(ctx context.Context, messages []Message) (*ChatResponse, error) {
-	return c.call(ctx, messages, nil, nil)
+	return c.sent(c.call(ctx, messages, nil, nil))
 }
 
 func (c *CodexSubscriptionClient) CompleteWithTools(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return c.call(ctx, messages, tools, nil)
+	return c.sent(c.call(ctx, messages, tools, nil))
 }
 
 func (c *CodexSubscriptionClient) CompleteWithToolsStream(ctx context.Context, messages []Message, tools []Tool, onText StreamCallback) (*ChatResponse, error) {
-	return c.call(ctx, messages, tools, onText)
+	return c.sent(c.call(ctx, messages, tools, onText))
 }
 
 // call is the full round-trip: auth → build request → POST → parse SSE.
@@ -265,19 +266,84 @@ func (c *CodexSubscriptionClient) call(ctx context.Context, messages []Message, 
 		return nil, fmt.Errorf("codex subscription: %w", err)
 	}
 
-	body, err := c.buildRequestBodyEffort(messages, tools, codexEffort(ctx, c.effortLevel))
+	resp, err := c.postWithReasoning(ctx, callID, token, accountID, messages, tools)
 	if err != nil {
-		return nil, fmt.Errorf("codex subscription: build request: %w", err)
+		return nil, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 
-	c.logger.Debug().
-		Uint64("call_id", callID).
-		Str("model", c.model).
-		Int("tool_count", len(tools)).
-		Int("message_count", len(messages)).
-		Int("body_bytes", len(body)).
-		Msg("codex-subscription: invoking")
+	out, err := parseCodexResponsesSSE(resp.Body, onText)
+	if err != nil {
+		return nil, fmt.Errorf("codex subscription: parse SSE: %w", err)
+	}
+	out.Model = c.model
+	status = "ok"
+	return out, nil
+}
 
+// postWithReasoning posts the request with the caller's reasoning effort and
+// returns the 200 response. Which efforts exist depends on the model, so a
+// refused one is sent lower and remembered (GitHub #1259). Any other answer is
+// an error.
+func (c *CodexSubscriptionClient) postWithReasoning(ctx context.Context, callID uint64, token, accountID string, messages []Message, tools []Tool) (*http.Response, error) {
+	for {
+		effort := reasoningLevelToSend(c.responsesURL, c.model, codexEffort(ctx, c.effortLevel))
+		body, err := c.buildRequestBodyEffort(messages, tools, effort, PromptCacheKeyFromContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("codex subscription: build request: %w", err)
+		}
+		c.logger.Debug().
+			Uint64("call_id", callID).
+			Str("model", c.model).
+			Int("tool_count", len(tools)).
+			Int("message_count", len(messages)).
+			Int("body_bytes", len(body)).
+			Msg("codex-subscription: invoking")
+
+		resp, err := c.post(ctx, token, accountID, body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
+		errBody, _ := readAllCapped(resp.Body, maxErrorBody)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusBadRequest &&
+			learnReasoningRefusal(c.logger, c.responsesURL, c.model, effort, readRefusal(string(errBody))) {
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("codex subscription: %w", &retryableHTTPError{
+				StatusCode: resp.StatusCode,
+				Body:       string(errBody[:min(len(errBody), 4096)]),
+				RetryAfter: codexRetryAfter(resp.Header.Get("Retry-After"), errBody, time.Now()),
+			})
+		}
+		return nil, fmt.Errorf("codex subscription: HTTP %d: %s%s",
+			resp.StatusCode, string(errBody[:min(len(errBody), 4096)]), codexModelRefusalHint(errBody, c.modelsCachePath))
+	}
+}
+
+// codexRetryAfter is the wait a 429 asked for: its header, else resets_at (Unix
+// seconds) of the usage_limit_reached body, as the Codex client reads it.
+func codexRetryAfter(header string, body []byte, now time.Time) time.Duration {
+	if d := parseRetryAfterHeader(header, now); d > 0 {
+		return d
+	}
+	var env struct {
+		Error struct {
+			ResetsAt int64 `json:"resets_at"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || env.Error.ResetsAt <= 0 {
+		return 0
+	}
+	return max(time.Unix(env.Error.ResetsAt, 0).Sub(now), 0)
+}
+
+// post sends one Responses request.
+func (c *CodexSubscriptionClient) post(ctx context.Context, token, accountID string, body []byte) (*http.Response, error) {
 	buildReq := func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.responsesURL, bytes.NewReader(body))
 		if err != nil {
@@ -302,20 +368,7 @@ func (c *CodexSubscriptionClient) call(ctx context.Context, messages []Message, 
 		}
 		return nil, fmt.Errorf("codex subscription: POST: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := readAllCapped(resp.Body, 4096)
-		return nil, fmt.Errorf("codex subscription: HTTP %d: %s%s",
-			resp.StatusCode, string(errBody), codexModelRefusalHint(errBody, c.modelsCachePath))
-	}
-
-	out, err := parseCodexResponsesSSE(resp.Body, onText)
-	if err != nil {
-		return nil, fmt.Errorf("codex subscription: parse SSE: %w", err)
-	}
-	out.Model = c.model
-	status = "ok"
-	return out, nil
+	return resp, nil
 }
 
 // recordMetrics mirrors the CLIClient metrics wiring — the metrics

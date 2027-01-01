@@ -165,3 +165,18 @@ func TestModelProvider807_DidYouMean(t *testing.T) {
 		t.Fatalf("asked %v; a suggestion must not write", r.probe.listed)
 	}
 }
+
+// GitHub #1191: a model whose vectors the memory column cannot store is
+// refused with the model, its width and the column's, not as a failed probe.
+func TestModelProvider1191_WidthRefusalIsNamed(t *testing.T) {
+	r, _ := rig807(t, onboarding.MemoryValidationResult{ReturnedDimension: 4096, Failures: []onboarding.CheckFailure{{
+		Name: onboarding.FailureEmbeddingWidth, Severity: "blocking", Message: "model wide gives 4096, memory stores 1024", Remediation: "Use another."}}})
+	before := r.file(t)
+	rec := r.do(t, http.MethodPost, owner754, memForm807(nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model wide gives 4096, memory stores 1024") {
+		t.Fatalf("status %d; the page does not name the width", rec.Code)
+	}
+	if len(r.creds.puts) != 0 || r.file(t) != before {
+		t.Fatal("a refused save wrote something")
+	}
+}

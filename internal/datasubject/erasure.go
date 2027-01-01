@@ -2,6 +2,7 @@ package datasubject
 
 import (
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -154,6 +155,9 @@ const (
 	// another subject's context at the cost of an LLM pass and imperfect
 	// redaction.
 	DispositionRedact Disposition = "redact"
+	// DispositionAnonymise replaces the name on an account and keeps the
+	// account (TableUsers only, GitHub #1346).
+	DispositionAnonymise Disposition = "anonymise"
 )
 
 // Action is one row's decided treatment, with the reason that decided it.
@@ -168,6 +172,11 @@ type Action struct {
 	Exclusivity Exclusivity   `json:"exclusivity"`
 	Disposition Disposition   `json:"disposition"`
 	Reason      string        `json:"reason"`
+	// ChatOwnership: see the type (GitHub #1398).
+	ChatOwnership ChatOwnership `json:"chat_ownership,omitempty"`
+	// ChatOwner is whose web chat it is, for the administrator's screen. It is
+	// not stored: the report goes to the subject.
+	ChatOwner ChatOwner `json:"-"`
 }
 
 // ErasurePlan is the decided treatment for a whole request, plus the honest
@@ -178,6 +187,10 @@ type ErasurePlan struct {
 	Ground     ErasureGround `json:"ground"`
 	GroundCite string        `json:"ground_citation"`
 	Actions    []Action      `json:"actions"`
+	// Starts holds the ids of the admin_audit rows that say this run began, and
+	// those of the runs it finishes: a start that no report names was cut off
+	// (GitHub #1533).
+	Starts []string `json:"starts,omitempty"`
 
 	// MethodsRun names the identification methods that contributed links, so the
 	// subject learns HOW the search was performed rather than being handed a
@@ -212,9 +225,8 @@ type ResidualAssessment struct {
 
 // MayLeaveResidual reports whether executing the plan can leave the subject's
 // data inside other participants' messages: a redaction of a shared
-// transcript row, or of a channel session whose entries are attributed (an
-// unattributed one is deleted). A bare legacy session id counts, since its
-// kind is unknown until it is loaded.
+// transcript row, or of a channel session that is masked and not deleted. A bare
+// legacy session id counts, since its kind is unknown until it is loaded.
 func (p *ErasurePlan) MayLeaveResidual() bool {
 	for _, a := range p.Actions {
 		if a.Disposition != DispositionRedact {
@@ -224,7 +236,7 @@ func (p *ErasurePlan) MayLeaveResidual() bool {
 		case TableChatAuditLog, TableTaskMessages:
 			return true
 		case TableChannelSessions:
-			if kind, _, err := ParseChannelSessionRowID(a.RowID); err != nil || ChannelSessionAttributed(kind) {
+			if kind, _, err := ParseChannelSessionRowID(a.RowID); err != nil || a.masksSession(kind) {
 				return true
 			}
 		}
@@ -237,6 +249,9 @@ func (p *ErasurePlan) DeleteCount() int { return p.count(DispositionDelete) }
 
 // RedactCount is how many rows the plan redacts.
 func (p *ErasurePlan) RedactCount() int { return p.count(DispositionRedact) }
+
+// AnonymiseCount counts the accounts in the plan.
+func (p *ErasurePlan) AnonymiseCount() int { return p.count(DispositionAnonymise) }
 
 func (p *ErasurePlan) count(d Disposition) int {
 	n := 0
@@ -299,6 +314,7 @@ func PlanErasure(req Request, items []Item, methodsRun []string) (*ErasurePlan, 
 		}
 		plan.Actions = append(plan.Actions, decideAction(it, ground, noDiscretion))
 	}
+	explainAccountNames(plan, items)
 	return plan, nil
 }
 
@@ -306,9 +322,18 @@ func PlanErasure(req Request, items []Item, methodsRun []string) (*ErasurePlan, 
 func decideAction(it Item, ground ErasureGround, noDiscretion bool) Action {
 	a := Action{
 		Table: it.Table, RowID: it.RowID, ProjectID: it.ProjectID,
-		Exclusivity: it.Exclusivity,
+		Exclusivity:   it.Exclusivity,
+		ChatOwnership: it.ChatOwner.Ownership, ChatOwner: it.ChatOwner,
 	}
 	switch {
+	case it.Table == TableUsers:
+		// Whatever the ground and whoever else is linked: a name on an account
+		// nobody can use serves no one (GDPR design, amendment #1346).
+		a.Disposition = DispositionAnonymise
+	case it.ChatOwner.maskOnly():
+		// Whatever the ground: the messages are another person's own.
+		a.Disposition = DispositionRedact
+		a.Reason = "another person's own conversation, or a web chat whose owner is not recorded: this subject is masked in it and no message is removed"
 	case !it.Exclusivity.TreatAsShared():
 		a.Disposition = DispositionDelete
 		a.Reason = "row concerns this subject alone, so it is deleted outright"
@@ -330,9 +355,11 @@ func decideAction(it Item, ground ErasureGround, noDiscretion bool) Action {
 // closed map the coverage test polices — so the subject-facing report cannot
 // drift from what the code actually does.
 func retainedCategories() map[string]string {
-	out := make(map[string]string, len(UncoveredTable))
-	for table, ground := range UncoveredTable {
-		out[table] = ground
+	out := make(map[string]string, len(UncoveredTable)+len(UncoveredPlaces)+len(UncoveredGroups))
+	maps.Copy(out, UncoveredTable)
+	maps.Copy(out, UncoveredPlaces)
+	for name, g := range UncoveredGroups {
+		out[name] = g.describe()
 	}
 	return out
 }
@@ -351,10 +378,13 @@ func erasureLimitations(noDiscretion bool) []string {
 		"Backups and replicas are not reached by this erasure. A backup taken before the request and " +
 			"restored afterwards reintroduces the data, so the operator must either apply the erasure " +
 			"again after any restore or let the affected backups age out under their own retention.",
+		"An entry of the knowledge graph that other records also support stays, with its description and its search vector. " +
+			"They can still reflect text that was erased.",
 	}
 	if noDiscretion {
 		lims = append(lims, "Because the recorded ground leaves no discretion to retain, rows that also concern "+
-			"other people were deleted in full rather than redacted. Those subjects lose context they would have kept "+
+			"other people were deleted in full rather than redacted, except another person's own conversation with the "+
+			"assistant, where this person was masked. Those subjects lose context they would have kept "+
 			"under a discretionary ground.")
 	} else {
 		lims = append(lims, "Rows that also concern other people were redacted rather than deleted, to preserve "+

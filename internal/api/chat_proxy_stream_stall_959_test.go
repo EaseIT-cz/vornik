@@ -50,7 +50,7 @@ func (f *floodStub) SetMetrics(_ *chat.Metrics) {}
 func TestChatStream959_AStalledClientIsCutByTheWriteTimeout(t *testing.T) {
 	stub := &floodStub{n: 400, ctxDone: make(chan bool, 1)} // 400 x 64 KiB = 25 MiB of deltas
 	s := NewServer(WithChatProvider(stub))
-	srv := &http.Server{Handler: http.HandlerFunc(s.ChatCompletions), WriteTimeout: 500 * time.Millisecond}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.ChatCompletions(w, asModelCaller(r)) }), WriteTimeout: 500 * time.Millisecond}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

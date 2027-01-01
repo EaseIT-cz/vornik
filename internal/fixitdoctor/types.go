@@ -122,7 +122,7 @@ type FailedTaskBundle struct {
 	Suggestions         []Field
 	References          []Field
 	LearnedRemediations []LearnedRemediationField
-	StepOutcomes        []StepOutcomeRow
+	StepOutcomes        []StepOutcomeRow // in the order they ran, oldest first
 	NarrationTail       []NarrationLine
 }
 

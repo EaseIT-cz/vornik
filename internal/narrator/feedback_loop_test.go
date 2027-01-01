@@ -64,3 +64,15 @@ func TestFeedbackLoop_StragglerEventOnTerminalExecution(t *testing.T) {
 	h.Sub.push(testExecID, livepubsub.KindToolCallStarted, livepubsub.ToolCallStartedPayload{CallID: "c9", StepID: "s1", Tool: "web_fetch"})
 	h.expectNoLine(300 * time.Millisecond)
 }
+
+// GitHub #1539: in a cluster every node's narrator heard every run, so each
+// node wrote the completion line and sent it to the chat. Only the node that
+// runs it tells it.
+func TestNarrator1539_LeavesTheRunsOfOtherNodes(t *testing.T) {
+	h := newTestHarness(t)
+	seedRunningExecution(h)
+	h.Sub.Events <- livepubsub.LiveEvent{ExecutionID: testExecID, Remote: true, Kind: livepubsub.KindStepStarted,
+		Payload: livepubsub.StepStartedPayload{StepID: "s1", Role: "worker"}}
+	h.Executions.set(testExecID, "proj-1", "task-1", persistence.ExecutionStatusCompleted)
+	h.expectNoLine(500 * time.Millisecond)
+}

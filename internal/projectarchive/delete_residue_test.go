@@ -50,7 +50,7 @@ func TestDeleteNowAndWait_ArtifactWipeFailureIsDeletedWithErrors(t *testing.T) {
 	t.Cleanup(stop)
 	svc.Reload = func(context.Context) error { go sw.Run(runCtx); return nil }
 
-	res, err := svc.DeleteNowAndWait(ctx, "doomed", true, testwait.ForOutcome(t))
+	res, err := svc.DeleteNowAndWait(ctx, "doomed", true, testwait.ForOutcome(t), "")
 	if err != nil {
 		t.Fatal(err)
 	}

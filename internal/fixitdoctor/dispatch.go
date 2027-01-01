@@ -4,13 +4,13 @@ package fixitdoctor
 // (https://docs.vornik.io §5.3/§5.4/§5.6/§6/§7).
 //
 // THE SAFETY INVARIANT: the LLM proposes (3.2's envelope), the SERVER
-// disposes. Dispatch executes ONLY the six ActionKinds the enum names,
+// disposes. Dispatch executes ONLY the ActionKinds the enum names,
 // each through an existing rollback-capable pipeline, and ONLY on an
 // explicit Apply call naming one already-proposed, already-persisted
 // action from the session's last envelope — never a kind or param the
 // caller invents fresh. There is no shell, no arbitrary file write, no
 // arbitrary tool: every case in dispatchOne below routes to a narrow,
-// named interface method; adding a seventh kind is a code change here,
+// named interface method; adding a kind is a code change here,
 // never something a model response can trigger.
 //
 // Re-assertion, not trust: ValidateActions (envelope_validate.go)
@@ -38,6 +38,9 @@ const (
 	ActionResultApplied  = "applied"
 	ActionResultRejected = "rejected"
 	ActionResultFailed   = "failed"
+	// ActionResultFiled: a draft waits in Control plane; nothing changed yet
+	// (GitHub #1632).
+	ActionResultFiled = "filed"
 )
 
 // ErrActionConflict is returned by a pipeline seam when the action is no
@@ -72,19 +75,22 @@ type GatePipeline interface {
 	Apply(ctx context.Context, key string) (detail string, err error)
 }
 
-// ConfigProposalPipeline is the config_apply (EE-only) execution seam:
-// files a ControlPlaneProposal{Kind:config, ProposedBy:fix_it_doctor}
-// then drives ApplyEngine.Apply with the human operator as actor
-// (proposer != approver, clearing ErrProposalSelfApprove by design).
+// ConfigProposalPipeline files a setting change (config_apply, role_setting;
+// EE only) as a DRAFT ControlPlaneProposal by fix_it_doctor. It has no way to
+// approve or apply one: an administrator does that in Control plane
+// (GitHub #1632).
+//
+// An ErrActionConflict carries a reason the person may read; any other error is
+// logged and not shown.
 type ConfigProposalPipeline interface {
-	// File records the proposal and returns its id + rendered diff.
-	File(ctx context.Context, projectID, key, value string) (proposalID, diff string, err error)
-	// Apply drives ApplyEngine.Apply(ctx, proposalID, actor, false).
-	// actor is the human operator id (never "fix_it_doctor").
-	Apply(ctx context.Context, proposalID, actor string) error
-	// Rollback drives ApplyEngine.Rollback — the §5.4 "Rollback
-	// affordance" a successfully applied config_apply exposes for the
-	// session's lifetime.
+	// Check reports why the change cannot be made, without filing it. It
+	// does not say that the value is already set: the answer goes to people
+	// who may not read the configuration.
+	Check(ctx context.Context, projectID string, action ProposedAction) error
+	// File records the draft, or finds the same one still waiting, and returns
+	// its id and diff.
+	File(ctx context.Context, projectID string, action ProposedAction) (proposalID, diff string, err error)
+	// Rollback undoes a change that a chat applied before #1632.
 	Rollback(ctx context.Context, proposalID string) error
 }
 
@@ -128,6 +134,8 @@ type DispatchResult struct {
 	// RollbackID is the ControlPlaneProposal id, populated only for a
 	// successfully applied config_apply (the Rollback affordance's key).
 	RollbackID string
+	// ProposalID is the draft that a setting change filed.
+	ProposalID string
 }
 
 // appliedActionRecord is the JSON shape persisted into
@@ -165,7 +173,7 @@ const fixitActionAuditPrefix = "fixit.action."
 // it's a DispatchResult with Result != applied, exactly like a rejected
 // HTTP request the caller can render inline in the transcript rather
 // than a 5xx.
-func (s *Service) Dispatch(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string) (*DispatchResult, error) {
+func (s *Service) Dispatch(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string, may Authority) (*DispatchResult, error) {
 	if s == nil || s.Sessions == nil {
 		return nil, errors.New("fixitdoctor: not fully wired")
 	}
@@ -179,7 +187,7 @@ func (s *Service) Dispatch(ctx context.Context, sessionID, operatorID string, ac
 		return nil, ErrNoSuchAction
 	}
 
-	result := s.dispatchOne(ctx, ref, operatorID, action, secretValue)
+	result := s.dispatchOne(ctx, ref, action, secretValue, may)
 
 	s.Metrics.recordAction(string(action.Kind), result.Result)
 
@@ -223,7 +231,7 @@ func noteRecordFailure(detail string, resultKind string) string {
 // IDOR/closed-session checks mirror Dispatch's (resumeSession); a
 // missing ConfigProposals pipeline (nil, or a Community build that
 // never wires one) fails closed rather than panicking.
-func (s *Service) RollbackConfigApply(ctx context.Context, sessionID, operatorID, proposalID string) (*DispatchResult, error) {
+func (s *Service) RollbackConfigApply(ctx context.Context, sessionID, operatorID, proposalID string, may Authority) (*DispatchResult, error) {
 	if s == nil || s.Sessions == nil {
 		return nil, errors.New("fixitdoctor: not fully wired")
 	}
@@ -232,7 +240,12 @@ func (s *Service) RollbackConfigApply(ctx context.Context, sessionID, operatorID
 		return nil, err
 	}
 	result := &DispatchResult{Kind: ActionKindConfigApply, RollbackID: proposalID}
+	refusal := may.Refusal(ActionKindConfigApply)
 	switch {
+	case refusal != "":
+		s.Metrics.recordGuardrailHit(GuardrailReasonNotAllowed)
+		result.Result = ActionResultRejected
+		result.Detail = refusal
 	case s.ConfigProposals == nil:
 		result.Result = ActionResultFailed
 		result.Detail = "config_apply rollback is not configured on this deployment"
@@ -268,7 +281,7 @@ func (s *Service) RollbackConfigApply(ctx context.Context, sessionID, operatorID
 // the "one dispatcher, a handler per kind, nothing else" contract —
 // every branch returns before falling through, and the default case
 // covers everything the switch doesn't explicitly name.
-func (s *Service) dispatchOne(ctx context.Context, ref FailureRef, operatorID string, action ProposedAction, secretValue string) *DispatchResult {
+func (s *Service) dispatchOne(ctx context.Context, ref FailureRef, action ProposedAction, secretValue string, may Authority) *DispatchResult {
 	if !IsAllowedActionKind(action.Kind, s.Edition) {
 		s.Metrics.recordGuardrailHit(GuardrailReasonUnknownKind)
 		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected,
@@ -279,12 +292,23 @@ func (s *Service) dispatchOne(ctx context.Context, ref FailureRef, operatorID st
 		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected,
 			Detail: "action parameters failed validation"}
 	}
+	// An offer stored before #1503.
+	if note := terminalOnlyNote(action); note != "" {
+		s.Metrics.recordGuardrailHit(GuardrailReasonTerminalOnly)
+		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected, Detail: note}
+	}
+	// By the action, not by the chat (#1440): a project's chat may propose a
+	// change to the whole installation.
+	if refusal := may.Refusal(action.Kind); refusal != "" {
+		s.Metrics.recordGuardrailHit(GuardrailReasonNotAllowed)
+		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected, Detail: refusal}
+	}
 
 	switch action.Kind {
 	case ActionKindConfigApplyGate:
 		return s.dispatchConfigApplyGate(ctx, action)
-	case ActionKindConfigApply:
-		return s.dispatchConfigApply(ctx, ref, operatorID, action)
+	case ActionKindConfigApply, ActionKindRoleSetting:
+		return s.dispatchSettingChange(ctx, ref, action)
 	case ActionKindRetryTask:
 		return s.dispatchRetryTask(ctx, ref, action)
 	case ActionKindReprobeIntegration:
@@ -331,36 +355,28 @@ func (s *Service) dispatchConfigApplyGate(ctx context.Context, action ProposedAc
 	return &DispatchResult{Kind: action.Kind, Result: ActionResultApplied, Detail: detail, Diff: diff}
 }
 
-func (s *Service) dispatchConfigApply(ctx context.Context, ref FailureRef, operatorID string, action ProposedAction) *DispatchResult {
-	// Defense-in-depth re-assertion of the CE/EE boundary — IsAllowedActionKind
-	// above already excludes config_apply from a Community edition's
-	// vocabulary, but a nil ConfigProposals pipeline (e.g. a CE build that
-	// never wires one at all) fails closed the same way regardless.
-	//
-	// This is a DOUBLE gate, deliberately: (1) build-time — CE's
-	// AllowedActionKinds enum (envelope.go IsAllowedActionKind) never
-	// lists config_apply at all, so a CE binary's dispatchOne switch is
-	// unreachable for this kind; (2) runtime — the edition check here
-	// catches a persisted envelope surviving an EE->CE config downgrade
-	// (see the file-level "re-assertion, not trust" doc comment above).
-	// Neither check alone is trusted to be sufficient on its own.
+// dispatchSettingChange files the draft. The edition is asked here as well as in
+// IsAllowedActionKind: a stored envelope survives a change to Community.
+func (s *Service) dispatchSettingChange(ctx context.Context, ref FailureRef, action ProposedAction) *DispatchResult {
 	if version.NormalizeEdition(s.Edition) != version.EditionEnterprise || s.ConfigProposals == nil {
 		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected,
-			Detail: "config_apply requires the Enterprise edition"}
+			Detail: "Proposing a setting change needs the Enterprise edition."}
 	}
-	key := action.Params["key"]
-	value := action.Params["value"]
-	proposalID, diff, err := s.ConfigProposals.File(ctx, ref.ProjectID, key, value)
-	if err != nil {
-		return &DispatchResult{Kind: action.Kind, Result: ActionResultFailed, Detail: err.Error()}
+	proposalID, diff, err := s.ConfigProposals.File(ctx, ref.ProjectID, action)
+	switch {
+	case errors.Is(err, ErrActionConflict):
+		return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected, Detail: conflictReason(err)}
+	case err != nil:
+		s.Logger.Error().Err(err).Str("kind", string(action.Kind)).Msg("fixitdoctor: filing a setting change failed")
+		return &DispatchResult{Kind: action.Kind, Result: ActionResultFailed, Detail: "The draft could not be filed. The daemon's log says why."}
 	}
-	if err := s.ConfigProposals.Apply(ctx, proposalID, operatorID); err != nil {
-		if errors.Is(err, ErrActionConflict) {
-			return &DispatchResult{Kind: action.Kind, Result: ActionResultRejected, Detail: err.Error(), Diff: diff}
-		}
-		return &DispatchResult{Kind: action.Kind, Result: ActionResultFailed, Detail: err.Error(), Diff: diff}
-	}
-	return &DispatchResult{Kind: action.Kind, Result: ActionResultApplied, Detail: "config change applied", Diff: diff, RollbackID: proposalID}
+	return &DispatchResult{Kind: action.Kind, Result: ActionResultFiled, ProposalID: proposalID, Diff: diff,
+		Detail: "A draft of this change waits in Control plane. Nothing has changed yet."}
+}
+
+// conflictReason is an ErrActionConflict's reason without the sentinel's text.
+func conflictReason(err error) string {
+	return strings.TrimPrefix(err.Error(), ErrActionConflict.Error()+": ")
 }
 
 func (s *Service) dispatchRetryTask(ctx context.Context, ref FailureRef, action ProposedAction) *DispatchResult {
@@ -527,7 +543,7 @@ func (s *Service) recordAppliedAction(ctx context.Context, session *persistence.
 	if err != nil {
 		transcript = nil // corrupt transcript degrades to "start fresh" rather than blocking the apply
 	}
-	transcript = append(transcript, Turn{Role: "system", Content: result.Detail, CreatedAt: time.Now().UTC()})
+	transcript = append(transcript, Turn{Role: "system", Content: result.Detail, ProposalID: result.ProposalID, CreatedAt: time.Now().UTC()})
 	transcriptJSON, err := json.Marshal(transcript)
 	if err != nil {
 		return err

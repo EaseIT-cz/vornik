@@ -24,30 +24,14 @@ import (
 // the SSE event stream to extract usage + tool-call metadata that the
 // Responses API only exposes between event types.
 func (c *CodexSubscriptionClient) buildRequestBody(messages []Message, tools []Tool) ([]byte, error) {
-	return c.buildRequestBodyEffort(messages, tools, c.effortLevel)
+	return c.buildRequestBodyEffort(messages, tools, c.effortLevel, "")
 }
 
 // buildRequestBodyEffort is buildRequestBody with the resolved
 // reasoning.effort: codexEffort(ctx, c.effortLevel) at the call site, so a
 // request level overrides the route's (GitHub #869).
-func (c *CodexSubscriptionClient) buildRequestBodyEffort(messages []Message, tools []Tool, effort string) ([]byte, error) {
-	body := map[string]any{
-		"model":               c.model,
-		"stream":              true,
-		"store":               false,
-		"parallel_tool_calls": false,
-		// reasoning.encrypted_content preserves the model's
-		// reasoning across tool-call rounds without us having to
-		// manage it — we pass it back as a content block. Matches
-		// openclaw's default configuration.
-		"include": []string{"reasoning.encrypted_content"},
-	}
-	if effort != "" {
-		body["reasoning"] = map[string]any{
-			"effort":  effort,
-			"summary": "auto",
-		}
-	}
+func (c *CodexSubscriptionClient) buildRequestBodyEffort(messages []Message, tools []Tool, effort, cacheKey string) ([]byte, error) {
+	body := c.requestBase(effort, cacheKey)
 
 	// System prompt comes OUT of the message stream and into
 	// top-level `instructions`. Multiple system messages are joined
@@ -134,6 +118,33 @@ func (c *CodexSubscriptionClient) buildRequestBodyEffort(messages []Message, too
 	}
 
 	return json.Marshal(body)
+}
+
+// requestBase holds the fields that do not depend on the conversation.
+func (c *CodexSubscriptionClient) requestBase(effort, cacheKey string) map[string]any {
+	body := map[string]any{
+		"model":               c.model,
+		"stream":              true,
+		"store":               false,
+		"parallel_tool_calls": false,
+		// reasoning.encrypted_content preserves the model's
+		// reasoning across tool-call rounds without us having to
+		// manage it — we pass it back as a content block. Matches
+		// openclaw's default configuration.
+		"include": []string{"reasoning.encrypted_content"},
+	}
+	// The backend caches by itself; the key routes requests that share a
+	// prefix to the same cache, as the Codex CLI does (GitHub #1236).
+	if cacheKey != "" {
+		body["prompt_cache_key"] = cacheKey
+	}
+	if effort != "" {
+		body["reasoning"] = map[string]any{
+			"effort":  effort,
+			"summary": "auto",
+		}
+	}
+	return body
 }
 
 // codexTools converts tools to the Responses shape: top-level tools[] with

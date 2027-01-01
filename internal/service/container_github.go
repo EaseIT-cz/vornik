@@ -35,8 +35,8 @@ import (
 // Multi-installation mode: when two or more projects have the
 // channel enabled, the channel is built with a non-empty
 // Config.Installations slice. Every installation_id MUST be
-// distinct across the enabled projects (validated by github.New);
-// a collision is an operator misconfiguration that aborts boot.
+// distinct across the enabled projects; projects that share one are
+// off, as is any project that cannot be served (GitHub #1605).
 //
 // The second return value is the slice of enabled projects, used
 // by the service container to wire one DispatcherReceiver +
@@ -144,30 +144,24 @@ func (o *githubRegisteredOpts) apply(cfg *github.Config) error {
 	return nil
 }
 
-// handMadeAppSet is the App set entries of hand-made github_app projects
-// served beside registered Apps (GitHub #975, review 2429 B1): each by its
-// own app_id with its own secret. A project with no app_id, or whose app_id
-// is a registered App's, is refused with the field named; two projects on
-// one App must share its secret.
-func handMadeAppSet(projects []*registry.Project, cfgs []github.Config, registered map[int64]string) (map[int64]string, error) {
-	out := map[int64]string{}
-	for i, p := range projects {
-		id, secret := cfgs[i].AppID, cfgs[i].WebhookSecret
-		if secret == "" {
-			return nil, fmt.Errorf("project %q github_app.webhook_secret_env: resolves to no secret", p.ID)
-		}
-		if id <= 0 {
-			return nil, fmt.Errorf("project %q github_app.app_id: required beside a registered GitHub App, so the webhook can tell the Apps apart", p.ID)
-		}
-		if _, ok := registered[id]; ok {
-			return nil, fmt.Errorf("project %q github_app.app_id: %d is a registered App; use use_registration: true instead of a hand-made block", p.ID, id)
-		}
-		if prev, ok := out[id]; ok && prev != secret {
-			return nil, fmt.Errorf("project %q github_app: webhook secret differs from another project on App %d; one App has one secret", p.ID, id)
-		}
-		out[id] = secret
+// handMadeAppFits refuses a hand-made github_app project that cannot be served
+// beside the registered Apps (GitHub #975, review 2429 B1): it is known by its
+// own app_id with its own secret, and two projects on one App share its
+// secret. appSecret holds the projects accepted so far.
+func handMadeAppFits(cfg github.Config, reg *githubRegisteredOpts, appSecret map[int64]string) error {
+	if cfg.WebhookSecret == "" {
+		return errors.New("webhook_secret_env: resolves to no secret")
 	}
-	return out, nil
+	if cfg.AppID <= 0 {
+		return errors.New("app_id: required beside a registered GitHub App, so the webhook can tell the Apps apart")
+	}
+	if _, ok := reg.apps[cfg.AppID]; ok {
+		return fmt.Errorf("app_id: %d is a registered App; use use_registration: true instead of a hand-made block", cfg.AppID)
+	}
+	if prev, ok := appSecret[cfg.AppID]; ok && prev != cfg.WebhookSecret {
+		return fmt.Errorf("webhook secret differs from another project on App %d; one App has one secret", cfg.AppID)
+	}
+	return reg.apply(&cfg) // a copy: only whether its api_base_url fits
 }
 
 // unionAppSets is the hand-made Apps' set with the registered Apps' laid
@@ -233,109 +227,122 @@ func buildGitHubChannelRegistered(
 	reg *githubRegisteredOpts,
 ) (*github.Channel, []*registry.Project, error) {
 	enabled := handMadeGitHubProjects(projects)
-	if len(enabled) == 0 {
+	usable, cfgs, faults := usableGitHubProjects(enabled, reg)
+	if len(usable) == 0 {
 		ch, err := buildRegisteredOnly(reg, allowedHosts, logger)
-		return ch, nil, err
+		if err != nil {
+			faults = append(faults, channelFault{"github_app", nil, fmt.Errorf("the registered GitHub App: %w", err)})
+		}
+		return ch, nil, faults.orNil()
+	}
+	all := func(err error) (*github.Channel, []*registry.Project, error) {
+		for _, p := range usable {
+			faults = append(faults, channelFault{"github_app", p, fmt.Errorf("project %q github_app: %w", p.ID, err)})
+		}
+		return nil, nil, faults.orNil()
 	}
 
-	// Single-installation back-compat path. Behaviour matches the
-	// pre-multi-installation code: top-level Config fields,
-	// single project pinned to the channel. Test surface for this
-	// path is the existing container_github_test.go suite.
+	cfg := cfgs[0]
+	cfg.HTTPClient = githubAPIClient(cfg.APIBaseURL, allowedHosts)
 	if len(enabled) == 1 {
-		picked := enabled[0]
-		cfg, err := resolveGitHubAppConfig(picked)
-		if err != nil {
-			return nil, []*registry.Project{picked}, fmt.Errorf("project %q github_app: %w", picked.ID, err)
-		}
-		cfg.HTTPClient = githubAPIClient(cfg.APIBaseURL, allowedHosts)
+		// One project configured: top-level Config fields, which take every
+		// event the App sends when no installation_id is set.
 		if taskCreatorFor != nil {
-			if tc := taskCreatorFor(picked); tc != nil {
+			if tc := taskCreatorFor(usable[0]); tc != nil {
 				cfg.TaskCreator = tc
 			}
 		}
-		cfg.Logger = channelLogger(logger, "github-app", picked.ID)
-		var handMade map[int64]string
-		if reg != nil {
-			if handMade, err = handMadeAppSet([]*registry.Project{picked}, []github.Config{cfg}, reg.apps); err != nil {
-				return nil, []*registry.Project{picked}, err
-			}
+		cfg.Logger = channelLogger(logger, "github-app", usable[0].ID)
+	} else {
+		// Several configured, also when one is left: every event goes by its
+		// installation id, so that none of a project that is off reaches
+		// another one (GitHub #1605). One channel is one HTTP handler with
+		// one secret and one API address.
+		multi := github.Config{
+			WebhookSecret: cfg.WebhookSecret,
+			APIBaseURL:    cfg.APIBaseURL,
+			HTTPClient:    cfg.HTTPClient,
+			// One handler serves every installation, so the logger
+			// carries no single project_id.
+			Logger: channelLogger(logger, "github-app", ""),
 		}
-		if err := reg.apply(&cfg); err != nil {
-			return nil, []*registry.Project{picked}, fmt.Errorf("project %q github_app: %w", picked.ID, err)
+		for i, p := range usable {
+			multi.Installations = append(multi.Installations, installationConfigFromConfigWithTaskCreator(p.ID, cfgs[i], taskCreatorFor, p))
 		}
-		ch, err := github.New(cfg)
-		if err != nil {
-			return nil, []*registry.Project{picked}, fmt.Errorf("project %q github_app: %w", picked.ID, err)
-		}
-		if reg != nil {
-			ch.SetHandMadeApps(handMade)
-			ch.SetAppSecrets(unionAppSets(reg.apps, handMade))
-		}
-		return ch, []*registry.Project{picked}, nil
+		cfg = multi
 	}
-
-	// Multi-installation path. Every enabled project must share
-	// the same WebhookSecret + APIBaseURL (one channel = one
-	// HTTP handler = one secret to verify against), so the first
-	// project's values win and the rest are checked for
-	// consistency. Mismatch aborts boot.
-	first := enabled[0]
-	baseCfg, err := resolveGitHubAppConfig(first)
+	if err := reg.apply(&cfg); err != nil {
+		return all(err)
+	}
+	ch, err := github.New(cfg)
 	if err != nil {
-		return nil, enabled, fmt.Errorf("project %q github_app: %w", first.ID, err)
-	}
-	baseCfg.HTTPClient = githubAPIClient(baseCfg.APIBaseURL, allowedHosts)
-	installs := make([]github.InstallationConfig, 0, len(enabled))
-	installs = append(installs, installationConfigFromConfigWithTaskCreator(first.ID, baseCfg, taskCreatorFor, first))
-	cfgs := []github.Config{baseCfg}
-
-	for _, p := range enabled[1:] {
-		cfg, err := resolveGitHubAppConfig(p)
-		if err != nil {
-			return nil, enabled, fmt.Errorf("project %q github_app: %w", p.ID, err)
-		}
-		cfgs = append(cfgs, cfg)
-		// Beside registered Apps the App set picks each project's App by id
-		// (#975), so projects on different Apps keep their own secrets.
-		if reg == nil && cfg.WebhookSecret != baseCfg.WebhookSecret {
-			return nil, enabled, fmt.Errorf("project %q github_app: WebhookSecret differs from project %q — every github-app project must share the same secret (one webhook URL on the GitHub App settings page)", p.ID, first.ID)
-		}
-		if cfg.APIBaseURL != baseCfg.APIBaseURL {
-			return nil, enabled, fmt.Errorf("project %q github_app: APIBaseURL %q differs from project %q (%q)", p.ID, cfg.APIBaseURL, first.ID, baseCfg.APIBaseURL)
-		}
-		installs = append(installs, installationConfigFromConfigWithTaskCreator(p.ID, cfg, taskCreatorFor, p))
-	}
-
-	multiCfg := github.Config{
-		WebhookSecret: baseCfg.WebhookSecret,
-		APIBaseURL:    baseCfg.APIBaseURL,
-		HTTPClient:    baseCfg.HTTPClient,
-		Installations: installs,
-		// One handler serves every installation, so the logger
-		// carries no single project_id.
-		Logger: channelLogger(logger, "github-app", ""),
-	}
-	var handMade map[int64]string
-	if reg != nil {
-		if handMade, err = handMadeAppSet(enabled, cfgs, reg.apps); err != nil {
-			return nil, enabled, err
-		}
-	}
-	if err := reg.apply(&multiCfg); err != nil {
-		return nil, enabled, fmt.Errorf("github-app multi-installation channel: %w", err)
-	}
-	ch, err := github.New(multiCfg)
-	if err != nil {
-		return nil, enabled, fmt.Errorf("github-app multi-installation channel: %w", err)
+		return all(err)
 	}
 	if reg != nil {
+		handMade := make(map[int64]string, len(usable))
+		for i := range usable {
+			handMade[cfgs[i].AppID] = cfgs[i].WebhookSecret
+		}
 		ch.SetHandMadeApps(handMade)
 		ch.SetAppSecrets(unionAppSets(reg.apps, handMade))
 	}
-	fmt.Fprintf(os.Stderr, "vornik/service: github-app channel wired with %d installations: %s\n",
-		len(enabled), strings.Join(projectIDs(enabled), ","))
-	return ch, enabled, nil
+	if len(enabled) > 1 {
+		fmt.Fprintf(os.Stderr, "vornik/service: github-app channel wired with %d installations: %s\n",
+			len(usable), strings.Join(projectIDs(usable), ","))
+	}
+	return ch, usable, faults.orNil()
+}
+
+// usableGitHubProjects resolves each hand-made project and leaves out those
+// that cannot be served beside the others: the channel is one handler.
+func usableGitHubProjects(enabled []*registry.Project, reg *githubRegisteredOpts) (usable []*registry.Project, cfgs []github.Config, faults channelFaults) {
+	off := func(p *registry.Project, err error) {
+		faults = append(faults, channelFault{"github_app", p, fmt.Errorf("project %q github_app: %w", p.ID, err)})
+	}
+	byInstallation := map[int64][]string{}
+	for _, p := range enabled {
+		byInstallation[p.GitHubApp.InstallationID] = append(byInstallation[p.GitHubApp.InstallationID], p.ID)
+	}
+	appSecret := map[int64]string{} // beside a registered App (#975)
+	for _, p := range enabled {
+		cfg, err := resolveGitHubAppConfig(p)
+		if err != nil {
+			off(p, err)
+			continue
+		}
+		if len(enabled) > 1 {
+			if cfg.InstallationID == 0 {
+				off(p, errors.New("installation_id is required when several projects have a GitHub App"))
+				continue
+			}
+			if same := byInstallation[cfg.InstallationID]; len(same) > 1 {
+				off(p, fmt.Errorf("projects %s have the same installation_id %d", strings.Join(same, ", "), cfg.InstallationID))
+				continue
+			}
+		}
+		if reg != nil {
+			// Beside registered Apps the App set picks each project's App by
+			// id, so projects on different Apps keep their own secrets.
+			if err := handMadeAppFits(cfg, reg, appSecret); err != nil {
+				off(p, err)
+				continue
+			}
+			appSecret[cfg.AppID] = cfg.WebhookSecret
+		}
+		if len(usable) > 0 {
+			first := usable[0].ID
+			if reg == nil && cfg.WebhookSecret != cfgs[0].WebhookSecret {
+				off(p, fmt.Errorf("WebhookSecret differs from project %q — every github-app project must share the same secret (one webhook URL on the GitHub App settings page)", first))
+				continue
+			}
+			if cfg.APIBaseURL != cfgs[0].APIBaseURL {
+				off(p, fmt.Errorf("APIBaseURL %q differs from project %q (%q)", cfg.APIBaseURL, first, cfgs[0].APIBaseURL))
+				continue
+			}
+		}
+		usable, cfgs = append(usable, p), append(cfgs, cfg)
+	}
+	return usable, cfgs, faults
 }
 
 // githubAPIClient is the GitHub App channel's REST client (GitHub #494,
@@ -343,9 +350,8 @@ func buildGitHubChannelRegistered(
 // fell back to http.DefaultClient, so api_base_url was dialled unguarded. A
 // loopback api_base_url (a test or local stub) is its own LoopbackHosts
 // entry; a private GitHub Enterprise must be in integrations.allowed_hosts.
-// Timeout 0, as DefaultClient had: the request's context bounds it.
 func githubAPIClient(apiBaseURL string, allowedHosts []string) *http.Client {
-	return dialguard.LoopbackURLGuard(apiBaseURL, allowedHosts).HTTPClient(0)
+	return channelHTTPClient(dialguard.LoopbackURLGuard(apiBaseURL, allowedHosts), channelAnswerTimeout)
 }
 
 // installationConfigFromConfigWithTaskCreator combines the multi-

@@ -37,11 +37,11 @@ func TestCallProject_RetrySemantics_CreatesNewCPC(t *testing.T) {
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-caller"}
 
-	first, err := e.handleCallProjectStep(context.Background(), task, exec, "step-handoff", makeCallStep(), nil)
+	first, err := e.handleCallProjectStep(context.Background(), task, exec, "step-handoff", makeCallStep(), nil, nil)
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
-	second, err := e.handleCallProjectStep(context.Background(), task, exec, "step-handoff", makeCallStep(), nil)
+	second, err := e.handleCallProjectStep(context.Background(), task, exec, "step-handoff", makeCallStep(), nil, nil)
 	if err != nil {
 		t.Fatalf("retry call: %v", err)
 	}

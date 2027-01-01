@@ -146,6 +146,11 @@ func (c *forgeWebhookClassifier) ClassifyWebhook(ctx context.Context, projectID 
 		return nil, "", false
 	}
 	job = checkCommandAuthor(ctx, provider, job)
+	if job.NeedsTrustedAuthor && !job.AuthorIsTrusted {
+		zerolog.Ctx(ctx).Info().Str("repo", job.Repo).Int("number", job.Number).Int64("author_id", job.AuthorID).
+			Msg("forge: an issue opened with a label starts no work: its author may not write to the repository")
+		return nil, "", false
+	}
 	raw, err := json.Marshal(job)
 	if err != nil {
 		return nil, "", false
@@ -155,13 +160,13 @@ func (c *forgeWebhookClassifier) ClassifyWebhook(ctx context.Context, projectID 
 
 // checkCommandAuthor asks a provider that implements forge.AuthorChecker
 // whether a comment command's author has standing (GitHub #1134). It runs
-// only for commands, so a push costs no call, and it fails closed: an error,
+// only for commands and for events that need a trusted author, so a push costs no call, and it fails closed: an error,
 // or a command with no author id, leaves the author untrusted. The trust and
 // bot gates after it (applyForgeReviewRules, the review coordinator) read
 // the job as for any provider.
 func checkCommandAuthor(ctx context.Context, provider forge.ForgeProvider, job forge.ForgeJob) forge.ForgeJob {
 	checker, ok := provider.(forge.AuthorChecker)
-	if !ok || !job.OnDemand {
+	if !ok || (!job.OnDemand && !job.NeedsTrustedAuthor) {
 		return job
 	}
 	job.AuthorIsTrusted = false
@@ -222,7 +227,9 @@ func forgeTaskPrompt(job forge.ForgeJob) string {
 // needs). Best-effort + non-fatal: a warning at boot lets an operator fix an
 // under-permissioned App before the first publish fails, on BOTH the channel and
 // the generic-webhook paths (the channel-start check only covers channel users).
-// Provider-neutral via ForgeProvider.VerifyPushAccess.
+// Provider-neutral via ForgeProvider.VerifyPushAccess. A project with
+// forge.ci.enabled also gets VerifyCIAccess, and every forge that reads issues
+// gets VerifyIssueAccess.
 func (c *Container) verifyForgePermissions(ctx context.Context, resolver *forgeProviderResolver) {
 	if resolver == nil || c.Registry == nil {
 		return
@@ -245,6 +252,17 @@ func (c *Container) verifyForgePermissions(ctx context.Context, resolver *forgeP
 		} else {
 			c.Logger.Info().Str("project_id", p.ID).Msg("forge: push access verified")
 		}
+		if reader, ok := provider.(forge.CIReader); ok && p.Forge.CI.Enabled {
+			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := reader.VerifyCIAccess(cctx)
+			cancel()
+			if err != nil {
+				c.Logger.Warn().Err(err).Str("project_id", p.ID).
+					Msg("forge: CI results NOT readable — only the conclusion of a run is recorded, without its jobs and artifact; grant the App the Actions permission (read) and accept it on the installation, on GitLab give the access token the scope api")
+			} else {
+				c.Logger.Info().Str("project_id", p.ID).Msg("forge: CI results readable")
+			}
+		}
 		if reader, ok := provider.(forge.IssueReader); ok {
 			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			issues := p.Forge.Issues
@@ -256,7 +274,7 @@ func (c *Container) verifyForgePermissions(ctx context.Context, resolver *forgeP
 			err := reader.VerifyIssueAccess(cctx, issues.WritesEffective())
 			cancel()
 			if err != nil {
-				c.Logger.Warn().Err(err).Str("project_id", p.ID).Msg("forge: Issues access NOT verified — grant Issues permission and reaccept App installation")
+				c.Logger.Warn().Err(err).Str("project_id", p.ID).Msg("forge: Issues access NOT verified — on GitHub grant the App the Issues permission and accept it for the installation; on GitLab give the access token the scope api")
 			} else {
 				c.Logger.Info().Str("project_id", p.ID).Msg("forge: Issues access verified")
 			}

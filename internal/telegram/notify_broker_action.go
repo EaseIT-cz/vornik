@@ -17,13 +17,16 @@ import (
 	"strings"
 )
 
-// NotifyBrokerActionsPending alerts every operator (config.AllowedUsers)
-// that n broker writes from taskID wait in /inbox. Best-effort per
+// NotifyBrokerActionsPending alerts every operator who gets the project's
+// notices (mayGetNotices) that n broker writes from taskID wait in /inbox. Best-effort per
 // recipient; the joined error is returned for the caller to log.
 func (b *Bot) NotifyBrokerActionsPending(ctx context.Context, project, taskID string, n int, inboxURL string) error {
 	text := buildBrokerActionCaption(project, taskID, n, inboxURL)
 	var errs []error
 	for chatID := range b.config.AllowedUsers {
+		if !b.mayGetNotices(chatID, project) {
+			continue
+		}
 		if err := b.sendMessage(ctx, chatID, text); err != nil {
 			b.logger.Warn().Err(err).Int64("chat_id", chatID).Str("task_id", taskID).
 				Msg("broker-action notify: send failed")

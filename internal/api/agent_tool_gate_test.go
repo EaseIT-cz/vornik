@@ -7,6 +7,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
 )
@@ -37,11 +38,11 @@ func TestAgentToolGate(t *testing.T) {
 	}}
 	role := []string{"file_read", "web_fetch", "mcp__fio__balance", "mcp__fio__transfer", "mcp__mail__read", "mcp__new__x", "mcp__other__y"}
 	srv := &Server{logger: zerolog.Nop(), agentGrants: grants,
-		agentRoleAllowlistForTest: func(_ context.Context, taskID string) ([]string, mcpGapReason) {
+		agentRoleAllowlistForTest: func(_ context.Context, taskID string) (agenttools.Allowlist, mcpGapReason) {
 			if taskID == "gap" {
-				return nil, mcpGapNoTaskID
+				return agenttools.Allowlist{}, mcpGapNoTaskID
 			}
-			return role, ""
+			return agenttools.Allowlist{Role: role}, ""
 		}}
 	ctx := context.Background()
 	cases := []struct {

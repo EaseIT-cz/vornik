@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,7 @@ import (
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/secrets"
 	"vornik.io/vornik/internal/stepoutcome"
+	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/toolbudget"
 	"vornik.io/vornik/internal/workspacelock"
 )
@@ -50,12 +52,6 @@ import (
 // the service layer over the api_keys repository; nil disables
 // per-task keys (the static AgentLLMEnv VORNIK_API_KEY passes
 // through unchanged — sqlite/dev deployments).
-//
-// Limitation: only the ephemeral container path (startContainer /
-// executeAgentStep) uses per-task keys. Warm-pool roles keep the static
-// agent key for their container lifetime because the warm container's
-// env is baked at pool-start time, not at each Acquire; per-acquire key
-// rotation is a tracked follow-up.
 type APIKeyMinter interface {
 	// MintTaskKey returns the RAW key for (project, task). The
 	// implementation persists only the hash (apikey.Generate +
@@ -152,6 +148,9 @@ type ModelLimit struct {
 	// Reasoning is the model's default reasoning level (GitHub #869): used
 	// when the role sets none.
 	Reasoning string
+	// ReasoningBudgetTokens is the model's default thinking cap (GitHub
+	// #1259): used when the role sets none. 0 = no cap.
+	ReasoningBudgetTokens int
 }
 
 // worktreeCleanupTimeout bounds the detached context used for
@@ -294,6 +293,11 @@ type Config struct {
 	// ON (nil → on); explicit false → passthrough. The gate is task-level
 	// (see design §12 — the in-memory execution.Status is never COMPLETED).
 	RequireProducerSuccess *bool
+
+	// PreviewOnly makes this the executor of one workflow preview (GitHub
+	// #992): it runs a PREVIEW task and nothing else, and every other executor
+	// refuses one. see previewGate.
+	PreviewOnly bool
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -307,15 +311,6 @@ func DefaultConfig() *Config {
 		DelegationDepthLimit:  defaultDelegationDepthLimit,
 		DelegationFanOutLimit: defaultDelegationFanOutLimit,
 	}
-}
-
-// WarmPool is the interface for warm container pool operations.
-type WarmPool interface {
-	Acquire(key runtime.PoolKey) *runtime.PoolEntry
-	StartWarm(ctx context.Context, key runtime.PoolKey, envOverrides map[string]string) (*runtime.PoolEntry, error)
-	InjectTask(entry *runtime.PoolEntry, inputData []byte) error
-	WaitForTaskDone(ctx context.Context, entry *runtime.PoolEntry, timeout time.Duration) ([]byte, error)
-	Release(entry *runtime.PoolEntry, healthy bool)
 }
 
 // MemoryIndexer is the interface for ingesting task output into project memory.
@@ -366,7 +361,6 @@ type Executor struct {
 	// e.mu (outcome-quality LLD §S7 #9). Zero means defaultResumeIOTimeout. A
 	// test seam.
 	resumeIOTimeout time.Duration
-	warmPool        WarmPool
 	execRepo        ExecutionRepository
 	artifactRepo    ArtifactRepository
 	artifactStore   ArtifactStore
@@ -393,10 +387,14 @@ type Executor struct {
 	distillLimiter skillDistillLimiter
 	// llmUsageRepo READS the ledger for budget env injection; spend BILLS the
 	// step. Two jobs, two fields.
-	llmUsageRepo persistence.TaskLLMUsageRepository
-	spend        llmspend.Recorder
-	reservRepo   persistence.BudgetReservationRepository
-	outcomeRepo  persistence.ExecutionStepOutcomeRepository
+	llmUsageRepo    persistence.TaskLLMUsageRepository
+	missionLimit    missionLimitChecker // GitHub #1230
+	calledSources   calledSourcesRepo   // GitHub #1308
+	calledTaintMode func(projectID string) taintlineage.Mode
+	subtaskSources  func(projectID string) bool // GitHub #1311
+	spend           llmspend.Recorder
+	reservRepo      persistence.BudgetReservationRepository
+	outcomeRepo     persistence.ExecutionStepOutcomeRepository
 	// recallChunks reads which chunks each memory recall of a task returned,
 	// so the skill distiller judges a memory_search step by them
 	// (taint-lineage design §16, GitHub #858). Nil refuses such a step.
@@ -601,7 +599,7 @@ type Executor struct {
 	// secretsTrustedOutputTools holds tool-name prefixes whose tool-audit
 	// OUTPUT is exempt from HEURISTIC (generic_kv / entropy) redaction. These
 	// are tools whose output is a trusted daemon-proxied response the agent
-	// cannot forge (e.g. mcp__pagedrop__pagedrop_publish, whose result carries
+	// cannot forge (e.g. mcp__pages__pages_publish, whose result carries
 	// an operator-facing viewing password). Strong, prefix-anchored credential
 	// patterns (openai/anthropic/github/aws/jwt/…) STILL redact even here, and
 	// the tool INPUT (agent-supplied) is always fully scanned — so this is not
@@ -660,6 +658,8 @@ type Executor struct {
 	taskMessageRepo    persistence.TaskMessageRepository
 	taskScratchpadRepo persistence.TaskScratchpadRepository
 	persistTaskRepo    persistence.TaskRepository // distinct from taskRepo (interface narrower)
+	runLeases          persistence.TaskLeaseTaker // nil: runs outside a dispatch hold no lease (tests)
+	node               Node
 	// instinctRepo is the (advisory) continuous-learning instinct
 	// repository, Consumer A (slice 3). When wired AND
 	// instinctPlaybooks is true, the lead's RECOVERY_CONTEXT block is
@@ -825,6 +825,27 @@ type executionHandle struct {
 	// failed during a daemon restart). cleanupExecution reads
 	// this flag and self-releases when set.
 	recovered bool
+	// resumed is true for a run that Executor.Resume started. No dispatch
+	// watches it either, unless the one that watched the paused run is still
+	// there, and then the task is under that one's lease (GitHub #1427).
+	resumed bool
+	// leaseID is the lease this run works under: its dispatch's, or the one a
+	// recovered or resumed run took itself. Guarded by e.mu.
+	leaseID string
+	// attempt is the task's attempt this run was started for.
+	attempt int
+	// lost is true once another node has, or may have, the task: this run
+	// writes nothing more (run_lease.go). Guarded by e.mu.
+	lost bool
+	// again is true while releaseAgain repeats this ended run's release.
+	again bool
+	// continues is true when this run goes on with an execution that was
+	// interrupted, so it works in the worktree it left (design 06 §9.9 W1).
+	continues bool
+	// endTold is true once somebody took over telling people that the task
+	// ended: a cancel (ClaimEndNotice) or handleCancelled, whichever is
+	// first. Guarded by e.mu.
+	endTold bool
 }
 
 // ArtifactStore persists generated files into the artifact store
@@ -839,6 +860,9 @@ type ArtifactStore interface {
 	// can change (GitHub #359, 15-artifact-store.md §13.3 H3).
 	StoreFile(ctx context.Context, projectID, executionID, taskID, name string, src *os.File) (*persistence.Artifact, error)
 	Retrieve(ctx context.Context, artifactID string) ([]byte, error)
+	// StoreInput copies a file into a project as an input of a task to come,
+	// with the scan for secrets an upload gets.
+	StoreInput(ctx context.Context, projectID, name, sourcePath string) (*persistence.Artifact, error)
 }
 
 // WorkflowResolver provides read-only access to project, swarm, and workflow config.
@@ -856,7 +880,7 @@ type Option func(*Executor)
 // untouched and autoCommitTrackedChangesOnly checkpoints), or "" when the
 // project has no backlog file / is non-autonomy / the path is invalid. Reuses
 // the autonomy manager's traversal-safe resolution verbatim
-// (manager.go:1228-1257): ResolveBacklogFilePath + safepath.JoinUnder — never
+// (manager.go:1228-1257): ResolveBacklogFilePath + safepath.JoinProject — never
 // a raw filepath.Join on a config string (design R3, registry.go:318).
 func resolveBacklogFile(workflows WorkflowResolver, workspacePath, projectID string) string {
 	if workflows == nil || projectID == "" || workspacePath == "" {
@@ -870,7 +894,7 @@ func resolveBacklogFile(workflows WorkflowResolver, workspacePath, projectID str
 	if rel == "" {
 		return ""
 	}
-	abs, err := safepath.JoinUnder(workspacePath, projectID, rel)
+	abs, err := safepath.JoinProject(workspacePath, projectID, rel)
 	if err != nil {
 		return "" // traversal rejected — fall back to "no protected file"
 	}
@@ -889,13 +913,6 @@ func (e *Executor) memoryProject(projectID string) string {
 		return projectID
 	}
 	return e.memoryProjectFor(projectID)
-}
-
-// WithWarmPool sets the warm container pool for the executor.
-func WithWarmPool(pool WarmPool) Option {
-	return func(e *Executor) {
-		e.warmPool = pool
-	}
 }
 
 // WithWorkspaceLock injects the shared per-project workspace lock. The service
@@ -1397,9 +1414,10 @@ func WithSteeringNotifier(n SteeringNotifier) Option {
 	return func(e *Executor) { e.steering = n }
 }
 
-// notifySteering is the nil-safe call site for steering notifications.
+// notifySteering is the nil-safe call site for steering notifications. A
+// replay asks nobody, as notifyCompletion announces it to nobody (#1076).
 func (e *Executor) notifySteering(ctx context.Context, task *persistence.Task, state string) {
-	if e == nil || e.steering == nil || task == nil {
+	if e == nil || e.steering == nil || task == nil || isReplayTask(task) {
 		return
 	}
 	e.steering.NotifySteeringRequired(ctx, task, state)
@@ -1431,7 +1449,8 @@ func WithBudgetNotifier(n budget.Notifier) Option {
 }
 
 // AddCompletionObserver registers n to receive every terminal notification,
-// whatever notifier is (or is not) configured. Append-only.
+// whatever notifier is (or is not) configured, and a call when a hand-off
+// parks the task. Append-only.
 func (e *Executor) AddCompletionObserver(n CompletionNotifier) {
 	if e == nil || n == nil {
 		return
@@ -1455,6 +1474,59 @@ func (e *Executor) notifyCompletion(ctx context.Context, task *persistence.Task,
 	case warnIfUnset:
 		e.logger.Warn().Str("task_id", task.ID).Msg("no completion notifier configured — skipping notification")
 	}
+	e.notifyObservers(ctx, task, success, msg)
+}
+
+// endNoticeTimeout bounds a cancelled or closed task's end notice.
+const endNoticeTimeout = time.Minute
+
+// ClaimEndNotice implements taskcancel.Teardown. A task that waits, or is
+// queued, has no execution to say that it ended, so its reminder, its webhook
+// and the person who asked never heard (GitHub #1250). The canceller tells
+// them, for every task: an execution that is just parking would not do it
+// either. A live execution then stays silent in handleCancelled, and nil is
+// returned when it was first.
+//
+// The notice goes out in the background: the canceller may be a chat turn
+// that holds the chat it is sent to.
+func (e *Executor) ClaimEndNotice(taskID string) func(reason string) {
+	if e == nil || e.taskRepo == nil || taskID == "" || !e.claimEnd(taskID) {
+		return nil
+	}
+	return func(reason string) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), endNoticeTimeout)
+			defer cancel()
+			task, err := e.taskRepo.Get(ctx, taskID)
+			if err != nil || task == nil {
+				e.logger.Warn().Err(err).Str("task_id", taskID).Msg("task ended, but it could not be read; nobody was told")
+				return
+			}
+			if task.Status != persistence.TaskStatusCancelled && task.Status != persistence.TaskStatusClosed {
+				return // retried since: its new run has its own end
+			}
+			e.notifyCompletion(ctx, task, false, reason, false)
+		}()
+	}
+}
+
+// claimEnd reports whether the caller is the one to tell that the task ended.
+// Only a live execution can compete for it, so the claim lives on its handle.
+func (e *Executor) claimEnd(taskID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h := e.activeExecutions[taskID]
+	if h == nil {
+		return true
+	}
+	first := !h.endTold
+	h.endTold = true
+	return first
+}
+
+// notifyObservers tells every completion observer. A hand-off that did not
+// end the task calls it alone (handleLeadHandoffFinalization).
+func (e *Executor) notifyObservers(ctx context.Context, task *persistence.Task, success bool, msg string) {
 	e.completionObserversMu.RLock()
 	observers := append([]CompletionNotifier(nil), e.completionObservers...)
 	e.completionObserversMu.RUnlock()
@@ -1878,7 +1950,7 @@ func (e *Executor) ResumePaused(execID string) error {
 		Str("step", state.CurrentStepID).
 		Str("paused_reason", state.PausedReason).
 		Msg("executor: in-process resume of paused execution")
-	return e.recoverExecution(ctx, exec)
+	return e.recoverExecution(ctx, exec, goesOn(state))
 }
 
 // Recover restarts in-flight executions left in RUNNING state after a daemon
@@ -1921,8 +1993,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 	for _, status := range statuses {
 		s := status
 		execs, err := e.execRepo.List(ctx, persistence.ExecutionFilter{
-			Status:   &s,
-			PageSize: 1000,
+			Status: &s, // no page size: every run, or the rest is lost (GitHub #1499)
 		})
 		if err != nil {
 			e.logger.Warn().Err(err).Str("status", string(s)).
@@ -1941,11 +2012,17 @@ func (e *Executor) Recover(ctx context.Context) error {
 	// `preserve`, non-terminal tasks and tasks its database does not know are
 	// kept (executor design §9.5.5, GitHub #357).
 	e.pruneAllWorktrees(ctx, e.startupPruneDecider(preserve))
+	// Another node of a cluster may be alive, and at work on the runs below
+	// (GitHub #1539). Its runs are looked at again after nodeSilence.
+	if e.node.Nodes != nil {
+		go e.watchCancels(e.lifetime(), cancelLook)
+	}
+	others := e.otherNodes(ctx)
+	var elsewhere []*persistence.Execution
 	for _, status := range statuses {
 		s := status
 		executions, err := e.execRepo.List(ctx, persistence.ExecutionFilter{
-			Status:   &s,
-			PageSize: 1000,
+			Status: &s, // no page size: every run, or the rest is lost (GitHub #1499)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to list %s executions: %w", status, err)
@@ -1954,49 +2031,9 @@ func (e *Executor) Recover(ctx context.Context) error {
 			if execution == nil {
 				continue
 			}
-			// Orphan sweep for RUNNING rows: a SIGKILL'd daemon (or a
-			// pauseWithReason path that hit a DB error before the
-			// UpdateStatus(PAUSED) write) leaves the exec row at
-			// RUNNING with no live container. Without this check,
-			// recoverExecution below would spawn a fresh goroutine
-			// trying to drive a dead container, the scheduler would
-			// concurrently re-lease the same task (because the
-			// executor's self-release moved the task back to QUEUED
-			// during shutdown), and we'd end up with two RUNNING
-			// execution rows for one task — observed 2026-05-12 on
-			// task_20260512211821 (exec_20260512211822 staying RUNNING
-			// while exec_20260512213142 ran as the actual retry).
-			//
-			// Marking the orphan FAILED with class ORPHANED here lets
-			// the new execution proceed cleanly and gives operators a
-			// real audit trail for the abandoned attempt.
-			if status == persistence.ExecutionStatusRunning && e.runtime != nil {
-				container, err := e.runtime.GetContainerByTask(ctx, execution.TaskID)
-				if err == nil && (container == nil || container.ID == "") {
-					if recErr := e.execRepo.RecordFailure(ctx, execution.ID,
-						"container missing on daemon boot; the daemon was killed before pauseWithReason could write PAUSED. Marking ORPHANED so the scheduler can re-dispatch.",
-						persistence.TaskFailureClassOrphaned); recErr != nil {
-						e.logger.Warn().Err(recErr).
-							Str("execution_id", execution.ID).
-							Str("task_id", execution.TaskID).
-							Msg("executor recovery: orphan sweep failed to record failure; recoverExecution will be tried as a fallback")
-					} else {
-						e.logger.Info().
-							Str("execution_id", execution.ID).
-							Str("task_id", execution.TaskID).
-							Msg("executor recovery: marked RUNNING execution ORPHANED — no live container found")
-						continue
-					}
-				} else if err != nil {
-					// Runtime probe failed; do NOT assume orphan. A
-					// transient podman socket hiccup must not cascade
-					// every RUNNING row to FAILED. Log and fall through
-					// to recoverExecution which has its own checks.
-					e.logger.Warn().Err(err).
-						Str("task_id", execution.TaskID).
-						Msg("executor recovery: container liveness probe failed; falling back to recoverExecution")
-				}
-			}
+			// A RUNNING row without a container is resumed like any other. The
+			// scheduler, which starts after this, cannot start a second run
+			// beside it (design 06 §9.9.3, GitHub #1385).
 			if status == persistence.ExecutionStatusPaused {
 				// Only auto-resume the shutdown-paused and
 				// retry-from-step subsets. Operator-paused /
@@ -2006,23 +2043,13 @@ func (e *Executor) Recover(ctx context.Context) error {
 					state.PausedReason != PauseReasonRetryFromStep {
 					continue
 				}
-				e.logger.Info().
-					Str("execution_id", execution.ID).
-					Str("task_id", execution.TaskID).
-					Str("step", state.CurrentStepID).
-					Str("paused_reason", state.PausedReason).
-					Msg("executor: recovering paused execution")
-				// Flip back to RUNNING before resuming so the row
-				// reflects live state again. recoverExecution does
-				// the rest of the lifecycle wiring.
-				if uerr := e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusRunning); uerr != nil {
-					e.logger.Warn().Err(uerr).Str("execution_id", execution.ID).
-						Msg("executor: failed to flip PAUSED->RUNNING during recovery; skipping")
-					continue
-				}
-				execution.Status = persistence.ExecutionStatusRunning
 			}
-			if err := e.recoverExecution(ctx, execution); err != nil {
+			err := e.recoverOne(ctx, execution, others)
+			if errors.Is(err, errHeldElsewhere) {
+				elsewhere = append(elsewhere, execution)
+				continue
+			}
+			if err != nil {
 				// Log and continue: a single bad task row (corrupt /
 				// deleted / DB-unavailable) must not strand every
 				// subsequent RUNNING execution. Returning here would
@@ -2039,6 +2066,14 @@ func (e *Executor) Recover(ctx context.Context) error {
 		}
 	}
 
+	if len(elsewhere) > 0 {
+		e.logger.Info().Int("runs", len(elsewhere)).
+			Msg("executor recovery: runs of other nodes left alone; those of a node that stays silent are taken over")
+		go e.recoverSilent(e.lifetime(), others, elsewhere, nodeSilence)
+	}
+
+	e.sweepStrandedTasks(ctx) // first: a task it fails can be the last a parent waits for
+
 	// Self-heal stranded WAITING_FOR_CHILDREN parents (2026-05-26):
 	// re-check parents whose children have all reached terminal status
 	// but who never got the "child terminated" notify — historically
@@ -2051,6 +2086,95 @@ func (e *Executor) Recover(ctx context.Context) error {
 	e.sweepStuckWaitingForChildren(ctx)
 
 	return nil
+}
+
+// errHeldElsewhere is recoverOne's answer for a task that has a live holder.
+var errHeldElsewhere = errors.New("the task is held by another node or by a new dispatch")
+
+// recoverOne goes on with an interrupted run unless a node in others holds it,
+// or this process does: its id is new at each start, so such a lease is no
+// leftover but a dispatch that has not registered its run yet.
+func (e *Executor) recoverOne(ctx context.Context, execution *persistence.Execution, others map[string]time.Time) error {
+	if e.node.ID != "" {
+		task, err := e.taskRepo.Get(ctx, execution.TaskID)
+		if err != nil {
+			return fmt.Errorf("failed to load task %s for execution recovery: %w", execution.TaskID, err)
+		}
+		holder := heldBy(task, others)
+		if e.leasedHere(task) {
+			holder = e.node.ID
+		}
+		if holder != "" {
+			e.logger.Info().Str("execution_id", execution.ID).Str("task_id", execution.TaskID).Str("node", holder).
+				Msg("executor recovery: the task has a holder; this run is left alone")
+			return errHeldElsewhere
+		}
+	}
+	if execution.Status == persistence.ExecutionStatusPaused {
+		state := loadExecutionState(execution)
+		e.logger.Info().
+			Str("execution_id", execution.ID).
+			Str("task_id", execution.TaskID).
+			Str("step", state.CurrentStepID).
+			Str("paused_reason", state.PausedReason).
+			Msg("executor: recovering paused execution")
+		// Flip back to RUNNING before resuming so the row reflects live state
+		// again. recoverExecution does the rest of the lifecycle wiring.
+		if err := e.execRepo.UpdateStatus(ctx, execution.ID, persistence.ExecutionStatusRunning); err != nil {
+			return fmt.Errorf("flip paused to running: %w", err)
+		}
+		execution.Status = persistence.ExecutionStatusRunning
+	}
+	return e.recoverRun(ctx, execution, goesOn(loadExecutionState(execution)), e.leasedHere)
+}
+
+// lifetime is the context of the executor's own work, ended by Stop.
+func (e *Executor) lifetime() context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx == nil {
+		e.ctx, e.cancel = context.WithCancel(context.Background())
+	}
+	return e.ctx
+}
+
+// sweepStrandedTasks finds the tasks whose last run failed and was not released:
+// until 2027.1.0 a run after an approval left them so (GitHub #1427), and a
+// daemon killed between the two writes still can. They have no lease, so lease
+// recovery does not see them. A task that waits has a PAUSED execution. A
+// COMPLETED one is left alone: its work would run again.
+func (e *Executor) sweepStrandedTasks(ctx context.Context) {
+	if e.persistTaskRepo == nil {
+		return
+	}
+	tasks, err := e.persistTaskRepo.List(ctx, persistence.TaskFilter{
+		Statuses: []persistence.TaskStatus{persistence.TaskStatusPending, persistence.TaskStatusRunning}}) // no page size: GitHub #1499
+	if err != nil {
+		e.logger.Warn().Err(err).Msg("executor recovery: the tasks whose failed run was not released could not be listed")
+		return
+	}
+	for _, task := range tasks {
+		if leaseOf(task) != "" {
+			continue
+		}
+		exec, err := e.execRepo.GetByTaskID(ctx, task.ID)
+		if err != nil {
+			if !errors.Is(err, persistence.ErrNotFound) {
+				e.logger.Warn().Err(err).Str("task_id", task.ID).Msg("executor recovery: the task's last run could not be read")
+			}
+			continue
+		}
+		if exec == nil || exec.Status != persistence.ExecutionStatusFailed {
+			continue
+		}
+		e.mu.Lock() // one task at a time: the resumed runs are already at work
+		if _, active := e.activeExecutions[task.ID]; !active {
+			e.logger.Warn().Str("task_id", task.ID).Str("execution_id", exec.ID).
+				Msg("executor recovery: the task's last run failed and nothing took the task on; it is released now")
+			e.releaseRecoveredTask(&executionHandle{taskID: task.ID})
+		}
+		e.mu.Unlock()
+	}
 }
 
 // sweepStuckWaitingForChildren walks every task in WAITING_FOR_CHILDREN
@@ -2087,13 +2211,12 @@ func (e *Executor) sweepStuckWaitingForChildren(ctx context.Context) {
 		return
 	}
 	// persistTaskRepo.List is the broader interface with TaskFilter;
-	// the executor-narrow taskRepo doesn't expose List. We're at
-	// startup so the page size is generous — most deployments have
-	// at most a handful of stuck parents.
+	// the executor-narrow taskRepo doesn't expose List. No page size: the
+	// list is newest first, so a limit hides the same oldest parents on every
+	// watchdog tick (GitHub #1499).
 	status := persistence.TaskStatusWaitingForChildren
 	stuck, err := e.persistTaskRepo.List(ctx, persistence.TaskFilter{
-		Status:   &status,
-		PageSize: 500,
+		Status: &status,
 	})
 	if err != nil {
 		e.logger.Warn().Err(err).
@@ -2110,12 +2233,18 @@ func (e *Executor) sweepStuckWaitingForChildren(ctx context.Context) {
 		if parent == nil {
 			continue
 		}
-		// checkParentUnblock takes a CHILD task pointer (it reads
-		// child.ParentTaskID). Synthesize a stub child with the
-		// parent's ID so the existing logic does its job: it'll
-		// load the parent, walk children, and decide.
-		stubChild := &persistence.Task{ParentTaskID: &parent.ID}
-		e.checkParentUnblock(ctx, stubChild)
+		// A child that the scheduler failed, or that ended just before a crash,
+		// has not ended the ones that depend on it. They can never start, and
+		// the parent would wait for them for ever (GitHub #1540).
+		children, err := e.taskRepo.GetChildren(ctx, parent.ID)
+		if err != nil {
+			e.warnWakeLost(err, parent.ID)
+			continue
+		}
+		for _, child := range children {
+			e.cancelDependentsOfUnsuccessful(ctx, child)
+		}
+		e.unblockParentIfChildrenDone(ctx, parent.ID)
 	}
 }
 
@@ -2136,7 +2265,7 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 
 	// Check if already executing
 	if _, exists := e.activeExecutions[taskID]; exists {
-		return fmt.Errorf("task %s is already being executed", taskID)
+		return &AlreadyExecutingError{TaskID: taskID}
 	}
 
 	// A task being dispatched afresh is not paused. Drop any claim left
@@ -2160,6 +2289,9 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	if err != nil {
 		return &NotStartedError{Err: fmt.Errorf("failed to get task %s: %w", taskID, err)}
 	}
+	if err := e.previewGate(task); err != nil {
+		return &NotStartedError{Err: err}
+	}
 
 	// A task has at most one live execution. Anything non-terminal still
 	// hanging off this task is from a previous run of it — the resume of a
@@ -2171,6 +2303,10 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	// of which the fleet "Now Running" view rendered as its own live card.
 	// Sweeping here — before the new row exists, so it can't sweep itself —
 	// keeps the invariant true at every start, not just at the end.
+	waited, err := e.waitedAtCall(ctx, taskID)
+	if err != nil {
+		return &NotStartedError{Err: fmt.Errorf("failed to read the last execution of task %s: %w", taskID, err)}
+	}
 	e.supersedeStaleExecutions(ctx, taskID)
 
 	// Create execution record. Use a placeholder workflow ID here;
@@ -2196,7 +2332,7 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	if target, ferr := replay.ExtractForkTarget(task.Payload); ferr != nil {
 		e.logger.Warn().Err(ferr).Str("task_id", taskID).
 			Msg("fork target present but malformed; running task as a normal new execution")
-	} else if target != nil {
+	} else if target != nil && waited == nil { // a fork that waited at a call goes on after it
 		src := target.SourceExecutionID
 		step := target.StepID
 		override := target.PromptOverride
@@ -2214,10 +2350,17 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 			Msg("fork: stamping execution lineage from task payload")
 	}
 
-	// A retry whose failed class is in `resume` mode starts at the failed
-	// step instead of the entrypoint (GitHub #123, permanent-failure design
-	// §8). The mode table ships empty, so today this never seeds anything.
-	e.seedAutoResume(ctx, task, execution)
+	if waited != nil {
+		if err := e.seedCallResume(task, execution, waited); err != nil {
+			return &NotStartedError{Err: err}
+		}
+	} else {
+		// A retry whose failed class is in `resume` mode starts at the failed
+		// step instead of the entrypoint (GitHub #123, permanent-failure design
+		// §8). The mode table ships empty, so today this never seeds anything.
+		e.seedAutoResume(ctx, task, execution)
+		e.seedHeldPublish(ctx, task, execution)
+	}
 
 	if err := e.execRepo.Create(ctx, execution); err != nil {
 		return &NotStartedError{Err: fmt.Errorf("failed to create execution record: %w", err)}
@@ -2245,6 +2388,8 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 		startedAt: time.Now(),
 		cancel:    cancel,
 		ctx:       execCtx,
+		leaseID:   leaseOf(task),
+		attempt:   task.Attempt,
 	}
 	e.activeExecutions[taskID] = handle
 	e.syncActiveGaugeLocked()
@@ -2258,32 +2403,16 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	return nil
 }
 
-func (e *Executor) recoverExecution(ctx context.Context, execution *persistence.Execution) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// recoverExecution runs an existing execution again. continues says that it goes on
+// where it was interrupted, in its own worktree; an operator's retry from a
+// step starts with a clean one (design 06 §9.9 W1).
+func (e *Executor) recoverExecution(ctx context.Context, execution *persistence.Execution, continues bool) error {
+	return e.recoverRun(ctx, execution, continues, func(*persistence.Task) bool { return false })
+}
 
-	if _, exists := e.activeExecutions[execution.TaskID]; exists {
-		return nil
-	}
-	if e.ctx == nil {
-		e.ctx, e.cancel = context.WithCancel(context.Background())
-	}
-
-	task, err := e.taskRepo.Get(ctx, execution.TaskID)
-	if err != nil {
-		return fmt.Errorf("failed to load task %s for execution recovery: %w", execution.TaskID, err)
-	}
-
-	// Skip recovery if the task is already in a terminal state (FAILED, COMPLETED,
-	// CANCELLED). This prevents zombie executions that re-run, fail, and loop on
-	// every daemon restart. Mark the orphaned execution as failed instead.
-	switch task.Status {
-	case persistence.TaskStatusFailed, persistence.TaskStatusCompleted, persistence.TaskStatusCancelled:
-		_ = e.execRepo.RecordFailure(ctx, execution.ID, fmt.Sprintf(
-			"orphaned execution: task already %s, skipping recovery", task.Status), "ORPHANED")
-		return nil
-	}
-
+// endedByDrift ends a run whose workflow changed since it started and that has
+// no snapshot to go on with.
+func (e *Executor) endedByDrift(ctx context.Context, task *persistence.Task, execution *persistence.Execution) bool {
 	// Workflow-drift guard. Historically this fired hard with
 	// WORKFLOW_DRIFT when the live YAML's hash didn't match the one
 	// stored on the execution row — the only safe thing to do because
@@ -2331,29 +2460,127 @@ func (e *Executor) recoverExecution(ctx context.Context, execution *persistence.
 					class := persistence.TaskFailureClassWorkflowDrift
 					task.LastErrorClass = &class
 					_ = e.taskRepo.Update(ctx, task)
-					return nil
+					return true
 				}
 			}
 		}
 	}
+	return false
+}
+
+// recoverRun is recoverExecution, except for a task that held says is taken:
+// asked on the same read of the row whose lease is then taken over.
+func (e *Executor) recoverRun(ctx context.Context, execution *persistence.Execution, continues bool, held func(*persistence.Task) bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, exists := e.activeExecutions[execution.TaskID]; exists {
+		return nil
+	}
+	if e.ctx == nil {
+		e.ctx, e.cancel = context.WithCancel(context.Background())
+	}
+
+	task, err := e.taskRepo.Get(ctx, execution.TaskID)
+	if err != nil {
+		return fmt.Errorf("failed to load task %s for execution recovery: %w", execution.TaskID, err)
+	}
+	if held(task) {
+		return errHeldElsewhere
+	}
+	if err := e.previewGate(task); err != nil {
+		return err
+	}
+
+	// Skip recovery if the task is already in a terminal state (FAILED, COMPLETED,
+	// CANCELLED, CLOSED). This prevents zombie executions that re-run, fail, and loop on
+	// every daemon restart. Mark the orphaned execution as failed instead.
+	switch task.Status {
+	case persistence.TaskStatusFailed, persistence.TaskStatusCompleted, persistence.TaskStatusCancelled, persistence.TaskStatusClosed:
+		_ = e.execRepo.RecordFailure(ctx, execution.ID, fmt.Sprintf(
+			"orphaned execution: task already %s, skipping recovery", task.Status), "ORPHANED")
+		return nil
+	}
+
+	if e.endedByDrift(ctx, task, execution) {
+		return nil
+	}
+
+	if err := e.takeRunLease(ctx, task); errors.Is(err, persistence.ErrLeaseNotFound) {
+		e.logger.Info().Str("task_id", task.ID).Str("execution_id", execution.ID).
+			Msg("executor: the task's lease moved meanwhile; its new holder goes on with the run")
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("take the lease of task %s: %w", task.ID, err)
+	}
+
+	// It runs again, so a pause of this same process is over (pause_claim.go).
+	e.releasePauseClaim(task.ID)
 
 	execCtx, cancel := context.WithCancel(e.ctx)
-	e.activeExecutions[task.ID] = &executionHandle{
+	handle := &executionHandle{
 		taskID:    task.ID,
 		projectID: task.ProjectID,
 		startedAt: time.Now(),
 		cancel:    cancel,
 		ctx:       execCtx,
 		recovered: true,
+		leaseID:   leaseOf(task),
+		attempt:   task.Attempt,
+		continues: continues,
 	}
+	e.activeExecutions[task.ID] = handle
 	e.syncActiveGaugeLocked()
 
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
+		go e.keepRunLease(execCtx, handle)
 		e.runExecution(execCtx, task, execution)
 	}()
 	return nil
+}
+
+// inWorkspace runs fn under the project's workspace lock, which a panic in fn
+// gives back too.
+func (e *Executor) inWorkspace(projectID string, fn func()) {
+	defer e.wsLock().Lock(projectID)()
+	fn()
+}
+
+// endPanickedRun, deferred by a run, fails it when a panic ended it. Without it
+// the panic ends the daemon for all projects, and the next start resumes the run
+// and ends again (GitHub #1635). The failure is an ordinary one: the task's
+// attempts bound the repetition. A task that has ended keeps its end, and its
+// execution is closed.
+func (e *Executor) endPanickedRun(ctx context.Context, task *persistence.Task, execution *persistence.Execution) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	log := func(p any, msg string) {
+		e.logger.Error().Str("panic", fmt.Sprint(p)).Bytes("stack", debug.Stack()).
+			Str("task_id", task.ID).Str("execution_id", execution.ID).Msg(msg)
+	}
+	log(p, "a program fault ended the run; the daemon goes on")
+	defer func() {
+		if p := recover(); p != nil {
+			log(p, "the failure of a run that a program fault ended could not be recorded")
+		}
+	}()
+	// The step's container may still work in the task's worktree.
+	if projectDir := e.config.ProjectWorkspacePath; projectDir != "" && task.ProjectID != "" {
+		endCtx, cancel := finaliserContext(ctx)
+		defer cancel()
+		if err := e.endContainerOnWorktree(endCtx, filepath.Join(projectDir, task.ProjectID), task.ID); err != nil {
+			e.logger.Warn().Err(err).Str("task_id", task.ID).Msg("the container of a run that a program fault ended may still run")
+		}
+	}
+	if fresh, err := e.taskRepo.Get(context.WithoutCancel(ctx), task.ID); err == nil && fresh != nil && fresh.Status.IsTerminal() {
+		e.cascadeOrphanExecutions(context.WithoutCancel(ctx), task.ID)
+		return
+	}
+	e.handleFailure(ctx, task, execution, fmt.Errorf("a program fault in Vornik ended the run (the log has the details): %v", p))
 }
 
 // ExecutionResult holds the result of a task execution.
@@ -2381,12 +2608,15 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 
 	// Update handle with context containing trace span
 	e.mu.Lock()
+	continues := false
 	if h, ok := e.activeExecutions[task.ID]; ok {
 		h.ctx = ctx
+		continues = h.continues
 	}
 	e.mu.Unlock()
 
 	defer e.cleanupExecution(task.ID)
+	defer e.endPanickedRun(ctx, task, execution)
 
 	// Update execution + task status to RUNNING.
 	//
@@ -2426,6 +2656,10 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 			Str("task_id", task.ID).
 			Str("execution_id", execution.ID).
 			Msg("task is no longer unfinished; not marking it RUNNING")
+	} else {
+		// handleFailure writes this struct back. With the status from before a
+		// resume, the failed task looked as if it waited (GitHub #1418).
+		task.Status = persistence.TaskStatusRunning
 	}
 
 	// Per-execution timeout. MaxAttempts controls retries, not timeout.
@@ -2559,8 +2793,20 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 		if !useWorktrees {
 			return // no project workspace configured: nothing is mounted
 		}
+		if loadExecutionState(execution).CallResume != nil {
+			// The steps before the call worked there (GitHub #1314). Going on
+			// in an empty one would lose their work without a word.
+			if !keptWorktreeUsable(projectDir, task.ID) {
+				workspaceErr = newWorkspaceUnavailable("go on after the call", projectDir, errors.New("the task's worktree is gone or does not verify"))
+				return
+			}
+			adoptKeptWorktree = true
+		}
 		unlockProject := e.wsLock().Lock(task.ProjectID)
 		defer unlockProject()
+		if continues && !adoptKeptWorktree {
+			adoptKeptWorktree = e.adoptOwnWorktree(execution, projectDir)
+		}
 		if err := ensureGitRepo(ctx, projectDir, e.logger); err != nil {
 			workspaceErr = newWorkspaceUnavailable("bootstrap the project's git repository", projectDir, err)
 			return
@@ -2596,6 +2842,9 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 				}
 			}
 			switch {
+			case isMissionJob(task):
+				// Its worktree does not start at the clone's HEAD, so the clone
+				// is left as it is (missions design 10.15, GitHub #1260).
 			case hasChildren:
 				e.logger.Debug().Str("task_id", task.ID).
 					Msg("pre-work checkout: skipped — task has children (resuming delegator; clone holds the child's merged work)")
@@ -2631,27 +2880,38 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 		}
 
 		if adoptKeptWorktree {
-			// Verified by adoptOrAbandonAutoResume moments ago; the resumed
+			// keptWorktreeUsable verified it above; the resumed
 			// step works where the failed one left off.
 			plan.worktreeDir = worktreePath(projectDir, task.ID)
+			plan.earlierWorkNotOn = e.earlierWorkNotOn(ctx, projectDir, revParseCommit(ctx, plan.worktreeDir, "HEAD"), task)
 			return
 		}
 
 		// Create an isolated worktree for this task so parallel executions
 		// don't share the working tree. Each attempt gets a fresh worktree
 		// branched from HEAD; on success the branch is merged back.
-		wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
+		base, baseErr := e.startCommit(ctx, projectDir, task)
+		if baseErr != nil {
+			workspaceErr = newWorkspaceUnavailable("read the default branch from origin", projectDir, baseErr)
+			return
+		}
+		if endErr := e.endContainerOnWorktree(ctx, projectDir, task.ID); endErr != nil {
+			workspaceErr = newWorkspaceUnavailable("end the container that still uses the task's worktree", projectDir, endErr)
+			return
+		}
+		wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, base, e.logger)
 		if wtErr != nil {
 			// Branch or directory may exist from a paused/interrupted prior run.
 			// Remove it and retry once.
 			removeWorktree(ctx, projectDir, worktreePath(projectDir, task.ID), task.ID, e.logger)
-			wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
+			wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, base, e.logger)
 		}
 		if wtErr != nil {
 			workspaceErr = newWorkspaceUnavailable("create the task's worktree", projectDir, wtErr)
 			return
 		}
 		plan.worktreeDir = wt
+		plan.earlierWorkNotOn = e.earlierWorkNotOn(ctx, projectDir, base, task)
 		e.recordBaseCommit(ctx, execution, wt)
 	}()
 	if workspaceErr != nil {
@@ -2691,8 +2951,16 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 			defer cancelCleanup()
 		}
 		var mergeErr error
-		unlockCleanup := e.wsLock().Lock(task.ProjectID)
+		defer e.wsLock().Lock(task.ProjectID)()
 		switch {
+		case success && isMissionJob(task):
+			// Published as a draft, or kept for the task's next run; never
+			// merged (missions design 10.15, GitHub #1260).
+			if mergeErr = keepMissionWork(cleanupCtx, projectDir, plan.worktreeDir, task.ID, "", e.logger); mergeErr == nil {
+				removeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, e.logger)
+				discardFailedTaskResidue(cleanupCtx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
+				e.noteUnpublishedWork(cleanupCtx, projectDir, task, execution)
+			}
 		case success && !noMergeBack(task) && !isReplayTask(task):
 			mergeErr = mergeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, backlogFile, e.backlogLock(task.ProjectID), e.logger)
 			if mergeErr != nil {
@@ -2732,7 +3000,6 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 			// deposits do not leave the clone dirty (§4.2b C, #307).
 			checkpointBacklogAtTerminal(cleanupCtx, projectDir, backlogFile, task.ID, e.backlogLock(task.ProjectID), e.logger)
 		}
-		unlockCleanup()
 		// Clear the pointer only when we actually removed the worktree.
 		// On merge failure we deliberately leave the worktree in place
 		// so the operator can salvage the commits.
@@ -2789,6 +3056,11 @@ retryLoop:
 			lastErr = err
 			if errors.Is(err, errExecutionPaused) {
 				span.SetStatus(codes.Ok, "execution paused")
+				if plan.notDoneAgain {
+					if mergeErr := cleanupWorktree(true); mergeErr != nil {
+						e.sayNotMerged(ctx, task.ID, execution.ID, mergeErr)
+					}
+				}
 				return
 			}
 			if IsLeadHandoff(err) {
@@ -2802,8 +3074,13 @@ retryLoop:
 				// the conversational status the handoff stamped.
 				span.SetStatus(codes.Ok, "lead handed off to operator")
 				execution.CompletedSteps = completedSteps
-				_ = e.execRepo.RecordCompletion(ctx, execution.ID, resultBytes)
-				_ = cleanupWorktree(true)
+				if err := e.recordFinished(ctx, func() error { return e.execRepo.RecordCompletion(ctx, execution.ID, resultBytes) }); err != nil {
+					e.logger.Warn().Err(err).Str("task_id", task.ID).Str("execution_id", execution.ID).
+						Msg("hand-off: the execution's end could not be written; it reads RUNNING until the task's next run")
+				}
+				if mergeErr := cleanupWorktree(true); mergeErr != nil {
+					e.sayNotMerged(ctx, task.ID, execution.ID, mergeErr)
+				}
 				e.handleLeadHandoffFinalization(ctx, task, execution, containerID, resultBytes)
 				return
 			}
@@ -2829,6 +3106,13 @@ retryLoop:
 				span.SetStatus(codes.Ok, "execution paused for shutdown")
 				return
 			}
+			// Before anything below touches the task's rows, its worktree
+			// (another node may use the same folder) or the project.
+			if errors.Is(err, errRunLost) || e.runLost(ctx, task.ID) {
+				e.stoodDown(task, execution)
+				span.SetStatus(codes.Ok, "another node has the task")
+				return
+			}
 			if errors.Is(err, context.Canceled) && e.isTaskCancelled(ctx, task.ID) {
 				span.SetStatus(codes.Ok, "execution cancelled")
 				_ = cleanupWorktree(false)
@@ -2837,11 +3121,11 @@ retryLoop:
 				// commands actually execute (bug-sweep follow-up
 				// 2026-06-04; same rationale as cleanupWorktree).
 				resetCtx, cancelReset := context.WithTimeout(context.Background(), worktreeCleanupTimeout)
-				unlockReset := e.wsLock().Lock(task.ProjectID)
 				if useWorktrees {
-					cleanProjectDir(resetCtx, projectDir, e.logger, e.cleanExcludesFor(task.ProjectID)...)
+					e.inWorkspace(task.ProjectID, func() {
+						cleanProjectDir(resetCtx, projectDir, e.logger, e.cleanExcludesFor(task.ProjectID)...)
+					})
 				}
-				unlockReset()
 				cancelReset()
 				e.handleCancelled(ctx, task, execution)
 				return
@@ -2858,7 +3142,11 @@ retryLoop:
 				// is left pending behind a terminal execution (the
 				// orphaned-step-outcomes design).
 				e.sweepPendingOutcomes(context.WithoutCancel(ctx), execution.ID, string(stepoutcome.Cancelled))
-				_ = e.execRepo.UpdateStatus(context.WithoutCancel(ctx), execution.ID, persistence.ExecutionStatusCancelled)
+				// Conditional, as in deferToForeignTerminal: the watchdog
+				// records the execution FAILED (STUCK_EXECUTION) before the
+				// task, and that record stands (§4.12 C4, GitHub #1251).
+				_, _ = e.execRepo.TransitionStatusConditional(context.WithoutCancel(ctx), execution.ID,
+					liveExecutionStatuses, persistence.ExecutionStatusCancelled)
 				return
 			}
 			span.AddEvent("container_start_failed", trace.WithAttributes(
@@ -2875,29 +3163,36 @@ retryLoop:
 			// failed worktree and create a fresh one from HEAD. A worktree
 			// that cannot be re-created ENDS the retries (S6-D1): there is no
 			// shared mode to fall back to.
-			unlockRetry := e.wsLock().Lock(task.ProjectID)
 			if useWorktrees {
-				removeWorktree(ctx, projectDir, plan.worktreeDir, task.ID, e.logger)
-				plan.worktreeDir = ""
-				wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
-				if wtErr != nil {
+				var wtErr error
+				e.inWorkspace(task.ProjectID, func() {
+					removeWorktree(ctx, projectDir, plan.worktreeDir, task.ID, e.logger)
+					plan.worktreeDir = ""
+					var base, wt string
+					if base, wtErr = e.startCommit(ctx, projectDir, task); wtErr == nil {
+						wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, base, e.logger)
+					}
+					if wtErr == nil {
+						plan.worktreeDir = wt
+						plan.earlierWorkNotOn = e.earlierWorkNotOn(ctx, projectDir, base, task)
+						e.recordBaseCommit(ctx, execution, wt)
+						return
+					}
 					// The failed attempt's worktree is already removed; discard
 					// its tracked-file residue as cleanupWorktree(false) would
 					// (design §4.2 of the workspace-hygiene design), since the
 					// post-loop cleanup has no worktree left to key on.
 					discardFailedTaskResidue(ctx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
 					checkpointBacklogAtTerminal(ctx, projectDir, backlogFile, task.ID, e.backlogLock(task.ProjectID), e.logger)
-					unlockRetry()
+				})
+				if wtErr != nil {
 					lastErr = newWorkspaceUnavailable("re-create the task's worktree before a retry", projectDir, wtErr)
 					e.logger.Error().Err(lastErr).Str("task_id", task.ID).
 						Msg("workspace unavailable — ending the retries (no shared mode, S6-D1)")
 					e.recordWorkspaceUnavailable(ctx, task, execution, plan, lastErr)
 					break
 				}
-				plan.worktreeDir = wt
-				e.recordBaseCommit(ctx, execution, wt)
 			}
-			unlockRetry()
 			if e.metrics != nil {
 				e.metrics.RecordRetried(task.ProjectID)
 			}
@@ -2928,6 +3223,12 @@ retryLoop:
 			h.containerID = containerID
 		}
 		e.mu.Unlock()
+
+		if e.runLost(ctx, task.ID) { // merge nothing, record nothing
+			e.stoodDown(task, execution)
+			span.SetStatus(codes.Ok, "another node has the task")
+			return
+		}
 
 		// Success path — merge worktree back. If the merge itself fails,
 		// the task has NOT actually succeeded from the operator's point
@@ -2989,23 +3290,23 @@ retryLoop:
 		// everything else cleanupWorktree(false) does to the project still
 		// runs. Never reached with the shipped (empty) mode table.
 		keepCtx, cancelKeep := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
-		unlockKeep := e.wsLock().Lock(task.ProjectID)
-		discardFailedTaskResidue(keepCtx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
-		checkpointBacklogAtTerminal(keepCtx, projectDir, backlogFile, task.ID, e.backlogLock(task.ProjectID), e.logger)
-		unlockKeep()
+		e.inWorkspace(task.ProjectID, func() {
+			discardFailedTaskResidue(keepCtx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
+			checkpointBacklogAtTerminal(keepCtx, projectDir, backlogFile, task.ID, e.backlogLock(task.ProjectID), e.logger)
+		})
 		cancelKeep()
 		e.logger.Info().Str("task_id", task.ID).Str("worktree", plan.worktreeDir).
 			Msg("auto-resume: kept the failed attempt's worktree for the next attempt")
 	} else {
 		_ = cleanupWorktree(false)
 	}
-	unlockFinal := e.wsLock().Lock(task.ProjectID)
 	if useWorktrees && !preserveWorkspace {
 		// Skip cleanProjectDir when we just merged the worktree —
 		// cleanup would discard the freshly-merged untracked files.
-		cleanProjectDir(ctx, projectDir, e.logger, e.cleanExcludesFor(task.ProjectID)...)
+		e.inWorkspace(task.ProjectID, func() {
+			cleanProjectDir(ctx, projectDir, e.logger, e.cleanExcludesFor(task.ProjectID)...)
+		})
 	}
-	unlockFinal()
 	span.SetStatus(codes.Error, "execution failed")
 	span.RecordError(lastErr)
 	// Sync task.Attempt to the local in-execution counter before
@@ -3198,6 +3499,20 @@ func (e *Executor) Cancel(taskID string) error {
 // message, so the wording stays free to change.
 var ErrNoActiveExecution = errors.New("no active execution")
 
+// HasRun says whether the task was ever started. A node without an executor may
+// resume only a task that was not: the queue starts any other at its first step
+// again (GitHub #1573).
+func HasRun(ctx context.Context, repo persistence.ExecutionRepository, taskID string) (bool, error) {
+	if repo == nil {
+		return false, nil
+	}
+	exec, err := repo.GetByTaskID(ctx, taskID)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return false, nil
+	}
+	return exec != nil, err
+}
+
 // PausableWithoutExecution is the set of task statuses an operator handler
 // may flip to PAUSED by a bare conditional write AFTER Pause has answered
 // ErrNoActiveExecution. It is the pause from-set without RUNNING.
@@ -3210,6 +3525,9 @@ var ErrNoActiveExecution = errors.New("no active execution")
 // 05-scheduler.md §4.8). The handler gets a conflict instead and retries,
 // by which time the live map has the handle. One list, here, so the API and
 // UI handlers cannot diverge on it — §4.7's four-site lesson.
+//
+// It is also the set of a node that has no executor: the console node of a
+// cluster (GitHub #1573).
 var PausableWithoutExecution = []persistence.TaskStatus{
 	persistence.TaskStatusPending,
 	persistence.TaskStatusQueued,
@@ -3271,6 +3589,13 @@ func (e *Executor) Stop(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
+	return e.stop(ctx, false)
+}
+
+// stop is Stop. After Shutdown (refuse) the executor goes on refusing new runs:
+// the HTTP server closes later, and a resume in between started one (GitHub
+// #1495).
+func (e *Executor) stop(ctx context.Context, refuse bool) error {
 	e.mu.Lock()
 	if e.cancel != nil {
 		e.cancel()
@@ -3297,7 +3622,7 @@ func (e *Executor) Stop(ctx context.Context) error {
 	// every recoverExecution call with "executor is shutting
 	// down". Stop is the canonical "back to drain-then-restart-
 	// able" state — clearing the flag here matches that contract.
-	e.shuttingDown = false
+	e.shuttingDown = refuse
 	e.mu.Unlock()
 
 	done := make(chan struct{})
@@ -3370,7 +3695,7 @@ func (e *Executor) Shutdown(ctx context.Context) error {
 	if len(claimed) == 0 {
 		// No active executions — Stop() is the right cleanup path
 		// (still cancels e.ctx, releases timers, etc).
-		return e.Stop(ctx)
+		return e.stop(ctx, true)
 	}
 
 	e.logger.Info().Int("active_executions", len(claimed)).
@@ -3397,8 +3722,8 @@ func (e *Executor) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// Stop() drains the wg and respects ctx for the wait budget.
-	return e.Stop(ctx)
+	// stop drains the wg and respects ctx for the wait budget.
+	return e.stop(ctx, true)
 }
 
 func (e *Executor) isShuttingDown() bool {
@@ -3430,8 +3755,8 @@ func (e *Executor) ActiveCount() int {
 // IsExecuting returns whether a task is currently being executed.
 // InFlightStep reports the agent step this executor is running for
 // executionID (watchdog.InFlightStepSource; outcome-quality §S8.8).
-// A parallel step runs several agent branches under one execution; the
-// record is then the most recently started branch.
+// One execution runs one agent step at a time: each branch of a parallel or
+// `attempts` step is a child task with an execution of its own (GitHub #1756).
 func (e *Executor) InFlightStep(executionID string) (stepoutcome.InFlightStep, bool) {
 	if e == nil || executionID == "" {
 		return stepoutcome.InFlightStep{}, false
@@ -3447,6 +3772,23 @@ func (e *Executor) InFlightStep(executionID string) (stepoutcome.InFlightStep, b
 	return *s, true
 }
 
+// TaskModels is every model a role of swarm could run task on: what
+// executeAgentStep would start it on now (an operator's override, an
+// `attempts` branch's model, a replay's, the role's, the agents' default), and
+// the role's model and backup model. task may be nil.
+func (e *Executor) TaskModels(task *persistence.Task, swarm *registry.Swarm) []string {
+	var models []string
+	for i := range swarm.Roles {
+		role := &swarm.Roles[i]
+		for _, m := range []string{e.effectiveRoleModelForTask(task, role), role.Model, role.ModelFallback} {
+			if m != "" {
+				models = append(models, m)
+			}
+		}
+	}
+	return models
+}
+
 // noteInFlightStep records the agent step now running for execution and
 // returns the record, which clearInFlightStep takes back.
 func (e *Executor) noteInFlightStep(execution *persistence.Execution, stepID, role, model string, startedAt time.Time) *stepoutcome.InFlightStep {
@@ -3458,8 +3800,7 @@ func (e *Executor) noteInFlightStep(execution *persistence.Execution, stepID, ro
 	return s
 }
 
-// clearInFlightStep removes s if it is still the execution's record (a later
-// branch of a parallel step may have replaced it).
+// clearInFlightStep removes s if it is still the execution's record.
 func (e *Executor) clearInFlightStep(execution *persistence.Execution, s *stepoutcome.InFlightStep) {
 	if e == nil || execution == nil || s == nil {
 		return
@@ -3494,15 +3835,14 @@ func (e *Executor) IsExecuting(taskID string) bool {
 // 3+ minutes after its post-restart execution failed, only
 // transitioning when the operator cancelled it manually.
 //
-// The release is best-effort: a transient DB failure logs and
-// continues. The recovery loop's idle-grace path is still a
-// fallback for the rare case where the self-release also fails.
+// A release that the storage lost is repeated (releaseAgain). The
+// recovery loop's idle-grace path is the fallback after that.
 func (e *Executor) cleanupExecution(taskID string) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	handle := e.activeExecutions[taskID]
 	delete(e.activeExecutions, taskID)
 	e.syncActiveGaugeLocked()
-	e.mu.Unlock()
 	if handle == nil {
 		return
 	}
@@ -3512,54 +3852,120 @@ func (e *Executor) cleanupExecution(taskID string) {
 	if handle.cancel != nil {
 		handle.cancel()
 	}
-	if !handle.recovered {
+	if !handle.recovered && !handle.resumed {
 		return
 	}
-	e.releaseRecoveredTask(taskID)
+	if !e.releaseRecoveredTask(handle) && handle.leaseID != "" {
+		go e.releaseAgain(handle)
+	}
 }
 
-// releaseRecoveredTask reads the task's current state and releases
-// the lease with the right terminal status. Mirrors the decision
-// logic in scheduler.completeTask: terminal task statuses (FAILED,
-// COMPLETED, CANCELLED) flow through unchanged; anything else
-// gets re-queued for retry (when budget remains) or marked FAILED
-// (when exhausted).
+// releaseTries and releasePause bound releaseAgain. Each try holds e.mu for up
+// to 5 s, so they are few; after them lease recovery takes over.
+const (
+	releaseTries = 5
+	releasePause = 2 * time.Second
+)
+
+// releaseAgain repeats a release that the storage lost (GitHub #1675). It ends
+// when another run of the task has started here, or when the task is no longer
+// under this run's lease: another node may have it by then.
+func (e *Executor) releaseAgain(handle *executionHandle) {
+	for range releaseTries {
+		time.Sleep(releasePause)
+		if e.isShuttingDown() {
+			return
+		}
+		e.mu.Lock()
+		handle.again = true
+		_, active := e.activeExecutions[handle.taskID]
+		done := active || e.releaseRecoveredTask(handle)
+		e.mu.Unlock()
+		if done {
+			return
+		}
+	}
+	e.logger.Warn().Str("task_id", handle.taskID).Int("tries", releaseTries).
+		Msg("recovered execution: the task's lease could not be given back; lease recovery clears it after it expires")
+}
+
+// leaseOf is the lease a task is under, or "".
+func leaseOf(task *persistence.Task) string {
+	if task.LeaseID == nil {
+		return ""
+	}
+	return *task.LeaseID
+}
+
+// releaseRecoveredTask does for a run that no dispatch watches (a restart or
+// Executor.Resume went on with it) what the scheduler does for the others, by the
+// same rule (persistence.AfterRun, 05-scheduler amendments 2026-12-25 and
+// 2026-12-26, GitHub #1418, #1427). The caller holds e.mu, so
+// no other run of the task starts between its reads and its write.
 //
 // Uses a 5-second background context so a daemon shutting down
 // concurrently doesn't strand the release on the cancelled execution
-// context.
-func (e *Executor) releaseRecoveredTask(taskID string) {
+// context. It answers false when the storage failed before a waiting task's lease
+// was given back; releaseAgain then repeats it (GitHub #1675).
+func (e *Executor) releaseRecoveredTask(handle *executionHandle) (done bool) {
+	taskID := handle.taskID
 	if e.taskRepo == nil {
-		return
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	task, err := e.taskRepo.Get(ctx, taskID)
 	if err != nil || task == nil {
 		e.logger.Warn().Err(err).Str("task_id", taskID).
-			Msg("recovered execution: failed to load task for self-release; relying on scheduler recovery loop")
-		return
+			Msg("recovered execution: failed to load task for self-release")
+		return err == nil || errors.Is(err, persistence.ErrNotFound)
 	}
-	// Already terminal — but the lease columns may still be set
-	// because handleSuccess/handleFailure use UpdateStatus / Update
-	// (which only writes status, not the lease columns). We need to
-	// call ReleaseLease to atomically clear lease_id/leased_by/
-	// leased_at/lease_expires_at while preserving the terminal
-	// status. The WHERE lease_id guard makes this a no-op if the
-	// lease is already cleared; since GitHub #1066 that miss returns
-	// ErrLeaseNotFound, logged below.
-	switch task.Status {
-	case persistence.TaskStatusCompleted, persistence.TaskStatusFailed, persistence.TaskStatusCancelled:
-		if task.LeaseID == nil || *task.LeaseID == "" {
-			return
+	leaseID := leaseOf(task)
+	if handle.lost || leaseLost(task, handle.leaseID, handle.attempt) {
+		return true // another node's, or lease recovery has queued it (run_lease.go)
+	}
+	if leaseID != handle.leaseID && (leaseID != "" || handle.again) {
+		return true // the scheduler leased the task meanwhile, and reads the end itself
+	}
+	paused, pausing := false, false
+	if e.execRepo != nil {
+		exec, err := e.execRepo.GetByTaskID(ctx, taskID)
+		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+			e.logger.Warn().Err(err).Str("task_id", taskID).
+				Msg("recovered execution: failed to load the execution for self-release")
+			return false
 		}
-		leaseID := *task.LeaseID
-		if err := e.taskRepo.ReleaseLease(ctx, taskID, leaseID, task.Status, persistence.ReleaseOptions{}); err != nil {
+		if exec != nil {
+			_, claimed := e.pauseClaim(taskID)
+			paused = exec.Status == persistence.ExecutionStatusPaused
+			pausing = claimed && slices.Contains(liveExecutionStatuses, exec.Status)
+		}
+	}
+	if pausing && (task.Status == persistence.TaskStatusRunning || task.Status == persistence.TaskStatusLeased) {
+		return true // the pause writes the rows; after a shutdown, Recover goes on from them
+	}
+	switch persistence.AfterRun(task.Status, paused) {
+	case persistence.RunSettled, persistence.RunWaits:
+		if leaseID == "" {
+			return true
+		}
+		// Only the lease is given back. PENDING replaces a RUNNING that a
+		// lost write left on a paused run, as in the scheduler.
+		if err := e.taskRepo.ReleaseLease(ctx, taskID, leaseID, persistence.TaskStatusPending, persistence.ReleaseOptions{KeepStatus: true}); err != nil {
 			e.logger.Warn().Err(err).Str("task_id", taskID).Str("status", string(task.Status)).
-				Msg("recovered execution: terminal lease cleanup failed")
+				Msg("recovered execution: lease cleanup failed")
+			return errors.Is(err, persistence.ErrLeaseNotFound)
 		}
-		return
+		return true
 	}
+	e.releaseUnfinished(ctx, task, leaseID)
+	return true
+}
+
+// releaseUnfinished queues the task of a run that failed again, or ends it as
+// FAILED when no attempt is left. leaseID is the run's own lease, or "".
+func (e *Executor) releaseUnfinished(ctx context.Context, task *persistence.Task, leaseID string) {
+	taskID := task.ID
 	// Decide retry vs terminal using the same logic as
 	// scheduler.TaskCompleted. The handleFailure path has already
 	// stamped LastError + LastErrorClass; we just need the status
@@ -3584,9 +3990,13 @@ func (e *Executor) releaseRecoveredTask(taskID string) {
 	if task.LastErrorClass != nil {
 		class = *task.LastErrorClass
 	}
-	if persistence.TaskShouldRetry(attempt, maxAttempts, class) {
+	next, retry := attempt+1, persistence.TaskShouldRetry(attempt, maxAttempts, class)
+	if e.AttemptNotSpent(taskID) { // as in the scheduler (GitHub #492)
+		next, retry = attempt, persistence.TaskRetryAfterUnspentAttempt(maxAttempts, class)
+	}
+	if retry {
 		newStatus = persistence.TaskStatusQueued
-		releaseOpts.Attempt = attempt + 1
+		releaseOpts.Attempt = next
 	}
 
 	// 2026-05-16 fix. retry-from-step initiated executions don't
@@ -3608,27 +4018,18 @@ func (e *Executor) releaseRecoveredTask(taskID string) {
 	//   - clears any half-set lease columns
 	//   - persists attempt + max_attempts + last_error on the
 	//     same UPDATE so the row is consistent after the call
-	leaseID := ""
-	if task.LeaseID != nil {
-		leaseID = *task.LeaseID
-	}
 	if leaseID == "" {
 		fromStatuses := []persistence.TaskStatus{
 			persistence.TaskStatusLeased,
 			persistence.TaskStatusRunning,
 			persistence.TaskStatusPending,
-			persistence.TaskStatusWaitingForChildren,
 		}
 		transOpts := persistence.TransitionOpts{
-			ClearLease:  true,
-			Attempt:     releaseOpts.Attempt,
-			MaxAttempts: releaseOpts.MaxAttempts,
-		}
-		if task.LastError != nil {
-			transOpts.LastError = task.LastError
-		}
-		if task.LastErrorClass != nil {
-			transOpts.LastErrorClass = task.LastErrorClass
+			ClearLease:     true,
+			Attempt:        releaseOpts.Attempt,
+			MaxAttempts:    releaseOpts.MaxAttempts,
+			LastError:      task.LastError,
+			LastErrorClass: task.LastErrorClass,
 		}
 		moved, err := e.taskRepo.TransitionConditional(ctx, taskID, fromStatuses, newStatus, transOpts)
 		if err != nil {

@@ -92,18 +92,9 @@ func TestHandleStart_NoProjectsNoWebUI(t *testing.T) {
 		"sendMessage does not set parse_mode, so relative-path hints should be plain text")
 }
 
-// TestHandleStart_ProjectsExistSendsPickerAndSuppressesText —
-// canonical happy path for a returning user who hasn't picked a
-// project yet. Asserts:
-//   - the picker is posted (inline keyboard with the project slug)
-//   - the function returns "" so the dispatch site doesn't post a
-//     stale follow-up text message
-//   - the intro message also surfaces so the picker has context
-func TestHandleStart_ProjectsExistSendsPickerAndSuppressesText(t *testing.T) {
-	rig := newCallbackRig(t)
-
-	// Build a registry with one real project so getProjectList
-	// returns a populated slice.
+// oneProjectRegistry holds one real project, so getProjectList returns it.
+func oneProjectRegistry(t *testing.T) *registry.Registry {
+	t.Helper()
 	root := t.TempDir()
 	for _, sub := range []string{"projects", "swarms", "workflows"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(root, sub), 0o755))
@@ -116,7 +107,20 @@ func TestHandleStart_ProjectsExistSendsPickerAndSuppressesText(t *testing.T) {
 		[]byte("---\nworkflowId: wf-1\nentrypoint: run\nsteps:\n  run:\n    type: agent\n    role: worker\n    prompt: \"do work\"\n    on_success: done\nterminals:\n  done:\n    status: COMPLETED\n---\n"), 0o644))
 	reg := registry.New()
 	require.NoError(t, reg.Load(root))
-	rig.bot.registry = reg
+	return reg
+}
+
+// TestHandleStart_ProjectsExistSendsPickerAndSuppressesText —
+// canonical happy path for a returning user who hasn't picked a
+// project yet. Asserts:
+//   - the picker is posted (inline keyboard with the project slug)
+//   - the function returns "" so the dispatch site doesn't post a
+//     stale follow-up text message
+//   - the intro message also surfaces so the picker has context
+func TestHandleStart_ProjectsExistSendsPickerAndSuppressesText(t *testing.T) {
+	rig := newCallbackRig(t)
+
+	rig.bot.registry = oneProjectRegistry(t)
 
 	got := handleStart(context.Background(), rig.bot, 100, 0)
 	assert.Equal(t, "", got,

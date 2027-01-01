@@ -9,8 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"vornik.io/vornik/internal/config"
-	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/persistence"
 )
 
 var (
@@ -20,6 +19,7 @@ var (
 	memoryWipeKeepQuarantine bool
 	memoryWipeKeepAudit      bool
 	memoryWipeKeepGraph      bool
+	memoryWipeRestricted     bool
 )
 
 var memoryWipeCmd = &cobra.Command{
@@ -35,6 +35,12 @@ var memoryWipeCmd = &cobra.Command{
   - project_ingest_queue             (pending ingest items)
   - corpus_epochs / corpus_epochs_active (snapshot history)
   - memory_retrieval_audit           (search history; --keep-audit to preserve)
+
+If records are under a restriction (GDPR Art 18), nothing is deleted and
+the command says how many there are; --confirm-restricted deletes them too.
+
+The wipe writes one row to the admin audit log: who ran it, how many rows
+went, and whether restricted records were confirmed.
 
 This is irreversible. Use --dry-run first to see counts, then run
 without it (you'll get a confirmation prompt unless --yes is set).
@@ -58,6 +64,7 @@ func init() {
 	memoryWipeCmd.Flags().BoolVar(&memoryWipeKeepQuarantine, "keep-quarantine", false, "Preserve project_memory_quarantine rows")
 	memoryWipeCmd.Flags().BoolVar(&memoryWipeKeepAudit, "keep-audit", false, "Preserve memory_retrieval_audit rows")
 	memoryWipeCmd.Flags().BoolVar(&memoryWipeKeepGraph, "keep-graph", false, "Preserve knowledge_entities / edges / mentions")
+	memoryWipeCmd.Flags().BoolVar(&memoryWipeRestricted, "confirm-restricted", false, "Also delete records under a restriction (GDPR Art 18)")
 	_ = memoryWipeCmd.MarkFlagRequired("project")
 
 	memoryCmd.AddCommand(memoryWipeCmd)
@@ -68,7 +75,7 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--project is required")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -76,7 +83,7 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -126,6 +133,13 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Printf("  %-18s  %d rows\n", q.label, v)
 	}
+	restricted, err := restrictedMemory(ctx, db, memoryWipeProject, memoryWipeKeepGraph)
+	if err != nil {
+		return err
+	}
+	if restricted > 0 {
+		fmt.Printf("  %d of these are under a restriction (GDPR Art 18)\n", restricted)
+	}
 	fmt.Println()
 
 	total := 0
@@ -142,6 +156,10 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 	if memoryWipeDryRun {
 		fmt.Println("(dry-run: no changes made)")
 		return nil
+	}
+
+	if restricted > 0 && !memoryWipeRestricted {
+		return fmt.Errorf("%w. To delete them too, add --confirm-restricted", &persistence.RestrictedMemoryError{Entries: restricted})
 	}
 
 	if !memoryWipeYes {
@@ -162,6 +180,17 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// A restriction imposed since the plan was printed stops the wipe; a later
+	// one waits for its end (GitHub #1494).
+	if err := persistence.HoldRestrictions(ctx, tx); err != nil {
+		return err
+	}
+	if now, err := restrictedMemory(ctx, tx, memoryWipeProject, memoryWipeKeepGraph); err != nil {
+		return err
+	} else if now > restricted {
+		return fmt.Errorf("%w: a restriction began after the plan was made; run the command again", &persistence.RestrictedMemoryError{Entries: now})
+	}
 
 	type deletePass struct {
 		label string
@@ -186,8 +215,11 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 		{"corpus_epochs", `DELETE FROM corpus_epochs WHERE project_id = $1`, false},
 		{"memory_retrieval_audit", `DELETE FROM memory_retrieval_audit WHERE project_id = $1`, memoryWipeKeepAudit},
 	}
+	deleted := map[string]int64{}
+	kept := []string{}
 	for _, p := range passes {
 		if p.skip {
+			kept = append(kept, p.label)
 			continue
 		}
 		res, err := tx.ExecContext(ctx, p.sql, memoryWipeProject)
@@ -195,7 +227,14 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("delete %s: %w", p.label, err)
 		}
 		n, _ := res.RowsAffected()
+		deleted[p.label] = n
 		fmt.Printf("  deleted %-30s  %d\n", p.label, n)
+	}
+
+	if err := auditMemoryChange(ctx, tx, "memory.wipe", memoryWipeProject, map[string]any{
+		"deleted": deleted, "kept": kept, "restricted": restricted, "confirm_restricted": memoryWipeRestricted,
+	}); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -204,4 +243,21 @@ func runMemoryWipe(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\nproject %q memory wiped.\n", memoryWipeProject)
 	return nil
+}
+
+// restrictedMemory counts the project's chunks and, unless they are kept, its
+// knowledge entities under an active restriction (GDPR Art 18).
+func restrictedMemory(ctx context.Context, db persistence.DBTX, project string, keepGraph bool) (int, error) {
+	var chunks, entities int
+	err := db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM project_memory_chunks WHERE project_id = $1 AND NOT (`+persistence.ChunkNotRestrictedSQL("id")+`)),
+		(SELECT COUNT(*) FROM knowledge_entities WHERE project_id = $1 AND NOT (`+persistence.EntityNotRestrictedSQL("id")+`))`,
+		project).Scan(&chunks, &entities)
+	if err != nil {
+		return 0, fmt.Errorf("count records under a restriction: %w", err)
+	}
+	if keepGraph {
+		entities = 0
+	}
+	return chunks + entities, nil
 }

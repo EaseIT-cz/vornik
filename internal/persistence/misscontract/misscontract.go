@@ -97,6 +97,12 @@ var Contract = map[string]MissBehavior{
 	"ExecutionRepository.GetByTaskID":                    MissErrNotFound, // *Execution
 	"StepPromptRepository.Get":                           MissErrNotFound, // *StepPrompt — a pruned or never-landed part
 	"BrokerActionRepository.Get":                         MissErrNotFound, // *BrokerAction
+	"MissionRepository.Get":                              MissErrNotFound, // *Mission (GitHub #1230)
+	"MissionRepository.BoundChat":                        MissErrNotFound, // *MissionChat — the chat talks to no mission (GitHub #1378)
+	"TaskChatMessageRepository.Get":                      MissErrNotFound, // the message is about no task (GitHub #1382)
+	"TaskChatMessageRepository.LastInThread":             MissErrNotFound, // no task message in the thread
+	"MissionRepository.ChatMessage":                      MissErrNotFound, // *MissionChatMessage — no mission sent it (GitHub #1378)
+	"MissionRepository.ClaimDue":                         MissErrNotFound, // *Mission — none is due (GitHub #1230)
 	"CompanionCallTickets.ConsumeCallTicket":             MissErrNotFound, // *CompanionCallTicket (GitHub #1227): unknown, used or expired
 	"CompanionOAuthRepository.ActiveOAuthAccessToken":    MissErrNotFound, // *OAuthToken — not live is a miss (#673)
 	"CompanionOAuthRepository.ConsumeOAuthCode":          MissErrNotFound, // *OAuthCode — a used code returns it with ErrOAuthConsumed
@@ -106,6 +112,9 @@ var Contract = map[string]MissBehavior{
 	"CompanionOAuthRepository.ConsumeOAuthRefreshToken":  MissErrNotFound, // *OAuthToken — a used one returns it with ErrOAuthConsumed
 	"CompanionOAuthRepository.GetOAuthClient":            MissErrNotFound, // *OAuthClient
 	"CompanionOAuthRepository.OAuthTokenByHash":          MissErrNotFound, // *OAuthToken
+	"BrokerKeyScheduleRepository.Get":                    MissErrNotFound, // *BrokerKeySchedule (GitHub #1155)
+	"WorkflowPreviewRepository.GetByRequest":             MissErrNotFound, // *WorkflowPreview (GitHub #992)
+	"WorkflowPreviewRepository.Get":                      MissErrNotFound, // *WorkflowPreview (GitHub #992)
 	"BrokerGrantRepository.Get":                          MissErrNotFound, // *BrokerStandingGrant
 	"AgentSecretRepository.Get":                          MissErrNotFound, // *AgentSecretRow
 	"ApproverDeviceRepository.GetDeviceByTokenHash":      MissErrNotFound, // *ApproverDeviceRow
@@ -181,6 +190,7 @@ var Excluded = map[string]string{
 	"migrationDB.BeginTx":                          "not a repository lookup; returns *sql.Tx (the migration runner's session, #457)",
 	"ChunkGraphExtractionRepository.Stats":         "aggregate over a set; always produces a value",
 	"MemoryRetrievalAuditRepository.FeedbackStats": "aggregate over a set; always produces a value",
+	"MissionRepository.AddReport":                  "a write; the row it returns is the earlier report of the same text, nil when there was none (GitHub #1348)",
 	"SkillRepository.Upsert":                       "a write that returns the stored row, not a lookup",
 	"MemoryVerificationRepository.RestoreVerificationEvent": "a write that returns the restore event it recorded, " +
 		"not a lookup; an unknown event id is an error",

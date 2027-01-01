@@ -135,8 +135,29 @@ func standingPhrase(pr ProposeInput) string {
 	sort.Strings(unseen)
 	what := "their text"
 	if len(unseen) > 0 {
-		what = "their " + strings.Join(unseen, ", ")
+		what = "their " + plainNames(unseen)
 	}
 	return fmt.Sprintf("; you may also let future ones to the same %s be sent without showing you their text (%s)",
-		strings.Join(pr.Standing.Key, ", "), what)
+		plainNames(pr.Standing.Key), what)
+}
+
+var argNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+
+// plainNames lists argument names for the sentence. A schema may name an
+// argument with any text; such a name is counted, never quoted, because the
+// sentence is pushed as Vornik's words (GitHub #1737).
+func plainNames(names []string) string {
+	var out []string
+	other := 0
+	for _, n := range names {
+		if argNameRe.MatchString(n) {
+			out = append(out, n)
+		} else {
+			other++
+		}
+	}
+	if other > 0 {
+		out = append(out, fmt.Sprintf("%d with an unusual name (see the exact change)", other))
+	}
+	return strings.Join(out, ", ")
 }

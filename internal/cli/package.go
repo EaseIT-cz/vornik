@@ -30,9 +30,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/agentpackage"
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -109,11 +107,11 @@ func openPackageContext(ctx context.Context) (*packageContext, error) {
 		return nil, fmt.Errorf("could not resolve the deployed configs directory; pass --configs-dir")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}

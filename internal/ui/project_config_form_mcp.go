@@ -33,6 +33,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -164,6 +165,7 @@ func populateMCPSection(data *ProjectConfigFormData, source MCPFormRegistrySourc
 				for _, t := range proj.AllowedTools {
 					row.AllowedTools[t] = true
 				}
+				row.Server.Tools = withUnoffered(s.Tools, proj.AllowedTools)
 			}
 		} else {
 			// Default for a freshly-subscribed server: inherit
@@ -194,6 +196,32 @@ func populateMCPSection(data *ProjectConfigFormData, source MCPFormRegistrySourc
 	}
 }
 
+// withUnoffered is the server's tools and, after them, each allowed one that
+// the server does not offer now. Without them a server that is down has no box
+// to tick, the save wrote no allowed_tools, and that means every tool
+// (GitHub #1497).
+func withUnoffered(offered []MCPRegistryTool, allowed []string) []MCPRegistryTool {
+	out := slices.Clone(offered)
+	for _, name := range allowed {
+		if !slices.ContainsFunc(out, func(t MCPRegistryTool) bool { return t.Name == name }) {
+			out = append(out, MCPRegistryTool{Name: name, Description: "On the project's list. The server does not offer it at the moment."})
+		}
+	}
+	return out
+}
+
+// emptyMCPSelection names a subscribed server set to "selected only" with no
+// tool ticked. The file cannot say "no tool": a missing allowed_tools means
+// every tool, so such a save is refused.
+func emptyMCPSelection(rows []MCPRegistryRow) string {
+	for _, row := range rows {
+		if row.Subscribed && !row.AllowAllTools && len(row.AllowedTools) == 0 {
+			return row.Server.Name
+		}
+	}
+	return ""
+}
+
 // preservedMCPFields renders the mcp.servers keys this form does not manage
 // into the generic map shape the YAML patch writer takes. Round-tripping
 // through YAML rather than hand-building the map keeps the spelling of every
@@ -202,18 +230,35 @@ func populateMCPSection(data *ProjectConfigFormData, source MCPFormRegistrySourc
 //
 // Returns nil when there is nothing to preserve, which is the common case.
 func preservedMCPFields(s registry.MCPServerConfig) map[string]any {
-	if s.Auth.IsZero() {
-		return nil
-	}
-	raw, err := yaml.Marshal(s.Auth)
+	raw, err := yaml.Marshal(s)
 	if err != nil {
 		return nil
 	}
-	var auth map[string]any
-	if err := yaml.Unmarshal(raw, &auth); err != nil || len(auth) == 0 {
+	var fields map[string]any
+	if err := yaml.Unmarshal(raw, &fields); err != nil {
 		return nil
 	}
-	return map[string]any{"auth": auth}
+	for key, value := range fields {
+		if _, managed := mcpFormManagedKeys[key]; managed || unsetYAML(value) {
+			delete(fields, key)
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// unsetYAML reports a value that a key left out of the file also gives.
+func unsetYAML(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	default:
+		return v == nil || v == "" || v == 0 || v == false
+	}
 }
 
 // mcpFormManagedKeys are the mcp.servers keys the form owns. Preservation must
@@ -334,7 +379,7 @@ func buildMCPServersValue(data *ProjectConfigFormData) (value []map[string]any, 
 		// servers survived only because url was copied as well, making those
 		// entries self-sufficient by accident; every stdio server broke.
 		//
-		// Found in production 2026-07-29 — saving this form killed `pagedrop` and
+		// Found in production 2026-07-29 — saving this form killed a publishing server and
 		// `google-workspace` on a live project. Omitting both also keeps the
 		// connection defined in exactly one place, so a project cannot drift from
 		// the daemon's catalogue.

@@ -3,15 +3,15 @@ sources:
     - path: internal/dispatcher/render_document.go
       sha256: 3b9186ad84783c7cb102a04635ea36f1ecbfb4899fbb897af8f6359e720e4754
     - path: internal/dispatcher/tools.go
-      sha256: ba30928b2cf25a6f7462fcd4b02706d40d1c07933b8a7dcd6bcd4d040f73f515
+      sha256: aa864101c651adc49d632de034e9ab97ca252be2379ae253180c39bd56ca20eb
     - path: internal/dispatcher/agent.go
-      sha256: b54aca7996eadb1347b7360c3cabec2231d8ffc9e8e614a6307effe7c7d719d2
+      sha256: 5e23ed509f210632e47c4cce9f9fc56428a4300211ae324b5a6db528857ce049
     - path: internal/email/channel.go
-      sha256: e51ca70a6dd52acf7e044e155cc2ba92eec186c123e94f1bc940a87399959481
+      sha256: 009ae1cd38f36e3a8797893c830fef7fdbabac3c8d2e08e9c3568739642c2313
     - path: internal/slack/voice.go
-      sha256: b919424b5b3d25ba82c76f4c82fac4134f8e9ed323f3667ee570240e3115d36a
+      sha256: 90761106cceb9a49ec8b3e9a6823bfa607b42da9c7dea10840ceb90ed7dc7bc9
     - path: internal/reminders/completion_notifier.go
-      sha256: 93fc0c45eecb3eb426e3c15773017df4352f1e3123f7cba0447ee54d106b84ca
+      sha256: 1ffbce512b1fd6f2f1d80b055c88dfcf4d1626865baf29f0f2240a4e37dd4219
 ---
 # Artifacts & Outbound File Delivery
 
@@ -126,23 +126,28 @@ delivers it as a download.
 | Parameter | Required | Description |
 |---|---|---|
 | `task_id` | yes | The task whose output you want delivered. |
-| `artifact_name` | no | A specific artifact; omit to send the task's first output artifact. |
+| `artifact_name` | no | A specific artifact; omit to send the newest deliverable. |
 
-Two safeguards are worth knowing:
+Two things are worth knowing:
 
 - **Project scope is enforced.** A conversation pinned to one project can only
   retrieve that project's artifacts — you can't pull another project's files by
   guessing a task id.
-- **Only operator-facing outputs are eligible.** Selection is bounded to a
-  task's published output artifacts; internal scratch and debug files can never
-  be sent.
+- **Without a name you get a result, never an internal log.** The tool sends the
+  newest output file that is not a step transcript, and that the workflow sends
+  when it [names its files](#choosing-which-files-are-sent). When the task has none, it
+  looks at the tasks it delegated to. When those have none either, nothing is
+  sent and the answer lists the names of the files there are. Any of them can be
+  sent by name.
 
 The name shown after completion is the **harvested name**, not necessarily the
 literal path from the workflow prompt. For example, an agent writes
 `artifacts/out/research.md`, while the durable catalogue may expose
 `research-20260817-929c.md`; the date and execution suffix prevent collisions
 between runs. Terminal task status includes this harvested inventory so callers
-do not mistake the renamed file for a missing output. Raw `*-response-…md`
+do not mistake the renamed file for a missing output. When the
+workflow [names its files](#choosing-which-files-are-sent), the inventory lists
+those and says how many other files there are. Raw `*-response-…md`
 step transcripts are diagnostics, not deliverables; explicit artifact listings
 label them accordingly.
 
@@ -151,18 +156,57 @@ label them accordingly.
 File delivery is bound to the channel the conversation started on:
 
 - **Telegram** — delivered as a document upload (up to **50 MiB** per file).
+  You can also [pick a file yourself](../integrations/telegram.md#get-a-file) with `/files`.
+  For a workflow that [names its files](#choosing-which-files-are-sent),
+  `/files` lists only those.
 - **Slack** — uploaded into the originating channel or DM thread (up to
   **50 MiB** per file).
 - **Email** — delivered as an attachment on a reply in the same thread
-  (`multipart/mixed`, with the body always listing the files produced).
-- **Web chat** — not yet. A task started from the web chat does not report
-  back into the chat; its result and files are on the task's page, and the
-  assistant points you there.
+  (`multipart/mixed`, with the body naming the files).
+- **Web chat** — not as a file. The result comes back into the chat as a "Task
+  update"; the files are on the task's page, and the assistant points you there.
 
 Task-kind scheduled updates use the same channel binding. When a successful
 scheduled task publishes OUTPUT artifacts, Vornik automatically attaches them
 to the original Telegram, Slack, or email destination before posting the
 completion summary. Scratch/intermediate files are never forwarded.
+
+### Choosing which files are sent
+
+By default a person gets every output file of a task. A workflow that also writes
+working papers can name the files meant for the reader:
+
+```yaml
+deliverables:
+  - "triage-report.md"
+  - "chart-*.png"
+```
+
+- Give file names or globs without a folder. An entry with a folder is refused
+  when the workflow loads.
+- Only matching files are sent: with a scheduled update, to a Telegram chat or
+  forum topic, with progress messages in the chat, and when you ask the assistant
+  for "the file" without a name.
+- The message says how many other files there are and which task's page has them.
+  The assistant can still send any of them by name.
+- When nothing matches, no file is sent and the message says so.
+- After a retry you get the newest file of each name, once.
+- The list also covers the tasks that the workflow delegates to. If a workflow
+  without a list delegates to one that has a list, that one's list counts.
+- A run uses the list its workflow had when the run started.
+
+Of the workflows that come with Vornik, `issue-triage`, `deep-research` and
+`parallel-research` name their report.
+
+A run can end without sending its result, for example when Vornik restarts at
+that moment. Vornik then sends the outcome 15 to 20 minutes later, marked as
+late, and the update keeps its schedule.
+
+A result goes only to a person who still has access to the project when it is
+sent. Otherwise nothing is sent, and the result stays on the task's page. In a
+group or a shared channel Vornik does not ask, because several people read it. On
+email, a scheduled update and its files go to the person who set it, not to
+everybody in the thread.
 
 Every scheduled update, reminder and delivered file says that an AI system
 produced it: on email each message ends with the AI-disclosure notice; on
@@ -172,6 +216,9 @@ also carries the EU AI Act Art 50(2) machine-readable mark in its
 `Auto-Submitted` and `X-AI-Generated` headers, and each Slack message in its
 message metadata.
 
+Reply to a scheduled update in Telegram, or in the Slack thread under it, to ask
+about it: vornik knows which task you mean.
+
 Attachments are collected from the scheduled task **and any tasks it delegated
 to**. A scheduled prompt frequently runs a router workflow that hands the real
 work to a child task, and the deliverable is written there — collecting only
@@ -180,9 +227,13 @@ none of the report. Per-step agent transcripts (`<step>-response.md`) are
 excluded everywhere: they record how a step answered, not what the run
 produced.
 
-Email also enforces a per-message attachment size cap (configurable, below):
-over-cap attachments are **skipped and logged, but the reply is still sent** —
-with the body listing the files — so the recipient is never left with nothing.
+On email, the attachment size cap (configurable, below) applies to every file
+Vornik sends. On a task's completion message, and on a file you send from the
+web UI, over-cap attachments are **left out, and the message names them and says
+why**. The same goes for a file that cannot be read. Telegram sends one message
+that names the files it could not deliver. `send_artifact` and `render_document` refuse an over-cap file and name
+the limit. A scheduled update sends its other files and says which one is
+missing. Incoming mail whose attachments exceed the cap is dropped.
 
 ## Files going IN: two different mechanisms
 
@@ -232,7 +283,9 @@ upload happened.
 
 `inputArtifactsSummary` is a different thing entirely. It is the **hand-off summary from
 delegated child tasks**, and it appears only on a step that opts in with
-`stage_child_artifacts`. It has nothing to do with files you uploaded.
+`stage_child_artifacts`. It has nothing to do with files you uploaded. It counts the files
+the step got (`staged`) and names the subtasks that did not finish (`missing`), had nothing
+to give (`empty`), or have a file that could not be read (`unread`, since 2027.1.0).
 
 So a gate asserting `inputArtifactsSummary` on an upload-bearing task can only ever fail:
 the field is not absent because something broke, it is absent because it describes a
@@ -269,15 +322,11 @@ variable, never stored inline.
 
 The agent reaches for these tools when a user asks for the artifact itself —
 "send me the CV", "share the report as a PDF", "email me the document". You can
-make that the default behaviour for a project by allow-listing the tool and
-nudging the model in its system prefix:
+make that the default behaviour for a project by nudging the model in its system
+prefix. Both tools are built in to the chat assistant and need no permission
+entry:
 
 ```yaml
-permissions:
-  allowedTools:
-    - send_artifact
-    # render_document, file_*, memory_*, tool_search are built in
-
 chat:
   system_prefix: |
     When asked for a document (a CV, a planning doc, an article, a report),

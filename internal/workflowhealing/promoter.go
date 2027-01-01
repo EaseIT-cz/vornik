@@ -294,13 +294,14 @@ func (p *Promoter) Promote(ctx context.Context, candidateID, promotedBy string) 
 
 // Reject is the operator's "no" — it flips a non-terminal candidate to
 // rejected without touching production. Its linked proposal, when still
-// pending, is rejected too: a pending proposal holds the workflow's one
-// pending slot, and a rejected candidate holding it blocked every later
-// candidate for the workflow (GitHub #921). Invoked by the operator reject
+// pending or approved, is rejected too: a pending one holds the workflow's one
+// pending slot and blocked every later candidate (GitHub #921), an approved
+// one could still be applied by mistake (GitHub #1538). Invoked by the operator reject
 // endpoint and by the bench autopilot after a failed trial.
 //
 //   - candidate missing → ErrCandidateNotFound;
-//   - candidate already terminal → ErrCandidateTerminal.
+//   - candidate already terminal → ErrCandidateTerminal, except a rejected one
+//     whose proposal is still open: the proposal is closed then (GitHub #1519).
 func (p *Promoter) Reject(ctx context.Context, candidateID string) (*persistence.HealingCandidate, error) {
 	if p.candidates == nil {
 		return nil, fmt.Errorf("workflowhealing.Reject: candidates repo not wired")
@@ -312,6 +313,9 @@ func (p *Promoter) Reject(ctx context.Context, candidateID string) (*persistence
 			return nil, fmt.Errorf("%w: %s", ErrCandidateNotFound, candidateID)
 		}
 		return nil, fmt.Errorf("workflowhealing.Reject: load candidate: %w", err)
+	}
+	if cand.Status == persistence.HealingCandidateRejected && p.releaseProposal(ctx, cand) {
+		return cand, nil
 	}
 	if cand.Status.IsTerminal() {
 		return nil, fmt.Errorf("%w: %s (status=%s)", ErrCandidateTerminal, candidateID, cand.Status)
@@ -336,19 +340,22 @@ func (p *Promoter) Reject(ctx context.Context, candidateID string) (*persistence
 }
 
 // releaseProposal rejects a rejected candidate's proposal when it is still
-// pending (GitHub #921). Best effort: the candidate is already rejected, and
-// a proposal that cannot be released is logged, never a failed rejection.
-func (p *Promoter) releaseProposal(ctx context.Context, cand *persistence.HealingCandidate) {
+// open (GitHub #921, #1538). Best effort: the candidate is already rejected, and
+// a proposal that cannot be released is logged, never a failed rejection. It
+// reports whether it closed one.
+func (p *Promoter) releaseProposal(ctx context.Context, cand *persistence.HealingCandidate) bool {
 	if p.proposals == nil || cand.ProposalID == "" {
-		return
+		return false
 	}
 	prop, err := p.proposals.Get(ctx, cand.ProposalID)
-	if err != nil || prop == nil || prop.Status != persistence.WorkflowProposalStatusPending {
-		return
+	if err != nil || prop == nil || !prop.Status.Closable() {
+		return false
 	}
 	if err := p.proposals.Decide(ctx, cand.ProposalID, persistence.WorkflowProposalStatusRejected, "workflowhealing",
 		"its healing candidate "+cand.ID+" was rejected"); err != nil {
 		p.log.Warn().Err(err).Str("candidate_id", cand.ID).Str("proposal_id", cand.ProposalID).
-			Msg("workflowhealing: the rejected candidate's proposal stays pending; it blocks new candidates for the workflow until it is decided")
+			Msg("workflowhealing: the rejected candidate's proposal stays open until it is decided")
+		return false
 	}
+	return true
 }

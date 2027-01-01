@@ -184,7 +184,7 @@ func (s *Server) mcpToolsApprove(r *http.Request, id string) string {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.applyTimeout())
 	defer cancel()
-	actor := keysActor(r)
+	actor := adminPrincipal(r)
 	if actor == "" {
 		// The ledger's approver is this page's only record of who decided
 		// (SetStatus's self-approval check cannot fire: the proposer is
@@ -220,7 +220,7 @@ func (s *Server) mcpToolsPendingAction(w http.ResponseWriter, r *http.Request, p
 	ctx, cancel := context.WithTimeout(r.Context(), s.applyTimeout())
 	defer cancel()
 	token := "not-this-page"
-	actor := keysActor(r)
+	actor := adminPrincipal(r)
 	if actor == "" {
 		token = "error" // the ledger records who decided (review 27ed F5)
 	} else if s.proposalStore != nil && s.proposalApplier != nil {
@@ -252,7 +252,7 @@ func (s *Server) mcpToolsAudit(r *http.Request, target string, detail map[string
 	if s.adminAuditRepo == nil {
 		return
 	}
-	entry := &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: keysActor(r), Source: "ui",
+	entry := &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: adminPrincipal(r), Source: "ui",
 		Action: "mcp.tools.grant", Target: target, IP: clientIP(r), UserAgent: r.UserAgent()}
 	if b, err := json.Marshal(detail); err == nil {
 		entry.After = string(b)

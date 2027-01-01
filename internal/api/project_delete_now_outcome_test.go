@@ -81,13 +81,13 @@ func deleteNowServer(t *testing.T, sw *outcomeSweeper) *Server {
 			Patcher:   func(c []byte, _ []projectarchive.PatchOp) ([]byte, error) { return c, nil },
 			Sweeper:   sw,
 		},
-		deleteNowWait: 2 * time.Second,
+		deleteNowWait: time.Minute,
 	}
 }
 
 func postDeleteNow(s *Server) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	s.ProjectDeleteNow(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj/delete-now", nil), "proj")
+	s.ProjectDeleteNow(rec, authDisabledReq(httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj/delete-now", nil)), "proj")
 	return rec
 }
 

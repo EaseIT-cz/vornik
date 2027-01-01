@@ -41,10 +41,11 @@
                  2026-11-07, GitHub #603). History is on the detail pages,
                  linked at the bottom. Refreshed on fleet activity via the
                  live SSE feed, with a 30s backstop. */}}
+            {{/* The connection sits outside the part it refreshes: htmx looks for
+                 it before the sse extension has made it on the same element (#1381). */}}
+            <div hx-ext="sse" sse-connect="/api/v1/live/fleet">
             <div id="dashboard-live" class="space-y-6"
                  aria-live="polite" aria-atomic="false"
-                 hx-ext="sse"
-                 sse-connect="/api/v1/live/fleet"
                  hx-get="/ui/?window={{.WindowParam}}&limit={{.Limit}}"
                  hx-trigger="sse:fleet-changed, every 30s"
                  hx-select="#dashboard-live"
@@ -52,17 +53,37 @@
                  hx-swap="outerHTML"
                  hx-indicator=".htmx-indicator">
 
+            {{if .Running}}
+            <section class="space-y-3" aria-labelledby="missions-heading" data-block="missions">
+                <div class="flex items-baseline justify-between gap-3">
+                    <h2 id="missions-heading" class="text-lg font-semibold text-ink-100">Missions</h2>
+                    <a href="/ui/missions" class="text-sm text-brand-400 hover:text-brand-300">All missions{{if .RunningMore}} ({{.RunningMore}} more){{end}}</a>
+                </div>
+                <div class="v-list">
+                    {{range .Running}}
+                    <a class="v-list-row flex-wrap" href="{{.Href}}"><span class="min-w-0 basis-60 grow"><span class="block font-semibold line-clamp-2 break-words">{{.Goal}}</span><span class="block text-sm text-ink-400 break-words">{{.ProjectID}}{{if .State.Detail}} · {{.State.Detail}}{{end}} · {{fmtTokens .TokensToday}} of {{fmtTokens .Limit}} tokens today</span></span><span class="pill {{.State.Pill}}">{{.State.Label}}</span></a>
+                    {{end}}
+                </div>
+            </section>
+            {{end}}
+
             {{if .AllClear}}
             <div class="bg-emerald-500/5 rounded-xl border border-emerald-700/30 px-5 py-3 flex items-center gap-3" role="status" data-block="all-clear">
                 <svg class="h-4 w-4 text-emerald-800 dark:text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span class="text-xs text-emerald-700 dark:text-emerald-300">All clear: nothing waits for you and nothing is unhealthy.</span>
+                <span class="text-xs text-emerald-700 dark:text-emerald-300">All clear: nothing waits for you{{if .SeesHealth}} and nothing is unhealthy{{end}}.</span>
             </div>
             {{else}}
 
-            {{if or .NeedsYou (gt .NeedsYouCount 0) .WebWrites .BrokerActions .AgentApprovals .AgentApprovalsFailed (and .Doctor.Shown .Doctor.Errors)}}
+            {{if or .NeedsYou (gt .NeedsYouCount 0) .MissionsFailed .WebWrites .BrokerActions .AgentApprovals .AgentApprovalsFailed (and .Doctor.Shown .Doctor.Errors)}}
             <section class="glass rounded-xl border border-surface-600 overflow-hidden" aria-label="Needs you" data-block="needs-you">
                 {{template "sectionHeader" (dict "Title" (printf "Needs you · %d" .NeedsYouCount) "Href" "/ui/inbox" "HrefLabel" (printf "See all %d in Needs you →" .NeedsYouCount))}}
                 <div class="p-4 space-y-3">
+                    {{if .Missions}}
+                    <a href="/ui/inbox" class="block text-sm text-ink-200 hover:text-ink-100">{{.Missions}} mission{{if ne .Missions 1}}s{{end}} waiting for your answer →</a>
+                    {{end}}
+                    {{if .MissionsFailed}}
+                    <a href="/ui/missions" class="block text-sm text-rose-700 dark:text-rose-300 hover:underline">The missions that may wait for you could not be read; open Missions to retry →</a>
+                    {{end}}
                     {{if .NeedsYou}}
                     <ul class="space-y-3">
                         {{range .NeedsYou}}{{template "inboxItemRow" .}}{{end}}
@@ -106,19 +127,24 @@
 
             {{end}}
 
+            {{/* What happened (§25, GitHub #250). Every row is one link; its words are
+                 text a person, a model or a file wrote, never markup. */}}
             <section class="space-y-3" aria-labelledby="recent-heading" data-block="recent">
                 <div class="flex items-baseline justify-between gap-3">
-                    <h2 id="recent-heading" class="text-lg font-semibold text-ink-100">Recently done</h2>
+                    <h2 id="recent-heading" class="text-lg font-semibold text-ink-100">What happened</h2>
                     <a href="/ui/tasks" class="text-sm text-brand-400 hover:text-brand-300">All results</a>
                 </div>
-                {{if .RecentDone}}
+                {{if .Activity.Partial}}
+                <p class="text-sm text-rose-700 dark:text-rose-300">A part of what happened could not be read just now. The daemon log has the error.</p>
+                {{end}}
+                {{if .Activity.Rows}}
                 <div class="v-list">
-                    {{range .RecentDone}}
-                    <a class="v-list-row" href="/ui/tasks/{{.TaskID}}"><span class="truncate">{{.Summary}}</span><span class="v-list-row__meta">{{.ProjectID}}{{if .When}} · {{.When}}{{end}}</span></a>
+                    {{range .Activity.Rows}}
+                    <a class="v-list-row flex-wrap" href="{{.Href}}"><span class="flex items-center gap-3 min-w-0 basis-60 grow"><span class="v-dot{{if .Dot}} v-dot--{{.Dot}}{{end}}" aria-hidden="true"></span><span class="min-w-0"><span class="line-clamp-2 break-words"><span class="font-semibold">{{.Word}}</span>{{if .Text}}: {{.Text}}{{end}}</span>{{if .Note}}<span class="block text-sm text-ink-400">{{.Note}}</span>{{end}}</span></span><span class="v-list-row__meta max-w-full flex">{{if .ProjectID}}<span class="truncate">{{.ProjectID}}</span><span class="whitespace-pre"> · </span>{{end}}<time datetime="{{.At.UTC.Format "2006-01-02T15:04:05Z"}}" title="{{.At.UTC.Format "2 Jan 15:04"}} UTC">{{.Age}}</time></span></a>
                     {{end}}
                 </div>
-                {{else}}
-                <div class="v-card"><div class="v-empty"><div class="v-empty__title">Nothing finished yet today</div><div>Ask an assistant for something and its results show up here.</div></div></div>
+                {{else if not .Activity.Partial}}
+                <div class="v-card"><div class="v-empty"><div class="v-empty__title">Nothing happened in the last 7 days</div><div>Here you will see jobs that end, fail or wait for you, what your missions report and ask, and what was approved or refused.</div></div></div>
                 {{end}}
             </section>
 
@@ -146,6 +172,7 @@
                     {{end}}
                 </div>
             </section>
+            </div>
             </div>
 
         </div>

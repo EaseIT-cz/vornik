@@ -12,7 +12,15 @@ import (
 type ExecutorInterface interface {
 	Cancel(taskID string) error
 	Pause(taskID string) (*executor.PauseStatus, error)
+	// Resume continues one paused execution, and approves the approval step it
+	// waits at. ResumeTask ends a task's pause and approves nothing
+	// (05-scheduler.md §4.8, GitHub #1439).
 	Resume(taskID string) (*executor.ResumeStatus, error)
+	// ResumeSeen is Resume when the caller names the approval step it saw; it
+	// is refused when another one waits, or when that step waits anew since
+	// another time (GitHub #1505, #1508).
+	ResumeSeen(taskID, approvalStep, since string) (*executor.ResumeStatus, error)
+	ResumeTask(taskID string) (*executor.ResumeStatus, error)
 	// RetryFromStep restarts a terminal execution from the named
 	// step. The API translates well-known sentinel errors
 	// (executor.ErrRetry*) into 4xx responses; other errors are 500.
@@ -37,4 +45,6 @@ type ExecutorInterface interface {
 	// still running and could not be stopped.
 	CancelIfActive(taskID string) (bool, error)
 	CancelChildren(ctx context.Context, parentTaskID string)
+	// ClaimEndNotice: see taskcancel.Teardown.
+	ClaimEndNotice(taskID string) func(reason string)
 }

@@ -80,6 +80,7 @@ func buildFixItDoctorOrNil(c *Container, projectDoctor *projectdoctor.Doctor) ap
 		BudgetRepo:        c.repos.LLMUsage,
 		Projects:          c.Registry,
 		Metrics:           c.fixItDoctorMetrics,
+		Logger:            c.Logger.With().Str("component", "fix-it-doctor").Logger(),
 		MaxActiveSessions: 5,
 		MaxTurns:          20,
 	}
@@ -129,8 +130,8 @@ func (a *fixItDoctorAdapter) OpeningSummary(ctx context.Context, failureKind, fa
 // default dispatch call against sessionID's last proposed actions. See
 // fixitdoctor.Service.Dispatch (dispatch.go) for the actual routing;
 // this adapter only translates the result to the api-boundary DTO.
-func (a *fixItDoctorAdapter) Apply(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string) (*api.FixItApplyResult, error) {
-	res, err := a.svc.Dispatch(ctx, sessionID, operatorID, actionIndex, secretValue)
+func (a *fixItDoctorAdapter) Apply(ctx context.Context, sessionID, operatorID string, actionIndex int, secretValue string, may api.FixItAuthority) (*api.FixItApplyResult, error) {
+	res, err := a.svc.Dispatch(ctx, sessionID, operatorID, actionIndex, secretValue, fixitdoctor.Authority(may))
 	if err != nil {
 		return nil, err
 	}
@@ -140,13 +141,20 @@ func (a *fixItDoctorAdapter) Apply(ctx context.Context, sessionID, operatorID st
 		Detail:     res.Detail,
 		Diff:       res.Diff,
 		RollbackID: res.RollbackID,
+		ProposalID: res.ProposalID,
 	}, nil
+}
+
+// ActionRefusal satisfies api.FixItDoctor: the card asks the rule the
+// dispatcher applies (#1440).
+func (a *fixItDoctorAdapter) ActionRefusal(kind string, may api.FixItAuthority) string {
+	return fixitdoctor.Authority(may).Refusal(fixitdoctor.ActionKind(kind))
 }
 
 // Rollback satisfies api.FixItDoctor's Rollback addition — see
 // fixitdoctor.Service.RollbackConfigApply.
-func (a *fixItDoctorAdapter) Rollback(ctx context.Context, sessionID, operatorID, proposalID string) (*api.FixItApplyResult, error) {
-	res, err := a.svc.RollbackConfigApply(ctx, sessionID, operatorID, proposalID)
+func (a *fixItDoctorAdapter) Rollback(ctx context.Context, sessionID, operatorID, proposalID string, may api.FixItAuthority) (*api.FixItApplyResult, error) {
+	res, err := a.svc.RollbackConfigApply(ctx, sessionID, operatorID, proposalID, fixitdoctor.Authority(may))
 	if err != nil {
 		return nil, err
 	}

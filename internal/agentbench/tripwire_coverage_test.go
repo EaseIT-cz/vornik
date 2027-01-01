@@ -2,8 +2,10 @@ package agentbench
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,4 +117,73 @@ func TestTripwireAttachmentsExist(t *testing.T) {
 	if checked == 0 {
 		t.Log("no attachments declared yet")
 	}
+}
+
+// noBenchmarkTask lists the shipped workflows without a benchmark task, each
+// with what is missing. Remove a workflow here when it gets a task.
+var noBenchmarkTask = map[string]string{
+	"answer":                    "a prompt would do; no task is written yet",
+	"architect-brief":           "needs designs marked for customers in the project's memory",
+	"best-of-n-fix":             "needs a repository whose tests fail",
+	"build-list":                "reads public web pages",
+	"companion-contract-review": "needs a contract as an attachment; no task is written yet",
+	"deep-research":             "reads public web pages and starts child tasks",
+	"github-app-review":         "needs a change request on GitHub",
+	"github-review":             "needs a change request on a forge",
+	"github-router":             "needs an issue on a forge",
+	"ibkr-baseline-v1":          "needs a broker",
+	"ibkr-trading-v2":           "needs a broker",
+	"issue-triage":              "needs the issues of a forge repository",
+	"mail-digest":               "needs a mailbox",
+	"mail-reply":                "needs a mailbox",
+	"parallel-research":         "reads public web pages and starts child tasks",
+	"trading":                   "needs a broker",
+	"vornik-architecture":       "needs approved architect briefs in the project's memory",
+}
+
+// GitHub #1277: the coverage design (section 6) promised this guard, and a new
+// workflow could ship with no benchmark task and nobody told. Found at: review.
+func TestEveryShippedWorkflowHasATaskOrAReason_1277(t *testing.T) {
+	covered := map[string]bool{}
+	for _, path := range requireTaskSets(t, "tasksets/*.json") {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tasks []TaskSpec
+		if json.Unmarshal(raw, &tasks) != nil {
+			continue // reference data beside the task sets, not a list of tasks
+		}
+		for _, task := range tasks {
+			covered[task.Workflow] = true
+		}
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "configs", "workflows", "*.md"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no shipped workflows found: %v", err)
+	}
+	listed := maps.Clone(noBenchmarkTask)
+	withTask := 0
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".md")
+		_, excused := noBenchmarkTask[name]
+		delete(listed, name)
+		switch {
+		case covered[name] && excused:
+			t.Errorf("%s has a benchmark task: remove it from noBenchmarkTask", name)
+		case covered[name]:
+			withTask++
+		case !excused:
+			t.Errorf("%s has no benchmark task: write one, or say in noBenchmarkTask what is missing", name)
+		}
+	}
+	// The Community tree leaves some workflows out, and its export script too:
+	// there a listed name may be missing (the publish of 2027.1.0 failed on it).
+	_, err = os.Stat(filepath.Join("..", "..", "scripts", "export-public-ce.sh"))
+	for name := range listed {
+		if err == nil {
+			t.Errorf("noBenchmarkTask names %s, which is not shipped", name)
+		}
+	}
+	t.Logf("%d of %d shipped workflows have a benchmark task", withTask, len(files))
 }

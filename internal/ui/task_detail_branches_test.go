@@ -36,6 +36,16 @@ func (f *fakeJudgeVerdictRepo) ListRecent(context.Context, string, int) ([]*pers
 	return nil, nil
 }
 
+type fakeWriteDecisions []persistence.WriteDecision
+
+func (f fakeWriteDecisions) ForTask(context.Context, string) ([]persistence.WriteDecision, error) {
+	return f, nil
+}
+
+func (f fakeWriteDecisions) ForMission(context.Context, string, int) ([]persistence.WriteDecision, error) {
+	return f, nil
+}
+
 // TestTaskDetail_BlankIDReturns404 — the path-parsing guard.
 func TestTaskDetail_BlankIDReturns404(t *testing.T) {
 	srv := NewServer(WithTaskRepository(&mocks.MockTaskRepository{}))
@@ -97,6 +107,7 @@ func TestTaskDetail_RendersJudgeVerdictPanel(t *testing.T) {
 	srv := NewServer(
 		WithTaskRepository(taskRepo),
 		WithJudgeVerdictRepository(&fakeJudgeVerdictRepo{v: verdict}),
+		WithWriteDecisions(fakeWriteDecisions{{Answer: "deny", Surface: "mcp", Reason: "WHY-<b>", Action: "publish", Model: "judge-m"}, {Surface: "forge"}}),
 	)
 	req := httptest.NewRequest(http.MethodGet, "/tasks/"+taskID, nil)
 	rec := httptest.NewRecorder()
@@ -104,29 +115,11 @@ func TestTaskDetail_RendersJudgeVerdictPanel(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	body := rec.Body.String()
 	assert.Contains(t, body, "looked good", "verdict summary should render")
-}
-
-// TestTaskDetail_PostMortemError_QueryParamSurfaces — when the
-// redirect from TaskPostMortemGenerate appended ?post_mortem_error=
-// the body should show that error banner.
-func TestTaskDetail_PostMortemError_QueryParamSurfaces(t *testing.T) {
-	taskID := "task_pmerr"
-	taskRepo := &mocks.MockTaskRepository{
-		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) {
-			return &persistence.Task{ID: taskID, ProjectID: "p1", Status: persistence.TaskStatusFailed}, nil
-		},
-		ListFunc: func(context.Context, persistence.TaskFilter) ([]*persistence.Task, error) {
-			return nil, nil
-		},
+	// GitHub #1288: what the write judge said, escaped; a call that never
+	// ended is shown as such.
+	for _, want := range []string{"Write judge", "deny", "WHY-&lt;b&gt;", "judge-m", "no answer"} {
+		assert.Contains(t, body, want)
 	}
-	srv := NewServer(WithTaskRepository(taskRepo))
-	req := httptest.NewRequest(http.MethodGet,
-		"/tasks/"+taskID+"?post_mortem_error=LLM+timed+out", nil)
-	rec := httptest.NewRecorder()
-	srv.TaskDetail(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	body := rec.Body.String()
-	assert.Contains(t, body, "LLM timed out", "post-mortem error must render in banner")
 }
 
 // TestLoadTaskSiblings_FindsPrevAndNext — same project, three tasks,

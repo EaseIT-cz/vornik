@@ -40,13 +40,15 @@ func (r *TaskLLMUsageRepository) Record(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated, recipient
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+			tokens_estimated, recipient,
+			computed_cost_usd, provider_cost_usd, cost_source
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
 		u.ID, u.ProjectID, nullableString(u.TaskID), nullableString(u.ExecutionID), u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, nullableString(u.SessionID), recordedAt,
 		u.CacheCreationTokens, u.CacheReadTokens, nullableString(u.APIKeyID), u.CacheHit,
 		u.TokensEstimated, u.Recipient,
+		u.ComputedCostUSD, u.ProviderCostUSD, u.CostSource,
 	)
 	return mapDBError(err)
 }
@@ -89,8 +91,9 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated, recipient
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+			tokens_estimated, recipient,
+			computed_cost_usd, provider_cost_usd, cost_source
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 		ON CONFLICT (id) DO UPDATE SET
 			prompt_tokens         = EXCLUDED.prompt_tokens,
 			completion_tokens     = EXCLUDED.completion_tokens,
@@ -103,12 +106,16 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			api_key_id            = EXCLUDED.api_key_id,
 			cache_hit             = EXCLUDED.cache_hit,
 			tokens_estimated      = EXCLUDED.tokens_estimated,
-			recipient             = EXCLUDED.recipient`,
+			recipient             = EXCLUDED.recipient,
+			computed_cost_usd     = EXCLUDED.computed_cost_usd,
+			provider_cost_usd     = EXCLUDED.provider_cost_usd,
+			cost_source           = EXCLUDED.cost_source`,
 		u.ID, u.ProjectID, nullableString(u.TaskID), nullableString(u.ExecutionID), u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, nullableString(u.SessionID), recordedAt,
 		u.CacheCreationTokens, u.CacheReadTokens, nullableString(u.APIKeyID), u.CacheHit,
 		u.TokensEstimated, u.Recipient,
+		u.ComputedCostUSD, u.ProviderCostUSD, u.CostSource,
 	)
 	return mapDBError(err)
 }
@@ -141,7 +148,7 @@ func (r *TaskLLMUsageRepository) List(ctx context.Context, f persistence.TaskLLM
 		       role, model, prompt_tokens, completion_tokens, iterations,
 		       cost_usd, source, session_id, recorded_at,
 		       cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-		       tokens_estimated
+		       tokens_estimated, computed_cost_usd, provider_cost_usd, cost_source
 		FROM task_llm_usage WHERE 1=1`
 	args := make([]any, 0, 10)
 	pos := 1
@@ -223,7 +230,7 @@ func (r *TaskLLMUsageRepository) List(ctx context.Context, f persistence.TaskLLM
 			&u.Role, &u.Model, &u.PromptTokens, &u.CompletionTokens, &u.Iterations,
 			&u.CostUSD, &u.Source, &sessionID, &u.RecordedAt,
 			&u.CacheCreationTokens, &u.CacheReadTokens, &apiKeyID, &u.CacheHit,
-			&u.TokensEstimated,
+			&u.TokensEstimated, &u.ComputedCostUSD, &u.ProviderCostUSD, &u.CostSource,
 		); err != nil {
 			return nil, err
 		}
@@ -510,7 +517,10 @@ func (r *TaskLLMUsageRepository) AggregateBySource(ctx context.Context, since, u
 		       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 		       COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
 		       COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-		       COUNT(*) FILTER (WHERE cache_hit) AS cache_hit_count
+		       COUNT(*) FILTER (WHERE cache_hit) AS cache_hit_count,
+		       COALESCE(SUM(provider_cost_usd), 0),
+		       COALESCE(SUM(CASE WHEN cost_source = 'computed' THEN cost_usd - COALESCE(provider_cost_usd, 0) END), 0),
+		       COALESCE(SUM(CASE WHEN cost_source = 'notional' THEN cost_usd - COALESCE(provider_cost_usd, 0) END), 0)
 		FROM task_llm_usage
 		WHERE 1=1`
 	var args []any
@@ -539,7 +549,8 @@ func (r *TaskLLMUsageRepository) AggregateBySource(ctx context.Context, since, u
 	for rows.Next() {
 		var s persistence.SourceSpend
 		if err := rows.Scan(&s.Source, &s.CostUSD, &s.CallCount, &s.PromptTokens, &s.CompletionTokens,
-			&s.CacheCreationTokens, &s.CacheReadTokens, &s.CacheHitCount); err != nil {
+			&s.CacheCreationTokens, &s.CacheReadTokens, &s.CacheHitCount,
+			&s.ProviderCostUSD, &s.ComputedCostUSD, &s.NotionalCostUSD); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -703,7 +714,10 @@ func (r *TaskLLMUsageRepository) AggregateByRoleModel(ctx context.Context, since
 		       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 		       COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
 		       COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-		       COALESCE(BOOL_OR(tokens_estimated), FALSE) AS any_tokens_estimated
+		       COALESCE(BOOL_OR(tokens_estimated), FALSE) AS any_tokens_estimated,
+		       COALESCE(SUM(provider_cost_usd), 0),
+		       COALESCE(SUM(CASE WHEN provider_cost_usd IS NOT NULL THEN cost_usd - computed_cost_usd END), 0),
+		       COUNT(provider_cost_usd)
 		FROM task_llm_usage
 		WHERE 1=1`
 	var args []any
@@ -738,7 +752,8 @@ func (r *TaskLLMUsageRepository) AggregateByRoleModel(ctx context.Context, since
 	for rows.Next() {
 		var s persistence.RoleModelSpend
 		if err := rows.Scan(&s.Role, &s.Model, &s.CostUSD, &s.StepCount, &s.PromptTokens, &s.CompletionTokens,
-			&s.CacheCreationTokens, &s.CacheReadTokens, &s.AnyTokensEstimated); err != nil {
+			&s.CacheCreationTokens, &s.CacheReadTokens, &s.AnyTokensEstimated,
+			&s.ProviderCostUSD, &s.ProviderDeltaUSD, &s.ProviderRows); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

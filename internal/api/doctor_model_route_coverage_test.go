@@ -122,6 +122,14 @@ func TestCheckModelRouteCoverage_Integration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(swarmsDir, "s.md"), []byte(swarm), 0o644); err != nil {
 		t.Fatalf("write swarm: %v", err)
 	}
+	// A project that is left out for its own fault blinded the check (GitHub #1551).
+	if err := os.MkdirAll(filepath.Join(dir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "projects", "broken.yaml"),
+		[]byte("projectId: broken\nswarmId: s\ndefaultWorkflowId: missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pricingPath := filepath.Join(dir, "pricing.yaml")
 	if err := os.WriteFile(pricingPath, []byte("models:\n  zai.glm-5:\n    input: 1\n    output: 2\n"), 0o644); err != nil {
 		t.Fatalf("write pricing: %v", err)

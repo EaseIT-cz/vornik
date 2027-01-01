@@ -319,7 +319,7 @@ func (w *Wizard) commitComposition(ctx context.Context, rawComposition []byte) (
 		w.Metrics.recordCommit(commitOutcomeFailed)
 		return "", nil, errors.New("projectwizard: composition missing projectId param")
 	}
-	if !isSafeProjectID(projectID) {
+	if !IsSafeProjectID(projectID) {
 		w.Metrics.recordCommit(commitOutcomeFailed)
 		return "", nil, fmt.Errorf("projectwizard: invalid projectId %q: use only letters, digits, '-' and '_'", projectID)
 	}
@@ -363,7 +363,7 @@ func (w *Wizard) commitProposal(_ context.Context, session *persistence.ProjectW
 	if projectID == "" {
 		return "", nil, errors.New("projectwizard: proposal missing projectId after validation (validator regression?)")
 	}
-	if !isSafeProjectID(projectID) {
+	if !IsSafeProjectID(projectID) {
 		return "", nil, fmt.Errorf("projectwizard: invalid projectId %q: use only letters, digits, '-' and '_'", projectID)
 	}
 
@@ -461,7 +461,10 @@ func compositionProjectID(c *Composition) string {
 	return vals[0]
 }
 
-func isSafeProjectID(id string) bool {
+// IsSafeProjectID reports whether id is safe to use as a file name:
+// non-empty, at most 128 bytes, and only A-Z, a-z, 0-9, '-' or '_'.
+// The single shared rule for project IDs (issue #1600).
+func IsSafeProjectID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false
 	}

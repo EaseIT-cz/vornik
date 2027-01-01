@@ -141,7 +141,7 @@ func (r *OperatorIdentityLinkRepository) Delete(ctx context.Context, channelSpea
 		`DELETE FROM operator_identity_link WHERE channel_speaker_id = ?`, channelSpeakerID); err != nil {
 		return fmt.Errorf("operator_identity_link: delete: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // DeleteAllForOperator removes every link row pointing at operatorID.
@@ -150,5 +150,5 @@ func (r *OperatorIdentityLinkRepository) DeleteAllForOperator(ctx context.Contex
 		`DELETE FROM operator_identity_link WHERE operator_id = ?`, operatorID); err != nil {
 		return fmt.Errorf("operator_identity_link: delete all: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }

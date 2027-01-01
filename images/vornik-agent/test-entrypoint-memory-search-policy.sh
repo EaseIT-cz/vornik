@@ -59,4 +59,10 @@ case "$(url_sent)" in *"limit=8"*) ;; *) fail "tool-call limit 20 not clamped to
 handle_memory_search '{"query":"spawn law","limit":3}' >/dev/null
 case "$(url_sent)" in *"limit=3"*) ;; *) fail "a narrower tool-call limit was not kept" ;; esac
 
+# --- 5. The tool waits for a slow search (#1633) ----------------------------------
+# The daemon allows 5 s for the query's embedding, then runs the SQL. With 10 s the
+# agent hung up on 5 of 14 live searches (found at: production, 2026-12-29).
+waits="$(grep -A1 -x -e '--max-time' "$CURL_ARGS_FILE" | tail -1)"
+[ "${waits:-0}" -ge 30 ] || fail "memory_search gives up after ${waits:-no limit} s, want at least 30"
+
 echo "PASS: memory_search sends the role's pinned retrieval policy"

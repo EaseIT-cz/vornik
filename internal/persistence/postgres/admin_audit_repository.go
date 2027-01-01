@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -49,6 +51,8 @@ func (r *AdminAuditRepository) Insert(ctx context.Context, entry *persistence.Ad
 	afterArg := jsonbOrNull(entry.After)
 	ipArg := textOrNull(entry.IP)
 
+	ctx, cancel := persistence.AuditContext(ctx)
+	defer cancel()
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO admin_audit (
 			id, ts, principal, source, action, target,
@@ -84,8 +88,8 @@ func (r *AdminAuditRepository) List(ctx context.Context, filter persistence.Admi
 		argPos++
 	}
 	if filter.Principal != "" {
-		fmt.Fprintf(&b, " AND principal = $%d", argPos)
-		args = append(args, filter.Principal)
+		fmt.Fprintf(&b, " AND principal = ANY($%d)", argPos)
+		args = append(args, pq.Array(persistence.AuditPrincipalNames(filter.Principal)))
 		argPos++
 	}
 	if filter.TargetPrefix != "" {
@@ -108,7 +112,7 @@ func (r *AdminAuditRepository) List(ctx context.Context, filter persistence.Admi
 		argPos++
 	}
 
-	fmt.Fprintf(&b, " ORDER BY ts DESC LIMIT $%d", argPos)
+	fmt.Fprintf(&b, " ORDER BY ts DESC, id DESC LIMIT $%d", argPos)
 	args = append(args, filter.PageSize)
 	argPos++
 	if filter.Offset > 0 {

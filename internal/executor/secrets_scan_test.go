@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -42,6 +43,31 @@ func TestScanResultForSecrets_RedactsByDefault(t *testing.T) {
 	assert.Contains(t, string(out), "[REDACTED:openai_key]")
 	// Surrounding context preserved so downstream parsers still work.
 	assert.Contains(t, string(out), `"status":"COMPLETED"`)
+}
+
+// TestScanResultForSecrets1453_ResultStaysJSON: on 2026-12-26 two finished jobs
+// lost their results. A long word right after a line break was redacted with the
+// n of its \n, and PostgreSQL refused the result as invalid JSON (GitHub #1453).
+func TestScanResultForSecrets1453_ResultStaysJSON(t *testing.T) {
+	e := newTestExecutorWithSecrets(t, nil)
+	body := []byte(`{"message":"New findings:\nkX9pQ7zLm2Rt5Vw8Yc1aB3dE4fG6hJ0sU-Nq_TiOoWe7\nThe rest.","status":"COMPLETED"}`)
+	out, err := e.scanResultForSecrets(context.Background(), &persistence.Task{ID: "t1"}, &persistence.Execution{ID: "e1"}, "step", body)
+	require.NoError(t, err)
+	var got map[string]string
+	require.NoError(t, json.Unmarshal(out, &got), "%s", out)
+	assert.Equal(t, "New findings:\n[REDACTED:entropy]\nThe rest.", got["message"])
+}
+
+// TestScanResultForSecrets1458_ResultStaysJSON: the rules for an AWS secret and
+// for a database address took JSON quotes with them, and PostgreSQL refuses such
+// a result (GitHub #1458). The secrets are made up.
+func TestScanResultForSecrets1458_ResultStaysJSON(t *testing.T) {
+	e := newTestExecutorWithSecrets(t, nil)
+	body := []byte(`{"aws_secret_access_key":"wJalrXUtnFEMIK7MDENGbPxRfiCYzzzzzzKEYabc","cache":"redis://cache","owner":"svc:hunter2@db","status":"COMPLETED"}`)
+	out, err := e.scanResultForSecrets(context.Background(), &persistence.Task{ID: "t1"}, &persistence.Execution{ID: "e1"}, "step", body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"aws_secret_access_key":"[REDACTED:aws_secret_key]","cache":"[REDACTED:connection_string]",
+		"owner":"[REDACTED:connection_string]db","status":"COMPLETED"}`, string(out))
 }
 
 // TestScanResultForSecrets_DetectModeLeavesIntact — an operator
@@ -245,10 +271,10 @@ func TestExtractPathFieldSpans_BoundariesAreInclusiveOfStringBody(t *testing.T) 
 		"spans must point at the literal string content, not the surrounding JSON")
 }
 
-// --- Provenance-scoped tool-output exemption (feat/pagedrop-password) ----
+// --- Provenance-scoped tool-output exemption (2026-07-11) ----
 // A trusted tool's OUTPUT is the daemon-proxied tool response (the agent
 // cannot forge it), so its heuristic generic_kv/entropy hits — e.g. a
-// PageDrop viewing password — are operator-facing values, not smuggled
+// published page's viewing password — are operator-facing values, not smuggled
 // secrets, and must survive redaction. STRONG credential patterns still
 // redact even there; the INPUT (agent-supplied) is always fully scanned.
 

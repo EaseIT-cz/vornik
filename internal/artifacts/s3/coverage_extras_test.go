@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
@@ -71,7 +72,7 @@ func TestBackend_Put_BodyReadFailure(t *testing.T) {
 // It must fail instead, after the one StartAfter retry that made no progress.
 func TestBackend_List_TruncatedNoTokenNoProgressFails_443(t *testing.T) {
 	client := &truncatedNoTokenStub{}
-	b := newWithClient(Options{Region: "us-east-1", Bucket: "bucket"}, client)
+	b := NewWithClient(Options{Region: "us-east-1", Bucket: "bucket"}, client)
 	err := b.List(context.Background(), "", func(artifacts.ObjectInfo) error { return nil })
 	if err == nil {
 		t.Fatal("a listing that cannot continue must return an error, not success")
@@ -86,17 +87,17 @@ func TestBackend_List_TruncatedNoTokenNoProgressFails_443(t *testing.T) {
 func TestBackend_List_TruncatedNoTokenFallsBackToStartAfter_443(t *testing.T) {
 	keys := map[string]string{}
 	for i := 0; i < 2500; i++ {
-		keys[fmtSprintf("p/k%05d", i)] = "x"
+		keys[fmt.Sprintf("p/k%05d", i)] = "x"
 	}
 	b, stub := seedList(t, "", keys)
-	stub.pageSize = 1000
-	stub.omitToken = true
+	stub.PageSize = 1000
+	stub.OmitToken = true
 	n := 0
 	if err := b.List(context.Background(), "p", func(artifacts.ObjectInfo) error { n++; return nil }); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if n != 2500 || stub.listCalls != 3 {
-		t.Fatalf("listed %d keys in %d calls, want 2500 in 3", n, stub.listCalls)
+	if n != 2500 || stub.ListCalls != 3 {
+		t.Fatalf("listed %d keys in %d calls, want 2500 in 3", n, stub.ListCalls)
 	}
 }
 
@@ -128,7 +129,7 @@ var _ io.Reader = (*erroringReader)(nil)
 // truncatedNoTokenStub returns IsTruncated=true with no
 // NextContinuationToken on the first ListObjectsV2 call so we can
 // exercise the Backend's "stop on misbehaving server" fallback in
-// List. The remaining s3API methods aren't exercised by the test and
+// List. The remaining API methods aren't exercised by the test and
 // are kept as no-ops returning ErrNotImplemented so a misuse surfaces
 // loudly.
 type truncatedNoTokenStub struct {

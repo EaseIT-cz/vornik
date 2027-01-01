@@ -341,4 +341,8 @@ func (r *stubPersistRepo) SaveIfVersion(ctx context.Context, kind, sessionID, ac
 	return r.fence.Bump(kind, sessionID), true, nil
 }
 
+func (*stubPersistRepo) Rename(context.Context, string, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func (r *stubPersistRepo) Fenced() bool { return true }

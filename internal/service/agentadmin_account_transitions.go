@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/agenttokens"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -56,9 +57,12 @@ func (c *Container) publishOAuthAccount(ctx context.Context, tok *persistence.MC
 	if agent {
 		scope = persistence.AccountNamespaceScope(ns)
 	}
-	candidate, err := c.agentSealedTokens().PrepareSealedToken(tok)
-	if err != nil {
-		return true, err
+	var candidate *persistence.MCPOAuthToken
+	if !disconnect { // a removal stores no token, so it needs no key (#1507)
+		var err error
+		if candidate, err = c.agentSealedTokens().PrepareSealedToken(tok); err != nil {
+			return true, err
+		}
 	}
 	ticket, err := c.beginAccountTransition(ctx, scope, "oauth-publication")
 	if err != nil {
@@ -67,7 +71,6 @@ func (c *Container) publishOAuthAccount(ctx context.Context, tok *persistence.MC
 	identity, _ := agentadmin.EmailFromIDToken(idToken)
 	p := persistence.AccountPublication{Token: candidate}
 	if disconnect {
-		p.Token = nil
 		p.DeleteToken = &persistence.AccountTokenKey{ProjectID: tok.ProjectID, ServerName: tok.ServerName}
 		identity = ""
 	}
@@ -176,7 +179,7 @@ type oauthPublicationResultKey struct{}
 func (c *Container) prepareNamespaceOAuthTransition(ctx context.Context, ns string, tok *persistence.MCPOAuthToken, identity string, disconnect bool, p *persistence.AccountPublication) error {
 	integration := agentns.IntegrationOf(tok.ServerName)
 	prior, err := c.agentSealedTokens().Get(ctx, tok.ProjectID, tok.ServerName, tok.OwnerUserID)
-	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) && (!disconnect || !errors.Is(err, agenttokens.ErrUnreadable)) {
 		return err
 	}
 	row, err := c.repos.AgentGrants.GetIntegration(ctx, tok.ProjectID, integration)

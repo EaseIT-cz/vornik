@@ -2,7 +2,7 @@
 workflowId: "companion-doc-review"
 displayName: "Companion: Doc review"
 description: "Reviews documentation for freshness, clarity, link integrity, and divergence from the code it describes. **No network access:** it flags URLs that are obviously broken by pattern (localhost, deleted-org paths, deprecated domains) but cannot fetch, so a well-formed link that is dead will pass. Host LLM delegates when it touches docs or before a release."
-version: "1.2.0"
+version: "1.2.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 entrypoint: "review"
@@ -53,11 +53,20 @@ steps:
     type: "system"
     handler: "text.readability"
     on_success: "done"
-    on_fail: "done"
+    on_fail: "done_unmeasured"
     timeout: "2m"
 terminals:
   done:
     status: "COMPLETED"
+  # A failed readability measurement does not change the review's own outcome,
+  # but it must not be recorded like a measured one: recovery:true records a
+  # recovery event with this terminal's name, and tells the
+  # workflow_onfail_masking doctor check that the route is intentional. The
+  # caller reads the message as end_message in `result` (GitHub #1268).
+  done_unmeasured:
+    status: "COMPLETED"
+    recovery: true
+    message: "Doc review completed; the readability measurement failed, so readability.md is missing"
   failed:
     status: "FAILED"
     message: "Doc review failed"

@@ -11,6 +11,7 @@ import (
 	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/mcpconnect"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/secretstore"
 )
 
 // MCP OAuth wiring (mcp-server-authentication-design.md steps 3-5). Owns the single Connector
@@ -129,6 +130,32 @@ func (c *Container) agentSealedTokens() *agenttokens.Repo {
 			return src.Store, nil
 		},
 	}
+}
+
+// signInsOpened counts the stored MCP sign-ins that hold a sealed token, and
+// how many of them key opens (GitHub #1507, the doctor's secret_store_key). A
+// nil key opens none.
+func (c *Container) signInsOpened(ctx context.Context, key []byte) (total, opened int, err error) {
+	rows, err := c.repos.MCPOAuthTokens.ListAll(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	tokens := agenttokens.Repo{
+		MCPOAuthTokenRepository: c.repos.MCPOAuthTokens,
+		ForRead:                 func() (agenttokens.Sealer, error) { return secretstore.New(c.repos.AgentSecrets, key) },
+	}
+	for _, r := range rows {
+		if !isSealed(r.AccessToken) && !isSealed(r.RefreshToken) {
+			continue
+		}
+		total++
+		if _, err := tokens.Get(ctx, r.ProjectID, r.ServerName, r.OwnerUserID); err == nil {
+			opened++
+		} else if !errors.Is(err, agenttokens.ErrUnreadable) {
+			return 0, 0, err
+		}
+	}
+	return total, opened, nil
 }
 
 // mcpServerRef resolves the (project, server) pair an operator named into the ServerRef the

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -268,21 +269,7 @@ func addPhrase(p *ProjectState, name, rawURL string, g *AccountGrant) string {
 func credentialUsersInNamespace(st *State, p *ProjectState, ns, name string) []string {
 	out := credentialUsers(p, ns, name)
 	ref := "secret://" + ns + "/" + name
-	// A schedule's push token is a use too (#1114 part 3).
-	ids := make([]string, 0, len(st.Workflows))
-	for id := range st.Workflows {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		w := st.Workflows[id]
-		if w == nil || w.Loaded == nil || w.Loaded.Broker == nil || w.Loaded.Broker.Schedule == nil || w.Loaded.Broker.Schedule.Notify == nil {
-			continue
-		}
-		if strings.TrimSpace(w.Loaded.Broker.Schedule.Notify.TokenFrom) == ref {
-			out = append(out, "the push token of workflow "+id)
-		}
-	}
+	out = append(out, pushUses(st, ref)...)
 	for _, q := range sortedProjects(st) {
 		if q.ID == p.ID {
 			continue
@@ -297,6 +284,65 @@ func credentialUsersInNamespace(st *State, p *ProjectState, ns, name string) []s
 		out = append(out, more...)
 	}
 	return out
+}
+
+// pushUses lists the pushes that send ref as their bearer: a schedule's
+// (#1114 part 3) and the event subscription's (GitHub #1154).
+func pushUses(st *State, ref string) []string {
+	var out []string
+	ids := make([]string, 0, len(st.Workflows))
+	for id := range st.Workflows {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		w := st.Workflows[id]
+		if w == nil || w.Loaded == nil || w.Loaded.Broker == nil || w.Loaded.Broker.Schedule == nil || w.Loaded.Broker.Schedule.Notify == nil {
+			continue
+		}
+		if strings.TrimSpace(w.Loaded.Broker.Schedule.Notify.TokenFrom) == ref {
+			out = append(out, "the push token of workflow "+id)
+		}
+	}
+	for _, t := range st.SubscriptionTargets {
+		if use := "your assistant's event notices to " + hostOf(t.URL); t.TokenFrom == ref && !slices.Contains(out, use) {
+			out = append(out, use)
+		}
+	}
+	return out
+}
+
+// PushCredentialRefusal refuses the credential of a connection as the bearer
+// of a push (GitHub #1705): it would leave Vornik for an address the assistant
+// chose, not for the service it belongs to. name is the credential's name; ""
+// means it is free, or a push's own.
+func PushCredentialRefusal(st *State, name string) string {
+	for _, p := range sortedProjects(st) {
+		if why := pushCredentialTaken(p, st.Namespace, name); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// pushCredentialTaken is PushCredentialRefusal for one project.
+func pushCredentialTaken(p *ProjectState, ns, name string) string {
+	ref := "secret://" + ns + "/" + name
+	owner := ""
+	for _, c := range connectionsOf(p) {
+		if c.authRef == ref || c.oauth && OAuthCredentialName(c.name) == name {
+			owner = c.name
+		}
+	}
+	for _, a := range p.APIs {
+		if a.OAuth != nil && a.OAuth.ClientSecretFrom == ref {
+			owner = a.Name
+		}
+	}
+	if owner == "" {
+		return ""
+	}
+	return fmt.Sprintf("the credential %s belongs to the connection %s in %s and is sent nowhere else; use another credential name for the push", name, owner, p.ID)
 }
 
 // credentialAccount is the account a credential slot names: the phrase and
@@ -366,6 +412,12 @@ func staticRef(ns string, a MCPAuthInput) string {
 func credentialOwner(st *State, authRef, label string) (why string, sharers []connection) {
 	if authRef == "" {
 		return "", nil
+	}
+	// A push's bearer goes to an address the assistant chose, so a connection
+	// may not take its name either (GitHub #1705).
+	if uses := pushUses(st, authRef); len(uses) > 0 {
+		name := strings.TrimPrefix(authRef, "secret://"+st.Namespace+"/")
+		return fmt.Sprintf("the credential %s is already sent with %s; use another credential name for this connection", name, uses[0]), nil
 	}
 	want := agentns.AccountOf(label)
 	for _, p := range sortedProjects(st) {

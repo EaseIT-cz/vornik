@@ -108,6 +108,7 @@ func TestRunTaskGet_HumanFields(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(taskResponse{
 			TaskID: "task-9", ProjectID: "p", Status: "FAILED", TaskType: "research",
 			Priority: 5, CreatedAt: "2026-06-01", LastError: "boom",
+			EndMessage: "one part is missing", // GitHub #1268
 		})
 	}))
 	defer srv.Close()
@@ -118,7 +119,7 @@ func TestRunTaskGet_HumanFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runTaskGet: %v", err)
 	}
-	for _, want := range []string{"task-9", "FAILED", "research", "boom"} {
+	for _, want := range []string{"task-9", "FAILED", "research", "boom", "Ended:      one part is missing"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("get output missing %q in:\n%s", want, out)
 		}
@@ -256,4 +257,49 @@ func TestRunTaskTail_Non200IsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on 404")
 	}
+}
+
+// GitHub #1224: `task get` and `task list` say who started a task, and an older
+// daemon that does not say it changes nothing.
+func TestTaskOutputSaysWhoStartedIt1224(t *testing.T) {
+	by := `,"startedBy":{"text":"Ada, through the console","person":"Ada","source":"the console","note":"A note.","taskId":"task-1","missionId":"m-1"}`
+	for _, c := range []struct {
+		field, get, list string
+	}{{by, "Started by: Ada, through the console\n            A note.\n            task task-1\n            mission m-1\n", "Ada"}, {"", "", "-"}} {
+		task := `{"taskId":"task-9","projectId":"p","status":"QUEUED","createdAt":"2026-12-25T00:00:00Z"` + c.field + `}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/tasks") {
+				_, _ = w.Write([]byte(`{"total":1,"tasks":[` + task + `]}`))
+				return
+			}
+			_, _ = w.Write([]byte(task))
+		}))
+		t.Setenv("VORNIK_API_URL", srv.URL)
+		taskGetProject = "p"
+		out, err := captureStdoutFunc(t, func() error { return runTaskGet(taskGetCmd, []string{"task-9"}) })
+		if err != nil || !strings.Contains(out, c.get) || (c.get == "") == strings.Contains(out, "Started by") {
+			t.Errorf("task get: %v\n%s", err, out)
+		}
+		srv.Close()
+		out, err = captureStdoutFunc(t, func() error {
+			printTaskList(taskListOutput{Tasks: decodeTasks1224(t, task), Total: 1, Shown: 1})
+			return nil
+		})
+		line := strings.TrimRight(strings.Split(out, "\n")[1], " ")
+		if err != nil || !strings.HasSuffix(line, "  "+c.list) {
+			t.Errorf("task list row %q does not end with %q", line, c.list)
+		}
+	}
+	if cmd, _, err := taskCmd.Find([]string{"show"}); err != nil || cmd != taskGetCmd {
+		t.Error("`task show` is not `task get`")
+	}
+}
+
+func decodeTasks1224(t *testing.T, raw string) []taskResponse {
+	t.Helper()
+	var one taskResponse
+	if err := json.Unmarshal([]byte(raw), &one); err != nil {
+		t.Fatal(err)
+	}
+	return []taskResponse{one}
 }

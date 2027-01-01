@@ -58,7 +58,7 @@ func TestApplier_RecordsThePreApplyFileBeforeWriting(t *testing.T) {
 		persistence.WorkflowProposalKindRemoveStep, persistence.WorkflowProposalKindReorderSteps,
 		persistence.WorkflowProposalKindUnspecified, persistence.WorkflowProposalKindChangeTimeout,
 	} {
-		before := []byte("---\nworkflowId: research\n---\nsteps: [a, b]\n")
+		before := []byte(genome("research", "prior"))
 		w := &fileWriter{deployed: before}
 		repo, err := applyKind(t, kind, w)
 		if err != nil {

@@ -38,7 +38,7 @@ func TestCancelTask_TearsDownThroughTheWiredExecutor(t *testing.T) {
 	spy := &dispatcherTeardownSpy{}
 	te.taskTeardown = spy
 
-	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, nil)
+	te.cancelTask(sharedCtx(), `{"task_id":"t1"}`, []string{"*"})
 
 	if len(spy.calls) != 3 || spy.calls[0] != "CancelIfActive:t1" {
 		t.Fatalf("teardown calls = %v, want CancelIfActive, NotifyChildTerminal, CancelChildren for t1", spy.calls)
@@ -56,3 +56,6 @@ func TestSetTaskTeardown_WritesThroughToTheToolExecutor(t *testing.T) {
 		t.Fatal("SetTaskTeardown did not reach the tool executor")
 	}
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*dispatcherTeardownSpy) ClaimEndNotice(string) func(string) { return nil }

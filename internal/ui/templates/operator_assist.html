@@ -113,7 +113,7 @@
                     {{if not .HasEvidence}}<div class="text-xs text-gray-500">No measurement supports this change — a requested change, not an evidence-driven one.</div>{{end}}
                     {{if .Permissions}}
                     <div class="text-xs">
-                        <div class="text-amber-700 uppercase tracking-wider dark:text-amber-300">Effective permission diff — confirm the subject before approving</div>
+                        <div class="text-amber-700 dark:text-amber-300">Effective permission diff — confirm the subject before approving</div>
                         {{range .Permissions}}<div class="font-mono text-gray-300">{{.Subject}} gains: {{if .Gains}}{{range $i, $g := .Gains}}{{if $i}}, {{end}}{{$g}}{{end}}{{else}}nothing{{end}}; loses: {{if .Loses}}{{range $i, $l := .Loses}}{{if $i}}, {{end}}{{$l}}{{end}}{{else}}nothing{{end}}</div>{{end}}
                     </div>
                     {{end}}

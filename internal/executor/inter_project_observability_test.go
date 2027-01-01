@@ -111,7 +111,7 @@ func TestCallProject_EmitsLiveAndAudit(t *testing.T) {
 	task := &persistence.Task{ID: "task-caller", ProjectID: "marketing"}
 	exec := &persistence.Execution{ID: "exec-caller"}
 
-	if _, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil); err != nil {
+	if _, err := e.handleCallProjectStep(context.Background(), task, exec, "step-1", makeCallStep(), nil, nil); err != nil {
 		t.Fatalf("handleCallProjectStep: %v", err)
 	}
 

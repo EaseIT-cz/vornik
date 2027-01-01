@@ -97,7 +97,6 @@ roles:
     - name: "coder"
       modelTier: "coding"
       description: "Implements focused code changes and commits them"
-      count: 2
       runtimePolicy: "ephemeral"
       maxTokens: 16384
       # outputSchema replaces requiredOutputKeys + prose Output blocks.

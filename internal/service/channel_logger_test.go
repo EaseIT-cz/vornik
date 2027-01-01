@@ -41,7 +41,7 @@ func TestBuildEmailChannels_WiresAWritingLogger(t *testing.T) {
 	var buf bytes.Buffer
 	p := buildEmailProject("logproj", "EMAIL_PASS_LOGGER")
 
-	channels, _, err := buildEmailChannels([]*registry.Project{p}, nil, "", nil, zerolog.New(&buf))
+	channels, _, err := buildEmailChannels([]*registry.Project{p}, nil, "", nil, nil, zerolog.New(&buf))
 	if err != nil {
 		t.Fatalf("buildEmailChannels: %v", err)
 	}

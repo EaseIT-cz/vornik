@@ -1,0 +1,37 @@
+{{/* Which messages a mission sends (GitHub #1377; missions design 10.29). Each
+     switch is a form of one button that names the state it goes to, so it works
+     without a script and a second click changes nothing more. */}}
+{{define "missionSwitches"}}<section id="ml-tells" class="ml-tells" aria-labelledby="ml-tells-title">
+    <h3 id="ml-tells-title">What it tells you</h3>
+    {{with .Switches}}
+    <p class="ml-quiet">{{if .Unreached}}No channel is set up for this project, so nothing is sent, whatever stands here. Set <code>steering_operator_alert</code> in the daemon's configuration.{{else if .Channel}}Messages go to {{.Channel}}.{{else}}Messages go to the project's operator channel.{{end}}</p>
+    {{if .Error}}<p class="ml-bar ml-bar--bad" role="alert">{{.Error}}</p>{{else if .Saved}}<p class="ml-quiet" role="status">Saved. It holds for what comes from now on.</p>{{end}}
+    {{range .Rows}}
+    <div class="ml-switch">
+        <div><span class="ml-lab" id="sw-{{.Name}}-l">{{.Label}}</span><p class="ml-quiet{{if .Warn}} ml-warn{{end}}" id="sw-{{.Name}}-d">{{.Text}}</p></div>
+        <form method="post" action="{{$.Base}}/edit" hx-post="{{$.Base}}/edit" hx-target="#ml-tells" hx-select="#ml-tells" hx-swap="outerHTML">
+            <input type="hidden" name="was" value="{{$.Switches.Mark}}"><input type="hidden" name="{{.Name}}" value="{{.To}}">
+            <button type="submit" role="switch" id="sw-{{.Name}}" aria-checked="{{.On}}" aria-labelledby="sw-{{.Name}}-l" aria-describedby="sw-{{.Name}}-d">{{if .On}}On{{else}}Off{{end}}</button>
+        </form>
+    </div>
+    {{if and .On (eq .Name "reports")}}<div class="ml-when border border-control" role="group" aria-label="When reports are sent">
+        {{range $.Switches.When}}<form method="post" action="{{$.Base}}/edit" hx-post="{{$.Base}}/edit" hx-target="#ml-tells" hx-select="#ml-tells" hx-swap="outerHTML">
+            <input type="hidden" name="was" value="{{$.Switches.Mark}}"><input type="hidden" name="reports" value="{{.Mode}}">
+            <button type="submit" id="sw-when-{{.Mode}}" aria-pressed="{{.On}}">{{.Label}}</button></form>{{end}}
+    </div>{{end}}
+    {{end}}
+    {{end}}
+    <p class="ml-quiet">What is not sent always stands on this page.</p>
+</section>{{end}}
+
+{{define "missionNewSwitches"}}<fieldset class="space-y-2">
+    <legend class="v-field__label">What it sends you</legend>
+    <input type="hidden" name="switches" value="1">
+    {{with .Switches}}
+    <label class="flex items-center gap-3 min-h-[44px] text-sm text-ink-200"><input type="checkbox" name="needs_you" value="on"{{if .NeedsYou}} checked{{end}}> <span><strong>Needs you:</strong> questions, a job that waits for you, or it cannot go on. Without it, questions stand only in the console.</span></label>
+    <label class="flex items-center gap-3 min-h-[44px] text-sm text-ink-200"><input type="checkbox" name="reports" value="{{if eq .Reports "daily"}}daily{{else}}each{{end}}"{{if ne .Reports "none"}} checked{{end}}> <span><strong>Reports:</strong> what it found, news that needs no answer. {{if eq .Reports "daily"}}They come as one summary a day.{{else}}They come at once; one summary a day is a choice under Settings.{{end}}</span></label>
+    <label class="flex items-center gap-3 min-h-[44px] text-sm text-ink-200"><input type="checkbox" name="job_results" value="on"{{if .JobResults}} checked{{end}}> <span><strong>Job results:</strong> one line when a job ends or fails.</span></label>
+    <label class="flex items-center gap-3 min-h-[44px] text-sm text-ink-200"><input type="checkbox" name="status" value="on"{{if .Status}} checked{{end}}> <span><strong>Status:</strong> it sleeps at a limit, and goes on.</span></label>
+    {{end}}
+    <p class="text-sm text-ink-400">Everything stands on its page either way. You can change this at any time under Settings.</p>
+</fieldset>{{end}}

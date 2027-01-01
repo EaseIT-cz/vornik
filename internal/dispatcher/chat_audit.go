@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -23,6 +24,7 @@ type chatAuditTurn struct {
 	systemPrompt string
 	userMessage  string
 	model        string
+	recipient    string // who received the last call's prompt (GitHub #819)
 	roleUsed     string
 	toolCalls    []chatAuditToolCall
 	iterations   int
@@ -122,9 +124,19 @@ func (t *chatAuditTurn) recordIteration(resp *chat.ChatResponse, model string, c
 	if model != "" {
 		t.model = model
 	}
+	t.recipient = resp.Recipient
 	t.tokensIn += resp.Usage.PromptTokens
 	t.tokensOut += resp.Usage.CompletionTokens
 	t.costUSD += costUSD
+}
+
+// recipientOf names who received the turn's prompts. A provider that does not
+// say is looked up by model; a turn that got no reply names the chat model's.
+func (t *chatAuditTurn) recipientOf() string {
+	if t.recipient != "" {
+		return t.recipient
+	}
+	return chat.RecipientFor(t.agent.chatClient, t.model)
 }
 
 // recordHallucinationSignals appends one scan's signals to the
@@ -307,11 +319,11 @@ func (t *chatAuditTurn) finish(ctx context.Context, req Request, result Result) 
 		// Empty for synthesised turns (autonomy, retry-from-step, post-mortem
 		// builders) because those have no speaker — correct, and distinct from
 		// "a person spoke and we failed to record them".
-		UserID:           req.OperatorID,
+		UserID:           cmp.Or(req.AuditUser, req.OperatorID),
 		ProjectID:        req.Project,
 		RoleUsed:         t.roleUsed,
 		Model:            t.model,
-		Recipient:        chat.RecipientFor(t.agent.chatClient, t.model),
+		Recipient:        t.recipientOf(),
 		SystemPromptHash: hash,
 		// Capped at the scan window; the seam scans, then cuts to
 		// auditredact.ChatTextLimit (chat-audit design §9.2.5, GitHub #395).

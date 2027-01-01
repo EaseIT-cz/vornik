@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -56,7 +59,8 @@ func (e *ContainerNotFoundError) Error() string {
 
 // Manager controls local Podman agent runtimes.
 // It is stateless - all state is derived from Podman via labels - except
-// synthLogged, a log-once set (D5 R7) whose loss only repeats a log line.
+// synthLogged, a log-once set (D5 R7) whose loss only repeats a log line, and
+// stopping, which ends with the process.
 type Manager struct {
 	podmanPath string
 
@@ -127,6 +131,9 @@ type Manager struct {
 	daemonGID int
 	rootless  bool
 
+	// stopping is set when the service begins to stop (BeginShutdown).
+	stopping atomic.Bool
+
 	// imageLabelFunc reads an image's id and whether it carries the
 	// uid-agnostic label. Nil uses readImageUIDAgnostic (one `podman image
 	// inspect`). A seam so tests need no podman.
@@ -162,7 +169,7 @@ type Manager struct {
 	// set ContainerConfig.Network explicitly (runtime.default_network).
 	// Empty = the historical permissive default (no --network flag).
 	// Set to NetworkDaemonOnly to make zero-egress the default for all
-	// roles, with network:host as the per-role opt-out.
+	// roles, with network:egress as the per-role opt-out.
 	defaultNetwork NetworkMode
 
 	// metrics holds the Prometheus metrics for the runtime.
@@ -182,7 +189,7 @@ func WithPodmanPath(path string) ManagerOption {
 }
 
 // WithVersionProbe replaces the podman availability probe's exec with fn. It
-// receives the probe's bounded context (5 s) and returns what
+// receives the probe's bounded context (versionProbeTimeout) and returns what
 // `podman version --format json` would have: output and error, judged by
 // podmanVersionUsable. For tests; the daemon never sets it.
 func WithVersionProbe(fn func(ctx context.Context) ([]byte, error)) ManagerOption {
@@ -223,8 +230,6 @@ func WithAllowHostUserns(allow bool) ManagerOption {
 	}
 }
 
-// WithRunAsUser sets the value passed as podman --user for every container.
-// Empty (the default) means trust the image's USER directive.
 // WithAgentMemoryLimit sets the default per-container memory limit in bytes.
 //
 // Zero leaves containers unbounded — the historical behaviour — and is
@@ -273,6 +278,8 @@ func WithAgentPidsLimit(n int) ManagerOption {
 	return func(m *Manager) { m.pidsLimit = n }
 }
 
+// WithRunAsUser sets the value passed as podman --user for every container.
+// Empty (the default) means trust the image's USER directive.
 func WithRunAsUser(user string) ManagerOption {
 	return func(m *Manager) {
 		m.runAsUser = strings.TrimSpace(user)
@@ -399,9 +406,14 @@ func podmanVersionUsable(output []byte, err error) bool {
 	return strings.TrimSpace(doc.Client.Version) != ""
 }
 
+// versionProbeTimeout is how long the start of the daemon waits for `podman
+// version`. A podman that is missing or fails is reported at once; only one that
+// is slow, as on a busy machine after a reboot, uses the time (GitHub #1461).
+const versionProbeTimeout = time.Minute
+
 // verifyPodmanAvailable checks that podman is functional.
 func (m *Manager) verifyPodmanAvailable() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
 	defer cancel()
 
 	var output []byte
@@ -458,7 +470,7 @@ func (m *Manager) buildPreImageArgs(config *ContainerConfig) []string {
 	// daemon's configured default (runtime.default_network, via
 	// WithDefaultNetwork). This is how "daemon-only by default" works
 	// without annotating every role — an operator opts a role OUT with
-	// an explicit network:host (e.g. a build role that needs egress).
+	// an explicit network:egress (e.g. a build role that needs egress).
 	effectiveNetwork := config.Network
 	if effectiveNetwork == "" {
 		effectiveNetwork = m.defaultNetwork
@@ -484,15 +496,9 @@ func (m *Manager) buildPreImageArgs(config *ContainerConfig) []string {
 	args = append(args, m.readOnlyRootArgs()...)
 
 	// Volume mounts for agent runtime contract.
-	// Input is read-only for ephemeral containers (host writes task.json,
-	// container only reads). Warm containers need write access to remove
-	// the .ready sentinel file that acknowledges each injected task.
+	// Input is read-only: the host writes task.json, the container reads it.
 	if config.InputDir != "" {
-		inputMode := "ro"
-		if config.LifecyclePolicy == PolicyWarm {
-			inputMode = "rw"
-		}
-		args = append(args, "--volume", fmt.Sprintf("%s:/app/input:%s,Z", config.InputDir, inputMode))
+		args = append(args, "--volume", fmt.Sprintf("%s:/app/input:ro,Z", config.InputDir))
 	}
 	if config.OutputDir != "" {
 		args = append(args, "--volume", fmt.Sprintf("%s:/app/output:rw,Z", config.OutputDir))
@@ -580,8 +586,9 @@ func (m *Manager) buildPreImageArgs(config *ContainerConfig) []string {
 	return args
 }
 
-// withDependencyEnv adds PYTHONPATH and a PATH prefix for the project's
-// materialised dependency trees, leaving the config's own env untouched.
+// withDependencyEnv adds the variables the project's materialised dependency
+// trees need (pip: PYTHONPATH and a PATH prefix; go: GOMODCACHE and the
+// settings that keep go offline), leaving the config's own env untouched.
 //
 // A project with no manifest produces no mounts and therefore NO injection at
 // all — not an empty variable, not a path that does not exist. An env var
@@ -589,11 +596,11 @@ func (m *Manager) buildPreImageArgs(config *ContainerConfig) []string {
 // ecosystem decides it is an error, and the common case must not depend on
 // that (design §5.4).
 //
-// The caller's own PATH wins the tail: the mount's bin dir is PREPENDED so a
-// project's pinned tool beats a same-named one baked into the image, but the
-// image's PATH is preserved behind it.
+// The mount's bin dir is PREPENDED to the PATH in config, so a project's pinned
+// tool beats a same-named one baked into the image. withImagePath puts the
+// image's PATH there when the role sets none.
 func withDependencyEnv(config *ContainerConfig) map[string]string {
-	extra := projectdeps.InjectEnv(config.DependencyMounts, config.EnvVars["PATH"])
+	extra := projectdeps.InjectEnv(config.DependencyMounts, config.EnvVars)
 	if len(extra) == 0 {
 		return config.EnvVars
 	}
@@ -605,6 +612,39 @@ func withDependencyEnv(config *ContainerConfig) map[string]string {
 		merged[k] = v
 	}
 	return merged
+}
+
+// withImagePath returns config with the image's own PATH in EnvVars when a pip
+// tree is mounted and the role sets no PATH; otherwise config itself. podman's
+// --env PATH replaces the image's, so the packages' scripts can only go in front
+// of a value the daemon knows (GitHub #1265). When it cannot be read, the agent
+// starts with the image's PATH untouched: packages import, scripts are not found.
+func (m *Manager) withImagePath(ctx context.Context, config *ContainerConfig) *ContainerConfig {
+	hasPip := slices.ContainsFunc(config.DependencyMounts, func(d projectdeps.Mount) bool {
+		return d.Ecosystem == projectdeps.EcosystemPip
+	})
+	if !hasPip || config.EnvVars["PATH"] != "" {
+		return config
+	}
+	path, err := m.readImagePath(ctx, config.Image)
+	if errors.Is(err, errImageNotLocal) {
+		if err = m.pullImage(ctx, config.Image); err == nil {
+			path, err = m.readImagePath(ctx, config.Image)
+		}
+	}
+	if err != nil {
+		m.logger.Warn().Err(err).
+			Str("task_id", config.TaskID).
+			Str("project_id", config.ProjectID).
+			Str("image", config.Image).
+			Msg("could not read the agent image's PATH; the project's Python packages import, but their scripts are not on PATH")
+		return config
+	}
+	withPath := *config
+	withPath.EnvVars = make(map[string]string, len(config.EnvVars)+1)
+	maps.Copy(withPath.EnvVars, config.EnvVars)
+	withPath.EnvVars["PATH"] = path
+	return &withPath
 }
 
 // daemonOnlyEnv returns the env map to inject. For NetworkDaemonOnly
@@ -674,11 +714,11 @@ func (m *Manager) StartContainer(ctx context.Context, config *ContainerConfig) (
 	}
 
 	start := time.Now()
-	preImageArgs := m.buildPreImageArgs(config)
+	preImageArgs := m.buildPreImageArgs(m.withImagePath(ctx, config))
 
 	// If the operator explicitly chose a userns mode, honour it with a single
 	// attempt (no auto-fallback — they know what they want).  If the failure
-	// is the pause-process issue, try "podman system migrate" once and retry.
+	// is the pause-process issue, repairPauseProcess may allow one retry.
 	//
 	// The D5 resolver is applied PER ATTEMPT (attemptArgs): a configured
 	// keep-id and the chain's keep-id attempt both get the synthesised --user;
@@ -686,10 +726,14 @@ func (m *Manager) StartContainer(ctx context.Context, config *ContainerConfig) (
 	if m.userNSMode != "" {
 		args := m.attemptArgs(ctx, config, preImageArgs, m.userNSMode, m.userNSMode)
 		id, err := m.runStartAttempt(ctx, config, args, m.userNSMode, start)
-		if err != nil && m.tryMigrateOnPauseError(ctx, []byte(err.Error())) {
-			return m.runStartAttempt(ctx, config, args, m.userNSMode, start)
+		if err != nil {
+			repaired, note := m.repairPauseProcess(ctx, []byte(err.Error()))
+			if repaired {
+				return m.runStartAttempt(ctx, config, args, m.userNSMode, start)
+			}
+			return "", withNote(err, note)
 		}
-		return id, err
+		return id, nil
 	}
 
 	// Auto-fallback chain for rootless Podman on hosts where newuidmap may
@@ -738,9 +782,10 @@ func (m *Manager) StartContainer(ctx context.Context, config *ContainerConfig) (
 				continue
 			}
 			// Last userns mode exhausted — if the failure is a stale
-			// pause process, run "podman system migrate" and retry the
+			// pause process, repair it if that harms no one and retry the
 			// last mode once more before giving up.
-			if m.tryMigrateOnPauseError(ctx, output) {
+			repaired, note := m.repairPauseProcess(ctx, output)
+			if repaired {
 				retryArgs := m.attemptArgs(ctx, config, preImageArgs, try.userns, try.label+" (post-migrate)")
 				return m.runStartAttempt(ctx, config, retryArgs, try.label+" (post-migrate)", start)
 			}
@@ -752,10 +797,10 @@ func (m *Manager) StartContainer(ctx context.Context, config *ContainerConfig) (
 				Str("image", config.Image).
 				Str("output", strings.TrimSpace(string(output))).
 				Msg("podman run failed")
-			return "", fmt.Errorf("podman run failed: %w", enrichStartError(err, output))
+			return "", withNote(fmt.Errorf("podman run failed: %w", enrichStartError(err, output)), note)
 		}
 
-		containerID := strings.TrimSpace(string(output))
+		containerID := startedContainerID(output)
 		if containerID == "" {
 			m.recordPodmanError("start")
 			m.logger.Error().
@@ -783,6 +828,22 @@ func (m *Manager) StartContainer(ctx context.Context, config *ContainerConfig) (
 	return "", fmt.Errorf("podman run failed: all user namespace modes exhausted")
 }
 
+var fullContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// startedContainerID finds the id in what a successful `podman run --detach`
+// printed. The output holds stderr too: the messages of a pull, or a warning.
+// All of it was taken for the id, so the first task on a machine without the
+// agent image failed while its agent ran (GitHub #1576).
+func startedContainerID(output []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	for _, line := range lines {
+		if id := strings.TrimSpace(line); fullContainerID.MatchString(id) {
+			return id
+		}
+	}
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
 // runStartAttempt executes a single podman run attempt and handles success/failure logging.
 func (m *Manager) runStartAttempt(ctx context.Context, config *ContainerConfig, args []string, userns string, start time.Time) (string, error) {
 	m.logger.Info().
@@ -805,7 +866,7 @@ func (m *Manager) runStartAttempt(ctx context.Context, config *ContainerConfig, 
 		return "", fmt.Errorf("podman run failed: %w", enrichStartError(err, output))
 	}
 
-	containerID := strings.TrimSpace(string(output))
+	containerID := startedContainerID(output)
 	if containerID == "" {
 		m.recordPodmanError("start")
 		m.logger.Error().
@@ -835,24 +896,54 @@ func (m *Manager) runStartAttempt(ctx context.Context, config *ContainerConfig, 
 // 1.3 GB image, measured 2026-09-18). The label is presence-based, through the
 // same agentuser.UIDAgnostic the doctor uses.
 func (m *Manager) readImageUIDAgnostic(ctx context.Context, image string) (string, bool, error) {
-	c, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := m.podman(c, "image", "inspect", "--format", "{{.Id}}\t{{json .Labels}}", image)
+	out, err := m.inspectImage(ctx, image, "{{.Id}}\t{{json .Labels}}")
 	if err != nil {
-		if isImageNotLocal(out) {
-			return "", false, fmt.Errorf("podman image inspect %s: %w (%s)", image, errImageNotLocal, strings.TrimSpace(string(out)))
-		}
-		return "", false, fmt.Errorf("podman image inspect %s: %w (%s)", image, err, strings.TrimSpace(string(out)))
+		return "", false, err
 	}
-	id, raw, ok := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	id, raw, ok := strings.Cut(out, "\t")
 	if !ok || strings.TrimSpace(id) == "" {
-		return "", false, fmt.Errorf("podman image inspect %s: unexpected output %q", image, strings.TrimSpace(string(out)))
+		return "", false, fmt.Errorf("podman image inspect %s: unexpected output %q", image, out)
 	}
 	var labels map[string]string
 	if err := json.Unmarshal([]byte(raw), &labels); err != nil {
 		return "", false, fmt.Errorf("podman image inspect %s: labels: %w", image, err)
 	}
 	return strings.TrimSpace(id), agentuser.UIDAgnostic(labels), nil
+}
+
+// readImagePath reads the PATH the image sets.
+func (m *Manager) readImagePath(ctx context.Context, image string) (string, error) {
+	out, err := m.inspectImage(ctx, image, "{{json .Config.Env}}")
+	if err != nil {
+		return "", err
+	}
+	// The answer is the last line: podman's warnings share its output.
+	var env []string
+	if err := json.Unmarshal([]byte(out[strings.LastIndexByte(out, '\n')+1:]), &env); err != nil {
+		return "", fmt.Errorf("podman image inspect %s: environment: %w", image, err)
+	}
+	for _, kv := range env {
+		if path, ok := strings.CutPrefix(kv, "PATH="); ok && path != "" {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("podman image inspect %s: the image sets no PATH", image)
+}
+
+// inspectImage runs one bounded `podman image inspect` of the pinned image and
+// returns its trimmed output; errImageNotLocal when the image is absent.
+func (m *Manager) inspectImage(ctx context.Context, image, format string) (string, error) {
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := m.podman(c, "image", "inspect", "--format", format, image)
+	out := strings.TrimSpace(string(raw))
+	if err != nil {
+		if isImageNotLocal(raw) {
+			err = errImageNotLocal
+		}
+		return "", fmt.Errorf("podman image inspect %s: %w (%s)", image, err, out)
+	}
+	return out, nil
 }
 
 // errImageNotLocal: `podman image inspect` answered that the image is not in
@@ -864,6 +955,14 @@ var errImageNotLocal = errors.New("image is not in local storage")
 func isImageNotLocal(output []byte) bool {
 	msg := strings.ToLower(string(output))
 	return strings.Contains(msg, "image not known") || strings.Contains(msg, "no such image")
+}
+
+// pullImage pulls the pinned image through the imagePullFunc seam.
+func (m *Manager) pullImage(ctx context.Context, image string) error {
+	if m.imagePullFunc != nil {
+		return m.imagePullFunc(ctx, image)
+	}
+	return m.pullAgentImage(ctx, image)
 }
 
 // pullAgentImage is the default imagePullFunc: one `podman pull --quiet` of
@@ -906,11 +1005,7 @@ func (m *Manager) synthesisedUser(ctx context.Context, image, userns, attempt st
 		// D5 residual 2 (GitHub #161): the image is not local yet (first
 		// start after an alias change). podman run would pull it and run it
 		// as its baked uid; pull it first so the label decides the --user.
-		pull := m.imagePullFunc
-		if pull == nil {
-			pull = m.pullAgentImage
-		}
-		if perr := pull(ctx, image); perr != nil {
+		if perr := m.pullImage(ctx, image); perr != nil {
 			m.logger.Warn().Err(perr).
 				Str("image", image).
 				Str("attempt", attempt).
@@ -978,7 +1073,7 @@ func (m *Manager) RunArgsForTest(ctx context.Context, config *ContainerConfig, u
 	if label == "" {
 		label = "default"
 	}
-	return m.attemptArgs(ctx, config, m.buildPreImageArgs(config), userns, label), nil
+	return m.attemptArgs(ctx, config, m.buildPreImageArgs(m.withImagePath(ctx, config)), userns, label), nil
 }
 
 func (m *Manager) runPodmanCommand(ctx context.Context, args []string) ([]byte, error) {
@@ -1129,38 +1224,77 @@ func isRootlessUserNSError(output []byte) bool {
 
 // isPauseProcessError returns true when the failure is Podman's
 // infrastructure pause process, not the container itself.  The pause
-// process holds the rootless user namespace; if its state is stale or
-// the namespace setup is broken, a "podman system migrate" can repair it.
+// process holds the rootless user namespace; `podman system migrate` can
+// repair it (repairPauseProcess).
 func isPauseProcessError(output []byte) bool {
 	msg := strings.ToLower(string(output))
 	return strings.Contains(msg, "unable to create a new pause process") ||
 		(strings.Contains(msg, "invalid internal status") && strings.Contains(msg, "newuidmap"))
 }
 
-// tryMigrateOnPauseError runs "podman system migrate" when the output
-// indicates a broken pause process.  Returns true if migration ran (caller
-// should retry the container start).
-func (m *Manager) tryMigrateOnPauseError(ctx context.Context, output []byte) bool {
+// repairPauseProcess runs `podman system migrate` when a start failed on a
+// broken pause process. The command stops EVERY container of the user, other
+// programs' included, so it runs only when podman lists no live container at
+// all (GitHub #1370). An agent of this daemon counts too: it is another step's
+// work. repaired means the caller starts the container again; note is what the
+// start's error adds when it was not repaired.
+func (m *Manager) repairPauseProcess(ctx context.Context, output []byte) (repaired bool, note string) {
 	if !isPauseProcessError(output) {
-		return false
+		return false, ""
+	}
+	const command = "`podman system migrate` can repair podman's pause process, but it stops every container of this user"
+	switch live, err := m.countLiveContainers(ctx); {
+	case err != nil:
+		note = fmt.Sprintf("%s; it was not run, because the containers could not be listed (%v)", command, err)
+		m.logger.Error().Msg(note)
+		return false, note
+	case live > 0:
+		note = fmt.Sprintf("%s; it was not run, because there are %d live container(s). Run it when they may stop", command, live)
+		m.logger.Error().Int("live_containers", live).Msg(note)
+		return false, note
 	}
 
-	m.logger.Warn().Msg("detected stale podman pause process, running 'podman system migrate' to recover")
-
+	m.logger.Warn().Msg("podman's pause process is broken and no container of this user is live: running `podman system migrate`")
 	migrateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-
-	migrateOut, err := m.podman(migrateCtx, "system", "migrate")
-	if err != nil {
-		m.logger.Error().
-			Err(err).
-			Str("output", strings.TrimSpace(string(migrateOut))).
-			Msg("podman system migrate failed")
-		return false
+	if out, err := m.podman(migrateCtx, "system", "migrate"); err != nil {
+		note = command + "; it was run and failed"
+		m.logger.Error().Err(err).Str("output", strings.TrimSpace(string(out))).Msg(note)
+		return false, note
 	}
+	m.logger.Info().Msg("podman system migrate succeeded, starting the container again")
+	return true, ""
+}
 
-	m.logger.Info().Msg("podman system migrate succeeded, retrying container start")
-	return true
+// countLiveContainers counts the user's containers, of any program, that have
+// not ended. A state it does not know counts as live. An unreadable list is an
+// error, never zero.
+func (m *Manager) countLiveContainers(ctx context.Context) (int, error) {
+	out, err := m.podman(ctx, "ps", "--all", "--format", "json") // without --all, podman leaves out paused ones
+	if err != nil {
+		return 0, fmt.Errorf("podman ps: %w - output: %s", err, strings.TrimSpace(string(out)))
+	}
+	var rows []podmanPsData
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return 0, fmt.Errorf("read podman ps output: %w", err)
+	}
+	live := 0
+	for _, r := range rows {
+		switch strings.ToLower(r.State) {
+		case "created", "configured", "exited", "stopped":
+		default:
+			live++
+		}
+	}
+	return live, nil
+}
+
+// withNote adds the repair's note to a start error.
+func withNote(err error, note string) error {
+	if note == "" {
+		return err
+	}
+	return fmt.Errorf("%w - %s", err, note)
 }
 
 func enrichStartError(err error, output []byte) error {
@@ -1169,9 +1303,14 @@ func enrichStartError(err error, output []byte) error {
 		return fmt.Errorf("%w - output: %s", err, msg)
 	}
 
+	migrate := ""
+	if !isPauseProcessError(output) { // else repairPauseProcess's note says it
+		migrate = " run `podman system migrate` when every container of this user may stop (it stops them all),"
+	}
 	return fmt.Errorf(
-		"%w - rootless podman user namespace setup failed; vornik retried with --userns=keep-id. Fix podman with `podman system migrate`, verify /etc/subuid and /etc/subgid for this user, or set `runtime.userns_mode: host` as a compatibility fallback - output: %s",
+		"%w - rootless podman user namespace setup failed; vornik retried with --userns=keep-id. Verify /etc/subuid and /etc/subgid for this user,%s or set `runtime.userns_mode: host` as a compatibility fallback - output: %s",
 		err,
+		migrate,
 		msg,
 	)
 }
@@ -1296,18 +1435,7 @@ func parseInspectData(data *podmanInspectData) *Container {
 		Name:     name,
 		Image:    data.Image,
 		ExitCode: data.State.ExitCode,
-	}
-
-	// Parse status
-	switch data.State.Status {
-	case "running":
-		container.Status = StatusRunning
-	case "stopped", "exited":
-		container.Status = StatusExited
-	case "paused":
-		container.Status = StatusPaused
-	default:
-		container.Status = StatusUnknown
+		Status:   parseStatus(data.State.Status),
 	}
 
 	// Extract labels
@@ -1378,18 +1506,7 @@ func parsePsData(data *podmanPsData) *Container {
 		Name:     name,
 		Image:    data.Image,
 		ExitCode: data.ExitCode,
-	}
-
-	// Parse state
-	switch strings.ToLower(data.State) {
-	case "running":
-		container.Status = StatusRunning
-	case "stopped", "exited":
-		container.Status = StatusExited
-	case "paused":
-		container.Status = StatusPaused
-	default:
-		container.Status = StatusUnknown
+		Status:   parseStatus(data.State),
 	}
 
 	// Extract labels
@@ -1443,6 +1560,19 @@ func (m *Manager) WaitForExit(ctx context.Context, containerID string, timeout t
 		Msg("waiting for podman container exit")
 
 	output, err := m.podman(ctx, args...)
+	for i := 1; i < waitTries && err != nil && m.waitEndedEarly(ctx, containerID, output); i++ {
+		m.logger.Warn().Err(err).Str("container_id", containerID).
+			Msg("podman wait ended while its container still runs; waiting again")
+		output, err = m.podman(ctx, args...)
+	}
+	if m.endedByServiceStop(ctx, output, err) {
+		m.logger.Warn().Str("container_id", containerID).Str("output", strings.TrimSpace(string(output))).
+			Msg("the service stop ended this container; its step is interrupted, not failed")
+		if code, noCode := strconv.Atoi(strings.TrimSpace(string(output))); noCode == nil {
+			m.noteContainerExit(ctx, containerID, code)
+		}
+		return -1, ErrServiceStopping
+	}
 	if err != nil {
 		// podman wait exits with the container's own exit code, so a non-zero
 		// status is expected when the container fails. Try to parse the output
@@ -1521,6 +1651,50 @@ func (m *Manager) WaitForExit(ctx context.Context, containerID string, timeout t
 
 	m.noteContainerExit(ctx, containerID, exitCode)
 	return exitCode, nil
+}
+
+// waitTries bounds how often WaitForExit starts `podman wait` for one container.
+const waitTries = 3
+
+// waitEndedEarly reports whether a failed `podman wait` says nothing about the
+// container, which still runs: when the service stops, systemd ends every
+// process of it, also the wait, seconds before the executor pauses its runs
+// (GitHub #1688).
+func (m *Manager) waitEndedEarly(ctx context.Context, containerID string, output []byte) bool {
+	if _, err := strconv.Atoi(strings.TrimSpace(string(output))); err == nil || ctx.Err() != nil {
+		return false
+	}
+	c, err := m.InspectContainer(ctx, containerID)
+	return err == nil && c.Status == StatusRunning
+}
+
+// BeginShutdown says that the service is stopping. From here a container that
+// ends badly was ended by the stop: systemd signals every process of the
+// service, and a rootless container's conmon is one of them (GitHub #1688).
+func (m *Manager) BeginShutdown() { m.stopping.Store(true) }
+
+// ErrServiceStopping is WaitForExit's answer for a container that the stop of
+// the service ended.
+var ErrServiceStopping = errors.New("the service is stopping and ended this container")
+
+// stopNotice is how long a wait that a signal may have ended waits for
+// BeginShutdown: the daemon, the wait and conmon get the stop's signal at once,
+// in no order.
+const stopNotice = time.Second
+
+// endedByServiceStop reports whether the service stop, and not the agent,
+// ended the container behind this result of `podman wait`.
+func (m *Manager) endedByServiceStop(ctx context.Context, output []byte, err error) bool {
+	code, noCode := strconv.Atoi(strings.TrimSpace(string(output)))
+	if (noCode == nil && code == 0) || (noCode != nil && err == nil) {
+		return false
+	}
+	if noCode != nil || code > 128 { // above 128: ended by a signal, or a lost conmon (255)
+		for end := time.Now().Add(stopNotice); !m.stopping.Load() && ctx.Err() == nil && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return m.stopping.Load() && ctx.Err() == nil
 }
 
 // noteContainerExit reads the kernel's OOM verdict for a container that has

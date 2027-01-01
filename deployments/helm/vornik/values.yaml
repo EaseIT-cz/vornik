@@ -37,15 +37,11 @@ agentImage:
 #   Tradeoff: the container can do everything the kernel allows on the
 #   host namespace.
 #
-# host-socket: mount /run/podman/podman.sock from the host. Less privilege
-#   but couples the pod to the node that runs podman.service.
-#
-# rootless: experimental — not recommended for production yet.
+# It is the only mode. `host-socket` is refused since 2027.1.0: the node's Podman
+# looks for each task's files on the node, where they are not, so no agent ever
+# started.
 # -----------------------------------------------------------------------
-runtimeMode: privileged   # privileged | host-socket
-
-# When runtimeMode=host-socket, the socket path on the node.
-podmanHostSocket: /run/podman/podman.sock
+runtimeMode: privileged
 
 # -----------------------------------------------------------------------
 # Server / HTTP settings written into config.yaml
@@ -56,19 +52,28 @@ server:
   writeTimeout: 30s
 
 # -----------------------------------------------------------------------
-# API authentication. If you expose vornik beyond the cluster, set
-# api.authEnabled: true and put the keys into the secret as JSON array
-# (see secrets.apiKeys below).
+# API authentication: on, with the keys from the secret (secrets.apiKeys
+# below). Off means that whoever reaches the service is an administrator.
 # -----------------------------------------------------------------------
 api:
   authEnabled: true
+
+# -----------------------------------------------------------------------
+# Licence of the Enterprise Edition. An image with the Enterprise daemon
+# (`make docker-build` in the Enterprise source) starts only when you accept
+# the licence: read `vornik --show-eula`, then put the hash that
+# `vornik --version` prints here. Cluster mode needs that daemon. Leave it
+# empty for a Community image.
+# -----------------------------------------------------------------------
+eula:
+  acceptedHash: ""
 
 # -----------------------------------------------------------------------
 # Logging
 # -----------------------------------------------------------------------
 logging:
   level: info       # debug | info | warn | error
-  format: json      # json | text
+  format: json      # has no effect today: the daemon always writes JSON lines
 
 # -----------------------------------------------------------------------
 # Scheduler defaults
@@ -108,7 +113,8 @@ metrics:
 #                            plan-billed auth.
 #   "router"               → multi-provider dispatch by model prefix.
 #                            Default routes: claude-* →
-#                            claude-subscription (fallback claude-cli);
+#                            claude-subscription (then claude-cli; then
+#                            anthropic, an API key);
 #                            gpt-* / o3- / o4- / codex →
 #                            codex-subscription (fallback codex-cli);
 #                            gemini- / google/ → vertex (when enabled).
@@ -127,8 +133,9 @@ chat:
   # apiKey is read from the secret (secrets.chatApiKey)
 
 # -----------------------------------------------------------------------
-# Agent LLM — the endpoint injected into agent containers. Falls back
-# to chat.* when empty.
+# Agent LLM: the endpoint given to agent containers. Leave it empty: agents
+# then use the daemon's own proxy, which calls chat.endpoint for them and is
+# the only place that accepts their per-task keys.
 # -----------------------------------------------------------------------
 agentLLM:
   endpoint: ""
@@ -203,40 +210,25 @@ extraConfig: {}
 # ConfigMap keys can't contain slashes, so the chart creates THREE
 # ConfigMaps (one per subdir) and mounts each at its proper path.
 #
-# Keys under each map become filenames (".yaml" is appended), values
-# are the YAML body as a multi-line string.
+# Keys under each map become filenames, values are the whole file:
+# ".yaml" is appended to a project, ".md" to a swarm or a workflow.
 #
-# Keep content inline for small deployments; larger projects should
-# manage the three ConfigMaps out-of-band and point the chart at them
-# via registry.existing{Projects,Swarms,Workflows}ConfigMap.
+# REQUIRED: the daemon does not start without a project, its swarm and its
+# workflows, so the chart refuses to install without them. Give the files with
+#   --set-file registry.projects.dev-project=configs/projects/dev-project.yaml
+# (deployments/RKE2.md section 5 has the whole command), or manage the three
+# ConfigMaps yourself and name them in
+# registry.existing{Projects,Swarms,Workflows}ConfigMap.
 # -----------------------------------------------------------------------
 registry:
   projects: {}
-  # projects:
-  #   dev:
-  #     |
-  #     id: dev
-  #     name: Development
-  #     swarm: dev-swarm
-  #     workflow: adaptive
-
   swarms: {}
-  # swarms:
-  #   dev-swarm: |
-  #     id: dev-swarm
-  #     roles: []
-
   workflows: {}
-  # workflows:
-  #   adaptive: |
-  #     workflowId: adaptive
-  #     entrypoint: plan
-  #     steps: {}
 
   # Opt-out: point at ConfigMaps you manage yourself. When any of these
   # is set, the corresponding inline `registry.{projects|swarms|workflows}`
-  # is ignored. The referenced ConfigMap keys must be .yaml-named (e.g.
-  # "dev.yaml") and mount directly under configs/<subdir>/.
+  # is ignored. The keys of the referenced ConfigMaps are the file names:
+  # "dev.yaml" for a project, "dev-swarm.md" for a swarm or a workflow.
   existingProjectsConfigMap: ""
   existingSwarmsConfigMap: ""
   existingWorkflowsConfigMap: ""
@@ -264,7 +256,10 @@ secrets:
   agentLLMApiKey: ""       # falls back to chatApiKey when empty
   embeddingApiKey: ""      # falls back to chatApiKey when empty
   telegramBotToken: ""
-  apiKeys: ""              # JSON array string, e.g. '["k1","k2"]'
+  # JSON list, e.g. '["k1","k2"]', at least 24 characters a key. Required while
+  # api.authEnabled is true. These are administrator keys; make keys for one
+  # project with `vornikctl key`.
+  apiKeys: ""
 
 # -----------------------------------------------------------------------
 # vornik persistent volume. Backs VORNIK_DATA_DIR (artifacts, tasks,
@@ -323,8 +318,7 @@ tolerations: []
 affinity: {}
 
 # Pod-level security context. The container running vornik must be
-# privileged when runtimeMode=privileged — that's set in the template,
-# not here.
+# privileged: that is set in the template, not here.
 podSecurityContext: {}
 
 # -----------------------------------------------------------------------
@@ -407,14 +401,13 @@ database:
 #
 # Prerequisites:
 #   - Build and push both images:
-#       make docker-build-full  → <repo>:<tag>         (podman, worker/all)
-#       make docker-build-thin  → <repo>:<tag>-thin     (podman-free, ui/webhook)
+#       make docker-build  → localhost/vornik:full  (podman; worker, all) and
+#                            localhost/vornik:thin  (podman-free; ui, webhook)
+#     Tag them <repo>:<tag> and <repo>:<tag>-thin (deployments/RKE2.md §11.2).
 #   - Generate the internal mTLS bundle for the DMZ relay seam (the chart
-#     does NOT generate certificates). Use the provided script or any
-#     internal CA:
-#       deployments/podman/gen-cluster-certs.sh \
-#           --secret vornik-relay-mtls --namespace vornik
-#     The resulting Secret must contain:
+#     does NOT generate certificates). deployments/podman/gen-cluster-certs.sh
+#     makes the files and deployments/RKE2.md §11.4 turns them into the Secret,
+#     which must contain:
 #       ca.crt          — internal CA certificate (PEM)
 #       server.crt      — worker relay-ingress server certificate (PEM)
 #       server.key      — worker relay-ingress server key (PEM)
@@ -446,7 +439,11 @@ cluster:
 
   worker:
     enabled: true
-    replicas: 2
+    # One: each worker pod has a disk of its own, so with two a project's files
+    # split, and a task does not see what a task on the other pod wrote.
+    # `vornikctl doctor` warns about it (project_folders_shared). Raise it only
+    # when no project keeps files, or the pods share the project folders.
+    replicas: 1
     # Resources for the worker (full-image) pods. Defaults to the
     # top-level resources block (same as today's single StatefulSet).
     resources: {}
@@ -459,7 +456,7 @@ cluster:
     enabled: true
     replicas: 2
     # relayUpstream: the mTLS relay endpoint on the worker service.
-    # Empty → auto-derived as https://<release>-vornik-worker:8443
+    # Empty → auto-derived from the name of the worker service, port 8443
     # Set explicitly if your worker Service has a custom name or port.
     relayUpstream: ""
     # Resources for the webhook pods.

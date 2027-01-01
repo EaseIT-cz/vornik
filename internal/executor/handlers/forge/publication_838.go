@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/base64"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -39,8 +38,7 @@ const withheldUnscanned = "(The review was withheld: it could not be scanned for
 
 // publicationFindings is every secret-shaped span in text: the shared
 // detector's findings of every type, plus the Basic Auth rules, sorted and
-// with overlaps joined (secrets.Redact skips a span that starts inside the
-// previous one). A nil detector is the caller's to refuse.
+// with overlaps joined. A nil detector is the caller's to refuse.
 func publicationFindings(d secrets.Detector, text string) []secrets.Finding {
 	var out []secrets.Finding
 	if d != nil {
@@ -69,7 +67,7 @@ func publicationFindings(d secrets.Detector, text string) []secrets.Finding {
 			at += i + len(decoded)
 		}
 	}
-	return joinSpans(out)
+	return secrets.MergeOverlaps(out)
 }
 
 // decodeUserPass decodes tok (standard or URL-safe base64, padded or not)
@@ -99,26 +97,6 @@ func decodeUserPass(tok string) (string, bool) {
 		}
 	}
 	return s, true
-}
-
-// joinSpans sorts spans by start and joins overlapping ones.
-func joinSpans(fs []secrets.Finding) []secrets.Finding {
-	if len(fs) < 2 {
-		return fs
-	}
-	sort.Slice(fs, func(i, j int) bool { return fs[i].Start < fs[j].Start })
-	out := []secrets.Finding{fs[0]}
-	for _, f := range fs[1:] {
-		last := &out[len(out)-1]
-		if f.Start < last.End {
-			if f.End > last.End {
-				last.End = f.End
-			}
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
 }
 
 // forPublication is the text that may be published: each secret-shaped span

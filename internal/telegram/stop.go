@@ -32,6 +32,9 @@ type runningTurn struct {
 	// steer it: the turn runs with their project scope, and another
 	// member's message must run under that member's own scope.
 	speaker int64
+	// choice is the chat's project choice when the turn began: after a newer
+	// one a message is for another project (GitHub #1473).
+	choice uint64
 }
 
 type stoppedTurn struct {
@@ -70,6 +73,7 @@ func (b *Bot) beginTurn(chatID int64, followup bool, speaker int64) (context.Con
 		inbox = dispatcher.NewSteerInbox()
 		ctx = dispatcher.WithSteering(ctx, inbox)
 	}
+	choice := b.projectChoice(chatID).Choice
 	r := &b.stops
 	r.mu.Lock()
 	r.gen++
@@ -77,7 +81,7 @@ func (b *Bot) beginTurn(chatID int64, followup bool, speaker int64) (context.Con
 	if r.running == nil {
 		r.running = map[int64]runningTurn{}
 	}
-	r.running[chatID] = runningTurn{gen: gen, cancel: cancel, started: r.clock(), followup: followup, inbox: inbox, speaker: speaker}
+	r.running[chatID] = runningTurn{gen: gen, cancel: cancel, started: r.clock(), followup: followup, inbox: inbox, speaker: speaker, choice: choice}
 	r.mu.Unlock()
 	return ctx, func() {
 		r.mu.Lock()
@@ -119,12 +123,13 @@ func (b *Bot) offerSteer(ctx context.Context, msg *Message) bool {
 	turn, ok := r.running[msg.ChatID]
 	r.mu.Unlock()
 	// Only the turn's own speaker steers it; anyone else's message takes the
-	// normal path under their own scope (security review of be0fc3d80).
-	if !ok || turn.inbox == nil || turn.speaker != msg.UserID {
+	// normal path under their own scope (security review of be0fc3d80). So does
+	// a message after /project: it is for the new project.
+	if !ok || turn.inbox == nil || turn.speaker != msg.UserID || turn.choice != b.projectChoice(msg.ChatID).Choice {
 		return false
 	}
-	// The same scrub the turn path applies to its text (handleReceiverTurn).
-	text := strings.TrimSpace(b.exposure.Scrub(ctx, "telegram", msg.Text))
+	// The same scrub and the same quotation as on the turn path (runLockedTurn).
+	text := b.steeringText(ctx, msg)
 	if text == "" {
 		return false
 	}

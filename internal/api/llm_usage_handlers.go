@@ -32,19 +32,27 @@ import (
 // latest numbers, so the UI's per-task cost panel renders
 // correctly even for interrupted work.
 type llmUsageStreamRequest struct {
-	UsageID             string  `json:"usage_id"`
-	ProjectID           string  `json:"project_id"`
-	TaskID              string  `json:"task_id"`
-	ExecutionID         string  `json:"execution_id"`
-	StepID              string  `json:"step_id"`
-	Role                string  `json:"role"`
-	Model               string  `json:"model"`
-	PromptTokens        int64   `json:"prompt_tokens"`
-	CompletionTokens    int64   `json:"completion_tokens"`
-	CacheCreationTokens int64   `json:"cache_creation_tokens"`
-	CacheReadTokens     int64   `json:"cache_read_tokens"`
-	Iterations          int     `json:"iterations"`
-	CostUSD             float64 `json:"cost_usd"`
+	UsageID             string `json:"usage_id"`
+	ProjectID           string `json:"project_id"`
+	TaskID              string `json:"task_id"`
+	ExecutionID         string `json:"execution_id"`
+	StepID              string `json:"step_id"`
+	Role                string `json:"role"`
+	Model               string `json:"model"`
+	PromptTokens        int64  `json:"prompt_tokens"`
+	CompletionTokens    int64  `json:"completion_tokens"`
+	CacheCreationTokens int64  `json:"cache_creation_tokens"`
+	CacheReadTokens     int64  `json:"cache_read_tokens"`
+	// PromptTokensExcludeCache is false on a report from an agent image that
+	// predates GitHub #1236: its prompt_tokens is the whole input.
+	PromptTokensExcludeCache bool    `json:"prompt_tokens_exclude_cache"`
+	Iterations               int     `json:"iterations"`
+	CostUSD                  float64 `json:"cost_usd"`
+	// ProviderCostUSD is what the provider said it charged for the calls that
+	// carried a cost; UnreportedTokens is the tokens of the others. Both are
+	// absent when no call carried one, and from an older agent (GitHub #1240).
+	ProviderCostUSD  *float64        `json:"provider_cost_usd"`
+	UnreportedTokens llmspend.Tokens `json:"unreported_tokens"`
 }
 
 // IngestLLMUsage handles POST /api/v1/internal/llm-usage.
@@ -172,6 +180,10 @@ func (s *Server) IngestLLMUsage(w http.ResponseWriter, r *http.Request) {
 	if task != nil {
 		apiKeyID = task.CreatedByAPIKeyID
 	}
+	if !req.PromptTokensExcludeCache {
+		req.PromptTokens = llmspend.FreshPromptTokens(req.PromptTokens, req.CacheCreationTokens, req.CacheReadTokens)
+		req.UnreportedTokens = req.UnreportedTokens.Fresh()
+	}
 	in := llmspend.Input{
 		ProjectID:           req.ProjectID,
 		Model:               req.Model,
@@ -186,6 +198,11 @@ func (s *Server) IngestLLMUsage(w http.ResponseWriter, r *http.Request) {
 		Iterations:          req.Iterations,
 		CacheCreationTokens: int(req.CacheCreationTokens),
 		CacheReadTokens:     int(req.CacheReadTokens),
+	}
+	if req.ProviderCostUSD != nil {
+		// The agent's cost_usd already mixes the provider's figure in; the
+		// calculated one is priced here, as at the end of the step.
+		in.CostUSD, in.ProviderCostUSD, in.Unreported = nil, req.ProviderCostUSD, req.UnreportedTokens
 	}
 
 	// The id is RE-DERIVED here rather than taken from req.UsageID. The agent
@@ -218,9 +235,9 @@ func (s *Server) IngestLLMUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.observeChatCacheUsage(req.Model, req.Role,
+	s.observeCumulativeChatCacheUsage(usageID, req.Model, req.Role,
 		persistence.TaskLLMUsageSourceWorkflowStep,
-		req.CacheCreationTokens, req.CacheReadTokens)
+		cacheTokens{req.PromptTokens, req.CacheCreationTokens, req.CacheReadTokens})
 
 	w.WriteHeader(http.StatusNoContent)
 }

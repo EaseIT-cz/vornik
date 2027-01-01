@@ -65,6 +65,14 @@ func (e *Executor) emitPaused(ctx context.Context, executionID, pauseKind string
 		livepubsub.PausedPayload{PauseKind: pauseKind})
 }
 
+// emitApprovalWait is emitPaused for an approval step. It names the step and
+// when the wait began, so that the live page can say which wait a person
+// approves (GitHub #1505, #1508).
+func (e *Executor) emitApprovalWait(ctx context.Context, executionID, stepID, since string) {
+	e.emitLive(ctx, executionID, livepubsub.KindPaused,
+		livepubsub.PausedPayload{PauseKind: PauseReasonAwaitingApproval, StepID: stepID, WaitingSince: since})
+}
+
 // emitFileEdit broadcasts a workspace mutation observed via the
 // produced_files collector. Op is one of "create" / "modify" /
 // "delete" matching the executor's existing classification.

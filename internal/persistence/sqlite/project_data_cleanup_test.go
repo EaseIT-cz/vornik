@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
@@ -18,6 +19,12 @@ import (
 func TestProjectDataWipe_Contract(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunProjectDataWipeSuite(t, db.DB, sqlite.NewProjectDataCleanupRepository(db.DB), false)
+}
+
+// GitHub #1494: a sweep of one project leaves every row of the others.
+func TestRetention1494_WholeDatabase(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunRetentionWholeDatabaseSuite(t, db.DB, sqlite.NewProjectDataCleanupRepository(db.DB), false)
 }
 
 // TestProjectDataTables_MatchSQLiteSchema is the SQLite guard of the wipe's
@@ -64,21 +71,21 @@ func TestProjectDataWipe_NoEmbeddingCacheOnSQLite(t *testing.T) {
 	if repotest.TableExists(t, db.DB, false, "embedding_cache") {
 		t.Fatal("SQLite now has embedding_cache: the SQLite project wipe must evict it and stop reporting CacheEvictionNotApplicable")
 	}
-	st, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(context.Background(), "nobody")
+	st, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(context.Background(), "nobody", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !st.CacheEvictionNotApplicable || st.CacheEvictionRan {
 		t.Errorf("stats = %+v, want CacheEvictionNotApplicable and not CacheEvictionRan", st)
 	}
-	if want := len(persistence.ProjectDataTablesFor(false)); st.TablesCleared != want {
+	if want := len(persistence.ProjectDataTablesFor(false)) + len(persistence.ProjectRunDeletes(false)) + 1; st.TablesCleared != want {
 		t.Errorf("TablesCleared = %d, want %d", st.TablesCleared, want)
 	}
 }
 
 func TestProjectDataWipe_RefusesEmptyProject(t *testing.T) {
 	db := newTestDB(t)
-	if _, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(context.Background(), ""); err == nil {
+	if _, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(context.Background(), "", time.Time{}); err == nil {
 		t.Fatal("empty project id must be refused: it would wipe every project")
 	}
 }
@@ -97,7 +104,7 @@ func TestProjectDataWipe_FailureRollsBackAndIsReturned(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DROP TABLE api_keys`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(ctx, "p1")
+	_, err := sqlite.NewProjectDataCleanupRepository(db.DB).DeleteProjectData(ctx, "p1", time.Time{})
 	if err == nil || !strings.Contains(err.Error(), "api_keys") {
 		t.Fatalf("err = %v, want a failure naming api_keys", err)
 	}

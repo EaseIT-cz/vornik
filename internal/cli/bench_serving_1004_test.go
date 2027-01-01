@@ -17,6 +17,11 @@ func TestServingLimitsLine1004(t *testing.T) {
 	if got != "m: context 32768, max tokens default, reasoning high" {
 		t.Fatalf("line %q", got)
 	}
+	// GitHub #1259: a thinking cap is an arm's setting too.
+	got = servingLimitsLine(&agentbench.ServingLimits{Model: "m", Reasoning: "xhigh", ReasoningBudgetTokens: 2048, HasEntry: true})
+	if !strings.HasSuffix(got, "reasoning xhigh, thinking cap 2048") {
+		t.Errorf("the cap is missing: %q", got)
+	}
 	if !strings.Contains(servingLimitsLine(nil), "not recorded") {
 		t.Fatal("a journal without limits must say so")
 	}

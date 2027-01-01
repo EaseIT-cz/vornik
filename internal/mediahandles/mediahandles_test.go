@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const publishTool = "mcp__pagedrop__pagedrop_publish_page"
+const publishTool = "mcp__pages__pages_publish_page"
 const encodeTool = "mcp__scraper__encode_image"
 
 func testStore() *Store {
@@ -221,7 +221,7 @@ func TestIdleEviction(t *testing.T) {
 
 // --- SanitizeSinkHTML gate (publish-time image integrity) ---
 
-// Regression for task_20260705152851: the publisher shipped a PageDrop page with
+// Regression for task_20260705152851: the publisher shipped a page with
 // six external <img src="https://picsum.photos/..."> (random placeholder) tags,
 // bypassing the encode_image→cid path and every prompt rule. The gate strips any
 // <img> whose src is not a cid: handle so no external/placeholder image can ship.

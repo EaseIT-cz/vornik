@@ -124,7 +124,7 @@
                             {{range .ConnectedApps}}
                             <tr>
                                 <td class="px-3 py-2 text-gray-300">{{.ClientName}}</td>
-                                <td class="px-3 py-2 text-gray-400">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                                <td class="px-3 py-2 text-gray-400">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04 MST"}}{{else}}—{{end}}</td>
                                 <td class="px-3 py-2 text-right">
                                     <form method="POST" action="/ui/account/oauth-revoke" data-confirm="Revoke {{.ClientName}}'s access?">
                                         <input type="hidden" name="key_id" value="{{.KeyID}}">

@@ -129,10 +129,10 @@ func (r *ProposalRepository) List(ctx context.Context, f persistence.ProposalLis
 		b.WriteString(` AND created_at < ?`)
 		args = append(args, sqliteTime(f.CreatedTo.UTC()))
 	}
-	b.WriteString(` ORDER BY created_at DESC`)
+	b.WriteString(` ORDER BY created_at DESC, id DESC`)
 	if f.Limit > 0 {
-		b.WriteString(` LIMIT ?`)
-		args = append(args, f.Limit)
+		b.WriteString(` LIMIT ? OFFSET ?`)
+		args = append(args, f.Limit, f.Offset)
 	}
 	rows, err := r.db.QueryContext(ctx, b.String(), args...)
 	if err != nil {
@@ -146,6 +146,24 @@ func (r *ProposalRepository) List(ctx context.Context, f persistence.ProposalLis
 			return nil, serr
 		}
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CountByStatus counts the whole ledger per status and proposer.
+func (r *ProposalRepository) CountByStatus(ctx context.Context) ([]persistence.ProposalCount, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT status, COALESCE(proposed_by, ''), COUNT(*) FROM control_plane_proposals GROUP BY 1, 2 ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []persistence.ProposalCount
+	for rows.Next() {
+		var c persistence.ProposalCount
+		if err := rows.Scan(&c.Status, &c.ProposedBy, &c.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
@@ -269,9 +287,8 @@ func (r *ProposalRepository) MarkRolledBack(ctx context.Context, id string) erro
 }
 
 // MarkRegressed stamps the best-effort REGRESSED audit badge (design §4.4). It
-// accepts BOTH APPLIED→REGRESSED and ROLLED_BACK→REGRESSED (the latter is the
-// transition the canary guard's trip path executes). Any other source status is
-// ErrProposalNotRegressable. The durable trip reason lives on the canary row;
+// accepts ROLLED_BACK→REGRESSED only, so the badge never sits on a change that
+// is still in effect (#1491). The durable trip reason lives on the canary row;
 // this badge only flips the proposal status (a lost badge never re-opens a trip).
 func (r *ProposalRepository) MarkRegressed(ctx context.Context, id, reason string) error {
 	_ = reason // durable reason is the canary row; badge flips status only (design §4.4)
@@ -279,18 +296,39 @@ func (r *ProposalRepository) MarkRegressed(ctx context.Context, id, reason strin
 	if err != nil {
 		return err
 	}
-	if existing.Status != persistence.ProposalStatusApplied && existing.Status != persistence.ProposalStatusRolledBack {
+	if existing.Status != persistence.ProposalStatusRolledBack {
 		return persistence.ErrProposalNotRegressable
 	}
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE control_plane_proposals SET status = ?
-		WHERE id = ? AND status IN ('APPLIED','ROLLED_BACK')`,
+		WHERE id = ? AND status = 'ROLLED_BACK'`,
 		persistence.ProposalStatusRegressed, id)
 	if err != nil {
 		return err
 	}
 	if n, aerr := res.RowsAffected(); aerr == nil && n == 0 {
 		return persistence.ErrProposalNotRegressable
+	}
+	return nil
+}
+
+// DismissRegressed transitions REGRESSED → ROLLED_BACK (#1491).
+func (r *ProposalRepository) DismissRegressed(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE control_plane_proposals SET status = ? WHERE id = ? AND status = 'REGRESSED'`,
+		persistence.ProposalStatusRolledBack, id)
+	if err != nil {
+		return err
+	}
+	n, aerr := res.RowsAffected()
+	if aerr != nil {
+		return aerr // the caller audits a nil as a dismissal
+	}
+	if n == 0 {
+		if _, gerr := r.GetByID(ctx, id); gerr != nil {
+			return gerr
+		}
+		return persistence.ErrProposalNotRegressed
 	}
 	return nil
 }

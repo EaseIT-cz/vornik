@@ -23,7 +23,7 @@ func TestTaskCredentialRepository_UpsertAndLatestExecution(t *testing.T) {
 
 	// exec-1 captures a viewing password.
 	c1 := &persistence.TaskCredential{
-		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pagedrop__pagedrop_publish",
+		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pages__pages_publish",
 		Label: "viewing password", Value: "pw-old", ArtifactURL: "https://v/p/1", CreatedAt: base,
 	}
 	if err := repo.Upsert(ctx, c1); err != nil {
@@ -35,7 +35,7 @@ func TestTaskCredentialRepository_UpsertAndLatestExecution(t *testing.T) {
 
 	// A re-publish within exec-1 (same task/exec/tool/url) overwrites in place.
 	c1b := &persistence.TaskCredential{
-		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pagedrop__pagedrop_publish",
+		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pages__pages_publish",
 		Label: "viewing password", Value: "pw-new", ArtifactURL: "https://v/p/1", CreatedAt: base.Add(time.Second),
 	}
 	if err := repo.Upsert(ctx, c1b); err != nil {
@@ -56,7 +56,7 @@ func TestTaskCredentialRepository_UpsertAndLatestExecution(t *testing.T) {
 	// A retry (exec-2, later) captures a fresh password. Surfacing must show
 	// ONLY exec-2's credential, not exec-1's stale one.
 	c2 := &persistence.TaskCredential{
-		TaskID: "task-x", ExecutionID: "exec-2", Tool: "mcp__pagedrop__pagedrop_publish",
+		TaskID: "task-x", ExecutionID: "exec-2", Tool: "mcp__pages__pages_publish",
 		Label: "viewing password", Value: "pw-retry", ArtifactURL: "https://v/p/2", CreatedAt: base.Add(time.Hour),
 	}
 	if err := repo.Upsert(ctx, c2); err != nil {

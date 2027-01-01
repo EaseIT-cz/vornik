@@ -5,9 +5,14 @@ import (
 	"time"
 )
 
+// clusterNodeStale is three missed heartbeats.
+const clusterNodeStale = 45 * time.Second
+
 // ClusterStatus handles GET /api/v1/cluster — returns the fleet registry
 // (cluster_nodes), the singleton-leader lease map (daemon_leader_locks),
 // and a version-skew flag.
+//
+// An operator's route (SurfaceClusterStatus): it names every node's address.
 //
 // Response shape:
 //
@@ -64,7 +69,7 @@ func (s *Server) ClusterStatus(w http.ResponseWriter, r *http.Request) {
 			Version:    n.Version,
 			Address:    n.Address,
 			LastSeen:   n.LastSeen,
-			Stale:      n.StaleAfter(now, 45*time.Second),
+			Stale:      n.StaleAfter(now, clusterNodeStale),
 		})
 	}
 

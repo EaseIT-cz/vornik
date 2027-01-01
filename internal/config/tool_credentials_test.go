@@ -20,10 +20,10 @@ func TestNormalizedToolCredentials(t *testing.T) {
 		{
 			name: "valid entry keeps fields, trims, defaults label",
 			in: []ToolCredentialConfig{
-				{Tool: "  mcp__pagedrop__pagedrop_publish ", CredentialField: " password ", ArtifactField: " url ", Label: ""},
+				{Tool: "  mcp__pages__pages_publish ", CredentialField: " password ", ArtifactField: " url ", Label: ""},
 			},
 			want: []ToolCredentialConfig{
-				{Tool: "mcp__pagedrop__pagedrop_publish", CredentialField: "password", ArtifactField: "url", Label: "credential"},
+				{Tool: "mcp__pages__pages_publish", CredentialField: "password", ArtifactField: "url", Label: "credential"},
 			},
 		},
 		{
@@ -76,7 +76,7 @@ func TestToolCredentials_BackwardCompatAbsent(t *testing.T) {
 	const y = `
 allowlist: []
 trusted_output_tools:
-  - "mcp__pagedrop__pagedrop_publish"
+  - "mcp__pages__pages_publish"
 `
 	var sc SecretsConfig
 	if err := yaml.Unmarshal([]byte(y), &sc); err != nil {
@@ -93,11 +93,11 @@ trusted_output_tools:
 	}
 }
 
-// A pattern-only entry (text-output tool like PageDrop) is valid without a
+// A pattern-only entry (a tool that returns text) is valid without a
 // credential_field.
 func TestToolCredentials_PatternOnlyIsValid(t *testing.T) {
 	sc := SecretsConfig{ToolCredentials: []ToolCredentialConfig{
-		{Tool: "mcp__pagedrop__pagedrop_publish", CredentialPattern: `Password:\s*(\S+)`, ArtifactPattern: `View:\s*(\S+)`, Label: "viewing password"},
+		{Tool: "mcp__pages__pages_publish", CredentialPattern: `Password:\s*(\S+)`, ArtifactPattern: `View:\s*(\S+)`, Label: "viewing password"},
 		// Neither field nor pattern → dropped.
 		{Tool: "bad", Label: "x"},
 	}}
@@ -114,7 +114,7 @@ func TestToolCredentials_PatternOnlyIsValid(t *testing.T) {
 func TestToolCredentials_ObjectFormParses(t *testing.T) {
 	const y = `
 tool_credentials:
-  - tool: "mcp__pagedrop__pagedrop_publish"
+  - tool: "mcp__pages__pages_publish"
     credential_field: "password"
     artifact_field: "url"
     label: "viewing password"
@@ -125,7 +125,7 @@ tool_credentials:
 	}
 	got := sc.NormalizedToolCredentials()
 	want := ToolCredentialConfig{
-		Tool:            "mcp__pagedrop__pagedrop_publish",
+		Tool:            "mcp__pages__pages_publish",
 		CredentialField: "password",
 		ArtifactField:   "url",
 		Label:           "viewing password",

@@ -80,11 +80,17 @@ type fakeReloader struct {
 	err       error
 	called    bool
 	callCount int
+	live      stubConfig // a reload that applies: every gate of it reads as on
 }
 
 func (r *fakeReloader) Reload(_ context.Context) error {
 	r.called = true
 	r.callCount++
+	if r.err == nil {
+		for k := range r.live.vals {
+			r.live.vals[k] = true
+		}
+	}
 	return r.err
 }
 
@@ -370,7 +376,7 @@ func TestApplyEnable_HappyPath(t *testing.T) {
 		content:    []byte(minimalYAML),
 		backupPath: "config.yaml.bak",
 	}
-	reloader := &fakeReloader{}
+	reloader := &fakeReloader{live: deps.Config.(stubConfig)}
 
 	result, err := ApplyEnable(context.Background(), f, deps, plan, writer, reloader)
 	if err != nil {
@@ -387,6 +393,20 @@ func TestApplyEnable_HappyPath(t *testing.T) {
 	}
 	if writer.restoreCalled {
 		t.Error("Restore must NOT be called on success")
+	}
+}
+
+// GitHub #1486: a reload that succeeds and applies nothing was reported as
+// "enabled and verified". The gate is read again after the reload.
+func TestApplyEnable_AReloadThatAppliesNothingIsNotEnabled1486(t *testing.T) {
+	f := Feature{ID: "r", Apply: ReloadHot, Gates: []Gate{{Key: "k", EnableTo: true}},
+		Verify: func(context.Context, Deps) PrereqResult { return PrereqResult{OK: true} }}
+	deps := Deps{Config: stubConfig{vals: map[string]any{"k": false}}}
+	plan := &EnablePlan{Changes: []GateChange{{Key: "k", From: false, To: true}}, Apply: ReloadHot}
+	writer := &fakeConfigWriter{content: []byte(minimalYAML), backupPath: "config.yaml.bak"}
+	_, err := ApplyEnable(context.Background(), f, deps, plan, writer, &fakeReloader{})
+	if err == nil || !strings.Contains(err.Error(), "did not apply k") || !writer.restoreCalled {
+		t.Fatalf("err %v, restored %v", err, writer.restoreCalled)
 	}
 }
 
@@ -409,7 +429,7 @@ func TestApplyEnable_NilVerify_Success(t *testing.T) {
 		content:    []byte(minimalYAML),
 		backupPath: "bak",
 	}
-	reloader := &fakeReloader{}
+	reloader := &fakeReloader{live: deps.Config.(stubConfig)}
 
 	result, err := ApplyEnable(context.Background(), f, deps, plan, writer, reloader)
 	if err != nil {

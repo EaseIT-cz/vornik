@@ -23,6 +23,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/agenttokens"
 	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/persistence"
@@ -394,7 +395,7 @@ func (c *Connector) BeginWith(ctx context.Context, ref ServerRef, connectedBy st
 		// non-conforming server but checks no iss for it (design §16.5 C2,
 		// as shipped).
 		if routed {
-			return BeginResult{}, fmt.Errorf("%w: server %q's authorization-server metadata names another issuer than its URL", mcpauth.ErrIssuerMismatch, ref.ServerName)
+			return BeginResult{}, errMetadataIssuer(ref.ServerName)
 		}
 		// Fail closed all the same (commit security review of ac63c9bae and
 		// its background review): iss is accepted only as the URL the
@@ -495,6 +496,10 @@ func (c *Connector) Complete(ctx context.Context, state, code string) (*persiste
 // forwards both, design §16.5 C2, C3).
 type CompleteRequest struct {
 	State, Code, Iss, Scope string
+}
+
+func errMetadataIssuer(server string) error {
+	return fmt.Errorf("%w: server %q's authorization-server metadata names another issuer than its URL", mcpauth.ErrIssuerMismatch, server)
 }
 
 // CompleteRequestFromQuery reads a CompleteRequest from a callback's query.
@@ -671,9 +676,10 @@ func (c *Connector) CompleteWith(ctx context.Context, req CompleteRequest, befor
 		// What the stored ClientID is registered under (§7.2a). Recorded from the
 		// flow that just completed rather than recomputed, so it is the URI the
 		// vendor actually saw.
-		RedirectURI: p.RedirectURI,
-		ConnectedBy: p.ConnectedBy,
-		ConnectedAt: time.Now().UTC(),
+		RedirectURI:   p.RedirectURI,
+		TokenEndpoint: p.Metadata.TokenEndpoint,
+		ConnectedBy:   p.ConnectedBy,
+		ConnectedAt:   time.Now().UTC(),
 	}
 	handled := false
 	if c.PublishAccount != nil {
@@ -703,7 +709,9 @@ func (c *Connector) Disconnect(ctx context.Context, projectID, serverName, actor
 	// nothing when there was nothing cached.
 	c.InvalidateToken(projectID, serverName)
 	existing, err := c.Tokens.Get(ctx, projectID, serverName, "")
-	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+	// A grant that cannot be opened (the installation's key is lost) is removed
+	// too: there is no other way to sign in again (GitHub #1507).
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) && !errors.Is(err, agenttokens.ErrUnreadable) {
 		return err
 	}
 	if existing == nil {

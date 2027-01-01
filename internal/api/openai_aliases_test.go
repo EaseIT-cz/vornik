@@ -150,7 +150,7 @@ func TestChatCompletions_StreamTrueStreams(t *testing.T) {
 	body := bytes.NewBufferString(`{"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("stream:true: status %d, Content-Type %q, want 200 text/event-stream", rr.Code, rr.Header().Get("Content-Type"))
 	}
@@ -170,7 +170,7 @@ func TestChatCompletions_FillsIDObjectCreated(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}

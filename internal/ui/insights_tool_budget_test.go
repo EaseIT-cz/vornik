@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"vornik.io/vornik/internal/api"
+	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -172,7 +174,7 @@ func TestInsightsToolBudget_AdvisoryAbsentWhenInstinctRepoNil(t *testing.T) {
 
 // TestLoadBudgetAdvisory_NilRepo asserts the helper returns nil on nil repo.
 func TestLoadBudgetAdvisory_NilRepo(t *testing.T) {
-	result := loadBudgetAdvisory(context.Background(), nil, "")
+	result := loadBudgetAdvisory(context.Background(), nil, nil)
 	assert.Nil(t, result, "nil repo should return nil advisory")
 }
 
@@ -180,7 +182,7 @@ func TestLoadBudgetAdvisory_NilRepo(t *testing.T) {
 // and sorts them deterministically by role then direction.
 func TestLoadBudgetAdvisory_RowGrouping(t *testing.T) {
 	repo := &stubInstinctRepo{rows: seedBudgetInstincts()}
-	result := loadBudgetAdvisory(context.Background(), repo, "")
+	result := loadBudgetAdvisory(context.Background(), repo, nil)
 	require.NotNil(t, result)
 	require.Len(t, result.Rows, 2, "expect one row per instinct")
 	// Sorted by role: analyst < coder.
@@ -211,7 +213,7 @@ func TestLoadBudgetAdvisory_SkipsMissingTriggerFields(t *testing.T) {
 			Status:  persistence.InstinctStatusActive, Confidence: 0.7,
 			SupportCount: 5, LastSeenAt: now},
 	}}
-	result := loadBudgetAdvisory(context.Background(), repo, "")
+	result := loadBudgetAdvisory(context.Background(), repo, nil)
 	require.NotNil(t, result)
 	require.Len(t, result.Rows, 1, "only the valid row should survive")
 	assert.Equal(t, "planner", result.Rows[0].Role)
@@ -299,7 +301,7 @@ func TestAttachBudgetLift_NilBlock(_ *testing.T) {
 // loadBudgetAdvisory dash placeholders untouched.
 func TestAttachBudgetLift_NilRepo(t *testing.T) {
 	repo := &stubInstinctRepo{rows: seedBudgetInstincts()}
-	block := loadBudgetAdvisory(context.Background(), repo, "")
+	block := loadBudgetAdvisory(context.Background(), repo, nil)
 	require.NotNil(t, block)
 	attachBudgetLift(context.Background(), nil, block)
 	for _, row := range block.Rows {
@@ -313,7 +315,7 @@ func TestAttachBudgetLift_NilRepo(t *testing.T) {
 // InstinctID) and leaves the other row's dash placeholder untouched.
 func TestAttachBudgetLift_PopulatesFromSnapshot(t *testing.T) {
 	repo := &stubInstinctRepo{rows: seedBudgetInstincts()}
-	block := loadBudgetAdvisory(context.Background(), repo, "")
+	block := loadBudgetAdvisory(context.Background(), repo, nil)
 	require.NotNil(t, block)
 	require.Len(t, block.Rows, 2)
 
@@ -347,7 +349,7 @@ func TestAttachBudgetLift_PopulatesFromSnapshot(t *testing.T) {
 // fails soft: rows keep the dash placeholders rather than blocking.
 func TestAttachBudgetLift_SnapshotFetchFails(t *testing.T) {
 	repo := &stubInstinctRepo{rows: seedBudgetInstincts()}
-	block := loadBudgetAdvisory(context.Background(), repo, "")
+	block := loadBudgetAdvisory(context.Background(), repo, nil)
 	require.NotNil(t, block)
 
 	liftRepo := &stubInstinctLiftRepo{err: context.DeadlineExceeded}
@@ -371,4 +373,32 @@ func TestAdminInstincts_DomainDropdownIncludesBudget(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), persistence.InstinctDomainBudget,
 		"budget domain option must appear in the admin instincts dropdown")
+}
+
+// TestInsightsToolBudget_AdvisoryKeepsToTheCallersProjects_1393: with "All"
+// chosen, the advisory listed the budget instincts of every project to a
+// caller limited to some, by session or by key (found in review, 2026-12-25).
+func TestInsightsToolBudget_AdvisoryKeepsToTheCallersProjects_1393(t *testing.T) {
+	rows := seedBudgetInstincts() // of proj_a
+	other := *rows[0]
+	other.ID, other.ProjectID, other.Trigger = "bud_foreign", "proj_b", []byte(`{"role":"foreignrole","signal":"over_provisioned"}`)
+	srv := NewServer(WithInstinctPlaybooks(&stubInstinctRepo{rows: append(rows, &other)}, false))
+	page := func(req *http.Request) string {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+	const path = "/insights/tool-budget"
+	key := func(projects ...string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		return req.WithContext(api.ContextWithProjectScope(req.Context(), projects...))
+	}
+	for name, req := range map[string]*http.Request{"key": key("proj_a"), "session": sessionRequest1212(http.MethodGet, path, auth.RoleUser, "proj_a")} {
+		body := page(req)
+		assert.Contains(t, body, "analyst", "%s: the own project's row", name)
+		assert.NotContains(t, body, "foreignrole", "%s: another project's row", name)
+	}
+	assert.Contains(t, page(key("*")), "foreignrole", "a caller without a limit sees all")
+	assert.Contains(t, page(key("proj_a", "proj_b")), "foreignrole", "every one of the caller's projects is read")
 }

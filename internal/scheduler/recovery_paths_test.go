@@ -82,6 +82,24 @@ func TestRecoverExpiredLeases_RequeuesWhenAttemptsRemain(t *testing.T) {
 	}
 }
 
+// GitHub #1675: nothing ran under the old lease of a QUEUED task, so its
+// recovery spends no attempt, not even the last.
+func TestRecoverExpiredLeases_AQueuedTaskKeepsItsAttempt_1675(t *testing.T) {
+	repo := NewMockTaskRepository()
+	task := newLeasedExpiredTask("task-woken", 3, 3)
+	repo.AddExpiredLease(task)
+	task.Status = persistence.TaskStatusQueued
+
+	New(repo, &Config{RecoveryBatchSize: 10}).recoverExpiredLeases()
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	got := repo.tasks["task-woken"]
+	if got.Status != persistence.TaskStatusQueued || got.Attempt != 3 || got.LeaseID != nil {
+		t.Errorf("got %s, attempt %d, lease %v; want QUEUED, attempt 3, no lease", got.Status, got.Attempt, got.LeaseID)
+	}
+}
+
 // TestRecoverExpiredLeases_DeadLettersAtMaxAttempts — DLQ routing
 // boundary. With Attempt=3, MaxAttempts=3, the next attempt (4) would
 // exceed the cap, so the task must be routed to FAILED (dead-letter)
@@ -363,5 +381,23 @@ func TestRecoverExpiredLeases_BatchBoundAtRecoveryBatchSize(t *testing.T) {
 	}
 	if queued != 1 {
 		t.Errorf("queued tasks: got %d, want 1 (batch bound to RecoveryBatchSize=1)", queued)
+	}
+}
+
+// GitHub #1540: a task was seen idle once with an expired lease, and then its
+// lease was given back or renewed. Hours later its lease expired again, and the old
+// observation used up the grace at once, so the scan queued a task that was
+// between two steps. Found at: review.
+func TestRecoverExpiredLeases_1540_AnOldIdleObservationDoesNotCount(t *testing.T) {
+	repo := NewMockTaskRepository()
+	s := NewWithOptions(repo, &Config{RecoveryBatchSize: 10, RecoveryIdleGrace: time.Minute},
+		WithExecutor(&recoveryExecutor{executing: map[string]bool{}}))
+	s.recoveryIdleSince = map[string]time.Time{"task-again": time.Now().Add(-3 * time.Hour)}
+	s.recoverExpiredLeases() // no lease is expired now
+
+	repo.AddExpiredLease(newLeasedExpiredTask("task-again", 1, 3))
+	s.recoverExpiredLeases()
+	if got := repo.tasks["task-again"].Status; got != persistence.TaskStatusLeased {
+		t.Fatalf("status %s, want LEASED: the grace starts with the new expiry", got)
 	}
 }

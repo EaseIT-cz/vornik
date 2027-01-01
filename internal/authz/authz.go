@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"vornik.io/vornik/internal/auth"
@@ -59,18 +60,18 @@ func (p *Principal) AllProjects() bool {
 
 // CanAccessProject reports whether the principal may reach projectID.
 func (p *Principal) CanAccessProject(projectID string) bool {
-	if p == nil {
-		return false
-	}
-	if p.AllProjects() {
-		return true
-	}
-	for _, id := range p.Projects {
-		if id == projectID {
-			return true
-		}
-	}
-	return false
+	return p != nil && ScopeAllows(p.Projects, projectID)
+}
+
+// AllProjects in a list of projects stands for every project.
+const AllProjects = "*"
+
+// ScopeAllows is the one rule for a person's list of projects in chat: a
+// project is open when the list names it or has AllProjects. An empty or
+// missing list opens nothing, so that a list somebody forgot to pass is a
+// refusal (GitHub #1412).
+func ScopeAllows(projects []string, projectID string) bool {
+	return slices.Contains(projects, AllProjects) || slices.Contains(projects, projectID)
 }
 
 // Resolver is the narrow read surface every door consumes. It is an

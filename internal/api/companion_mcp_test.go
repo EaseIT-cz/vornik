@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"vornik.io/vornik/internal/apikey"
+	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
 	"vornik.io/vornik/internal/taskcreate"
@@ -679,6 +680,37 @@ func TestCompanionMCP_Delegate_RecallHint_SuppressedWhenAllWeak(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text), &dout))
 	_, present := dout["recall_hint"]
 	assert.False(t, present, "weak-only hits must not produce a hint")
+}
+
+// GitHub #1318: the threshold follows the scale of the search that answered.
+func TestRecallHintStrong_FollowsTheScale_1318(t *testing.T) {
+	const prompt = "Research cluster leader failover between two daemons"
+	related, unrelated := "On failover the other cluster daemon becomes leader.", "Sandals and shoes are on sale."
+	fused, reranked := memory.RetrievalObservation{Fused: true}, memory.RetrievalObservation{Fused: true, Reranked: true}
+	for _, tc := range []struct {
+		name    string
+		obs     memory.RetrievalObservation
+		score   float64
+		content string
+		want    bool
+	}{
+		{"fused, high in both searches", fused, 0.0325, related, true},
+		{"fused, first in one search only", fused, 1.0 / 61, related, false},
+		{"fused, high but about something else", fused, 2.0 / 61, unrelated, false},
+		{"reranked, relevant", reranked, 0.7, unrelated, true},
+		{"reranked, a fused score left in the tail", reranked, 0.0325, related, false},
+		{"keyword only, every term", memory.RetrievalObservation{}, 1.1, related, true},
+		{"keyword only, some terms", memory.RetrievalObservation{}, 0.05, related, false},
+	} {
+		hit := MemorySearchResult{Score: tc.score, Content: tc.content}
+		if got := (&Server{recallHintWithoutReranker: true}).recallHintStrong(&tc.obs, prompt, hit); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+		// Off, the default: 0.7 for every score, as before.
+		if got, want := (&Server{}).recallHintStrong(&tc.obs, prompt, hit), tc.score >= 0.7; got != want {
+			t.Errorf("%s, setting off: got %v, want %v", tc.name, got, want)
+		}
+	}
 }
 
 // TestCompanionMCP_Delegate_RecallHint_SkippedWithoutMemoryRead — the

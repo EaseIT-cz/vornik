@@ -14,10 +14,9 @@
 //     The retrieval layer already excludes refuted rows from
 //     memory_search / memory_recall (see HybridSearch in
 //     repository.go) so the next CV generation skips them.
-//  4. Corrector.InsertCorrection writes a fresh chunk with
-//     validation_status='verified', content_class='decision', and
-//     producer_role='operator_correction' so it ranks
-//     authoritatively in subsequent retrievals.
+//  4. The correction itself is stored first, as a chat deposit
+//     (Pipeline.IngestChatCorrection): gated, secret-scanned and not
+//     verified, because a model wrote its words (GitHub #1703).
 //  5. (Optional) the dispatcher enqueues a follow-up adaptive task
 //     that asks the researcher to re-derive the fact from the
 //     original source — closes the loop on contaminated corpora.
@@ -26,14 +25,11 @@ package memory
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
-	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // correctorSearcher is the narrow read surface Corrector needs.
@@ -81,29 +77,15 @@ type Corrector struct {
 	// (incident 2026-07-31: a 0.03 non-match refuted an unrelated
 	// chunk). Zero (unset) falls back to DefaultMinRefuteScore.
 	//
-	// SCALE. Searcher.Search returns a Reciprocal-Rank-Fusion score
-	// (k=60): score = (1/(60+semRank) + 1/(60+kwRank)) * (1 +
-	// utility_score), utility ∈ [0,1] (see Repository.HybridSearch).
-	// The score is RANK-derived, not a calibrated similarity — a
-	// lone rank-1 hit present in only ONE retrieval arm caps at
-	// 1/61 ≈ 0.0164, while a hit corroborated at/near rank-1 in BOTH
-	// arms (the shape a genuine correction target has: the wrong
-	// claim is a near-duplicate of the stored wrong chunk in both
-	// embedding and keyword space) starts at 2/61 ≈ 0.0328 and rises
-	// with the utility boost. The default 0.05 sits above the
-	// single-arm ceiling and above the incident's 0.03 noise hit,
-	// yet below where a real both-arms/utility-boosted match lands.
-	// It is a deliberately CONSERVATIVE floor: the incident's lesson
-	// is that a wrong refute (collateral damage) is worse than a
-	// missed one, because the correction is still stored and
-	// memory_forget gives a deterministic by-id fallback. Operators
-	// tune it via memory.min_refute_score — but because the score is
-	// rank-derived rather than a calibrated similarity, an operator
-	// should measure the actual score distribution of genuine
-	// corrections on their corpus before raising the floor, or real
-	// correction targets (e.g. a rank-2 both-arms match ≈ 0.032) can be
-	// silently skipped. Raising the floor trades recall for precision;
-	// the by-id memory_forget path is the escape hatch when it misses.
+	// SCALE. A hybrid search scores 1/(60+semRank) + 1/(60+kwRank): a
+	// position, not a similarity. The most it can reach is 2/61 = 0.0328,
+	// because nothing writes utility_score, the factor that was meant to
+	// lift it. So the default 0.05 passes no hybrid hit: with embeddings
+	// on, a wrong_claim refutes nothing until the operator lowers
+	// memory.min_refute_score, and the correction is still stored (found
+	// in #1318, not changed there: a wrong refute is worse than a missed
+	// one). Refuting by chunk id does not use this floor. A keyword-only
+	// search scores 1 or more when a note holds every term, and passes.
 	MinRefuteScore float64
 }
 
@@ -259,7 +241,7 @@ func (c *Corrector) RefuteClaim(ctx context.Context, projectID, wrongClaim, repo
 		}
 		preview := h.Content
 		if len(preview) > 200 {
-			preview = preview[:200] + "…"
+			preview = textutil.TruncateBytes(preview, 200) + "…"
 		}
 		res.Refuted = append(res.Refuted, RefutedChunk{
 			ID:         h.ChunkID,
@@ -450,7 +432,7 @@ func (c *Corrector) ForgetByID(ctx context.Context, projectID, chunkID string) (
 	}
 	preview := content
 	if len(preview) > 200 {
-		preview = preview[:200] + "…"
+		preview = textutil.TruncateBytes(preview, 200) + "…"
 	}
 	return &RefutedChunk{
 		ID:         chunkID,
@@ -476,7 +458,8 @@ func (c *Corrector) ForgetByID(ctx context.Context, projectID, chunkID string) (
 // pre-ingest copies the eviction removed with them.
 // reason + evictedBy land in the memory_eviction_audit row — pass
 // non-empty values; the audit table is the GDPR compliance hook.
-func (c *Corrector) HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string) (*EvictionResult, error) {
+// restrictedToo: see Repository.HardEvict.
+func (c *Corrector) HardEvict(ctx context.Context, projectID string, chunkIDs []string, reason, evictedBy string, restrictedToo bool) (*EvictionResult, error) {
 	if c == nil || c.Repo == nil {
 		return nil, fmt.Errorf("memory corrector: not configured")
 	}
@@ -486,71 +469,5 @@ func (c *Corrector) HardEvict(ctx context.Context, projectID string, chunkIDs []
 	if len(chunkIDs) == 0 {
 		return &EvictionResult{}, nil
 	}
-	return c.Repo.HardEvict(ctx, projectID, chunkIDs, reason, evictedBy)
-}
-
-// InsertCorrection writes a fresh memory chunk carrying the
-// operator's correction. The chunk lands as:
-//
-//   - validation_status = 'verified' (so it survives the refuted-
-//     row filter on retrieval)
-//   - content_class     = 'decision'
-//   - producer_role     = 'operator_correction'
-//   - confidence        = 0.95
-//   - source_name       = "operator_correction_<RFC3339>"
-//
-// Returns the new chunk's ID. The embed worker picks the row up
-// on its next tick and fills in the vector embedding async — the
-// chunk is searchable via FTS immediately, vector-searchable
-// after the next worker pass.
-// InsertCorrection accepts a repoScope parameter (added
-// 2026-05-29 audit fix): pre-fix every operator correction
-// landed with NULL repo_scope, making it invisible to strict-
-// scope searches the operator's own queries used. Empty scope
-// preserves the legacy NULL behaviour for callers that haven't
-// adopted the parameter yet.
-func (c *Corrector) InsertCorrection(ctx context.Context, projectID, content, repoScope string) (string, error) {
-	if c == nil || c.Repo == nil {
-		return "", fmt.Errorf("memory corrector: not configured")
-	}
-	if projectID == "" || content == "" {
-		return "", fmt.Errorf("memory corrector: project id and content required")
-	}
-	// Prepend a timestamped header so two corrections with
-	// identical body still produce distinct content_hash values
-	// — otherwise the (project_id, content_hash) uniqueness
-	// constraint would reject the second one as a duplicate.
-	header := fmt.Sprintf("[operator correction @ %s]\n\n", time.Now().UTC().Format(time.RFC3339Nano))
-	body := header + content
-	hash := sha256.Sum256([]byte(body))
-	chunkID := GenerateChunkID()
-	sourceName := "operator_correction_" + time.Now().UTC().Format("20060102T150405Z")
-
-	if err := c.Repo.insertOperatorCorrection(ctx, &operatorCorrectionRow{
-		ID:          chunkID,
-		ProjectID:   projectID,
-		SourceName:  sourceName,
-		Content:     body,
-		ContentHash: hex.EncodeToString(hash[:]),
-		RepoScope:   repoScope,
-	}); err != nil {
-		return "", fmt.Errorf("memory corrector: insert: %w", err)
-	}
-	// Queue the chunk for embedding so vector search picks it up
-	// on the next worker tick. FTS search already includes it
-	// immediately because the FTS index is updated at INSERT
-	// time by the existing trigger.
-	if err := c.Repo.EnqueueForEmbedding(ctx, []string{chunkID}); err != nil {
-		// Non-fatal: the chunk is still in the corpus, just not
-		// vector-indexed. Operators retrieving via FTS still see it.
-		return chunkID, fmt.Errorf("memory corrector: enqueue embed (chunk still inserted): %w", err)
-	}
-	return chunkID, nil
-}
-
-// GenerateChunkID returns a fresh chunk ID using the package-wide
-// ID helper. Exposed so the Corrector + future call sites can
-// mint IDs without re-implementing the shape.
-func GenerateChunkID() string {
-	return persistence.GenerateID("chunk")
+	return c.Repo.HardEvict(ctx, projectID, chunkIDs, reason, evictedBy, restrictedToo)
 }

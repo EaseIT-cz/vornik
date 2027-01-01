@@ -138,7 +138,7 @@ func TestDBKeysBackend_NilLookupNoOpinion(t *testing.T) {
 
 func TestDBKeysBackend_ExpiresAtCopied(t *testing.T) {
 	key := mustGenerateKey(t, "proj-a")
-	exp := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	exp := time.Now().UTC().AddDate(1, 0, 0) // a fixed date failed this test from then on
 	row := &persistence.APIKey{ID: "01KEY", ProjectID: "proj-a", Name: "x", ExpiresAt: &exp}
 	b := NewDBKeysBackend(&stubLookup{hash: apikey.Hash(key), row: row}, nil)
 	id, err := b.Authenticate(context.Background(), Credential{BearerToken: key})

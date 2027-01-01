@@ -1,143 +1,81 @@
 package api
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
+	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
+
+	"vornik.io/vornik/internal/config"
 )
 
-// TestPricingCoverage_NoUncheckedModelField is the ratchet behind D1a.
-//
-// `pricing_coverage` broke the first time because it read ONE field and claimed
-// to have read everything. The fix widens it — and an explicit list of surfaces
-// goes stale by construction. A model field added to config.go next month would
-// silently escape the check again, reproducing this exact defect with the
-// message once more overstating its coverage.
-//
-// So: every yaml tag in internal/config/config.go that names a model must
-// either be reachable from checkPricingCoverage (present in the modelRefs
-// snapshot) or be exempted here WITH A REASON.
-//
-// Design https://docs.vornik.io D1a.
+// GitHub #1272: the check examined 11 fixed settings; 20 that name a model
+// escaped it, and its ratchet read one source file. Now the settings are read
+// from the config's structure. This fills every setting and compares what the
+// check examines with every key that has "model" in its last part: a new one is
+// examined, or is listed here with the reason it needs no price.
 func TestPricingCoverage_NoUncheckedModelField(t *testing.T) {
-	// Exempt, with reasons. Every entry is a claim someone can check.
 	exempt := map[string]string{
-		// Maps KEYED by model, not a model id in a string field. Their keys are
-		// checked implicitly: an id that appears here also appears as some
-		// role's or surface's model, which IS checked.
-		"model_capabilities": "a map keyed by model id, not a model id",
-		"model_limits":       "a map keyed by model id, not a model id",
-		"model_fallbacks":    "a map of model id → fallback id, not a model id field",
-		// GitHub #560 (M1c D4): host names of vouched model endpoints, for the
-		// dial guard; no model id.
-		"model_hosts": "host names of vouched model endpoints (the gateway), not a model id",
-		// chat.optional_work.disabled_models (breaker design §5.3d) lists models
-		// whose optional work is REFUSED. It never causes a call, so there is
-		// nothing on it to price; the models themselves are priced where used.
-		"disabled_models": "a list of models whose optional calls are refused, never called through it",
-		// extractors.audio.model_path (process-spawn law S5b) is a local ggml
-		// whisper model FILE run by whisper-cli in the sandbox: no provider
-		// call, nothing to price.
-		"model_path": "a local whisper model file run in the sandbox, not a priced model id",
-		// agent_admin.models (agent-administered design §18.6 item 2) is a list
-		// of {id, good_for}. Its pricing is enforced at load instead: a remote
-		// entry with no exact pricing entry is never offered and the
-		// agent_model_catalogue check names it; a role that uses an entry is
-		// reached by the registry walk.
-		"models": "agent_admin.models: unpriced remote entries are dropped and named by agent_model_catalogue; roles using one are reached by the registry walk",
-
-		// Reached through the registry rather than the daemon snapshot, so they
-		// are covered by checkPricingCoverage without appearing in modelRefs.
-		// TWO DIFFERENT CASES SHARE THIS TAG, and the ratchet keys on the tag
-		// name so it cannot separate them. Stated in full rather than left as
-		// the half-true "covered via modelRefs": most `model` fields ARE
-		// reached per-surface through modelRefs or the registry walk, but
-		// voice.stt.model is an absolute PATH to a whisper.cpp model file, not
-		// a billed model id — pricing it would be a category error, and
-		// reporting it missing would be a permanent false finding.
-		"model":         "ambiguous bare tag: per-surface fields are covered via modelRefs and the registry walk; voice.stt.model is a whisper.cpp FILE PATH and must never be priced",
-		"refiner_model": "memory refiner; reached via the memory config surfaces already in modelRefs",
-
-		// Memory subsystem models that do not bill through the pricing table's
-		// chat path. Listed explicitly so a future reader can challenge the
-		// claim rather than wonder why they are absent.
-		"extractor_model":       "memory graph extractor — not a chat-billed call site",
-		"resolver_model":        "memory graph resolver — not a chat-billed call site",
-		"validator_model":       "memory graph validator — not a chat-billed call site",
-		"relationship_model":    "memory graph relationship — not a chat-billed call site",
-		"llm_consolidate_model": "memory consolidation — not a chat-billed call site",
-		"wizard_model":          "covered via chat.wizard_model in modelRefs",
-		"fixit_model":           "covered via chat.fixit_model in modelRefs",
-		"embedding_model":       "covered via memory.embedding_model in modelRefs",
+		"voice.stt.model":                      "a path to a whisper.cpp model file",
+		"extractors.audio.model_path":          "a local whisper model file run in the sandbox",
+		"chat.model_capabilities":              "keyed by model; the model is examined where it is used",
+		"chat.optional_work.disabled_models":   "models whose optional calls are refused: no call, no price",
+		"hosting.model_hosts":                  "host names, not models",
+		"doctor.thresholds.model_failure_rate": "a threshold",
+		"doctor.thresholds.model_min_samples":  "a threshold",
 	}
-
-	root := repoRootFromAPI(t)
-	src := filepath.Join(root, "internal", "config", "config.go")
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, src, nil, 0)
-	if err != nil {
-		t.Fatalf("parse config.go: %v", err)
+	cfg := &config.Config{}
+	fillStrings(reflect.ValueOf(cfg).Elem(), 0)
+	element := regexp.MustCompile(`\[0\]|\.element\b`)
+	examined := map[string]bool{}
+	for key, model := range modelSettings(cfg) {
+		if model == "" {
+			t.Errorf("%s has no value although every setting is filled", key)
+		}
+		examined[element.ReplaceAllString(key, "")] = true
 	}
-
-	// A tag naming a model: "model", or anything ending "_model".
-	modelTag := regexp.MustCompile(`yaml:"([a-z0-9_]*model[a-z0-9_]*)"`)
-
-	found := map[string]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		field, ok := n.(*ast.Field)
-		if !ok || field.Tag == nil {
-			return true
+	declared := 0
+	config.WalkKeys(reflect.ValueOf(cfg), true, func(key string, _ reflect.StructField, _ reflect.Value) {
+		if !strings.Contains(key[strings.LastIndex(key, ".")+1:], "model") {
+			return
 		}
-		if m := modelTag.FindStringSubmatch(field.Tag.Value); m != nil {
-			found[m[1]] = true
+		declared++
+		_, listed := exempt[key]
+		if seen := examined[strings.ReplaceAll(key, config.ElementMarker, "")]; seen == listed {
+			t.Errorf("%s: examined = %v, exempt = %v; one of them must be true", key, seen, listed)
 		}
-		return true
 	})
-	if len(found) == 0 {
-		t.Fatal("parsed no model-ish yaml tags from config.go — the regex or the file moved, " +
-			"and a ratchet that finds nothing protects nothing")
-	}
-
-	var unchecked []string
-	for tag := range found {
-		if _, ok := exempt[tag]; ok {
-			continue
-		}
-		unchecked = append(unchecked, tag)
-	}
-	sort.Strings(unchecked)
-
-	if len(unchecked) > 0 {
-		t.Errorf("config.go declares %d model field(s) that pricing_coverage neither reads nor exempts:\n    %s\n\n"+
-			"Add each to the modelRefs snapshot in SetServerConfig (so the check reads it), or to this\n"+
-			"test's `exempt` map WITH A REASON (so the omission is a decision someone made rather than\n"+
-			"one nobody noticed).\n\n"+
-			"This is the guard against pricing_coverage slowly re-acquiring the defect it was fixed for:\n"+
-			"a check that reads some surfaces and reports on all of them.",
-			len(unchecked), strings.Join(unchecked, "\n    "))
+	if declared < 30 {
+		t.Fatalf("saw only %d settings that name a model; the walk is broken", declared)
 	}
 }
 
-func repoRootFromAPI(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
+// fillStrings sets every string below v to "m" and gives every list and map
+// one element, keyed "element".
+func fillStrings(v reflect.Value, depth int) {
+	if depth > 12 || !v.CanSet() {
+		return
 	}
-	for {
-		if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
-			return dir
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("m")
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillStrings(v.Elem(), depth+1)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			fillStrings(v.Field(i), depth+1)
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found walking up from cwd")
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fillStrings(v.Index(0), depth+1)
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String {
+			return
 		}
-		dir = parent
+		e := reflect.New(v.Type().Elem()).Elem()
+		fillStrings(e, depth+1)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(reflect.ValueOf("element").Convert(v.Type().Key()), e)
 	}
 }

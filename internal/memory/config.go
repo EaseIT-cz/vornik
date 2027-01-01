@@ -160,6 +160,10 @@ type Config struct {
 	// Empty derives nothing.
 	PublicSourcePrefixes []string
 
+	// SearchCandidatesPerArm is how many chunks each arm of a hybrid search
+	// contributes. 0 keeps the default, 20 (GitHub #1318).
+	SearchCandidatesPerArm int
+
 	// EmbeddingProvider selects the embedding transport. Empty / "openai"
 	// keeps the historical OpenAI-compatible /v1/embeddings path.
 	// "bedrock" uses AWS Bedrock's native InvokeModel API.
@@ -179,8 +183,15 @@ type Config struct {
 	BedrockRegion string
 
 	// EmbeddingDimension is the vector dimension produced by the embedding model.
-	// Default: 1536 (matches text-embedding-3-small).
+	// Unset takes the width of the database column, 1024 as shipped; the 1536
+	// in DefaultConfig applies only when that width is unknown (GitHub #1191).
 	EmbeddingDimension int
+
+	// EmbeddingShorten asks an OpenAI-compatible endpoint for vectors of
+	// EmbeddingDimension values (`dimensions` in the request), for a model
+	// whose own vectors are wider than the column. Off by default: a server
+	// may refuse the field. Bedrock is asked for the width either way.
+	EmbeddingShorten bool
 
 	// ChunkTokens is the approximate token count per chunk (1 token ≈ 4 chars).
 	// Default: 512.

@@ -19,6 +19,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/github"
 	"vornik.io/vornik/internal/persistence"
@@ -145,6 +146,7 @@ func do802(t *testing.T, srv *Server, method, target string, b sessionBackend802
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", site)
 	if form != nil {
 		req.Body = httpBody(form.Encode())

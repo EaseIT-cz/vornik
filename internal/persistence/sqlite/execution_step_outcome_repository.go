@@ -468,26 +468,27 @@ func (r *ExecutionStepOutcomeRepository) CountByRoleModelOutcome(ctx context.Con
 // TaintedStepsForTasks returns the untrusted-content step rows for a batch of
 // task IDs in ONE query (taint-lineage-tracking §4.3, I7). Uses the
 // idx_step_outcomes_task_taint partial index. Unknown-only rows
-// (requires_review=false) are returned too (F3). Empty input → nil.
+// (requires_review=false) are returned too (F3), and so is what a task
+// inherited, from its mission or its subtasks (GitHub #1230, #1311). Empty input → nil.
 func (r *ExecutionStepOutcomeRepository) TaintedStepsForTasks(ctx context.Context, taskIDs []string) ([]persistence.TaintedStepRow, error) {
 	if len(taskIDs) == 0 {
 		return nil, nil
 	}
-	var b strings.Builder
-	b.WriteString(`
+	args := make([]any, 0, 2*len(taskIDs))
+	for range 2 {
+		for _, id := range taskIDs {
+			args = append(args, id)
+		}
+	}
+	in := strings.Repeat(", ?", len(taskIDs))[2:]
+	rows, err := r.db.QueryContext(ctx, `
 		SELECT task_id, requires_review, untrusted_sources
 		FROM execution_step_outcomes
-		WHERE untrusted_content_used = 1 AND task_id IN (`)
-	args := make([]any, len(taskIDs))
-	for i, id := range taskIDs {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString("?")
-		args[i] = id
-	}
-	b.WriteString(")")
-	rows, err := r.db.QueryContext(ctx, b.String(), args...)
+		WHERE untrusted_content_used = 1 AND task_id IN (`+in+`)
+		UNION ALL
+		SELECT task_id, requires_review, sources
+		FROM task_inherited_sources
+		WHERE task_id IN (`+in+`)`, args...)
 	if err != nil {
 		return nil, err
 	}

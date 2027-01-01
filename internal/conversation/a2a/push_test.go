@@ -76,16 +76,20 @@ func TestPushNotifier_Completed(t *testing.T) {
 func TestPushNotifier_FailedAndCanceled(t *testing.T) {
 	allowLoopbackForTest(t)
 	for _, tc := range []struct {
-		msg  string
-		want string
+		msg    string
+		status persistence.TaskStatus
+		want   string
 	}{
-		{"boom error", "failed"},
-		{"Task cancelled", "canceled"},
+		{"boom error", persistence.TaskStatusFailed, "failed"},
+		{"Task cancelled", "", "canceled"},
+		// #1250: the message is the recorded reason, so the status decides.
+		{"the approval timed out", persistence.TaskStatusCancelled, "canceled"},
+		{"Task closed before it finished", persistence.TaskStatusClosed, "canceled"},
 	} {
 		cap := &capturedPush{}
 		srv := pushServer(t, cap)
 		n := NewPushNotifier(fakePushRepo{cfg: &persistence.A2APushConfig{TaskID: "t1", URL: srv.URL}}, zerolog.Nop())
-		n.NotifyTaskCompleted(context.Background(), &persistence.Task{ID: "t1"}, false, tc.msg)
+		n.NotifyTaskCompleted(context.Background(), &persistence.Task{ID: "t1", Status: tc.status}, false, tc.msg)
 		if cap.body.Status.State != tc.want {
 			t.Errorf("msg %q → state %q, want %q", tc.msg, cap.body.Status.State, tc.want)
 		}

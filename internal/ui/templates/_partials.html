@@ -171,8 +171,23 @@
                 () => document.body.classList.add('poll-stopped'));
             initKeyboardNav();
             showNoticeToast();
+            // A form posted in place: tellHTMX in Go sends the words.
+            document.body.addEventListener('vornikNotice',
+                (e) => renderToast(e.detail.text, e.detail.bad ? 'warn' : 'ok'));
+            // htmx leaves the page as it is when a post is refused or lost, so
+            // a button looked dead. A refused read is the page's own matter.
+            const notDone = (e) => {
+                if ((e.detail.requestConfig || {}).verb === 'get') return;
+                const x = e.detail.xhr;
+                const plain = x && x.status && (x.getResponseHeader('Content-Type') || '').startsWith('text/plain') && x.responseText.length < 300;
+                renderToast('Not done. ' + (plain ? x.responseText.trim() : 'The server did not answer as expected. Reload the page and try again.'), 'warn');
+            };
+            document.addEventListener('htmx:responseError', notDone);
+            document.addEventListener('htmx:sendError', notDone);
         });
 
+        // The task page and the inbox say it themselves (#action-notice,
+        // taskNotices and inboxNotices in Go).
         // showNoticeToast renders a one-shot toast for ?notice=KEY found in
         // the URL after a redirect from a task action. The notice key
         // resolves to a known message; unknown keys silently ignore (so
@@ -180,14 +195,15 @@
         // query string). The param is then stripped from history so a
         // back/forward navigation doesn't re-show the toast.
         var NOTICES = {
-            'task-cancelled':       {kind: 'ok',   text: 'Task cancelled.'},
-            'task-not-cancellable': {kind: 'warn', text: 'Task already in a terminal state — nothing to cancel.'},
-            'task-retried':         {kind: 'ok',   text: 'Task re-queued for retry.'},
-            'task-not-retriable':   {kind: 'warn', text: 'Task is in-flight — wait for it to finish before retrying.'},
             'bulk-cancelled':       {kind: 'ok',   text: 'Cancelled {count} task(s).'},
             'bulk-retried':         {kind: 'ok',   text: 'Re-queued {count} task(s).'},
             'bulk-closed':          {kind: 'ok',   text: 'Closed {count} task(s).'},
             'bulk-exec-cancelled':  {kind: 'ok',   text: 'Cancelled {count} execution(s).'},
+            'swarm-deleted':        {kind: 'ok',   text: 'The swarm is deleted.'},
+            'workflow-deleted':     {kind: 'ok',   text: 'The workflow is deleted.'},
+            'deleted-not-applied':  {kind: 'warn', text: 'The file is deleted, but the running daemon still uses it: it applies the change when running tasks finish or when it is restarted.'},
+            'exec-cancelled':       {kind: 'ok',   text: 'The execution and its task are cancelled.'},
+            'exec-not-cancelled':   {kind: 'warn', text: 'Not cancelled: this execution has ended already.'},
         };
         function showNoticeToast() {
             try {
@@ -195,11 +211,18 @@
                 var key = u.searchParams.get('notice');
                 if (!key) return;
                 var n = NOTICES[key];
-                if (!n) return;
-                var msg = n.text.replace('{count}', u.searchParams.get('count') || '0');
-                renderToast(msg, n.kind);
+                if (n) {
+                    var count = Number(u.searchParams.get('count')) || 0;
+                    var skipped = Number(u.searchParams.get('skipped')) || 0;
+                    var msg = n.text.replace('{count}', count);
+                    if (skipped) msg += ' ' + skipped + ' could not be changed in their present state.';
+                    renderToast(msg, skipped ? 'warn' : n.kind);
+                } else if (!document.getElementById('action-notice')) {
+                    return;
+                }
                 u.searchParams.delete('notice');
                 u.searchParams.delete('count');
+                u.searchParams.delete('skipped');
                 window.history.replaceState({}, '', u.toString());
             } catch (e) { /* silent */ }
         }
@@ -213,6 +236,7 @@
             // a standalone-PWA toast isn't hidden under the battery/network
             // indicators; env() is 0 elsewhere. Replaces the static top-4.
             d.style.top = 'calc(1rem + env(safe-area-inset-top))';
+            d.style.right = 'calc(1rem + env(safe-area-inset-right))';
             d.style.transition = 'opacity 0.4s, transform 0.4s';
             d.style.opacity = '0';
             d.style.transform = 'translateY(-8px)';
@@ -623,23 +647,33 @@
            chrome (the restart banner, toasts) can't inherit body padding, so
            they carry their own inset below. */
         body { padding-top: env(safe-area-inset-top); }
+        /* A phone on its side has the camera's notch at the left or the right
+           (2026-12-26): the page stands between the two strips. */
+        body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
         /* Fixed top chrome sits relative to the viewport, above the inset —
            push it clear of the island too. */
         [data-safe-top-fixed] { padding-top: calc(env(safe-area-inset-top) + var(--safe-top-fixed-pad, 0px)); }
+        /* What stays at the top while the page scrolls stops below the clock,
+           not under it: body's inset scrolls away (a task's Back, 2026-12-26). */
+        [data-safe-top-sticky] { top: env(safe-area-inset-top); }
+        /* A sheet at the bottom edge. The browser centres a dialog with its
+           margins, and a parent's space-y-* gave it a top margin, which put the
+           sheet at the top, under the clock; hence !important. */
+        dialog.v-sheet { margin: auto 0 0 !important; padding-bottom: env(safe-area-inset-bottom); max-height: calc(100dvh - env(safe-area-inset-top) - 1rem); overflow-y: auto; }
 
         /* Bottom-nav-aware spacing — content scroll containers
            reserve room for the nav so the last row isn't hidden
            under the icons. md: removes the reservation since the
-           nav collapses to the top.
-
-           Pages that ALSO carry a sticky action bar (task detail's
-           Compose / Pause / Resume / Close row) opt-in by setting
-           data-with-action-bar on <body>; that adds another 56px
-           of bottom padding so the last conversation message
-           doesn't tuck under the bar. */
+           nav collapses to the top. A page's own bar above the nav
+           (data-action-bar) is sticky and brings its own room. */
         @media (max-width: 767px) {
             body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
-            body[data-with-action-bar] { padding-bottom: calc(64px + 56px + env(safe-area-inset-bottom)); }
+            /* The round "new task" button floats over the end of its page. */
+            body:has(.fab) { padding-bottom: calc(64px + 72px + env(safe-area-inset-bottom)); }
+            [data-action-bar] { bottom: calc(64px + env(safe-area-inset-bottom)); }
+            /* The strip behind the clock and the battery: what scrolls by does
+               not show through them. */
+            body::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top); z-index: 10; background: rgb(var(--surface-900)); }
 
             /* Phase 41 — phone tap-target rescue.
                Form action buttons (Submit, Send, Pause, Resume, Close,
@@ -735,7 +769,7 @@
            and tasks list for "new task" one-thumb access. */
         .fab {
             position: fixed;
-            right: 1rem;
+            right: calc(1rem + env(safe-area-inset-right));
             bottom: calc(64px + env(safe-area-inset-bottom) + 1rem);
             width: 56px;
             height: 56px;
@@ -786,6 +820,12 @@
             font: 600 15px/22px 'Manrope', system-ui, sans-serif;
             border-radius: 8px; border: 1px solid transparent; cursor: pointer; text-decoration: none;
         }
+        /* The answers a job offers: one below the other, as wide as the longest
+           may be, so a long one wraps inside its own button (GitHub #1403). */
+        .v-choices { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 36rem; }
+        .v-choices .v-btn { justify-content: flex-start; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+        /* A failed job's three actions stand in one row on a phone. */
+        @media (max-width: 639px) { .v-acts > a, .v-acts > form > .v-btn { flex: 1 0 auto; justify-content: center; white-space: nowrap; padding-left: 8px; padding-right: 8px; } }
         .v-btn:focus-visible { outline: 2px solid rgb(var(--brand-400)); outline-offset: 2px; }
         .v-btn--primary { background: rgb(var(--brand-600)); color: rgb(255 255 255); }
         .v-btn--primary:hover { background: rgb(var(--brand-500)); }
@@ -886,7 +926,10 @@
            translucent glass). The earlier subtle 0.12-alpha tint + brand-text
            was nearly invisible on the rail/panel/tabs. */
         .rail-ico-active { color: #fff; background: rgb(var(--brand-500)); }
-        .rail-badge { position: absolute; top: -2px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; font-size: 13px; line-height: 18px; }
+        /* On the icon's upper right corner. It is placed from the middle, where the
+           icon is, so two digits grow away from the icon (GitHub #1421). */
+        .rail-badge { position: absolute; top: -2px; left: calc(50% + 2px); min-width: 18px; height: 18px; padding: 0 4px; font-size: 13px; line-height: 18px; }
+        [data-phone-bar] .rail-badge { top: 6px; }
         .panel-item {
             display: flex; align-items: center; gap: 0.625rem;
             padding: 0.5rem 0.625rem; border-radius: 0.5rem;
@@ -908,7 +951,7 @@
            (3.5rem) on md+. The contextual panel is a HOVER flyout that
            overlays content (see .contextual-panel below), so it does NOT
            reserve layout width. Applied on <body>, NOT the page <main> (the
-           <main>'s Tailwind px-*/mx-auto win the cascade over a same-element
+           <main>'s Tailwind px-* and mx-auto win the cascade over a same-element
            rule). The fixed rail ignores body padding and stays pinned left.
            :has scopes it to rail-bearing pages (login stays full-width).
            Mobile (<768px) uses the body padding-bottom rule above instead. */
@@ -917,7 +960,12 @@
                HOVER flyout that overlays content — nothing is open by default
                (the active area is shown by the highlighted rail icon), so the
                submenu never lingers on detail pages or after an HTMX swap. */
-            body:has(nav[aria-label="Primary"]) { padding-left: 3.5rem; }
+            body:has(nav[aria-label="Primary"]) { padding-left: calc(3.5rem + env(safe-area-inset-left)); }
+            /* On a phone on its side the rail stands beside the notch, and it
+               scrolls: Sign out and the theme were below the screen. */
+            nav.nav-rail { width: calc(3.5rem + env(safe-area-inset-left)); padding-left: env(safe-area-inset-left); padding-bottom: calc(0.75rem + env(safe-area-inset-bottom)); overflow-y: auto; scrollbar-width: none; }
+            nav.nav-rail > * { flex-shrink: 0; }
+            aside.contextual-panel { left: calc(3.5rem + env(safe-area-inset-left)); overflow-y: auto; }
         }
         /* Contextual panels: one per area, stacked in the same fixed slot.
            Hidden unless .panel-open, which only the JS hover handler sets. */
@@ -1044,6 +1092,12 @@
 {{/* navIconPlug — a plug: "Connect an assistant" (#1212), where a coding
      assistant gets its key. */}}
 {{define "navIconPlug"}}<svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 3v5m6-5v5M6 8h12v3a6 6 0 01-12 0V8zm6 9v4"/></svg>{{end}}
+{{/* accountEmails: the addresses a person's sign-in providers sent, each with
+     whether the provider verified it. A name proves nothing; a verified domain
+     tells an admin whose account it is (GitHub #1187). */}}
+{{define "accountEmails"}}{{$any := false}}{{range .}}{{if .Email}}{{$any = true}}
+                            <div class="text-xs text-gray-300 break-all">{{.Email}} {{if .EmailVerified}}<span class="text-emerald-700 dark:text-emerald-300">verified</span>{{else}}<span class="text-amber-700 dark:text-amber-300">not verified</span>{{end}} <span class="text-gray-500">by {{.Channel}}</span></div>{{end}}{{end}}{{if not $any}}
+                            <div class="text-xs text-gray-500">no email on record</div>{{end}}{{end}}
 {{define "navIconKey"}}<svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="4"/><path stroke-linecap="round" stroke-linejoin="round" d="M11 11l8 8m-3-3l2-2m-4 0l1.5 1.5"/></svg>{{end}}
 {{/* navIconUser — ONE person outline: "My account", your own identities.
      navIconUsers below is the same figure plus a second behind it, so the
@@ -1218,7 +1272,7 @@
 <aside data-panel="{{.Key}}" class="contextual-panel fixed inset-y-0 left-14 z-40 w-52 p-3 glass border-r" aria-label="{{.Label}} section">
     <div class="font-display text-xs uppercase tracking-wider text-gray-500 px-2 mb-2 mt-1">{{.Label}}</div>
     {{range .Dests}}
-    <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .Cap}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"
+    <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .CapPerPerson}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"
        {{if eq $.CurrentPage .Key}}aria-current="page"{{end}}>
         {{template "navIconResolve" .Icon}}<span>{{.Label}}</span>
     </a>
@@ -1300,7 +1354,7 @@
     <div id="nav-drawer-{{.Key}}" data-nav-drawer="{{.Key}}" class="hidden fixed inset-x-0 z-40 max-h-[60vh] overflow-y-auto glass menu-solid border-t p-3" aria-label="{{.Label}}">
         <div class="text-xs uppercase tracking-wide text-gray-500 px-2 mb-2">{{.Label}}</div>
         {{range .Dests}}
-        <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .Cap}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"{{if eq $.CurrentPage .Key}} aria-current="page"{{end}}>{{template "navIconResolve" .Icon}}<span>{{.Label}}</span></a>
+        <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .CapPerPerson}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"{{if eq $.CurrentPage .Key}} aria-current="page"{{end}}>{{template "navIconResolve" .Icon}}<span>{{.Label}}</span></a>
         {{end}}
     </div>
     {{end}}{{end}}
@@ -1311,7 +1365,7 @@
             <summary class="panel-item cursor-pointer{{if eq $activeArea .Key}} font-semibold{{end}}">{{template "navIconResolve" .Icon}}<span>{{.Label}}</span></summary>
             <div class="pl-4">
                 {{range .Dests}}
-                <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .Cap}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"{{if eq $.CurrentPage .Key}} aria-current="page"{{end}}>{{template "navIconResolve" .Icon}}<span>{{.Label}}</span></a>
+                <a href="{{.Href}}" {{if .AdminOnly}}data-admin-link {{end}}{{template "navOwnerAttr" (navOwner $area .)}}{{if .CapPerPerson}}data-cap="{{.Cap}}" {{end}}class="{{if and .AdminOnly (not (hasAdminFlag $))}}hidden {{end}}panel-item{{if eq $.CurrentPage .Key}} panel-item-active{{end}}"{{if eq $.CurrentPage .Key}} aria-current="page"{{end}}>{{template "navIconResolve" .Icon}}<span>{{.Label}}</span></a>
                 {{end}}
             </div>
         </details>
@@ -1379,47 +1433,62 @@
      marker shows a button whose POST harmlessly redirects, or a link
      whose target the admin gate 403s server-side. Inline-script
      precedent: themeToggle above. */}}
+{{if navOpenToAll}}<span hidden data-nav-open-to-all></span>{{end}}
 <script>
     (function () {
-        var m = /(?:^|;\s*)vornik_session_ui=(1|admin|owner)(?:;|$)/.exec(document.cookie);
-        if (!m) return;
-        document.querySelectorAll('[data-signout]').forEach(function (el) {
-            el.classList.remove('hidden');
-        });
-        if (m[1] === 'admin') {
-            document.querySelectorAll('[data-admin-link]').forEach(function (el) {
+        function applyMarker() {
+            var m = /(?:^|;\s*)vornik_session_ui=(1|admin|owner)(?:;|$)/.exec(document.cookie);
+            if (!m) return;
+            document.querySelectorAll('[data-signout]').forEach(function (el) {
                 el.classList.remove('hidden');
             });
-        }
-        // A managed instance's owner (GitHub #625 item 1): the Admin entries
-        // B3 grants, pointed at the page each opens; the rest of the area
-        // hidden. Decoration: every page still checks the session itself.
-        if (m[1] === 'owner') {
-            document.querySelectorAll('[data-owner-href]').forEach(function (el) {
-                el.classList.remove('hidden');
-                // Only a same-origin path ("/..." but not "//..." or "/\...",
-                // which browsers read as "//...") becomes the link (CodeQL
-                // js/xss-through-dom, 2026-12-06; the backslash 2026-12-17).
-                const ownerHref = el.getAttribute('data-owner-href') || '';
-                if (el.tagName === 'A' && ownerHref.charAt(0) === '/' && ownerHref.charAt(1) !== '/' && ownerHref.charAt(1) !== '\\') { el.setAttribute('href', ownerHref); }
-            });
-            document.querySelectorAll('[data-owner-hide]').forEach(function (el) {
-                el.classList.add('hidden');
-            });
-        }
-    })();
-    // Capability gate: hide [data-cap] nav items (e.g. Trading) when the
-    // login caps cookie is present and omits the capability. Fail-open —
-    // no cookie (old session / auth-off) leaves them visible.
-    (function () {
-        var c = /(?:^|;\s*)vornik_session_caps=([^;]*)/.exec(document.cookie);
-        if (!c) return;
-        var caps = c[1].split(',');
-        document.querySelectorAll('[data-cap]').forEach(function (el) {
-            if (caps.indexOf(el.getAttribute('data-cap')) === -1) {
-                el.classList.add('hidden');
+            if (m[1] === 'admin') {
+                document.querySelectorAll('[data-admin-link]').forEach(function (el) {
+                    el.classList.remove('hidden');
+                });
             }
-        });
+            // Community shows these to every caller, because one with an API key
+            // has no marker; a session with the role user has one (#1381).
+            if (m[1] === '1' && document.querySelectorAll('[data-nav-open-to-all]').length) {
+                document.querySelectorAll('[data-admin-link]').forEach(function (el) {
+                    el.classList.add('hidden');
+                });
+            }
+            // A managed instance's owner (GitHub #625 item 1): the Admin entries
+            // B3 grants, pointed at the page each opens; the rest of the area
+            // hidden. Decoration: every page still checks the session itself.
+            if (m[1] === 'owner') {
+                document.querySelectorAll('[data-owner-href]').forEach(function (el) {
+                    el.classList.remove('hidden');
+                    // Only a same-origin path ("/..." but not "//..." or "/\...",
+                    // which browsers read as "//...") becomes the link (CodeQL
+                    // js/xss-through-dom, 2026-12-06; the backslash 2026-12-17).
+                    const ownerHref = el.getAttribute('data-owner-href') || '';
+                    if (el.tagName === 'A' && ownerHref.charAt(0) === '/' && ownerHref.charAt(1) !== '/' && ownerHref.charAt(1) !== '\\') { el.setAttribute('href', ownerHref); }
+                });
+                document.querySelectorAll('[data-owner-hide]').forEach(function (el) {
+                    el.classList.add('hidden');
+                });
+            }
+        }
+        // Capability gate: hide [data-cap] nav items (e.g. Trading) when the
+        // login caps cookie is present and omits the capability. Fail-open —
+        // no cookie (old session / auth-off) leaves them visible.
+        function applyCaps() {
+            var c = /(?:^|;\s*)vornik_session_caps=([^;]*)/.exec(document.cookie);
+            if (!c) return;
+            var caps = c[1].split(',');
+            document.querySelectorAll('[data-cap]').forEach(function (el) {
+                if (caps.indexOf(el.getAttribute('data-cap')) === -1) {
+                    el.classList.add('hidden');
+                }
+            });
+        }
+        function apply() { applyMarker(); applyCaps(); }
+        // At once for the menu above, and again when the page below is there:
+        // its own admin links were never reached before (#1381).
+        apply();
+        if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', apply); }
     })();
 </script>
 {{template "commandPalette" .}}
@@ -1945,11 +2014,11 @@ scanner picks them up. Pass a dict:
      Credentials (/ui/credentials, GitHub #623, also for a managed instance's
      owner, who does not see the API keys tab). Call with a dict-free pipeline:
      {{template "keysAccessTabs" (keysAccessTab "keys" .IsAdmin)}}. */}}
-{{define "keysAccessTabs"}}
+{{define "keysAccessTabs"}}{{if credentialsPage}}
 <nav class="flex gap-1 border-b border-dark-700" aria-label="Keys and access" data-keys-access-tabs>
     {{if .ShowKeys}}<a href="/ui/admin/keys" class="px-3 py-1.5 text-sm rounded-t-md {{if eq .Active "keys"}}bg-dark-800 text-gray-100 border border-b-0 border-dark-700{{else}}text-gray-400 hover:text-gray-200{{end}}" {{if eq .Active "keys"}}aria-current="page"{{end}}>API keys</a>{{end}}
     <a href="/ui/credentials" class="px-3 py-1.5 text-sm rounded-t-md {{if eq .Active "credentials"}}bg-dark-800 text-gray-100 border border-b-0 border-dark-700{{else}}text-gray-400 hover:text-gray-200{{end}}" {{if eq .Active "credentials"}}aria-current="page"{{end}}>Credentials</a>
-</nav>
+</nav>{{end}}
 {{end}}
 
 {{/* barChart — the one bar chart (#757, design §12.2 E). Data: barChart
@@ -1968,3 +2037,9 @@ scanner picks them up. Pass a dict:
 {{end}}</svg>
 <p class="mt-2 text-sm text-gray-300">{{.Answer}}</p>{{end}}
 
+{{/* What the last action did: a taskNotice. */}}
+{{define "actionNotice"}}{{if .Text}}
+            <div id="action-notice" role="{{if .Bad}}alert{{else}}status{{end}}" class="bg-surface-800 border rounded-xl px-4 py-2 text-sm {{if .Bad}}border-amber-600/50 text-amber-700 dark:text-amber-300{{else}}border-surface-600/60 text-ink-200{{end}}">
+                {{.Text}}
+            </div>
+{{end}}{{end}}

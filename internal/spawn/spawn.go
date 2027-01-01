@@ -32,6 +32,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -288,7 +289,7 @@ var agentFlags = map[string]agentFlag{
 	"-v": {value: true}, "--workdir": {value: true}, "-w": {value: true}, "--tmpfs": {value: true},
 	"--entrypoint": {value: true}, "--user": {value: true}, "--cap-drop": {value: true},
 	"--network":      {value: true, allowed: set("none", "host")},
-	"--userns":       {value: true, allowed: set("host", "keep-id", "private")},
+	"--userns":       {value: true, valid: usernsValue},
 	"--security-opt": {value: true, allowed: set("no-new-privileges", "label=disable")},
 	"--pull":         {value: true, allowed: set("never")},
 	// GitHub #569 R7: the agent's read-only root turns podman's own tmpfs off
@@ -367,6 +368,7 @@ func PodmanAgent(ctx context.Context, podmanPath string, argv []string) (*Cmd, e
 		}
 		return nil, refuse(KindPodmanAgent, "image %q is not the pinned agent image", rest[0])
 	}
+	argv = append(append([]string{"run"}, rootKeepID(argv[1:1+at])...), rest...)
 	return newCmd(ctx, KindPodmanAgent, prog, argv), nil
 }
 
@@ -392,6 +394,9 @@ var controlVerbs = map[string]controlVerb{
 // pullFlags is `pull`'s whole grammar: quiet output only. No --authfile,
 // --creds, --tls-verify or registry override (spawn-law Correction 2026-10-12).
 var pullFlags = map[string]agentFlag{"--quiet": {}, "-q": {}}
+
+// imageID is a whole podman image id, never a name.
+var imageID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // PodmanControl accepts the daemon's podman verbs on its own containers and
 // the pinned image. The target's provenance is not checked here: container ids
@@ -434,6 +439,20 @@ func PodmanControl(ctx context.Context, podmanPath string, argv []string) (*Cmd,
 		rest := argv[1+at:]
 		if len(rest) != 1 || !IsPinnedAgentImage(rest[0]) {
 			return nil, refuse(KindPodmanControl, "pull only of the pinned agent image")
+		}
+		return newCmd(ctx, KindPodmanControl, prog, argv), nil
+	case "tag":
+		// GitHub #1291: the release's agent image becomes latest and the old
+		// one previous. No other image can be given the agent's name.
+		// The old one is named by id, because latest may move meanwhile.
+		const latest, previous = imageref.AgentRepo + ":latest", imageref.AgentRepo + ":previous"
+		if len(argv) != 3 {
+			return nil, refuse(KindPodmanControl, "tag needs a source and a name")
+		}
+		isLatest := strings.HasPrefix(argv[1], imageref.AgentRepo+"@sha256:") && argv[2] == latest
+		isPrevious := imageID.MatchString(argv[1]) && argv[2] == previous
+		if !isLatest && !isPrevious {
+			return nil, refuse(KindPodmanControl, "tag only of an agent digest as latest, or of an image id as previous")
 		}
 		return newCmd(ctx, KindPodmanControl, prog, argv), nil
 	}
@@ -529,9 +548,9 @@ func underRoot(dir string) bool {
 }
 
 // gitSubcommands are the ones the orchestration runs.
-var gitSubcommands = set("add", "branch", "cat-file", "checkout", "clean", "commit", "config",
+var gitSubcommands = set("add", "branch", "cat-file", "checkout", "clean", "commit", "commit-tree", "config",
 	"diff", "fetch", "format-patch", "init", "log", "ls-files", "merge", "push", "remote",
-	"reset", "rev-list", "rev-parse", "rm", "stash", "status", "update-ref", "worktree")
+	"reset", "rev-list", "rev-parse", "rm", "stash", "status", "update-ref", "worktree", "write-tree")
 
 // gitProgramOptions name a program git would run; refused everywhere.
 var gitProgramOptions = []string{"--upload-pack", "--receive-pack", "--exec", "--ext-diff", "--textconv", "--config-env"}
@@ -583,6 +602,12 @@ func gitWorkspace(ctx context.Context, dir string, dirs GitDirs, args []string) 
 		if len(rest) < 1 || rest[0] != "get-url" {
 			return nil, refuse(KindGitWorkspace, "remote may only get-url")
 		}
+	case "commit-tree":
+		// Exactly `<tree> -p <parent> -m <message>`: no -S, which names a
+		// signing key and starts gpg, and no -F (GitHub #1698).
+		if len(rest) != 5 || strings.HasPrefix(rest[0], "-") || rest[1] != "-p" || strings.HasPrefix(rest[2], "-") || rest[3] != "-m" {
+			return nil, refuse(KindGitWorkspace, "commit-tree takes only <tree> -p <parent> -m <message>")
+		}
 	case "stash":
 		// Only `stash create`: it writes objects and prints a commit id, and
 		// changes no ref, index entry or file (GitHub #484, the pre-work
@@ -614,10 +639,13 @@ func (c *Cmd) WithGitHTTPAuthHeader(header string) error {
 	if !workspace && !provenance {
 		return refuse(c.kind, "an HTTP auth header is only for a git push or fetch")
 	}
+	// After the pins of gitConfigPins, not over them: git reads only the first
+	// COUNT pairs, and of a variable set twice the last one (GitHub #1698).
+	n := len(nestedRepoPins)
 	c.c.Env = append(c.c.Env,
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.extraheader",
-		"GIT_CONFIG_VALUE_0="+header,
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+1),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.extraheader", n),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, header),
 		"GIT_TERMINAL_PROMPT=0",
 	)
 	return nil

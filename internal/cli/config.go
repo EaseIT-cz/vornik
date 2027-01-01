@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Config management CLI. Three commands:
@@ -134,7 +136,7 @@ func renderConfigProvenance(out io.Writer, view *configProvenanceView) error {
 				val = ""
 			}
 			if len(val) > 60 {
-				val = val[:57] + "..."
+				val = textutil.TruncateBytes(val, 57) + "..."
 			}
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", k, val, e.Origin, e.Source)
 		}

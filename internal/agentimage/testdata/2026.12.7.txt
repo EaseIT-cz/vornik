@@ -1,0 +1,3 @@
+1461b7e740b33e5a81166ddc782b3a28ec41ed266dc2fedf68a6326d91e1663e  vornik-agent@2026.12.7
+dc806d8eaca7fde4ffd70a01997faecc5bcbfd8174dc0e92661bd3e7cdf95ade  vornik-agent@2026.12.7/linux-amd64
+c6979e0c10812abcd6e0405e72786a395190a03c5b485c67fe8cbfcf82676c62  vornik-agent@2026.12.7/linux-arm64

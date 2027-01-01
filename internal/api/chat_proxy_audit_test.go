@@ -96,8 +96,8 @@ func TestRecordChatAPIAudit_NilResponse(t *testing.T) {
 	}
 }
 
-// TestRecordChatAPIAudit_InternalAgentSkipped — X-Vornik-Task-ID
-// header marks the caller as a workflow-step agent container.
+// TestRecordChatAPIAudit_InternalAgentSkipped — an
+// agent's key with a task header is a workflow-step agent container.
 // Those calls are already audited at step granularity; we skip
 // the chat-audit row to keep that surface focused on
 // conversational traffic.
@@ -119,7 +119,7 @@ func TestRecordChatAPIAudit_InternalAgentSkipped(t *testing.T) {
 		Message      chat.Message `json:"message"`
 		FinishReason string       `json:"finish_reason"`
 	}{})
-	s.recordChatAPIAudit(context.Background(), r, time.Now(), "m", nil, resp, 0)
+	s.recordChatAPIAudit(context.Background(), asAgent(r), time.Now(), "m", nil, resp, 0)
 	if got := len(repo.snapshot()); got != 0 {
 		t.Errorf("internal agent call should be skipped; got %d row(s)", got)
 	}
@@ -127,7 +127,7 @@ func TestRecordChatAPIAudit_InternalAgentSkipped(t *testing.T) {
 	// X-Vornik-Execution-ID is the alternate signal — same skip.
 	r2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	r2.Header.Set("X-Vornik-Execution-ID", "exec_x")
-	s.recordChatAPIAudit(context.Background(), r2, time.Now(), "m", nil, resp, 0)
+	s.recordChatAPIAudit(context.Background(), asAgent(r2), time.Now(), "m", nil, resp, 0)
 	if got := len(repo.snapshot()); got != 0 {
 		t.Errorf("X-Vornik-Execution-ID should also skip; got %d row(s)", got)
 	}

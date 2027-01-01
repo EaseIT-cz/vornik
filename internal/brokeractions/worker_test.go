@@ -31,6 +31,7 @@ type fakeRepo struct {
 	getErr    error
 	finishErr error
 	claimErr  error
+	claimed   bool // claimErr comes with a claim that was made
 	expired   int64
 }
 
@@ -38,6 +39,10 @@ func (f *fakeRepo) ClaimForExecution(_ context.Context, id string, _ time.Time) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.claimErr != nil {
+		if a := f.rows[id]; f.claimed && a != nil {
+			a.Status = persistence.BrokerActionExecuting
+			return true, f.claimErr
+		}
 		return false, f.claimErr
 	}
 	a := f.rows[id]
@@ -464,6 +469,23 @@ func TestExecute_RefusalsAreReportedByReason(t *testing.T) {
 				t.Fatalf("a hash mismatch must say possible tampering: %q", buf.String())
 			}
 		})
+	}
+}
+
+// TestExecute_ClaimNotOnDisk1349: a claim that was made but may not be on disk
+// sends nothing, and the log does not promise a retry (GitHub #1349).
+func TestExecute_ClaimNotOnDisk1349(t *testing.T) {
+	repo := &fakeRepo{rows: map[string]*persistence.BrokerAction{"act-1": approvedRow(t, `{}`)}, claimErr: errors.New("fsync failed"), claimed: true}
+	caller := &fakeCaller{}
+	w := newWorker(repo, caller)
+	var buf bytes.Buffer
+	w.cfg.Logger = zerolog.New(&buf)
+	w.Execute(context.Background(), "act-1")
+	if len(caller.calls) != 0 || repo.rows["act-1"].Status != persistence.BrokerActionExecuting {
+		t.Fatalf("calls = %v, status = %s; want none sent and the row executing", caller.calls, repo.rows["act-1"].Status)
+	}
+	if out := buf.String(); !strings.Contains(out, `"level":"error"`) || strings.Contains(out, "retries") {
+		t.Fatalf("want an error that promises no retry, got %q", out)
 	}
 }
 

@@ -130,7 +130,10 @@ func PersistAttachments(ctx context.Context, deps persistAttachmentDeps, atts []
 	// .../email-inbound/<projectID>/<projectID>/email-inbound/<msg-id>/
 	// shape that operators saw on artifact paths through 2026-05-21.
 	subdir := safeMessageDir(deps.MessageID)
-	dir := filepath.Join(deps.StoreDir, subdir)
+	dir, err := safepath.JoinUnder(deps.StoreDir, subdir)
+	if err != nil {
+		return nil, fmt.Errorf("email: attachment store: %w", err)
+	}
 	// The store root may be a fixed name under the temp dir; it must be a
 	// directory only the daemon's user controls (#461).
 	if err := safepath.EnsurePrivateDir(deps.StoreDir); err != nil {
@@ -261,9 +264,14 @@ func safeMessageDir(messageID string) string {
 			b.WriteByte('-')
 		}
 	}
+	out := b.String()
+	// GitHub #1647: "." and ".." name the store root and the folder above it,
+	// and "..." a hidden folder. A name of only dots and dashes says nothing.
+	if strings.Trim(out, "-.") == "" {
+		return "unknown"
+	}
 	// Cap length to avoid blowing past OS path limits on pathological
 	// Message-IDs (RFC sets no upper bound).
-	out := b.String()
 	if len(out) > 120 {
 		// Keep first 100 chars + 8-char content hash suffix so the
 		// truncated form stays unique-ish across same-prefix IDs.

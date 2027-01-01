@@ -130,31 +130,3 @@ func TestFindActiveDescendant_NilSafe(t *testing.T) {
 	assert.Equal(t, "", bot.findActiveDescendant(""),
 		"empty parentID must return empty")
 }
-
-// TestIsTerminalTaskStatus pins the predicate against every
-// known status — a future addition needs an explicit decision
-// in this test rather than slipping through.
-func TestIsTerminalTaskStatus(t *testing.T) {
-	terminal := []persistence.TaskStatus{
-		persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled,
-	}
-	for _, s := range terminal {
-		if !isTerminalTaskStatus(s) {
-			t.Errorf("%q must be terminal", s)
-		}
-	}
-	nonTerminal := []persistence.TaskStatus{
-		persistence.TaskStatusPending,
-		persistence.TaskStatusQueued,
-		persistence.TaskStatusLeased,
-		persistence.TaskStatusRunning,
-		persistence.TaskStatusWaitingForChildren,
-	}
-	for _, s := range nonTerminal {
-		if isTerminalTaskStatus(s) {
-			t.Errorf("%q must NOT be terminal", s)
-		}
-	}
-}

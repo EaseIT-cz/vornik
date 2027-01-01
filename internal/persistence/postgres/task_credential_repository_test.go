@@ -20,14 +20,14 @@ func TestTaskCredentialRepository_Upsert(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_credentials")).
 		WithArgs(
 			sqlmock.AnyArg(), // id defaulted
-			"task-x", "exec-1", "mcp__pagedrop__pagedrop_publish",
+			"task-x", "exec-1", "mcp__pages__pages_publish",
 			"viewing password", "pw-1", "https://v/p/1",
 			sqlmock.AnyArg(), // created_at defaulted
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	cred := &persistence.TaskCredential{
-		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pagedrop__pagedrop_publish",
+		TaskID: "task-x", ExecutionID: "exec-1", Tool: "mcp__pages__pages_publish",
 		Label: "viewing password", Value: "pw-1", ArtifactURL: "https://v/p/1",
 	}
 	if err := repo.Upsert(context.Background(), cred); err != nil {
@@ -53,7 +53,7 @@ func TestTaskCredentialRepository_ListByTaskLatestExecution(t *testing.T) {
 
 	now := time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
 	rows := sqlmock.NewRows([]string{"id", "task_id", "execution_id", "tool", "label", "value", "artifact_url", "created_at"}).
-		AddRow("taskcred-1", "task-x", "exec-2", "mcp__pagedrop__pagedrop_publish", "viewing password", "pw-2", "https://v/p/2", now)
+		AddRow("taskcred-1", "task-x", "exec-2", "mcp__pages__pages_publish", "viewing password", "pw-2", "https://v/p/2", now)
 	mock.ExpectQuery(regexp.QuoteMeta("FROM task_credentials")).
 		WithArgs("task-x").
 		WillReturnRows(rows)

@@ -66,7 +66,7 @@ func TestChatCompletions_MethodNotAllowed(t *testing.T) {
 	s := &Server{logger: zerolog.Nop()}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat/completions", nil)
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 }
 
@@ -75,7 +75,7 @@ func TestChatCompletions_NoProviderReturns503(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "CHAT_NOT_CONFIGURED")
 }
@@ -85,7 +85,7 @@ func TestChatCompletions_InvalidJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader("{not json"))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "INVALID_JSON")
 }
@@ -95,7 +95,7 @@ func TestChatCompletions_EmptyMessages(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"model":"m","messages":[]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "EMPTY_MESSAGES")
 }
@@ -132,7 +132,7 @@ func TestChatCompletions_ForwardsToProvider(t *testing.T) {
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(body))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	// Messages + tools delivered to the provider untouched.
@@ -178,7 +178,7 @@ func TestChatCompletions_StampsPromptCacheKeyFromProjectRole(t *testing.T) {
 	req.Header.Set("X-Vornik-Project-ID", "assistant")
 	req.Header.Set("X-Vornik-Role", "researcher")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	require.NotNil(t, stub.lastCtx)
@@ -196,7 +196,7 @@ func TestChatCompletions_NoPromptCacheKeyWithoutRole(t *testing.T) {
 		strings.NewReader(`{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("X-Vornik-Project-ID", "assistant")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	require.NotNil(t, stub.lastCtx)
@@ -216,7 +216,7 @@ func TestChatCompletions_NoPromptCacheKeyWhenCachingDisabled(t *testing.T) {
 	req.Header.Set("X-Vornik-Project-ID", "assistant")
 	req.Header.Set("X-Vornik-Role", "researcher")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	require.NotNil(t, stub.lastCtx)
@@ -238,7 +238,7 @@ func TestChatCompletions_MalformedRoleDropped(t *testing.T) {
 		req.Header.Set("X-Vornik-Project-ID", "assistant")
 		req.Header.Set("X-Vornik-Role", role)
 		w := httptest.NewRecorder()
-		s.ChatCompletions(w, req)
+		s.ChatCompletions(w, asModelCaller(req))
 
 		require.Equal(t, http.StatusOK, w.Code, "role=%q body: %s", role, w.Body.String())
 		require.NotNil(t, stub.lastCtx)
@@ -264,7 +264,7 @@ func TestChatCompletions_FillsInModelFromProviderWhenBlank(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	var resp chat.ChatResponse
@@ -279,7 +279,7 @@ func TestChatCompletions_ProviderError502(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusBadGateway, w.Code)
 	assert.Contains(t, w.Body.String(), "PROVIDER_ERROR")
 	// Sanitized envelope (2026-05-29 fix): provider error
@@ -303,7 +303,7 @@ func TestChatCompletions_RouteOverflow503(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "ROUTE_OVERFLOW")
@@ -317,7 +317,7 @@ func TestChatCompletions_NilProviderResponse502(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusBadGateway, w.Code)
 	assert.Contains(t, w.Body.String(), "PROVIDER_ERROR")
@@ -349,7 +349,7 @@ func TestChatCompletions_PerRequestModelOverride(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	// The proxy fills Model from the cloned provider's Model(), which
@@ -385,7 +385,7 @@ func TestChatCompletions_NonOverridableProviderIgnoresRequestModel(t *testing.T)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"model":"whatever","messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	var resp chat.ChatResponse
@@ -486,7 +486,7 @@ func TestChatCompletions_DoesNotMutateTaskStatusViaQueueHooks(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 			strings.NewReader(`{"messages":[{"role":"user","content":"first"}]}`))
 		w := httptest.NewRecorder()
-		s.ChatCompletions(w, req)
+		s.ChatCompletions(w, asModelCaller(req))
 		close(firstDone)
 	}()
 
@@ -503,7 +503,7 @@ func TestChatCompletions_DoesNotMutateTaskStatusViaQueueHooks(t *testing.T) {
 		req.Header.Set("X-Vornik-Task-ID", "task-2")
 		req.Header.Set("X-Vornik-Execution-ID", "exec-2")
 		w := httptest.NewRecorder()
-		s.ChatCompletions(w, req)
+		s.ChatCompletions(w, asModelCaller(req))
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		close(secondDone)
 	}()
@@ -537,7 +537,7 @@ func TestChatCompletions_BodyTooLarge(t *testing.T) {
 	s := &Server{logger: zerolog.Nop(), chatProvider: &stubProvider{}}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", bytes.NewReader(over))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
 	assert.Contains(t, w.Body.String(), "BODY_TOO_LARGE")
 }
@@ -572,7 +572,7 @@ func TestChatCompletions_RejectsCrossProjectTaskID(t *testing.T) {
 	req = req.WithContext(context.WithValue(req.Context(), projectIDKey, []string{"project-a"}))
 
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 	assert.False(t, updateCalled, "task UpdateStatus must not run on cross-project request")
@@ -605,7 +605,7 @@ func TestChatCompletions_RejectsCrossProjectExecutionID(t *testing.T) {
 	req = req.WithContext(context.WithValue(req.Context(), projectIDKey, []string{"project-a"}))
 
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 	assert.False(t, updateCalled, "execution UpdateStatus must not run on cross-project request")
@@ -731,7 +731,7 @@ func TestChatCompletions_ModelUnhealthy503(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions",
 		strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "MODEL_UNHEALTHY")
@@ -752,7 +752,7 @@ func TestChatCompletions_TaskTrafficIsNeverBestEffort(t *testing.T) {
 	req.Header.Set("X-Vornik-Project-ID", "assistant")
 	req.Header.Set("X-Vornik-Role", "coder")
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	require.NotNil(t, stub.lastCtx)

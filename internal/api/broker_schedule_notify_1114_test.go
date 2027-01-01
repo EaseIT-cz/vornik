@@ -185,3 +185,13 @@ func TestFireScheduledBroker1150_RefusalLogsTheHostOnly(t *testing.T) {
 	require.NotContains(t, buf.String(), "QUERYSECRET")
 	require.NotContains(t, buf.String(), "PATHSECRET")
 }
+
+// GitHub #1705: a schedule approved before 2027.1.0 may send its credential
+// over http. The run still pushes, without the bearer; only an address of the
+// operator's own network (the case above) keeps it.
+func TestFireScheduledBroker1705_NoBearerOverHTTP(t *testing.T) {
+	push := &memPushConfigs1114{}
+	c := fireNotify1114(t, scheduledNotifyRegistry(t, "http://ha.example.org/x", true), push, mapSecrets1114{"hermes/HA_PUSH": "tok-123"})
+	require.NotNil(t, c)
+	require.Empty(t, c.Token)
+}

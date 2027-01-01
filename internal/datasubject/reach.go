@@ -57,15 +57,17 @@ type Reach struct {
 // reachUntraced are the linkable tables no call can be traced from.
 var reachUntraced = []string{
 	string(TableKnowledgeEntities), string(TableChannelSessions),
-	string(TableOperatorProfile), string(TableUserIdentities),
+	string(TableOperatorProfile), string(TableUserIdentities), string(TableUsers),
 }
 
 const reachBasis = "Each listed recipient received at least one LLM call whose prompt could hold one of " +
 	"the subject's linked rows: a chat turn itself, any call of a task holding a linked row, any call of " +
 	"an execution that retrieved a linked memory, and any call in the project made outside a task. The " +
-	"list is an upper bound, as routed when each call was recorded. A provider that served a call through " +
-	"another provider on failure is listed under the first, so that case can be missing. Calls made " +
-	"before recipients were recorded are counted by model under not_recorded."
+	"list is an upper bound, as routed when each call was recorded. A call recorded before version " +
+	"2027.1.0 names the provider its model name routed to; a different one that served it can be missing. " +
+	"A provider whose call failed is not listed, although it may have received the prompt: only the " +
+	"provider that answered has a row. " +
+	"Calls made before recipients were recorded are counted by model under not_recorded."
 
 const privateNote = "private address: confirm whether a third party operates it"
 

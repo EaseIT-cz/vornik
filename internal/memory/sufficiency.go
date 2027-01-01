@@ -59,14 +59,18 @@ func (s *Searcher) RecallSufficient(
 	// scores. Setting it here (not on the interactive callers) is what scopes
 	// the rerank latency to context assembly.
 	opts.Rerank = true
+	opts.reranked = &rerankMemo{}
 	// Each round reports what it DID through its own observation bag, because
 	// the absolute floor is meaningless on a round whose rerank degraded
 	// (memory-benchmark-harness design, correction 2026-09-26).
-	attempted := false
+	attempted, fused := false, false
 	run := func(o SearchOptions) ([]SearchResult, bool, error) {
 		obs := &RetrievalObservation{}
 		// Same query string every round → embedding cache hit.
 		res, err := s.RecallWithContext(WithRetrievalObservation(ctx, obs), projectID, query, o, reqCtx)
+		if o.widenRound == 0 {
+			fused = obs.Fused // an unreranked answer is always the first round's
+		}
 		attempted = attempted || obs.RerankAttempted
 		return res, obs.Reranked, err
 	}
@@ -74,6 +78,7 @@ func (s *Searcher) RecallSufficient(
 	if outer := RetrievalObservationFromContext(ctx); outer != nil {
 		outer.RerankAttempted = outer.RerankAttempted || attempted
 		outer.Reranked = reranked
+		outer.Fused = fused
 	}
 	return res, err
 }
@@ -130,6 +135,7 @@ func sufficiencyLoop(
 // path honours repo_scope and strict_scope").
 func widenOptions(base SearchOptions, round int) SearchOptions {
 	o := base
+	o.widenRound = round
 	if o.Limit <= 0 {
 		o.Limit = 10
 	}

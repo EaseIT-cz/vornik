@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -27,6 +28,9 @@ const GitHubActionsIssuer = "https://token.actions.githubusercontent.com"
 
 // oidcClockSkew bounds nbf and iat, as OpenIDProvider does for iat.
 const oidcClockSkew = time.Minute
+
+// jwksFetchHold is the least time between two JWKS fetches (design 27 §7).
+const jwksFetchHold = 30 * time.Second
 
 // OIDCTrustStore is the slice of persistence.CompanionOIDCTrustRepository the
 // backend reads.
@@ -58,7 +62,7 @@ type OIDCTrustBackend struct {
 }
 
 // NewOIDCTrustBackend builds the backend. go-oidc's key set caches keys and
-// refetches on an unknown kid.
+// refetches on an unknown kid, at most once per jwksFetchHold.
 func NewOIDCTrustBackend(cfg OIDCTrustConfig) *OIDCTrustBackend {
 	if cfg.Issuer == "" {
 		cfg.Issuer = GitHubActionsIssuer
@@ -69,11 +73,12 @@ func NewOIDCTrustBackend(cfg OIDCTrustConfig) *OIDCTrustBackend {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	ctx := context.Background()
+	client := http.Client{Timeout: 10 * time.Second}
 	if cfg.HTTPClient != nil {
-		ctx = gooidc.ClientContext(ctx, cfg.HTTPClient)
+		client = *cfg.HTTPClient
 	}
-	keys := gooidc.NewRemoteKeySet(ctx, cfg.JWKSURL)
+	client.Transport = &heldTransport{base: client.Transport, now: cfg.Now}
+	keys := gooidc.NewRemoteKeySet(gooidc.ClientContext(context.Background(), &client), cfg.JWKSURL)
 	v := gooidc.NewVerifier(cfg.Issuer, keys, &gooidc.Config{
 		SkipClientIDCheck:    true, // the audience is checked below, exactly
 		SupportedSigningAlgs: []string{gooidc.RS256},
@@ -82,8 +87,41 @@ func NewOIDCTrustBackend(cfg OIDCTrustConfig) *OIDCTrustBackend {
 	return &OIDCTrustBackend{cfg: cfg, verifier: v}
 }
 
+// heldTransport sends at most one request per jwksFetchHold, whatever the last
+// one's outcome. go-oidc fetches again for every token no cached key verifies,
+// so without it a caller with no credential decides how often the daemon
+// fetches (design 27 §7). A held fetch is an error: the token is refused and
+// go-oidc keeps the keys it has.
+type heldTransport struct {
+	base http.RoundTripper
+	now  func() time.Time
+
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (t *heldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.mu.Lock()
+	now := t.now()
+	if !t.last.IsZero() && now.Sub(t.last) < jwksFetchHold {
+		t.mu.Unlock()
+		return nil, fmt.Errorf("the last JWKS fetch was under %s ago, not fetching again yet", jwksFetchHold)
+	}
+	t.last = now
+	t.mu.Unlock()
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r)
+}
+
 // Name returns the audit-trail identifier.
 func (b *OIDCTrustBackend) Name() string { return "oidc-trust" }
+
+// ExtraCompanionOIDCTrust names, on an identity a CI job's token
+// authenticated, the trust that matched (GitHub #1742).
+const ExtraCompanionOIDCTrust = "companion_oidc_trust"
 
 // githubClaims are the claims a trust matches (design 27 §1).
 type githubClaims struct {
@@ -158,6 +196,7 @@ func (b *OIDCTrustBackend) Authenticate(ctx context.Context, cred Credential) (*
 	if err != nil {
 		return nil, b.refuse("key_refused", err)
 	}
+	id.Extra[ExtraCompanionOIDCTrust] = match.ID
 	go func(trustID string, at time.Time) {
 		_ = b.cfg.Trusts.TouchOIDCTrust(context.Background(), trustID, at)
 	}(match.ID, now)

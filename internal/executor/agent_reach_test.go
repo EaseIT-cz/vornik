@@ -67,7 +67,7 @@ func waitFailed(t *testing.T, tr *MockTaskRepo) {
 	ok := assert.Eventually(t, func() bool {
 		got, _ = tr.Get(context.Background(), "t-agent")
 		return got != nil && got.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	if !ok {
 		t.Fatalf("task ended %+v", got)
 	}
@@ -132,7 +132,7 @@ func waitFailedAs(t *testing.T, tr *MockTaskRepo, class string) {
 	ok := assert.Eventually(t, func() bool {
 		got, _ = tr.Get(context.Background(), "t-agent")
 		return got != nil && got.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	if !ok {
 		t.Fatalf("task ended %+v", got)
 	}

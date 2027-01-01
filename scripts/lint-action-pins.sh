@@ -35,6 +35,13 @@ if [[ ! -d $github_dir ]]; then
   echo "lint-action-pins: FAIL — no $github_dir to check (examined 0 uses: references)" >&2
   exit 1
 fi
+# The workflows of the public repository live in templates here and were never
+# read (GitHub #1733). The public tree has no such folder. A test that names its
+# own .github tree names its own templates too.
+dirs=("$github_dir")
+templates_dir="${VORNIK_CE_TEMPLATES_DIR-}"
+[[ -n ${VORNIK_GITHUB_DIR:-} ]] || templates_dir="${templates_dir:-scripts/public-ce-templates}"
+[[ -n $templates_dir && -d $templates_dir ]] && dirs+=("$templates_dir")
 
 violations=0
 examined=0
@@ -42,9 +49,10 @@ declare -A files_seen=()
 hits="$(mktemp)" || exit 2
 trap 'rm -f "$hits"' EXIT
 # grep exits 1 for "no match" (examined 0, caught below) and 2 for an error.
-grep -rnE --include='*.yml' --include='*.yaml' '^[[:space:]]*-?[[:space:]]*uses:' "$github_dir" >"$hits"
+# codeql-config.yml: its `uses:` names a query suite, not an action.
+grep -rnE --include='*.yml' --include='*.yaml' --exclude='codeql-config.yml' '^[[:space:]]*-?[[:space:]]*uses:' "${dirs[@]}" >"$hits"
 if [[ $? -gt 1 ]]; then
-  echo "lint-action-pins: FAIL — grep could not read $github_dir" >&2
+  echo "lint-action-pins: FAIL — grep could not read ${dirs[*]}" >&2
   exit 2
 fi
 

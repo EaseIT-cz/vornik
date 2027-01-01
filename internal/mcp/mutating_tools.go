@@ -29,7 +29,7 @@ type ToolAnnotations struct {
 	DestructiveHint *bool `json:"destructiveHint,omitempty"`
 }
 
-// readVerbs is an ALLOWLIST of leading verbs that mark a tool as read-only.
+// readVerbs is an ALLOWLIST of the verbs that can mark a tool as read-only.
 //
 // Deliberately an allowlist rather than a denylist of mutating verbs. A denylist
 // fails open on the verb nobody anticipated — and the verb nobody anticipated is
@@ -37,10 +37,43 @@ type ToolAnnotations struct {
 // introduces. So an unrecognised name is classified MUTATING and has to be
 // declared explicitly. The cost is a line of config for an oddly-named read
 // tool; the alternative cost is silently exposing a destructive one.
-var readVerbs = map[string]struct{}{
-	"get": {}, "list": {}, "read": {}, "search": {}, "find": {}, "fetch": {},
-	"query": {}, "describe": {}, "show": {}, "view": {}, "count": {},
-	"export": {}, "download": {}, "lookup": {}, "check": {}, "resolve": {},
+//
+// "export" and "resolve" are not here: export_and_share, resolve_incident.
+var readVerbs = wordSet("get list read search find fetch query describe show view count " +
+	"download lookup check")
+
+// writeWords make a name a write wherever they stand, whatever read verb the
+// name also holds (GitHub #1256: delete_search_index, execute_query,
+// mark_as_read, create_view). They only ever turn a read into a write, so a
+// word missing here never makes a tool a read that readVerbs would not.
+// "and", "or" and "then" are here because they join a second action to the
+// first (search_and_replace), and that one may be a word nobody listed.
+var writeWords = wordSet("abort activate add append apply approve attach authorize ban buy cancel " +
+	"checkin checkout clear clone confirm create deactivate del delete deny destroy detach disable dismiss " +
+	"drop duplicate edit enable enroll erase escalate exec execute flush hide insert install invoke join kill mark modify mutate " +
+	"mute notify overwrite pause perform provision publish purge put rebuild refresh register reindex reject " +
+	"remove rename reorder replace rerun resolve revoke rotate sell send submit subscribe suspend terminate " +
+	"toggle truncate unarchive uninstall unlink unlock unmute unsubscribe update upsert void wipe write " +
+	"and or then")
+
+// writeOrNoun are write verbs that are also common nouns. nounRead says where
+// in a name they are what is read; anywhere else they make it a write.
+var writeOrNoun = wordSet("accept archive assign backup block book branch call change charge close comment " +
+	"commit copy deploy deposit draft export fork grant import invite label leave link lock merge move open order patch " +
+	"pay pin post process pull purchase push record release reply request reserve reset restart restore resume " +
+	"run save schedule set share sign start stop store sync tag trade transfer trash trigger upload")
+
+// maxVerbPosition is how many words of a name may be the read verb: up to two
+// words may name the service before it (google_drive_search).
+const maxVerbPosition = 3
+
+// wordSet is the set of the words in a space-separated list.
+func wordSet(words string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, w := range strings.Fields(words) {
+		out[w] = struct{}{}
+	}
+	return out
 }
 
 // hostPathParams are input-parameter names that mean "a path on OUR filesystem".
@@ -80,7 +113,8 @@ const maxSchemaDepth = 12
 //     itself, and a contradiction reads destructive.
 //  3. **readOnlyHint.** Authoritative where present; the server knows its own
 //     semantics better than a verb table does.
-//  4. **The name.** Anything not recognisably a read verb is treated as mutating.
+//  4. **The name.** Anything not recognisably a read is treated as mutating
+//     (mutatingByName).
 func (t Tool) IsMutating() bool {
 	mutating, _ := t.classify()
 	return mutating
@@ -204,14 +238,74 @@ func (t Tool) classify() (mutating, overrodeName bool) {
 	return byName, false
 }
 
-// mutatingByName applies the read-verb allowlist to every word in the name.
+// mutatingByName judges the name alone. It is a read only when a read verb is
+// among its first three words and no word says it writes (GitHub #1256).
+// Everything else is a write.
 func (t Tool) mutatingByName() bool {
-	for _, seg := range nameSegments(t.Name) {
-		if _, ok := readVerbs[seg]; ok {
-			return false
+	words := nameSegments(t.Name)
+	verb := -1
+	for i := 0; i < len(words) && i < maxVerbPosition && verb < 0; i++ {
+		if _, ok := readVerbs[words[i]]; ok {
+			verb = i
 		}
 	}
-	return true
+	if verb < 0 || verbWrites(words[verb:]) {
+		return true
+	}
+	for i, w := range words {
+		if _, ok := writeWords[w]; ok {
+			return true
+		}
+		if _, ok := writeOrNoun[w]; ok && !nounRead(words, verb, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// verbWrites reports a read verb that may write because of the word after
+// it: check_in and check_out are actions, and a query with no object, or one
+// on a database, takes any SQL.
+func verbWrites(words []string) bool {
+	next := ""
+	if len(words) > 1 {
+		next = words[1]
+	}
+	switch words[0] {
+	case "check":
+		return next == "in" || next == "out" || next == "off"
+	case "query":
+		switch next {
+		case "", "sql", "db", "database", "postgres", "raw", "run":
+			return true
+		}
+	}
+	return false
+}
+
+// endsAsAction are the writeOrNoun words that, away from the read verb, read
+// as a second action even after get or list: get_issue_close,
+// get_backup_restore, list_backup_start.
+var endsAsAction = wordSet("archive close reset restart restore resume start stop")
+
+// nounRead reports that the writeOrNoun word at i is what is read:
+//   - directly after the read verb (get_post), or "request" after "pull" or
+//     "merge" there;
+//   - anywhere after get or list (get_issue_comment, get_workflow_run), and
+//     before a get that ends the name (order_get), unless it endsAsAction.
+//
+// search, find, fetch and the rest stay strict: search_flights_book.
+func nounRead(words []string, verb, i int) bool {
+	if i == verb+1 || i == verb+2 && words[i] == "request" && (words[i-1] == "pull" || words[i-1] == "merge") {
+		return true
+	}
+	if _, ok := endsAsAction[words[i]]; ok {
+		return false
+	}
+	if i < verb {
+		return words[verb] == "get" && verb == len(words)-1
+	}
+	return words[verb] == "get" || words[verb] == "list"
 }
 
 // nameSegments splits a tool name into lower-case words.

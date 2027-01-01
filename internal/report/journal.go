@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Journal tail
@@ -93,8 +95,8 @@ func JournalTail(ctx context.Context) Check {
 		hits = hits[len(hits)-maxCheckItems:]
 	}
 	for i, h := range hits {
-		if len(h) > maxCheckItemBytes {
-			hits[i] = h[:maxCheckItemBytes] + "…"
+		if len(h) > maxJournalLineBytes {
+			hits[i] = textutil.TruncateBytes(h, maxJournalLineBytes) + "…"
 		}
 	}
 	return Check{

@@ -152,3 +152,28 @@ func TestSkillsRouter_ReachesBothVerbs(t *testing.T) {
 		t.Error("the router stopped reaching POST /global")
 	}
 }
+
+// GitHub #1542: a key of one project read every project's id, workflow and
+// verdict from the rollup of a skill they share.
+func TestSkillRatingRollup_ShowsOnlyTheCallersProjects(t *testing.T) {
+	srv := NewServer(WithRatingRollupRepository(&stubArmRepo{rows: []persistence.SkillRatingArms{
+		rollupArms("mine", "digest", 100, 20, 18, 100, 20, 18),
+		rollupArms("theirs", "payroll", 100, 20, 4, 100, 20, 18),
+	}}))
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/skills/s/rating-rollup", nil)
+	ctx := context.WithValue(r.Context(), authEnabledKey, true)
+	ctx = context.WithValue(ctx, projectIDKey, []string{"mine"})
+	rec := httptest.NewRecorder()
+	srv.SkillRatingRollup(rec, r.WithContext(ctx), "s")
+
+	var out SkillRatingRollupResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	if len(out.Contexts) != 1 || out.Contexts[0].ProjectID != "mine" {
+		t.Fatalf("contexts = %+v, want the caller's project only", out.Contexts)
+	}
+	if out.Summary == "low_lift" {
+		t.Error("the summary tells the verdict of another project")
+	}
+}

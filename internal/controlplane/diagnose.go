@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Diagnose-from-logs (LLD 2026-07-08-control-plane-diagnose-design v2, review
@@ -95,6 +96,9 @@ type DiagnoseConfigChange struct {
 	Swarm string `json:"swarm,omitempty"` // swarm_role_model + swarm_role_env
 	Role  string `json:"role,omitempty"`
 	Model string `json:"model,omitempty"`
+	// MaxTokens is swarm_role_max_tokens' value: the repair chat's, never the
+	// diagnoser's.
+	MaxTokens int `json:"max_tokens,omitempty"`
 
 	Key   string `json:"key,omitempty"`   // swarm_role_env (runtime.envVars key)
 	Value string `json:"value,omitempty"` // swarm_role_env
@@ -285,7 +289,7 @@ func (d *Diagnoser) maybeFileProposal(ctx context.Context, b *DiagnoseBundle, v 
 			if rc.BlastRadius != "" {
 				p.BlastRadius = rc.BlastRadius
 			}
-			if merged, merr := mergeChangeEvidence(string(evidence), rc); merr == nil {
+			if merged, merr := MergeChangeEvidence(string(evidence), rc); merr == nil {
 				p.Evidence = merged
 			} else {
 				p.ApplyTarget, p.ApplyContent, p.Diff, p.LiveApply = "", "", "", false
@@ -363,5 +367,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return textutil.TruncateBytes(s, n) + "…"
 }

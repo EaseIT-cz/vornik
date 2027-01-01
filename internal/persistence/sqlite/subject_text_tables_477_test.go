@@ -22,9 +22,9 @@ type sqliteTextTables struct{ db *sqlite.DB }
 
 func sqliteTS(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
-func (s sqliteTextTables) SeedChatTurn(ctx context.Context, id, projectID, userMessage, response string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_audit_log (id, ts, project_id, user_message, response)
-		VALUES (?, ?, ?, ?, ?)`, id, sqliteTS(at), projectID, userMessage, response)
+func (s sqliteTextTables) SeedChatTurn(ctx context.Context, id, projectID, userMessage, response, toolCalls string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_audit_log (id, ts, project_id, user_message, response, tool_calls_json)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, sqliteTS(at), projectID, userMessage, response, toolCalls)
 	return err
 }
 

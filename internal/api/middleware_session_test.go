@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 )
 
 // stubSessionBackend is a fake auth.Backend standing in for the real
@@ -157,6 +158,7 @@ func TestSessionBackend_CSRFGate(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-a/tasks", nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "good"})
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("good"))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -577,11 +579,30 @@ func TestCSRFGate_CoversEveryIdentityMutationByName(t *testing.T) {
 			req = httptest.NewRequest(http.MethodPost, path, nil)
 			req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "good"})
 			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("good"))
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
 				t.Errorf("same-origin POST status = %d, want 200", rec.Code)
 			}
 		})
+	}
+}
+
+// GitHub #1499 reported that /ui/setup answers JSON without a sign-in. It does
+// so only for a caller that does not ask for a page (curl), as every page does;
+// a browser gets the sign-in page.
+func TestSessionBackend_SetupRedirectsABrowser_1499(t *testing.T) {
+	h := AuthMiddleware(sessionCfg(&stubSessionBackend{token: "good"}))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("handler should not be reached")
+	}))
+	for accept, want := range map[string]int{"text/html,application/xhtml+xml": http.StatusFound, "*/*": http.StatusUnauthorized} {
+		req := httptest.NewRequest(http.MethodGet, "/ui/setup", nil)
+		req.Header.Set("Accept", accept)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Accept %q: status %d, want %d", accept, rec.Code, want)
+		}
 	}
 }

@@ -5,11 +5,12 @@ description: "Use when you are investigating, fixing or changing code in a repos
 
 In this harness the memory tools are `vornik_recall` and `vornik_remember`.
 They search and store the whole project's memory, without a repository scope,
-so `design_record` counts project-wide. There is no `delegate` or
-`memory_correct` on a memory key: the user reviews an as-built record (rule
-6), a reviewed record that is too large for `vornik_remember` is ingested by
-the user with a Vornik client, and a wrong fact is reported to the user to
-correct.
+so `design_record` counts project-wide. Where these rules say `delegate`, use
+`vornik_companion_delegate` with a file list; it starts a code review or a
+memory ingest when the memory key allows them. Without it, the user reviews an
+as-built record (rule 6) and ingests one that is too large for
+`vornik_remember` with a Vornik client. There is no `memory_correct`: report a
+wrong fact to the user to correct.
 
 <!-- vornik-dev-guidance:start -->
 # Developing with project memory

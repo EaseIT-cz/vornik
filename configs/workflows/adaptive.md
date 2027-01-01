@@ -2,7 +2,7 @@
 workflowId: "adaptive"
 displayName: "Adaptive Workflow Router"
 description: "Routes a task to one of the project's configured candidate workflows by asking the lead to classify the task, then delegates the real work to a child task running the picked workflow."
-version: "3.2"
+version: "3.3"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 entrypoint: "route"
@@ -28,7 +28,7 @@ steps:
 terminals:
   delegated:
     status: "COMPLETED"
-    message: "Adaptive routing complete; child task running selected workflow"
+    message: "The routing step finished. When it picked a workflow, a child task did the work and holds the result."
   failed:
     status: "FAILED"
     message: "Adaptive routing failed"

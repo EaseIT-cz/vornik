@@ -390,15 +390,6 @@ func WithWebWriteTokenStore(s *WebWriteTokenStore) AgentOption {
 	return func(a *Agent) { a.webWriteTokenStore = s }
 }
 
-// WithWebWriteApprovalHook wires the seam that moves a pending web-write
-// action's owning task to AWAITING_APPROVAL and routes the approval
-// capability back to the owning agent run (LLD Components.5 / Task 10).
-// nil leaves preview persisting the pending row without auto-parking a
-// task (TODO-logged) — no fake transition.
-func WithWebWriteApprovalHook(h WebWriteApprovalHook) AgentOption {
-	return func(a *Agent) { a.webApprovalHook = h }
-}
-
 // WithWebWritePendingNotifier wires the operator alert sent when a preview
 // stores a pending web-write (supervised web-write design, Components.4:
 // notify-only, never an approval path). It must not block.

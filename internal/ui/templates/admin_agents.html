@@ -46,7 +46,7 @@
             {{if .Pending}}
             <section class="glass rounded-xl border border-amber-700/40 p-4 text-sm">
                 <h2 class="text-sm font-semibold text-gray-200 mb-2">Waiting for approval on a phone</h2>
-                <ul class="space-y-1">{{range .Pending}}<li>{{.Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
+                <ul class="space-y-1">{{range .Pending}}<li>{{shown .Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
             </section>
             {{end}}
 
@@ -68,15 +68,15 @@
                 </div>
                 <div class="grid gap-3 sm:grid-cols-3">
                     <div>
-                        <h3 class="text-xs uppercase tracking-wider text-gray-500 mb-1">Workflows</h3>
+                        <h3 class="text-xs font-semibold text-gray-500 mb-1">Workflows</h3>
                         {{if .Workflows}}<ul class="space-y-0.5">{{range .Workflows}}<li><span class="font-mono">{{.Name}}</span> <span class="text-xs text-gray-500">{{.Status}}</span>{{if .Detail}}<div class="text-xs text-gray-500">{{.Detail}}</div>{{end}}</li>{{end}}</ul>{{else}}<p class="text-xs text-gray-500">none</p>{{end}}
                     </div>
                     <div>
-                        <h3 class="text-xs uppercase tracking-wider text-gray-500 mb-1">Connections</h3>
+                        <h3 class="text-xs font-semibold text-gray-500 mb-1">Connections</h3>
                         {{if .Integrations}}<ul class="space-y-0.5">{{range .Integrations}}<li><span class="font-mono">{{.Name}}</span> <span class="text-xs text-gray-500">{{.Status}}</span>{{if .Detail}}<div class="text-xs text-gray-500 break-all">{{.Detail}}</div>{{end}}{{if .Checked}}<div class="text-xs text-gray-500">{{.Checked}}</div>{{end}}</li>{{end}}</ul>{{else}}<p class="text-xs text-gray-500">none</p>{{end}}
                     </div>
                     <div>
-                        <h3 class="text-xs uppercase tracking-wider text-gray-500 mb-1">Credentials</h3>
+                        <h3 class="text-xs font-semibold text-gray-500 mb-1">Credentials</h3>
                         {{if .Credentials}}<ul class="space-y-0.5">{{range .Credentials}}<li><span class="font-mono">{{.Name}}</span> <span class="text-xs text-gray-500">{{.Status}}</span></li>{{end}}</ul>{{else}}<p class="text-xs text-gray-500">none</p>{{end}}
                     </div>
                 </div>
@@ -86,13 +86,13 @@
             {{if .Failed}}
             <section class="glass rounded-xl border border-rose-700/40 p-4 text-sm">
                 <h2 class="text-sm font-semibold text-gray-200 mb-2">Failed</h2>
-                <ul class="space-y-1">{{range .Failed}}<li>{{.Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
+                <ul class="space-y-1">{{range .Failed}}<li>{{shown .Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
             </section>
             {{end}}
             {{if .Expired}}
             <section class="glass rounded-xl border border-dark-700 p-4 text-sm">
                 <h2 class="text-sm font-semibold text-gray-200 mb-2">Expired without an answer</h2>
-                <ul class="space-y-1">{{range .Expired}}<li>{{.Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
+                <ul class="space-y-1">{{range .Expired}}<li>{{shown .Sentence}} <span class="text-xs text-gray-500">{{.When}}</span></li>{{end}}</ul>
             </section>
             {{end}}
 

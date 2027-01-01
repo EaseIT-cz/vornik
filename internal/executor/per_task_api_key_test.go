@@ -13,18 +13,12 @@ import (
 	"vornik.io/vornik/internal/registry"
 )
 
-// stubAPIKeyMinter is a test double for APIKeyMinter. It optionally
-// implements warmProjectKeyMinter (Finding B1(b)) when projectKey is set.
+// stubAPIKeyMinter is a test double for APIKeyMinter.
 type stubAPIKeyMinter struct {
-	mintKey    string
-	mintErr    error
-	revoked    []string
-	revokeErr  error
-	projectKey string
-	projectErr error
-	// projectMintCalls records (projectID, role) tuples passed to
-	// MintProjectScopedKey so warm-path tests can assert scoping.
-	projectMintCalls [][2]string
+	mintKey   string
+	mintErr   error
+	revoked   []string
+	revokeErr error
 }
 
 func (s *stubAPIKeyMinter) MintTaskKey(_ context.Context, _, _ string) (string, error) {
@@ -37,85 +31,9 @@ func (s *stubAPIKeyMinter) RevokeTaskKey(_ context.Context, taskID string) error
 	s.revoked = append(s.revoked, taskID)
 	return nil
 }
-func (s *stubAPIKeyMinter) MintProjectScopedKey(_ context.Context, projectID, role string) (string, error) {
-	s.projectMintCalls = append(s.projectMintCalls, [2]string{projectID, role})
-	return s.projectKey, s.projectErr
-}
 
-// Compile-time guard: stubAPIKeyMinter must satisfy APIKeyMinter and the
-// optional warm-path interface.
+// Compile-time guard: stubAPIKeyMinter must satisfy APIKeyMinter.
 var _ APIKeyMinter = (*stubAPIKeyMinter)(nil)
-var _ warmProjectKeyMinter = (*stubAPIKeyMinter)(nil)
-
-// TestInjectWarmProjectKey_ScopedKeyReplacesStatic — Finding B1(b).
-// Warm-pool containers previously ran on the UNSCOPED static agent key
-// (container.go ~1297 logged a warning). Pools are keyed per
-// (project, role, image), so a project-scoped key closes the
-// cross-project escalation. injectWarmProjectKey must mint a key scoped
-// to the pool's project and overwrite BOTH VORNIK_API_KEY and
-// VORNIK_LLM_API_KEY in the warm roleEnv.
-func TestInjectWarmProjectKey_ScopedKeyReplacesStatic(t *testing.T) {
-	minter := &stubAPIKeyMinter{projectKey: "sk-vornik-projwarm.warmsecret"}
-	e := &Executor{apiKeyMinter: minter, logger: zerolog.Nop()}
-
-	roleEnv := map[string]string{
-		"VORNIK_API_KEY":     "73721891-unscoped-all-access",
-		"VORNIK_LLM_API_KEY": "73721891-unscoped-all-access",
-	}
-
-	ok, err := e.injectWarmProjectKey(context.Background(), "projwarm", "coder", roleEnv)
-
-	require.NoError(t, err)
-	assert.True(t, ok, "warm project key injection must report success when minted")
-	assert.Equal(t, "sk-vornik-projwarm.warmsecret", roleEnv["VORNIK_API_KEY"],
-		"warm VORNIK_API_KEY must be the project-scoped key, not the static all-access key")
-	assert.Equal(t, "sk-vornik-projwarm.warmsecret", roleEnv["VORNIK_LLM_API_KEY"],
-		"warm VORNIK_LLM_API_KEY must be the project-scoped key, not the static all-access key")
-	require.Len(t, minter.projectMintCalls, 1)
-	assert.Equal(t, [2]string{"projwarm", "coder"}, minter.projectMintCalls[0],
-		"minted key must be scoped to the pool's (project, role)")
-}
-
-// TestInjectWarmProjectKey_MintFailureRefuses — audit 2026-10-12: GitHub
-// #352 (TZ-1). A failed project-key mint used to leave the static key in the
-// warm roleEnv ("availability beats key freshness"), and that static key falls
-// back to chat.api_key, the upstream provider credential. With a minter wired,
-// a warm container must never start on it: the mint failure is an error and
-// both key variables are blanked.
-func TestInjectWarmProjectKey_MintFailureRefuses(t *testing.T) {
-	minter := &stubAPIKeyMinter{projectErr: errors.New("db down")}
-	e := &Executor{apiKeyMinter: minter, logger: zerolog.Nop()}
-	roleEnv := map[string]string{"VORNIK_API_KEY": "static", "VORNIK_LLM_API_KEY": "sk-upstream"}
-
-	ok, err := e.injectWarmProjectKey(context.Background(), "projwarm", "coder", roleEnv)
-
-	assert.False(t, ok)
-	require.Error(t, err, "a warm mint failure must refuse the start")
-	assertNoAgentCredential(t, roleEnv)
-	assertCredentialError(t, err)
-}
-
-// TestInjectWarmProjectKey_NonProjectMinterRefuses — audit 2026-10-12 (#352):
-// a wired minter that cannot mint a project-scoped key used to leave the
-// static key in place. It now refuses the warm start.
-func TestInjectWarmProjectKey_NonProjectMinterRefuses(t *testing.T) {
-	e := &Executor{apiKeyMinter: &taskOnlyMinter{}, logger: zerolog.Nop()}
-	roleEnv := map[string]string{"VORNIK_API_KEY": "static"}
-
-	ok, err := e.injectWarmProjectKey(context.Background(), "projwarm", "coder", roleEnv)
-
-	assert.False(t, ok)
-	require.Error(t, err)
-	assertNoAgentCredential(t, roleEnv)
-}
-
-// taskOnlyMinter implements APIKeyMinter but NOT warmProjectKeyMinter.
-type taskOnlyMinter struct{}
-
-func (taskOnlyMinter) MintTaskKey(_ context.Context, _, _ string) (string, error) { return "x", nil }
-func (taskOnlyMinter) RevokeTaskKey(_ context.Context, _ string) error            { return nil }
-
-var _ APIKeyMinter = taskOnlyMinter{}
 
 // TestInjectPerTaskKey_OverridesVORNIK_API_KEY — when the minter is wired
 // and the task has a non-empty ProjectID, injectPerTaskKey must overwrite
@@ -324,31 +242,20 @@ func TestMintAndRevoke_StartContainerFailureStillRevokes(t *testing.T) {
 	assert.Equal(t, task.ID, minter.revoked[0])
 }
 
-// TestWarmPoolStaticKeyWarnOnce_DeduplicatesPerProjectRole — the warm-pool
-// warn dedup fires at most once per (project, role) key within a process.
-// Uses shouldWarnWarmStaticKey (the production function backed by the
-// package-level warmPoolStaticKeyWarnOnce map) so the test exercises the
-// real code path, not a local re-implementation.
-//
-// Unique project/role strings are used per sub-case to avoid cross-test
-// contamination from the persistent package-level map.
-func TestWarmPoolStaticKeyWarnOnce_DeduplicatesPerProjectRole(t *testing.T) {
-	// The dedup map is package-level and persists for the process lifetime,
-	// so clear this test's keys up front — otherwise a second pass under
-	// `go test -count>1` sees them already stored and the first-call
-	// assertions fail. Key format is projectID + "/" + roleName.
-	warmPoolStaticKeyWarnOnce.Delete("proj-dedup-A/role-alpha")
-	warmPoolStaticKeyWarnOnce.Delete("proj-dedup-A/role-beta")
+// GitHub #1433: the scans know a Vornik key, and an agent still gets its own
+// whole; the same key in the agent's result is masked.
+func TestInjectPerTaskKey_KeyIsWholeAndMaskedInTheResult_1433(t *testing.T) {
+	const key = "sk-vornik-ops.Ab3-Cd5_Ef7Gh9Ij1Kl3Mn5Op7Qr9StU" // made up
+	e := newTestExecutorWithSecrets(t, nil)
+	e.apiKeyMinter = &stubAPIKeyMinter{mintKey: key}
+	env := map[string]string{}
+	_, err := e.injectPerTaskKey(context.Background(), "ops", "task-1", env)
+	require.NoError(t, err)
+	assert.Equal(t, key, env["VORNIK_API_KEY"])
+	assert.Equal(t, key, env["VORNIK_LLM_API_KEY"])
 
-	// First call for the project/role-a pair must return true (should warn).
-	first := shouldWarnWarmStaticKey("proj-dedup-A", "role-alpha")
-	assert.True(t, first, "first call for proj-dedup-A/role-alpha must return true")
-
-	// Duplicate call for the identical pair must return false (already warned).
-	second := shouldWarnWarmStaticKey("proj-dedup-A", "role-alpha")
-	assert.False(t, second, "second call for proj-dedup-A/role-alpha must return false (dedup)")
-
-	// A different role for the same project must be independent — must warn.
-	differentRole := shouldWarnWarmStaticKey("proj-dedup-A", "role-beta")
-	assert.True(t, differentRole, "first call for proj-dedup-A/role-beta must return true (different role)")
+	out, err := e.scanResultForSecrets(context.Background(), &persistence.Task{ID: "t1"}, &persistence.Execution{ID: "e1"}, "step",
+		[]byte(`{"message":"env:\nVORNIK=`+key+`","status":"COMPLETED"}`))
+	require.NoError(t, err)
+	assert.Equal(t, `{"message":"env:\nVORNIK=[REDACTED:vornik_api_key]","status":"COMPLETED"}`, string(out))
 }

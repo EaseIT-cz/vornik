@@ -51,7 +51,8 @@ func TestRollbacker_E2E_AppliesThenRestores(t *testing.T) {
 		ID:             proposalID,
 		WorkflowID:     workflowID,
 		Status:         persistence.WorkflowProposalStatusPending,
-		ProposalYAML:   "---\nworkflowId: research\nversion: 2.0.0\n---\nnew body\n",
+		ProposalYAML:   itWorkflow(workflowID, "version: 2.0.0"),
+		BaseHash:       itWorkflowHash(t, workflowID, "baseline"),
 		Motivation:     "tighten step3",
 		EvidenceRunIDs: []string{"r-1", "r-2", "r-3"},
 		Confidence:     0.8,
@@ -80,7 +81,7 @@ func TestRollbacker_E2E_AppliesThenRestores(t *testing.T) {
 	for _, p := range []string{sourcePath, deployedPath} {
 		b, err := os.ReadFile(p)
 		require.NoError(t, err)
-		require.Equal(t, "baseline", string(b), "rollback should restore the pre-apply file in %s", p)
+		require.Equal(t, itWorkflow(workflowID, "baseline"), string(b), "rollback should restore the pre-apply file in %s", p)
 	}
 	require.Equal(t, headBefore, headOf(t, sourceDir), "neither apply nor rollback may commit")
 
@@ -125,7 +126,7 @@ func TestRollbacker_E2E_RefusesARowAppliedBeforeS3(t *testing.T) {
 	require.Equal(t, persistence.WorkflowProposalStatusApplied, row.Status)
 	b, err := os.ReadFile(filepath.Join(deployedDir, "workflows", workflowID+".md"))
 	require.NoError(t, err)
-	require.Equal(t, "baseline", string(b), "a refused rollback writes nothing")
+	require.Equal(t, itWorkflow(workflowID, "baseline"), string(b), "a refused rollback writes nothing")
 }
 
 func TestRollbacker_E2E_NotApplied(t *testing.T) {
@@ -155,4 +156,39 @@ func TestRollbacker_E2E_NotApplied(t *testing.T) {
 	_, err := rollbacker.Rollback(ctx, proposalID, "operator-x")
 	require.Error(t, err)
 	require.ErrorIs(t, err, workflowapply.ErrProposalNotApplied)
+}
+
+// A regressed row is rolled back on PostgreSQL too (#1491): the UPDATE used to
+// match applied rows only.
+func TestRollbacker_E2E_RegressedRow(t *testing.T) {
+	db := connectDB(t)
+	defer db.Close()
+	repo := postgres.NewWorkflowProposalRepository(db)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	workflowID, proposalID := "research-rb-reg-"+suffix, "wpr-rb-reg-"+suffix
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM workflow_proposals WHERE workflow_id = $1`, workflowID)
+	})
+	sourceDir, deployedDir := setupSourceRepoForWorkflow(t, workflowID)
+	writer := &itWorkflowWriter{sourceDir: sourceDir, deployedDir: deployedDir}
+	ctx := context.Background()
+	require.NoError(t, repo.Insert(ctx, &persistence.WorkflowProposal{
+		ID: proposalID, WorkflowID: workflowID, Status: persistence.WorkflowProposalStatusPending,
+		ProposalYAML: itWorkflow(workflowID, "new"), BaseHash: itWorkflowHash(t, workflowID, "baseline"),
+		Motivation: "m", EvidenceRunIDs: []string{"r-1"}, Confidence: 0.7,
+		ArchitectModel: "m", CreatedAt: time.Now().UTC(),
+	}))
+	require.NoError(t, repo.Decide(ctx, proposalID, persistence.WorkflowProposalStatusApproved, "operator-x", "ok"))
+	_, err := workflowapply.NewApplier(repo, writer, &stubReloader{}, workflowapply.ApplierConfig{}).Apply(ctx, proposalID, "operator-x")
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE workflow_proposals SET status = 'regressed' WHERE id = $1`, proposalID)
+	require.NoError(t, err)
+
+	got, err := workflowapply.NewRollbacker(repo, writer, &stubReloader{}, workflowapply.RollbackerConfig{}).Rollback(ctx, proposalID, "operator-y")
+	require.NoError(t, err)
+	require.Equal(t, persistence.WorkflowProposalStatusRolledBack, got.Status)
+	b, err := os.ReadFile(filepath.Join(deployedDir, "workflows", workflowID+".md"))
+	require.NoError(t, err)
+	require.Equal(t, itWorkflow(workflowID, "baseline"), string(b))
 }

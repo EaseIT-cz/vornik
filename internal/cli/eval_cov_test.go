@@ -98,6 +98,31 @@ func TestRunEval_AllPassNoWaitScoreboard(t *testing.T) {
 	}
 }
 
+// A closed task has ended too. --wait asked for it until the time limit (#1614).
+func TestRunEval_WaitEndsOnAClosedTask_1614(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := "CLOSED"
+		if r.Method == http.MethodPost {
+			status = "QUEUED"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"taskId": "t-1", "id": "t-1", "status": status})
+	}))
+	defer srv.Close()
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	evalCov_reset()
+	t.Cleanup(evalCov_reset)
+	evalWait, evalTimeout = true, 0
+	evalFile = evalCov_writeSuite(t, evalSuite{
+		ProjectID: "family",
+		Cases:     []evalCase{{Name: "c1", Prompt: "p", Expect: EvalExpectation{Outcome: "CLOSED"}}},
+	})
+	out, err := captureStdoutFunc(t, func() error { return runEval(evalRunCmd, []string{"sw"}) })
+	if err != nil || !strings.Contains(out, "1/1 passed") {
+		t.Fatalf("runEval: %v\n%s", err, out)
+	}
+}
+
 func TestRunEval_AllPassJSON(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

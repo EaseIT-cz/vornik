@@ -156,7 +156,7 @@ func (s *slackSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 	}
 
 	if len(history) == 0 && s.persister != nil {
-		if persisted, _, found, err := s.persister.Load(ctx, msg.SessionID); err == nil && found && len(persisted) > 0 {
+		if persisted, found, err := s.persister.LoadFor(ctx, msg.SessionID, s.projectID); err == nil && found && len(persisted) > 0 {
 			history, _ = s.boundedHistory(persisted)
 			s.mu.Lock()
 			if current := s.history[msg.SessionID]; len(current) > 0 {
@@ -192,6 +192,8 @@ func (s *slackSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 	sess := dispatcher.Session{
 		History:       history,
 		ActiveProject: s.projectID,
+		// One channel is one project: nothing said here reaches another.
+		AllowedProjects: onlyProject(s.projectID),
 	}
 	if s.channel != nil {
 		sess.FileSender = slackFileSender{channel: s.channel, sessionID: msg.SessionID, disclosure: s.disclosure}
@@ -208,7 +210,6 @@ func (s *slackSessionStore) Load(ctx context.Context, msg conversation.ChannelMe
 		return sess, nil
 	}
 	sess.AvailableProjects = s.registry.ListProjects()
-	sess.AllowedProjects = []string{s.projectID}
 
 	if leadPrompt, _ := dispatcher.ResolveLeadPrompt(s.registry, s.projectID); leadPrompt != "" {
 		swarm := s.registry.GetSwarm(project.SwarmID)
@@ -245,7 +246,7 @@ func (s *slackSessionStore) threadDigestBlock(ctx context.Context, sessionID str
 	var siblings []sessionstore.SiblingSession
 	if s.persister != nil {
 		var err error
-		siblings, err = s.persister.ListByPrefix(ctx, prefix, maxDigestThreads*3)
+		siblings, err = s.persister.ListByPrefix(ctx, s.projectID, prefix, maxDigestThreads*3)
 		if err != nil {
 			return ""
 		}
@@ -356,7 +357,7 @@ func (s *slackSessionStore) ReadThread(ctx context.Context, sessionID string) ([
 		return nil, nil
 	}
 
-	history, _, found, err := s.persister.Load(ctx, sessionID)
+	history, found, err := s.persister.LoadFor(ctx, sessionID, s.projectID)
 	if err != nil || !found {
 		return nil, err
 	}

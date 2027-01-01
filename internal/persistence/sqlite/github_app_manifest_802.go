@@ -70,5 +70,5 @@ func (r *GitHubAppManifestStateRepository) ConsumeManifestState(ctx context.Cont
 	if err != nil {
 		return "", false, err
 	}
-	return apiBase, true, nil
+	return apiBase, true, flushCommits(ctx, r.db)
 }

@@ -69,9 +69,16 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 	if len(brokerProps) == 0 && len(wf.Proposes) == 0 {
 		return nil
 	}
-	arts, err := e.taskOutputArtifacts(ctx, task.ID)
-	if err != nil {
+	var arts []*persistence.Artifact
+	if err := e.recordFinished(ctx, func() (err error) {
+		arts, err = e.taskOutputArtifacts(ctx, task.ID)
+		return err
+	}); err != nil {
 		return &brokerActionStoreError{err: fmt.Errorf("list artifacts: %w", err)}
+	}
+	// An upsert on (task, action), so it may be repeated.
+	stage := func(row *persistence.BrokerAction) error {
+		return e.recordFinished(ctx, func() error { _, err := e.brokerActions.Stage(ctx, row); return err })
 	}
 	now := time.Now().UTC()
 	// Top-level daemon-tool proposals (#965): a batch stages a row per item.
@@ -81,7 +88,7 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 			return &brokerActionStoreError{err: err}
 		}
 		for _, row := range rows {
-			if _, err := e.brokerActions.Stage(ctx, row); err != nil {
+			if err := stage(row); err != nil {
 				return &brokerActionStoreError{err: fmt.Errorf("stage %s: %w", row.ActionKind, err)}
 			}
 		}
@@ -91,7 +98,7 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 		if err != nil {
 			return &brokerActionStoreError{err: err}
 		}
-		if _, err := e.brokerActions.Stage(ctx, row); err != nil {
+		if err := stage(row); err != nil {
 			return &brokerActionStoreError{err: fmt.Errorf("stage %s: %w", prop.Action, err)}
 		}
 	}

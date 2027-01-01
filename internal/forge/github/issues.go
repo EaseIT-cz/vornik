@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,9 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/forge"
 	ghapp "vornik.io/vornik/internal/github"
 )
@@ -29,6 +26,9 @@ type issueJSON struct {
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
+	Assignees []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
 	Labels      []ghLabel       `json:"labels"`
 	CreatedAt   string          `json:"created_at"`
 	UpdatedAt   string          `json:"updated_at"`
@@ -39,6 +39,10 @@ type issueJSON struct {
 
 func (v issueJSON) neutral() forge.Issue {
 	out := forge.Issue{Number: v.Number, State: v.State, Author: v.User.Login, Labels: labelNames(v.Labels), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, ClosedAt: v.ClosedAt, CommentCount: v.Comments}
+	out.Assignees = make([]string, 0, len(v.Assignees))
+	for _, a := range v.Assignees {
+		out.Assignees = append(out.Assignees, a.Login)
+	}
 	var clipped bool
 	out.Title, out.Truncated = forge.ClipIssueText(v.Title)
 	out.Body, clipped = forge.ClipIssueText(v.Body)
@@ -46,6 +50,10 @@ func (v issueJSON) neutral() forge.Issue {
 	return out
 }
 func (p *Provider) issueREST(ctx context.Context, method, path string, payload any, out any) (http.Header, error) {
+	return p.callJSON(ctx, method, p.apiBaseURL+path, payload, out)
+}
+
+func (p *Provider) callJSON(ctx context.Context, method, address string, payload any, out any) (http.Header, error) {
 	tok, err := p.token(ctx)
 	if err != nil {
 		return nil, err
@@ -57,7 +65,7 @@ func (p *Provider) issueREST(ctx context.Context, method, path string, payload a
 			return nil, err
 		}
 	}
-	req, err := p.newReq(ctx, method, p.apiBaseURL+path, body, tok)
+	req, err := p.newReq(ctx, method, address, body, tok)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +118,9 @@ func (p *Provider) ListIssues(ctx context.Context, repo string, f forge.IssueFil
 	if f.Sort != "" {
 		q.Set("sort", f.Sort) // GitHub #1046
 	}
+	if f.Unassigned {
+		q.Set("assignee", "none")
+	}
 	if f.Direction != "" {
 		q.Set("direction", f.Direction)
 	}
@@ -140,7 +151,7 @@ func (p *Provider) ListIssues(ctx context.Context, repo string, f forge.IssueFil
 		if f.Page < forge.MaxIssuePages {
 			out.NextPage = f.Page + 1
 		} else {
-			out.Truncated = true
+			out.Truncated, out.PageLimitReached = true, true
 		}
 	}
 	return out, nil
@@ -214,7 +225,7 @@ func (p *Provider) GetIssue(ctx context.Context, repo string, number int) (forge
 	return out, nil
 }
 
-// ListLabels scans at most ten label pages.
+// ListLabels scans at most forge.MaxIssuePages label pages.
 func (p *Provider) ListLabels(ctx context.Context, repo string) (forge.LabelList, error) {
 	out := forge.LabelList{Labels: []forge.Label{}}
 	if err := forge.ValidateIssueRepo(repo); err != nil {
@@ -283,8 +294,9 @@ func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s fo
 	if _, err := issuePath(repo, number); err != nil {
 		return err
 	}
-	if s.DuplicateOf < 1 || s.DuplicateOf == number || strings.TrimSpace(s.Explanation) == "" || len(s.Explanation) > forge.MaxIssueTextBytes || !utf8.ValidString(s.Explanation) {
-		return fmt.Errorf("forge: invalid duplicate explanation/reference")
+	marker, body, err := forge.DuplicateComment(repo, number, s)
+	if err != nil {
+		return err
 	}
 	p.issueMu.Lock()
 	defer p.issueMu.Unlock()
@@ -295,15 +307,6 @@ func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s fo
 	if _, err = p.getIssue(ctx, repo, s.DuplicateOf); err != nil {
 		return err
 	}
-	marker := fmt.Sprintf("<!-- vornik-duplicate:%x -->", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", strings.ToLower(repo), number, s.DuplicateOf))))
-	// Art 50 (GitHub #342): the explanation is agent-authored, so the comment
-	// carries the publication notice like every other forge publication. The
-	// marker leads the body, so the idempotency check is unaffected.
-	notice := s.Notice
-	if notice.Text == "" {
-		notice = (*aidisclosure.Service)(nil).PublicationNotice()
-	}
-	body := aidisclosure.WithFooter(marker+"\nDuplicate of #"+strconv.Itoa(s.DuplicateOf)+".\n\n"+s.Explanation+"\n\nAutomated triage by Vornik.", notice)
 	return p.commentOnceAndClose(ctx, repo, number, issue, marker, body, "not_planned", "duplicate", "duplicate reference")
 }
 

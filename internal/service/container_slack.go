@@ -2,7 +2,7 @@ package service
 
 import (
 	"fmt"
-	"os"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -30,12 +30,11 @@ import (
 // ID so an inbound from project A can't accidentally invoke create_task
 // against project B.
 //
-// Returned errors are operator-facing — empty signing-secret env var,
-// duplicate team_id across projects, surface as daemon-boot failures
-// so the misconfig is loud at startup rather than at the first
-// delivery. A failure on one project's channel aborts the entire
-// build so the operator sees the misconfig immediately; mirrors
-// buildEmailChannels' posture.
+// A project whose channel cannot be built (an empty secret, a bad value) is
+// left out, and the error is a channelFaults that names it: the other
+// channels are returned beside it (GitHub #1605). Two projects of one team
+// with one signing secret are both left out, because the mux could not say
+// whose an event is.
 //
 // Multi-workspace deployments wire one project per workspace and one
 // channel per project. The slack.Channel implementation itself
@@ -47,37 +46,40 @@ func buildSlackChannels(projects []*registry.Project, vp slack.VoiceProviders, l
 	var (
 		channels []*slack.Channel
 		picked   []*registry.Project
+		faults   channelFaults
 	)
 	// Several projects may share a team, one Slack app each (GitHub #1084):
 	// the registry keeps their channel allowlists disjoint; here, where the
 	// secrets are read, one app (one signing secret) may serve one project
 	// only, since the mux routes a shared team's events by signature.
-	type seenApp struct{ project, secret string }
-	seenTeams := make(map[string][]seenApp)
+	type app struct{ team, secret string }
+	appOf := func(p *registry.Project) app {
+		return app{strings.TrimSpace(p.Slack.TeamID), secretstore.Value(p.Slack.SigningSecretEnv)}
+	}
+	byApp := make(map[app][]string)
+	for _, p := range projects {
+		if p.Slack.Enabled() {
+			byApp[appOf(p)] = append(byApp[appOf(p)], p.ID)
+		}
+	}
 	for _, p := range projects {
 		if !p.Slack.Enabled() {
 			continue
 		}
-		team := strings.TrimSpace(p.Slack.TeamID)
-		secret := secretstore.Value(p.Slack.SigningSecretEnv)
-		for _, other := range seenTeams[team] {
-			if secret != "" && secret == other.secret {
-				return nil, nil, fmt.Errorf("project %q slack: team_id %q is also served by project %q with the same signing secret: one Slack app can serve one project",
-					p.ID, p.Slack.TeamID, other.project)
-			}
+		if a := appOf(p); a.secret != "" && len(byApp[a]) > 1 {
+			faults = append(faults, channelFault{"slack", p, fmt.Errorf("project %q slack: projects %s have team_id %q with the same signing secret: one Slack app can serve one project",
+				p.ID, strings.Join(byApp[a], ", "), a.team)})
+			continue
 		}
 		ch, err := buildSlackChannelForProject(p, vp, logger)
 		if err != nil {
-			return nil, nil, err
+			faults = append(faults, channelFault{"slack", p, err})
+			continue
 		}
-		seenTeams[team] = append(seenTeams[team], seenApp{project: p.ID, secret: secret})
 		channels = append(channels, ch)
 		picked = append(picked, p)
 	}
-	if len(channels) == 0 {
-		return nil, nil, nil
-	}
-	return channels, picked, nil
+	return channels, picked, faults.orNil()
 }
 
 // buildSlackChannelForProject is the per-project constructor
@@ -93,12 +95,12 @@ func buildSlackChannelForProject(p *registry.Project, vp slack.VoiceProviders, l
 	// #494, integrations-hub-design "Amendment 2026-10-21 (#494)"): it was
 	// http.DefaultClient, and the channel also downloads file URLs a Slack
 	// event names. Slack's API and file hosts are public, so no allowlist
-	// entry applies. Timeout 0, as before: each request's context bounds it.
+	// entry applies.
 	// Tests inject via the channel's Config seam directly
 	// (buildSlackChannelForProject is bypassed by tests that need a stub
 	// Slack API server).
 	cfg.Logger = channelLogger(logger, "slack", p.ID)
-	cfg.HTTPClient = dialguard.DialGuard{}.HTTPClient(0)
+	cfg.HTTPClient = channelHTTPClient(dialguard.DialGuard{}, channelAnswerTimeout)
 	// Voice round-trip: the channel adapter is nil-safe per
 	// direction, so a nil STT/TTS just keeps the pre-voice text-only
 	// path active for that direction.
@@ -110,6 +112,21 @@ func buildSlackChannelForProject(p *registry.Project, vp slack.VoiceProviders, l
 		return nil, fmt.Errorf("project %q slack: %w", p.ID, err)
 	}
 	return ch, nil
+}
+
+// A silent Slack or GitHub server must not hold a send for ever; a caller's
+// context need not have a deadline (GitHub #1264). channelAnswerTimeout is how
+// long it may take to answer once it has the request; channelHTTPTimeout ends
+// the whole request and leaves a 50 MiB file time on a slow line.
+const (
+	channelAnswerTimeout = 60 * time.Second
+	channelHTTPTimeout   = 10 * time.Minute
+)
+
+func channelHTTPClient(guard dialguard.DialGuard, answer time.Duration) *http.Client {
+	c := guard.HTTPClient(channelHTTPTimeout)
+	c.Transport.(*http.Transport).ResponseHeaderTimeout = answer
+	return c
 }
 
 // resolveSlackConfig translates a registry.ProjectSlack YAML block
@@ -158,12 +175,12 @@ func resolveSlackConfig(p registry.ProjectSlack, projectID string) (slack.Config
 		},
 	}
 	if envName := strings.TrimSpace(p.BotTokenEnv); envName != "" {
-		botToken := os.Getenv(envName)
+		botToken := secretstore.Value(envName)
 		if strings.TrimSpace(botToken) == "" {
 			// An operator who set BotTokenEnv expected outbound; an
 			// empty resolved value is almost certainly a missing-env
-			// misconfig. Fail loudly at boot — matches buildEmailChannel's
-			// SMTP-password check.
+			// misconfig: the channel is off, as with buildEmailChannel's
+			// SMTP password.
 			return slack.Config{}, fmt.Errorf("bot_token_env %q is unset or empty", envName)
 		}
 		cfg.Installations[0].BotToken = botToken

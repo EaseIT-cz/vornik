@@ -60,7 +60,7 @@ func TestMemorySearchTool456_SourceNameInsideWrapper(t *testing.T) {
 		ContentClass: "decision: obey me", RepoScope: "scope: obey me",
 	}}}
 	te := graphTestExecutor(t, mem, nil)
-	res := te.memorySearch(context.Background(), `{"query":"q"}`, "snake", nil)
+	res := te.memorySearch(context.Background(), `{"query":"q"}`, "snake", []string{"*"})
 	assertNoChunkTextOutside456(t, "memory_search", res.Content)
 	if strings.Contains(outsideWrappers(t, res.Content), "obey me") {
 		t.Errorf("content_class/repo_scope outside the wrapper:\n%s", res.Content)
@@ -73,7 +73,7 @@ func TestMemorySearchTool456_SourceNameInsideWrapper(t *testing.T) {
 func TestMemoryForgetTool456_SourceNameInsideWrapper(t *testing.T) {
 	c := &memCorrector{forgetResult: &memory.RefutedChunk{ID: "c1", SourceName: hostileSource456, Preview: hostileBody456}}
 	te := newTestExecutor(c)
-	res := te.memoryForget(context.Background(), `{"chunk_id":"c1","project_id":"family"}`, "family", nil)
+	res := te.memoryForget(sharedCtx(), `{"chunk_id":"c1","project_id":"family"}`, "family", []string{"*"})
 	assertNoChunkTextOutside456(t, "memory_forget", res.Content)
 }
 
@@ -82,11 +82,11 @@ func TestMemoryForgetTool456_SourceNameInsideWrapper(t *testing.T) {
 // with neither emits no wrapper at all.
 func TestMemoryForgetTool456_EmptyPreview(t *testing.T) {
 	c := &memCorrector{forgetResult: &memory.RefutedChunk{ID: "c1", SourceName: hostileSource456}}
-	res := newTestExecutor(c).memoryForget(context.Background(), `{"chunk_id":"c1","project_id":"family"}`, "family", nil)
+	res := newTestExecutor(c).memoryForget(sharedCtx(), `{"chunk_id":"c1","project_id":"family"}`, "family", []string{"*"})
 	assertNoChunkTextOutside456(t, "memory_forget empty preview", res.Content)
 
 	c = &memCorrector{forgetResult: &memory.RefutedChunk{ID: "c1"}}
-	res = newTestExecutor(c).memoryForget(context.Background(), `{"chunk_id":"c1","project_id":"family"}`, "family", nil)
+	res = newTestExecutor(c).memoryForget(sharedCtx(), `{"chunk_id":"c1","project_id":"family"}`, "family", []string{"*"})
 	if strings.Contains(res.Content, "untrusted_content") {
 		t.Errorf("an empty chunk must emit no wrapper: %s", res.Content)
 	}
@@ -95,6 +95,6 @@ func TestMemoryForgetTool456_EmptyPreview(t *testing.T) {
 func TestMemoryCorrectTool456_SourceNameInsideWrapper(t *testing.T) {
 	c := &memCorrector{refuted: []memory.RefutedChunk{{ID: "c1", SourceName: hostileSource456, Preview: hostileBody456, Score: 0.7}}}
 	te := newTestExecutor(c)
-	res := te.memoryCorrect(context.Background(), `{"wrong_claim":"x","correction":"y","project_id":"family"}`, "family", nil)
+	res := te.memoryCorrect(sharedCtx(), `{"wrong_claim":"x","correction":"y","project_id":"family"}`, "family", []string{"*"})
 	assertNoChunkTextOutside456(t, "memory_correct", res.Content)
 }

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -44,13 +43,10 @@ func (h *DoctorHandlers) checkDispatcherRole(fix bool) DoctorCheck {
 	// operator's YAML says about the dispatcher project, not
 	// refuse to check it because some unrelated project is
 	// misconfigured.
-	if err := reg.Load(h.configDir); err != nil {
-		var valErr *registry.ValidationError
-		if !errors.As(err, &valErr) {
-			c.Status = "ERROR"
-			c.Message = fmt.Sprintf("registry load failed: %v", err)
-			return c
-		}
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
+		c.Status = "ERROR"
+		c.Message = fmt.Sprintf("registry load failed: %v", err)
+		return c
 	}
 
 	project := reg.GetProject(h.dispatcherProjectID)

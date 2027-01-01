@@ -287,12 +287,6 @@ func TestBuildPreImageArgsCarriesTheMemoryLimit(t *testing.T) {
 		swapless(t, joined(m, &ContainerConfig{Role: "coder", MemoryLimit: 3 * gib}), 3*gib)
 	})
 
-	// The warm pool starts its containers through the same builder.
-	t.Run("a warm-pool container is swapless too", func(t *testing.T) {
-		m := &Manager{agentMemoryLimit: 2 * gib}
-		swapless(t, joined(m, &ContainerConfig{Role: "coder", LifecyclePolicy: PolicyWarm}), 2*gib)
-	})
-
 	// The escape hatch has to actually escape: no manager limit means no flag,
 	// which is the historical behaviour.
 	t.Run("unbounded emits no flag", func(t *testing.T) {

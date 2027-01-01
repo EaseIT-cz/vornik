@@ -47,9 +47,10 @@ func (k PushRejectionKind) String() string {
 func (k PushRejectionKind) Remediation() string {
 	switch k {
 	case PushRejectionPermission:
-		return "grant the forge credential the missing permission (e.g. the GitHub App's " +
-			"`workflows` or `contents:write` permission — the org/repo owner must accept the " +
-			"upgraded permission), then resume the task; or apply the attached patch manually."
+		return "grant the forge credential the missing permission, then resume the task; or apply the " +
+			"attached patch manually. On GitHub: the App's `workflows` or `contents:write` permission, " +
+			"which the org/repo owner must accept again. On GitLab: an access token with the role " +
+			"Developer and the scope `write_repository`."
 	case PushRejectionProtected:
 		return "the target branch is protected / blocked by org policy — apply the attached patch " +
 			"manually (open the change from a branch the policy allows), then close the task."
@@ -90,12 +91,16 @@ func AsPushRejected(err error) (*PushRejectedError, bool) {
 // output does not look like a remote rejection (caller keeps the plain error).
 func ClassifyPushOutput(output string) PushRejectionKind {
 	lo := strings.ToLower(output)
-	// Permission-class: GitHub App missing a scoped permission.
+	// Permission-class: GitHub App missing a scoped permission, or a GitLab
+	// token whose role may not push (GitHub #1138: a 403 without "[remote
+	// rejected]", which was retried like a network error).
 	if strings.Contains(lo, "without `workflows` permission") ||
 		strings.Contains(lo, "without workflows permission") ||
 		strings.Contains(lo, "refusing to allow a github app") ||
 		strings.Contains(lo, "refusing to allow an oauth app") ||
 		strings.Contains(lo, "resource not accessible by integration") ||
+		strings.Contains(lo, "not allowed to push code to this project") ||
+		strings.Contains(lo, "not allowed to upload code") ||
 		strings.Contains(lo, "permission to") && strings.Contains(lo, "denied") {
 		return PushRejectionPermission
 	}

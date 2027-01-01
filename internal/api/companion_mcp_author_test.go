@@ -165,3 +165,29 @@ func TestCompanionListScopes_AuthorBreakdownByKey_1081(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text), &out))
 	assert.Empty(t, out.Authors, "with attribution off list_scopes names no author")
 }
+
+// GitHub #1175 C2-F1 (found at review, the 2026.12.5 audit): memory_list with
+// a query filters by author after the search, as recall does, but did not say
+// so: a short page read as everything the memory holds.
+func TestCompanionMemoryList_QuerySaysWhatTheAuthorFilterWithheld_1175(t *testing.T) {
+	srv, fake, raw := memoryListServer(t)
+	fake.recallReturn = []MemorySearchResult{
+		authorHit("c1", wrote("akey_a", "alice")),
+		authorHit("c2", wrote("akey_b", "bob")),
+		authorHit("c3", wrote("akey_a", "alice")),
+		authorHit("c4", requested("akey_b", "bob")), // after the page is full
+	}
+	list := func(args map[string]any) memoryListResult {
+		text, isErr := callTool(t, srv, raw, "memory_list", args)
+		require.False(t, isErr, text)
+		var out memoryListResult
+		require.NoError(t, json.Unmarshal([]byte(text), &out))
+		return out
+	}
+	out := list(map[string]any{"query": "x", "limit": 1, "author_id": "akey_a"})
+	require.Len(t, out.Items, 1)
+	assert.Equal(t, 4, out.Examined)
+	assert.Equal(t, 2, out.AuthorWithheld, "every fetched hit of another key counts, also past a full page")
+
+	assert.Zero(t, list(map[string]any{"query": "x"}).AuthorWithheld, "without the filter nothing is withheld")
+}

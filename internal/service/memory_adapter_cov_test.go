@@ -103,7 +103,7 @@ func TestMemoryAdapterMethods_NilReceiversReturnEmpty(t *testing.T) {
 
 	// memoryEvictorAdapter with nil corrector/repo → zero / nil.
 	ev := &memoryEvictorAdapter{}
-	count, err := ev.HardEvict(ctx, "p", []string{"c1"}, "reason", "by")
+	count, err := ev.HardEvict(ctx, "p", []string{"c1"}, "reason", "by", false)
 	require.NoError(t, err)
 	assert.Zero(t, count)
 	audits, err := ev.ListEvictionAudits(ctx, "p", 10)

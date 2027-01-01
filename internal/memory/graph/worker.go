@@ -554,7 +554,8 @@ func (w *Worker) refreshGauges(ctx context.Context) {
 	if err != nil || stats == nil {
 		return
 	}
-	w.metrics.ChunksPending.Set(float64(stats.ChunksPending))
+	pending, _, _ := stats.CurrentText()
+	w.metrics.ChunksPending.Set(float64(pending))
 	w.metrics.ChunksDone.Set(float64(stats.ChunksDone))
 	w.metrics.EntitiesTotal.Set(float64(stats.Entities))
 	w.metrics.EdgesTotal.Set(float64(stats.Edges))

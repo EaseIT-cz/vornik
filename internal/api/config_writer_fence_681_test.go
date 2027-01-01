@@ -33,7 +33,7 @@ func TestConfigWriterFence681_SetupWritersRefuse(t *testing.T) {
 		},
 		"dispatcher": func() error { return writeDispatcherProjectConfig(context.Background(), path, "assistant") },
 		"memory": func() error {
-			return writeMemoryConfig(context.Background(), path, secret, onboarding.MemoryConfigProposal{Enabled: false})
+			return writeMemoryConfig(context.Background(), path, secret, onboarding.MemoryConfigProposal{Enabled: false}, false)
 		},
 	} {
 		if err := call(); !errors.Is(err, configlock.ErrNotConfigWriter) {

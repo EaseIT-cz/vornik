@@ -86,7 +86,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /readyz?for=traffic
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
@@ -96,25 +96,17 @@ spec:
             privileged: false
             allowPrivilegeEscalation: false
           env:
+            {{- include "vornik.eulaEnv" . | nindent 12 }}
             - name: VORNIK_CONFIG
               value: /etc/vornik/config.yaml
             - name: VORNIK_CONFIGS_DIR
               value: /etc/vornik/configs
-            # VORNIK_DATA_DIR is set for compatibility; webhook nodes do not
-            # write to it (no artifacts, no workspaces). The directory need
-            # not exist in practice (the process only reads the path from
-            # config and does not create it at startup in DMZ mode).
+            # Holds only the small local database the daemon opens at start.
             - name: VORNIK_DATA_DIR
               value: /var/lib/vornik
             # NOTE: VORNIK_DATABASE_PASSWORD is intentionally NOT injected
-            # here — webhook (DMZ) nodes must not have DB credentials.
-            # api.authEnabled applies to the inbound webhook routes if needed.
-            - name: VORNIK_CHAT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "vornik.secretName" . }}
-                  key: chatApiKey
-                  optional: true
+            # here: a webhook (DMZ) node checks signatures and relays, so it
+            # gets no value of the Secret: no database, API or model key.
           resources:
             {{- if .Values.cluster.webhook.resources }}
             {{- toYaml .Values.cluster.webhook.resources | nindent 12 }}
@@ -126,51 +118,21 @@ spec:
               mountPath: /etc/vornik/config.yaml
               subPath: config.yaml
               readOnly: true
-            {{- if .Values.registry.existingProjectsConfigMap }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- else if .Values.registry.projects }}
-            - name: projects
-              mountPath: /etc/vornik/configs/projects
-              readOnly: true
-            {{- end }}
-            {{- if .Values.registry.existingWorkflowsConfigMap }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- else if .Values.registry.workflows }}
-            - name: workflows
-              mountPath: /etc/vornik/configs/workflows
-              readOnly: true
-            {{- end }}
+            {{- include "vornik.registryMounts" . | nindent 12 }}
             # mTLS client credentials: client cert/key + CA for the relay seam.
             # Mounted from the operator-provided mTLS Secret.
             - name: mtls
               mountPath: /etc/vornik/mtls
               readOnly: true
+            - name: data
+              mountPath: /var/lib/vornik
       volumes:
         - name: config
           configMap:
             name: {{ include "vornik.webhookFullname" . }}-config
-        {{- if .Values.registry.existingProjectsConfigMap }}
-        - name: projects
-          configMap:
-            name: {{ .Values.registry.existingProjectsConfigMap }}
-        {{- else if .Values.registry.projects }}
-        - name: projects
-          configMap:
-            name: {{ include "vornik.fullname" . }}-projects
-        {{- end }}
-        {{- if .Values.registry.existingWorkflowsConfigMap }}
-        - name: workflows
-          configMap:
-            name: {{ .Values.registry.existingWorkflowsConfigMap }}
-        {{- else if .Values.registry.workflows }}
-        - name: workflows
-          configMap:
-            name: {{ include "vornik.fullname" . }}-workflows
-        {{- end }}
+        {{- include "vornik.registryVolumes" . | nindent 8 }}
+        - name: data
+          emptyDir: {}
         # mTLS Secret: client.crt + client.key (relay client auth)
         # + ca.crt (verify the worker's server cert).
         # The Secret is created and managed by the operator — the chart

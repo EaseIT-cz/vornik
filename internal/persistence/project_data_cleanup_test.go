@@ -99,7 +99,7 @@ func TestProjectScopedTablesNotWiped_EveryReasonDecided(t *testing.T) {
 	}
 }
 
-// Section J: the partly-wiped tables are exactly these three. Each is listed
+// Section J: the partly-wiped tables are exactly these (channel_sessions: GitHub #1445). Each is listed
 // (so the wipe reaches it), not also excluded, not a SQLite cascade parent
 // (the cascade executor would apply its children to rows the predicate
 // keeps), and states both its predicate and what it keeps.
@@ -130,7 +130,7 @@ func TestProjectDataTablesPartial_Pinned(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if got, want := strings.Join(names, ","), "control_plane_proposals,data_subject_links,project_skills"; got != want {
+	if got, want := strings.Join(names, ","), "channel_sessions,control_plane_proposals,data_subject_links,project_skills"; got != want {
 		t.Errorf("partly-wiped tables = %s, want %s (archival design section J)", got, want)
 	}
 	if last := ProjectDataTables[len(ProjectDataTables)-1]; last != "data_subject_links" {

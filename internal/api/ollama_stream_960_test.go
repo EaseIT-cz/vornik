@@ -25,9 +25,9 @@ func ollamaStream(ctx context.Context, t *testing.T, s *Server, path, body strin
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
 	if path == "/api/generate" {
-		s.OllamaGenerate(rr, req)
+		s.OllamaGenerate(rr, asModelCaller(req))
 	} else {
-		s.OllamaChat(rr, req)
+		s.OllamaChat(rr, asModelCaller(req))
 	}
 	return rr
 }

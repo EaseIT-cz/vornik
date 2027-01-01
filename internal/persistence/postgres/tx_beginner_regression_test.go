@@ -159,9 +159,9 @@ func TestTaskMessageInsert_MetricsWrappedDB_IsTransactional(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_messages")).
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO task_messages")).
 		WithArgs(sqlmock.AnyArg(), msg.TaskID, msg.ExecutionID, msg.ParentID, msg.AuthorKind, msg.AuthorID, msg.MessageKind, msg.Content, `{"resolved":false}`, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
 		WithArgs(sqlmock.AnyArg(), msg.TaskID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -184,16 +184,18 @@ func TestDeleteProjectData_MetricsWrappedDB_IsTransactional(t *testing.T) {
 	defer cleanup()
 	repo := NewProjectDataCleanupRepositoryWithoutCacheEviction(db)
 
+	expectStepTexts(mock)
 	mock.ExpectBegin()
+	expectNoRestriction(mock)
 	expectWipeStatements(mock)
 	mock.ExpectCommit()
 
-	stats, err := repo.DeleteProjectData(context.Background(), "p1")
+	stats, err := repo.DeleteProjectData(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("DeleteProjectData under metrics wrapper: %v", err)
 	}
-	if stats.TablesCleared != len(persistence.ProjectDataTablesFor(true)) {
-		t.Errorf("TablesCleared = %d, want %d", stats.TablesCleared, len(persistence.ProjectDataTablesFor(true)))
+	if stats.TablesCleared != len(persistence.ProjectDataTablesFor(true))+len(persistence.ProjectRunDeletes(true))+1 {
+		t.Errorf("TablesCleared = %d, want %d", stats.TablesCleared, len(persistence.ProjectDataTablesFor(true))+len(persistence.ProjectRunDeletes(true))+1)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("DeleteProjectData was not transactional under metrics wrapper: %v", err)
@@ -206,7 +208,7 @@ func TestDeleteProjectData_EmptyProjectIDRejected(t *testing.T) {
 	db, _, cleanup := newMockDBTX(t)
 	defer cleanup()
 	repo := NewProjectDataCleanupRepositoryWithoutCacheEviction(db)
-	if _, err := repo.DeleteProjectData(context.Background(), ""); err == nil {
+	if _, err := repo.DeleteProjectData(context.Background(), "", time.Time{}); err == nil {
 		t.Fatal("empty projectID must be rejected")
 	}
 }
@@ -225,15 +227,17 @@ func TestDeleteProjectData_AlreadyInTx_RunsDirect(t *testing.T) {
 	}
 	repo := NewProjectDataCleanupRepositoryWithoutCacheEviction(outerTx) // *sql.Tx -> BeginTx ok=false
 
+	expectStepTexts(mock)
+	expectNoRestriction(mock)
 	expectWipeStatements(mock)
 	mock.ExpectCommit()
 
-	stats, err := repo.DeleteProjectData(context.Background(), "p1")
+	stats, err := repo.DeleteProjectData(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("DeleteProjectData in outer tx: %v", err)
 	}
-	if stats.TablesCleared != len(persistence.ProjectDataTablesFor(true)) {
-		t.Errorf("TablesCleared = %d, want %d", stats.TablesCleared, len(persistence.ProjectDataTablesFor(true)))
+	if stats.TablesCleared != len(persistence.ProjectDataTablesFor(true))+len(persistence.ProjectRunDeletes(true))+1 {
+		t.Errorf("TablesCleared = %d, want %d", stats.TablesCleared, len(persistence.ProjectDataTablesFor(true))+len(persistence.ProjectRunDeletes(true))+1)
 	}
 	if err := outerTx.Commit(); err != nil {
 		t.Fatalf("commit outer tx: %v", err)
@@ -256,7 +260,7 @@ func TestDeleteProjectData_RollsBackOnDeleteError(t *testing.T) {
 		WillReturnError(sql.ErrConnDone)
 	mock.ExpectRollback()
 
-	if _, err := repo.DeleteProjectData(context.Background(), "p1"); err == nil {
+	if _, err := repo.DeleteProjectData(context.Background(), "p1", time.Time{}); err == nil {
 		t.Fatal("a DELETE error must abort the wipe")
 	}
 }

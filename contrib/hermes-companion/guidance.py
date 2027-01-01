@@ -28,6 +28,10 @@ POSITION = "after_memory"
 MAX_CHARS = 4000
 TIMEOUT_SECONDS = 3
 CACHE_SECONDS = 3600.0
+# The daemon's text ends with an index of skills to read with `skill_get`
+# (GitHub #1198). This plugin has no such tool and brings its own skills, so
+# the text ends before the index (GitHub #1280).
+SKILL_INDEX = "## Vornik skills"
 
 _lock = threading.Lock()
 # (base URL, key) -> (text, fetched at): one fetch per key and hour.
@@ -42,6 +46,13 @@ def reset_cache(keep_logged: bool = False) -> None:
         _cache.clear()
         if not keep_logged:
             _logged = False
+
+
+def _rules(text: str) -> str:
+    """The daemon's text without its skill index."""
+    if text.startswith(SKILL_INDEX):
+        return ""
+    return text.split("\n" + SKILL_INDEX + "\n", 1)[0].strip()
 
 
 def _bound(text: str) -> str:
@@ -73,7 +84,7 @@ class Rules:
             if hit is not None and now - hit[1] < CACHE_SECONDS:
                 return hit[0]
         try:
-            text = _bound(client.initialize_instructions(timeout=TIMEOUT_SECONDS).strip())
+            text = _bound(_rules(client.initialize_instructions(timeout=TIMEOUT_SECONDS).strip()))
         except VornikError as e:
             with _lock:
                 first = not _logged

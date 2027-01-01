@@ -128,11 +128,14 @@ func (e *Extractor) Extract(ctx context.Context, src extractor.Source) (extracto
 	meta, duration, hasAudio := metadataFromProbe(src, probe)
 
 	interval, wanted := e.samplingPlan(duration)
-	frames, frameErr := e.sampleFrames(ctx, src.FilePath, interval, wanted)
+	frames, unreadable, frameErr := e.sampleFrames(ctx, src.FilePath, interval, wanted)
 	if frameErr != nil {
 		meta.Extra["frame_sampling_error"] = frameErr.Error()
 	}
 	meta.Extra["frames_sampled"] = strconv.Itoa(len(frames))
+	if unreadable > 0 {
+		meta.Extra["frames_unreadable"] = strconv.Itoa(unreadable)
+	}
 	meta.Extra["frame_interval_seconds"] = strconv.Itoa(interval)
 
 	sections := []extractor.Section{{
@@ -142,7 +145,7 @@ func (e *Extractor) Extract(ctx context.Context, src extractor.Source) (extracto
 	}, {
 		SectionID: sectionFrames,
 		Title:     "Sampled frames",
-		Content:   renderFrameManifest(frames, interval, frameErr),
+		Content:   renderFrameManifest(frames, interval, frameErr, unreadable),
 	}}
 	outline := []extractor.OutlineEntry{
 		{SectionID: sectionMetadata, Title: meta.Title, Depth: 0, TextBytes: len(sections[0].Content)},
@@ -200,7 +203,7 @@ type frame struct {
 // sampleFrames runs one ffmpeg pass in the sandbox writing JPEG frames at
 // a fixed rate into /out, then reads them back as bytes for the Runner to
 // persist.
-func (e *Extractor) sampleFrames(ctx context.Context, path string, interval, wanted int) ([]frame, error) {
+func (e *Extractor) sampleFrames(ctx context.Context, path string, interval, wanted int) ([]frame, int, error) {
 	res, err := e.sandbox.Run(ctx, sandboxtool.Spec{
 		Feature:    sandboxtool.FeatureVideo,
 		Entrypoint: "ffmpeg",
@@ -222,14 +225,14 @@ func (e *Extractor) sampleFrames(ctx context.Context, path string, interval, wan
 		Inputs: []sandboxtool.Input{{Name: inputName, Path: path}},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg frame sampling failed: %w", err)
+		return nil, 0, fmt.Errorf("ffmpeg frame sampling failed: %w", err)
 	}
 	defer res.Close()
 	outDir := res.OutDir
 
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
-		return nil, fmt.Errorf("read frame dir: %w", err)
+		return nil, 0, fmt.Errorf("read frame dir: %w", err)
 	}
 	names := make([]string, 0, len(entries))
 	for _, ent := range entries {
@@ -242,17 +245,48 @@ func (e *Extractor) sampleFrames(ctx context.Context, path string, interval, wan
 	sort.Strings(names)
 
 	out := make([]frame, 0, len(names))
+	unreadable := 0
+	seen := make(map[int]bool, len(names))
+	maxIdx := 0
 	for _, n := range names {
+		if idx := frameIndex(n); idx > 0 {
+			seen[idx] = true
+			if idx > maxIdx {
+				maxIdx = idx
+			}
+		}
 		data, err := os.ReadFile(filepath.Join(outDir, n))
 		if err != nil {
+			unreadable++
 			continue
 		}
 		out = append(out, frame{name: n, content: data})
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("ffmpeg produced no frames")
+	// A gap in the numbering (frame-003 present, frame-002 absent)
+	// is a frame that cannot be shown either: count it, so later
+	// offsets and the reported count stay honest (issue #1648).
+	for idx := 1; idx <= maxIdx; idx++ {
+		if !seen[idx] {
+			unreadable++
+		}
 	}
-	return out, nil
+	if len(out) == 0 {
+		return nil, unreadable, fmt.Errorf("ffmpeg produced no frames")
+	}
+	return out, unreadable, nil
+}
+
+// frameIndex parses the 1-based %03d number from a "frame-%03d.jpg"
+// name. Returns 0 when the name does not match that shape.
+func frameIndex(name string) int {
+	if !strings.HasPrefix(name, "frame-") || !strings.HasSuffix(name, ".jpg") {
+		return 0
+	}
+	n, err := strconv.Atoi(name[len("frame-") : len(name)-len(".jpg")])
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 func renderMetadata(meta extractor.Metadata, hasAudio bool) string {
@@ -279,7 +313,7 @@ func renderMetadata(meta extractor.Metadata, hasAudio bool) string {
 // this video" will otherwise answer from the last SAMPLED frame as though it
 // were the last frame — the same confident-but-unfounded shape as describing
 // an image nobody looked at.
-func renderFrameManifest(frames []frame, interval int, sampleErr error) string {
+func renderFrameManifest(frames []frame, interval int, sampleErr error, unreadable int) string {
 	var b strings.Builder
 	if len(frames) == 0 {
 		b.WriteString("No frames were sampled from this video")
@@ -291,7 +325,18 @@ func renderFrameManifest(frames []frame, interval int, sampleErr error) string {
 	}
 	fmt.Fprintf(&b, "%d frames sampled at a uniform %d-second interval, stored under files/:\n\n", len(frames), interval)
 	for i, f := range frames {
-		fmt.Fprintf(&b, "- files/%s — approximately %s into the video\n", f.name, formatOffset(i*interval))
+		// Offset comes from the frame's own number, not its position
+		// in the readable list: a dropped frame must not shift later
+		// frames earlier (issue #1648). Fall back to position only
+		// for names that do not match frame-%03d.jpg.
+		offset := i * interval
+		if idx := frameIndex(f.name); idx > 0 {
+			offset = (idx - 1) * interval
+		}
+		fmt.Fprintf(&b, "- files/%s — approximately %s into the video\n", f.name, formatOffset(offset))
+	}
+	if unreadable > 0 {
+		fmt.Fprintf(&b, "\n%d frame%s could not be read and %s not shown above; the offsets above use each frame's own number, so a missing frame does not shift the later ones.\n", unreadable, pluralize(unreadable), verbFor(unreadable))
 	}
 	fmt.Fprintf(&b, `
 IMPORTANT — what these frames do and do not show. Sampling is UNIFORM, not
@@ -303,6 +348,21 @@ track (transcribed separately when present) carries speech timing; the
 frames do not carry visual timing.
 `, interval)
 	return b.String()
+}
+
+// pluralize returns "" for 1 and "s" otherwise, for %d-count phrasing.
+func pluralize(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func verbFor(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 func formatOffset(seconds int) string {

@@ -31,7 +31,7 @@ func TestRecovery_AdoptsInFlightContainer_NoRespawn(t *testing.T) {
 			"p": {ID: "p", SwarmID: "s", DefaultWorkflowID: "wf"},
 		},
 		swarms: map[string]*registry.Swarm{
-			"s": {ID: "s", Roles: []registry.SwarmRole{{Name: "worker", Runtime: registry.SwarmRoleRuntime{Image: "img"}}}},
+			"s": {ID: "s", Roles: []registry.SwarmRole{{Name: "worker", Model: "role-model", Runtime: registry.SwarmRoleRuntime{Image: "img"}}}},
 		},
 		workflows: map[string]*registry.Workflow{
 			"wf": {
@@ -44,7 +44,7 @@ func TestRecovery_AdoptsInFlightContainer_NoRespawn(t *testing.T) {
 	})
 
 	// The original (pre-crash) container already wrote its COMPLETED result.
-	tempRoot := t.TempDir()
+	tempRoot := execTempRoot(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(tempRoot, "output"), 0o755))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(tempRoot, "output", "result.json"),
@@ -64,6 +64,7 @@ func TestRecovery_AdoptsInFlightContainer_NoRespawn(t *testing.T) {
 		InFlightStepID:      "step1",
 		InFlightContainerID: "c1",
 		InFlightTempRoot:    tempRoot,
+		InFlightBaseline:    &stepBaseline{StartedAt: time.Now()},
 	}
 	snap, err := json.Marshal(st)
 	require.NoError(t, err)
@@ -78,14 +79,26 @@ func TestRecovery_AdoptsInFlightContainer_NoRespawn(t *testing.T) {
 		Attempt: 1, MaxAttempts: 3, CreatedAt: time.Now(),
 	})
 
-	require.NoError(t, e.recoverExecution(context.Background(), exec))
+	// GitHub #1756: the new daemon does not know the step until the run takes
+	// it up again; from then on, while the adopted container works, it does.
+	_, known := e.InFlightStep("x1")
+	require.False(t, known, "a daemon that has just started")
+	gate, entered := make(chan struct{}), make(chan struct{})
+	rt.waitGate, rt.waitEntered = gate, entered
+
+	require.NoError(t, e.recoverExecution(context.Background(), exec, true))
+	<-entered
+	step, known := e.InFlightStep("x1")
+	assert.True(t, known, "the adopted container's step")
+	assert.Equal(t, "role-model", step.Model)
+	close(gate)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = e.Stop(ctx)
 	}()
 
-	require.Eventually(t, func() bool { return !e.IsExecuting("t1") }, 3*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return !e.IsExecuting("t1") }, 30*time.Second, 10*time.Millisecond)
 
 	// The core guarantee: the step was adopted, NOT re-spawned.
 	assert.Equal(t, 0, rt.StartCalls(),

@@ -615,20 +615,6 @@ func TestNetworkDaemonOnlyPodmanArg(t *testing.T) {
 	}
 }
 
-// TestPoolKeyStringIncludesNetwork ensures the network policy is part of
-// the warm-pool key so a daemon-only container is never reused for a
-// host role (and vice-versa).
-func TestPoolKeyStringIncludesNetwork(t *testing.T) {
-	a := PoolKey{ProjectID: "p", Role: "r", Image: "img", Network: NetworkDaemonOnly}
-	b := PoolKey{ProjectID: "p", Role: "r", Image: "img", Network: NetworkHost}
-	if a.String() == b.String() {
-		t.Fatalf("pool keys with different Network must differ: %q == %q", a.String(), b.String())
-	}
-	if !strings.Contains(a.String(), "daemon-only") {
-		t.Errorf("pool key string should encode the network mode: %q", a.String())
-	}
-}
-
 // TestBuildPreImageArgsDefaultNetwork covers runtime.default_network:
 // a role with no explicit Network inherits the manager default, while
 // an explicit role Network always wins (the opt-out path). This is how

@@ -145,7 +145,7 @@ plugs in without any vornik-side change.
        --budget-usd=25 \
        --memory-all
    ```
-   Copy the printed `sk-vornik-companion-<user>....` secret — it's shown
+   Copy the printed `sk-vornik-…` secret — it's shown
    once.
 
    `--memory-all` grants both `recall` and `remember` (LLD 22).
@@ -166,7 +166,7 @@ the plugin to persist across sessions without a flag.
 # Put these in your shell profile (~/.zshrc, ~/.bashrc) so every Claude Code
 # session inherits them.
 export VORNIK_URL="http://localhost:8080"
-export VORNIK_COMPANION_TOKEN="sk-vornik-companion-example.xxxx"   # captured above
+export VORNIK_COMPANION_TOKEN="sk-vornik-…"   # captured above
 
 # Point Claude Code at this plugin directory for the session.
 claude --plugin-dir /path/to/vornik/contrib/claude-code-companion

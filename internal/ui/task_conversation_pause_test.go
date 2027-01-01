@@ -30,7 +30,7 @@ type pauseSpy struct {
 	resumes         []string
 	resumeTaskCalls []string
 	resumeTaskErr   error
-	resumeTaskOK    bool // when true, ResumeTask returns nil (happy path)
+	resumeTaskTo    persistence.TaskStatus
 	cancels         []string
 	notifies        []string
 }
@@ -58,28 +58,12 @@ func (p *pauseSpy) ResumePaused(execID string) error {
 
 func (p *pauseSpy) RetryFromStep(context.Context, string, string) error { return nil }
 
-// ResumeTask satisfies the 2026-05-26 ExecutorInterface extension.
-// Defaults to returning a sentinel "no active execution" error so
-// existing tests fall through to the bare flip-to-QUEUED path
-// (preserving their assertions) without explicit per-test wiring.
-// Tests that care about the in-place resume path replace this stub.
-var resumeTaskNotApplicable = errResumeTaskNotApplicable{}
-
-type errResumeTaskNotApplicable struct{}
-
-func (errResumeTaskNotApplicable) Error() string { return "no active execution" }
-
-func (p *pauseSpy) ResumeTask(taskID string) error {
+// ResumeTask answers with resumeTaskErr, or says what the task became.
+func (p *pauseSpy) ResumeTask(taskID string) (persistence.TaskStatus, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.resumeTaskCalls = append(p.resumeTaskCalls, taskID)
-	if p.resumeTaskErr != nil {
-		return p.resumeTaskErr
-	}
-	if p.resumeTaskOK {
-		return nil
-	}
-	return resumeTaskNotApplicable
+	return p.resumeTaskTo, p.resumeTaskErr
 }
 
 func (p *pauseSpy) NotifyChildTerminal(_ context.Context, childTaskID string) {
@@ -311,80 +295,40 @@ func TestUIPauseTask_FormRouteCallsExecutor(t *testing.T) {
 	assert.Equal(t, taskID, spy.paused[0])
 }
 
-// TestUIResumeTask_PausedTaskCallsExecutorResumeTask — guards the
-// 2026-05-26 fix: clicking Resume on a paused task must call
-// executor.ResumeTask (which flips the existing PAUSED execution
-// back to RUNNING in-place) rather than uiSimpleFlip → QUEUED
-// (which dispatches a FRESH execution while the paused one sits
-// parked, operator-observed regression).
-func TestUIResumeTask_PausedTaskCallsExecutorResumeTask(t *testing.T) {
-	taskID := "task_resume"
-	transitions := 0
-	taskRepo := &mocks.MockTaskRepository{
-		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
-			return &persistence.Task{ID: id, Status: persistence.TaskStatusPaused}, nil
-		},
-		TransitionConditionalFunc: func(_ context.Context, _ string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
-			transitions++
-			return true, nil
-		},
+// The page asks the executor what a resume means and never moves the task
+// itself: not after a refusal, and not after an error, which it used to answer
+// by queueing the task, so that the paused run was lost (2026-05-26, and
+// GitHub #1439; the real loop is in executor/resume_1439_e2e_test.go).
+func TestUIResumeTask_TheExecutorDecides(t *testing.T) {
+	for name, c := range map[string]struct {
+		to     persistence.TaskStatus
+		err    error
+		notice string
+	}{
+		"goes on":        {to: persistence.TaskStatusRunning, notice: "resumed"},
+		"queued":         {to: persistence.TaskStatusQueued, notice: "resumed"},
+		"waits again":    {to: persistence.TaskStatusPending, notice: "resumed"},
+		"refused":        {err: fmt.Errorf("%w: still stopping", executor.ErrResumeRefused), notice: "resumed-stale"},
+		"database error": {err: errors.New("database is locked"), notice: "resumed-failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			moves := 0
+			msgs := &fakeTaskMessageRepo{}
+			spy := &pauseSpy{resumeTaskTo: c.to, resumeTaskErr: c.err}
+			s := NewServer(WithLogger(quietLogger()), WithTaskMessageRepository(msgs), WithExecutor(spy),
+				WithTaskRepository(&mocks.MockTaskRepository{
+					TransitionConditionalFunc: func(context.Context, string, []persistence.TaskStatus, persistence.TaskStatus, persistence.TransitionOpts) (bool, error) {
+						moves++
+						return true, nil
+					},
+				}))
+			got := s.uiResumeTask(context.Background(), &persistence.Task{ID: "t1", Status: persistence.TaskStatusPaused})
+			assert.Equal(t, c.notice, got)
+			assert.Equal(t, []string{"t1"}, spy.resumeTaskCalls)
+			assert.Zero(t, moves, "the page moved the task itself")
+		})
 	}
-	// resumeTaskOK=true → ResumeTask returns nil (happy path —
-	// executor successfully resumed in-place).
-	spy := &pauseSpy{resumeTaskOK: true}
-	s := NewServer(
-		WithLogger(quietLogger()),
-		WithTaskRepository(taskRepo),
-		WithTaskMessageRepository(&fakeTaskMessageRepo{}),
-		WithExecutor(spy),
-	)
-
-	task := &persistence.Task{ID: taskID, Status: persistence.TaskStatusPaused}
-	notice := s.uiResumeTask(context.Background(), task)
-
-	assert.Equal(t, "resumed", notice)
-	require.Len(t, spy.resumeTaskCalls, 1, "ResumeTask must be called on a paused task")
-	assert.Equal(t, taskID, spy.resumeTaskCalls[0])
-	assert.Equal(t, 0, transitions,
-		"in-place resume must NOT touch the bare DB transition — that fallback creates a fresh execution")
 }
 
-// TestUIResumeTask_ResumeTaskMissExecutionFallsThroughToFlip — when
-// executor.ResumeTask returns "no active execution" (e.g. task
-// paused before any execution started, or paused execution lost
-// across a daemon restart), the handler falls through to the bare
-// PAUSED→QUEUED flip so the scheduler dispatches a fresh execution.
-// Preserves the legacy behaviour for cases where in-place resume
-// genuinely isn't possible.
-func TestUIResumeTask_ResumeTaskMissExecutionFallsThroughToFlip(t *testing.T) {
-	taskID := "task_fallback"
-	transitions := 0
-	taskRepo := &mocks.MockTaskRepository{
-		GetFunc: func(_ context.Context, id string) (*persistence.Task, error) {
-			return &persistence.Task{ID: id, Status: persistence.TaskStatusPaused}, nil
-		},
-		TransitionConditionalFunc: func(_ context.Context, _ string, from []persistence.TaskStatus, to persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
-			transitions++
-			// Verify the fallback flips PAUSED → QUEUED.
-			require.Contains(t, from, persistence.TaskStatusPaused)
-			require.Equal(t, persistence.TaskStatusQueued, to)
-			return true, nil
-		},
-	}
-	// Default pauseSpy.ResumeTask returns the sentinel "no active
-	// execution" error — exactly the case this test covers.
-	spy := &pauseSpy{}
-	s := NewServer(
-		WithLogger(quietLogger()),
-		WithTaskRepository(taskRepo),
-		WithTaskMessageRepository(&fakeTaskMessageRepo{}),
-		WithExecutor(spy),
-	)
-
-	task := &persistence.Task{ID: taskID, Status: persistence.TaskStatusPaused}
-	notice := s.uiResumeTask(context.Background(), task)
-
-	assert.Equal(t, "resumed", notice)
-	require.Len(t, spy.resumeTaskCalls, 1, "ResumeTask must be tried first even when it returns sentinel")
-	assert.Equal(t, 1, transitions, "fallback to bare flip when in-place resume isn't applicable")
-}
+// ClaimEndNotice: this double has nobody to tell.
+func (*pauseSpy) ClaimEndNotice(string) func(string) { return nil }

@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
+	"vornik.io/vornik/internal/chatauth"
 	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/report"
 )
@@ -22,16 +24,40 @@ func (b *Bot) SetTaskTextScrubber(s report.LineScrubber) { b.taskTextScrub = s }
 // shim, to an admin principal. No shim, a legacy-only grant, an unknown user
 // and a resolver failure are all false.
 func (b *Bot) OperatorAudience(ctx context.Context, sessionID string) bool {
+	return b.privateChat(ctx, sessionID).AdminLinked()
+}
+
+// privateChat is what the identity shim says of the person of a private chat;
+// the zero Decision for any other chat.
+func (b *Bot) privateChat(ctx context.Context, sessionID string) chatauth.Decision {
 	if b == nil || b.identityShim == nil {
-		return false
+		return chatauth.Decision{}
 	}
 	chatID, err := strconv.ParseInt(sessionID, 10, 64)
 	if err != nil || chatID <= 0 {
-		return false
+		return chatauth.Decision{}
 	}
 	authCtx, cancel := context.WithTimeout(ctx, authorizeBudget)
 	defer cancel()
-	return b.authorizeCtx(authCtx, chatID).AdminLinked()
+	return b.authorizeCtx(authCtx, chatID)
+}
+
+// AdministratorsAmong returns those of the chats that OperatorAudience admits.
+// The error says that it found none and that the identity store did not answer
+// for each, so "none" is not known (GitHub #1406).
+func (b *Bot) AdministratorsAmong(ctx context.Context, sessions []string) (admins []string, err error) {
+	unread := false
+	for _, session := range sessions {
+		d := b.privateChat(ctx, session)
+		if d.AdminLinked() {
+			admins = append(admins, session)
+		}
+		unread = unread || d.ResolverUnavailable
+	}
+	if len(admins) == 0 && unread {
+		return nil, errors.New("telegram: the identity store did not answer")
+	}
+	return admins, nil
 }
 
 // OperatorAudience delegates to the bot, so the reminder and completion

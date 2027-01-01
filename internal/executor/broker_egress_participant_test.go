@@ -107,3 +107,21 @@ func TestBrokerEgressParticipant(t *testing.T) {
 		t.Fatalf("oversize answer: %+v", v)
 	}
 }
+
+// GitHub #1591: an answer that is a link to a file outside the workspace was
+// opened and judged; what the check then says can quote it.
+func TestBrokerEgress1591_ALinkedAnswerIsRefused(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "host.json")
+	if err := os.WriteFile(host, []byte(`{"summary":"of the host"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, in := egressOutcome(t, gapsBrokerWF(), "edit", `{"summary":"ok"}`)
+	answer := filepath.Join(in.WorkspaceDir, "artifacts", "out", "result.json")
+	if err := errors.Join(os.Remove(answer), os.Symlink(host, answer)); err != nil {
+		t.Fatal(err)
+	}
+	v := e.brokerEgressParticipant(context.Background(), in)
+	if !v.Refused || !strings.Contains(v.Reason, "could not be read") {
+		t.Fatalf("a linked answer passed: %+v", v)
+	}
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/apigateway"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -31,7 +32,9 @@ func agentAPIServer(t *testing.T, roleTools []string) (*Server, *fakeQueryGatewa
 		agentAPIClients: func(string) apigateway.Client { return agentClient },
 		egress:          &EgressScan{Detector: mustDetector(t)},
 	}
-	srv.agentRoleAllowlistForTest = func(_ context.Context, _ string) ([]string, mcpGapReason) { return roleTools, mcpGapNone }
+	srv.agentRoleAllowlistForTest = func(_ context.Context, _ string) (agenttools.Allowlist, mcpGapReason) {
+		return agenttools.Allowlist{Role: roleTools}, mcpGapNone
+	}
 	return srv, agentClient, kong
 }
 
@@ -64,7 +67,7 @@ func TestAgentQueryAPI_AgentProject(t *testing.T) {
 	}
 
 	// Operator projects keep Kong.
-	srv3, agentClient3, kong3 := agentAPIServer(t, nil)
+	srv3, agentClient3, kong3 := agentAPIServer(t, []string{"query_api"})
 	rec = httptest.NewRecorder()
 	srv3.AgentQueryAPI(rec, agentTaskReq(http.MethodPost, "/api/v1/projects/proj/api/query", `{"provider":"weather","path":"x"}`, "proj"))
 	if len(kong3.calls) != 1 || len(agentClient3.calls) != 0 {

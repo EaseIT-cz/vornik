@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // --- search ---------------------------------------------------
@@ -90,7 +92,7 @@ func truncateString(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return textutil.TruncateBytes(s, n-1) + "…"
 }
 
 // --- register -------------------------------------------------

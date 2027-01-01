@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/config"
 )
 
 // Route is one model→provider mapping inside a Router. Prefix matching
@@ -143,7 +145,11 @@ func NewRouter(fallback Provider, routes []Route, opts ...RouterOption) (*Router
 	if out.defaultModel != "" {
 		// Name is the route's sub-provider kind, unique per sub-provider, so
 		// this compares providers exactly (design §11.2(a)).
-		if sub, name, matched := out.providerFor(out.defaultModel); matched && name != out.fallbackName {
+		// A route that strips its prefix is taken for the default's own kind
+		// too: the fallback would send the prefix (GitHub #819).
+		sub, name, matched := out.providerFor(out.defaultModel)
+		_, strips := FindInChain[*StripPrefixProvider](sub)
+		if matched && (name != out.fallbackName || strips) {
 			out.def, out.defRoute = sub, name
 			if o, ok := sub.(ModelOverridable); ok {
 				out.def = o.WithModel(out.defaultModel)
@@ -411,6 +417,9 @@ func (r *Router) WithModel(model string) Provider {
 // kind label (older test paths); treat that as "specialised, don't
 // pass through" so we don't regress the historical CLI behaviour.
 func (r *Router) fallbackPassesModelThrough() bool {
+	if _, named := config.NamedEndpointKind(r.fallbackName); named {
+		return true // GitHub #819
+	}
 	switch r.fallbackName {
 	case "bedrock", "http", "vertex", "openrouter", "ollama_cloud":
 		return true

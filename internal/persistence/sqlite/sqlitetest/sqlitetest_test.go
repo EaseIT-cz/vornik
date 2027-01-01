@@ -196,13 +196,13 @@ func TestContext469_FollowsTheBinaryDeadline(t *testing.T) {
 // same connect (FixtureConfig, template.go), so the template is written
 // without fsync too. Memory is not checked: sqlite3_deserialize reopens its
 // main schema at the default level (it reads 2 = FULL, measured 2026-12-16),
-// but an in-memory database has no file, so its commits never fsync. An fsync
-// stall cannot be made on demand, so the test pins the setting that removes
-// the fsync from the lock.
+// but an in-memory database has no file, so its commits never fsync. The test
+// pins the setting that removes the fsync from the lock.
 //
-// The daemon keeps FULL. Its guard is storage.TestSQLiteOpensWithSynchronousFull,
-// which opens through storage.Open (sqliteConfig) and requires synchronous >= 2;
-// the last block here pins only that Connect defaults to FULL without NoSync.
+// The daemon opens with NORMAL since GitHub #1349 (it was FULL). Its guards are
+// storage.TestSQLiteOpensWithSynchronousNormal and, with a stalled fsync
+// (SlowWALSync), storage.TestSQLiteParallelWriters1349; the last block here
+// pins only that Connect defaults to NORMAL without NoSync.
 func TestFixtures_CommitWithoutFsync1098(t *testing.T) {
 	ctx := context.Background()
 	syncLevel := func(t *testing.T, q interface {
@@ -248,13 +248,13 @@ func TestFixtures_CommitWithoutFsync1098(t *testing.T) {
 			_ = c.Close()
 		}
 	}
-	// Connect without NoSync keeps FULL.
-	full, err := sqlite.Connect(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "full.db"), ConnectTimeout: sqlite.FixtureConnectTimeout})
+	// Connect without NoSync opens as the daemon does.
+	normal, err := sqlite.Connect(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "normal.db"), ConnectTimeout: sqlite.FixtureConnectTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = full.Close() })
-	if v := syncLevel(t, full); v != 2 {
-		t.Fatalf("Config without NoSync: synchronous=%d, want 2 (FULL)", v)
+	t.Cleanup(func() { _ = normal.Close() })
+	if v := syncLevel(t, normal); v != 1 {
+		t.Fatalf("Config without NoSync: synchronous=%d, want 1 (NORMAL)", v)
 	}
 }

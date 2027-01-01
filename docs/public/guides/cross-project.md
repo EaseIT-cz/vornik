@@ -1,13 +1,13 @@
 ---
 sources:
     - path: internal/executor/call_project.go
-      sha256: 4ad93893871e37829428dbf13c5f1233ce958cfc0ff97a669aa7c06c5ab96dd5
+      sha256: 1dd0e1f6158628032add65bf29029b05989b7b87cac094c6db9be7c5f7907da9
     - path: internal/executor/spawn_project.go
-      sha256: c0883d482d72a4204a3c76e85e62a4ed62a74b4729122713e679b1c7b2a467b8
+      sha256: a059fcbe1e2b360bcc70e0e656a6dc227772cf4cc7381711d078711c3084c209
     - path: internal/executor/a2a_call.go
       sha256: 5343e2603af04b4108b5c0f352dd1a584c662d723a016f2f14464d946a424232
     - path: internal/registry/project.go
-      sha256: 4fd3038e970e12172e4786c6007d405a5b0f798dadb9d9f7425537412ef1f859
+      sha256: 8d3cf94d246bd86e3eca067ceafc606c56c5c589f5d1c21be03504fdaecb7fa6
 ---
 # Cross-project orchestration & agent federation
 
@@ -37,28 +37,46 @@ ends, then goes where the call's outcome sends it:
 
 | the call | the caller |
 |---|---|
-| completed: the callee finished and its result passed `expect.schema` | continues at `on_success`; later steps read the result's `data` as `${outputs.<step-id>.<field>}` |
+| completed: the callee finished, and its result passed `expect.schema` if you set one | continues at `on_success`; later steps read the result as `${outputs.<step-id>.<field>}`, for an ordinary agent `${outputs.<step-id>.message}` |
 | rejected (an empty, unreadable or schema-invalid result), failed, or timed out | goes to `on_fail`, whose step sees a result naming the call and its status |
 | any of those, with no `on_fail` | fails with the class `CROSS_PROJECT_CALL_FAILED` |
 
-`vornikctl cpc list` shows each call's status and error. A caller that was
-already waiting when you upgraded finishes under the old rule, which resumed
-at `on_success` whatever the call returned.
+`vornikctl cpc list` shows each call's status and error. A caller
+that was already waiting when you upgraded to 2027.1.0 does not get its answer:
+cancel it and start it again.
 
 ```yaml
-- id: enrich
-  type: call_project
-  target_project: research-desk
-  target_workflow: summarize
-  payload:
-    url: "${outputs.fetch.url}"      # interpolate an earlier step's output
-  expect:
-    schema: summary-v1               # optional result-schema check
-  timeout: 5m                        # optional
-  cancel_on_timeout: true            # optional; cancel the callee if it overruns
-  on_success: publish
-  on_fail: handle-error
+steps:
+  enrich:
+    type: call_project
+    target_project: research-desk
+    target_workflow: summarize
+    payload:
+      prompt: "Summarize the page."    # what the called agent is asked to do
+      url: "${outputs.fetch.url}"      # interpolate an earlier step's output
+    files: [page.md]                   # optional; files that earlier steps wrote
+    expect:
+      schema: summary-v1               # optional; leave out for an ordinary answer
+    timeout: 5m                        # optional
+    cancel_on_timeout: true            # optional; cancel the callee if it overruns
+    on_success: publish
+    on_fail: handle-error
 ```
+
+**What the called agent reads.** `payload.prompt` is its request, and the other fields
+follow it as JSON. Without a `prompt` it is told which project asks. `files` names up to
+10 files that earlier steps wrote to `artifacts/out/`, at most 5 MB together. The called
+task gets copies as its input files. When a file is missing or they are too large, the
+call is not made and the step fails.
+
+**What comes back.** Without `expect.schema`, the result the called workflow ends with is
+the answer; it must be a JSON object, and when it has a `data` field, that field is the
+answer. The called agent's log of tool calls is never passed on. With it, the result must be an object with that `schema` and a `status`, and
+its `data` is the answer.
+
+The answer can repeat a page the called agent read. With `taint_lineage` at `enforce` or
+`judge`, the caller's own writes are held for that only when `include_subtasks` is on, or
+in a mission: see the [security model](../security-model.md).
 
 `payload` values support `${outputs.<step-id>.<field>}` from earlier `agent`,
 `system`, `plan`, `spawn_project`, `a2a_call` and `call_project` steps. A
@@ -88,6 +106,21 @@ acceptCallsFrom:
   - reporting
 ```
 
+### Calls from a mission
+
+A [mission](missions.md) stays in its project unless you list where its tasks may call:
+
+```yaml
+missions:
+  call_projects: [research-desk]     # default: none
+```
+
+Both allowlists above apply as well. The called task belongs to the mission: its tokens
+count, and stopping the mission stops it. What it read from outside counts for the caller
+too, so in `enforce` and `judge` the caller's next write is held or judged for it. The
+called task runs with the rights and the budget of its own project. A mission cannot use
+`spawn_project`.
+
 ### Depth and cycle safety
 
 Call chains are bounded so a misconfigured graph can't recurse forever:
@@ -107,17 +140,18 @@ was blocked and why.
 optionally, kicks off its first task:
 
 ```yaml
-- id: onboard
-  type: spawn_project
-  template: customer-workspace
-  params:
-    name: acme-corp
-  initial_task:                       # optional
-    workflow: bootstrap
-    payload:
-      tier: standard
-  on_success: notify
-  on_fail: handle-error
+steps:
+  onboard:
+    type: spawn_project
+    template: customer-workspace
+    params:
+      name: acme-corp
+    initial_task:                       # optional
+      workflow: bootstrap
+      payload:
+        tier: standard
+    on_success: notify
+    on_fail: handle-error
 ```
 
 Spawning is gated per project by `allowSpawn`, which is **closed by default**:
@@ -137,18 +171,19 @@ explicitly afterward, so spawning can't be used to bypass the inbound allowlist.
 
 The A2A step talks to any agent that speaks the A2A protocol — another vornik
 instance, or a third-party agent — over HTTP + SSE. Unlike `call_project`, it is
-not bound by the inter-project flag; it's available wherever the A2A handler is
-enabled.
+not bound by the inter-project flag, and it needs no A2A setting on your side:
+the A2A handler is only for [publishing your own agents](#exposing-your-own-agents-inbound-a2a).
 
 ```yaml
-- id: delegate-remote
-  type: a2a_call
-  agent_url: https://partner.example.com/a2a/v1/agents/research/summarize
-  prompt: "Summarize the attached filing in five bullet points."
-  api_key_env: PARTNER_A2A_KEY        # optional; sent as the auth header
-  timeout: 5m                         # optional (default 5m)
-  on_success: publish
-  on_fail: handle-error
+steps:
+  delegate-remote:
+    type: a2a_call
+    agent_url: https://partner.example.com/a2a/v1/agents/research/summarize
+    prompt: "Summarize the attached filing in five bullet points."
+    api_key_env: PARTNER_A2A_KEY        # optional; sent as the auth header
+    timeout: 5m                         # optional (default 5m)
+    on_success: publish
+    on_fail: handle-error
 ```
 
 The step POSTs the prompt to the agent's `tasks` endpoint, then streams the
@@ -181,6 +216,13 @@ a failed task rather than a checkpoint).
   `VORNIK_INTER_PROJECT_ENABLED=true` and confirm you're on Postgres.
 - **`CYCLE_DETECTED` / `DEPTH_EXCEEDED`** — inspect the call chain; raise
   `maxCallDepth` only if the depth is legitimate, never to mask a cycle.
+- **`MISSION_REFUSED`** — a mission's task called a project that is not in
+  `missions.call_projects`, or ran `spawn_project` or a hand-over, which a mission may
+  not do.
+- **`CALL_FILES`** — no earlier step wrote a file named in `files`, a file could not be
+  read or stored, or they are larger than 5 MB together. The message names the cause.
+- **`WORKSPACE_UNAVAILABLE` after a call** — the caller's work from before the call
+  is gone, so the task starts again and calls again.
 - **Callee refuses the call** — add the caller to the callee's
   `acceptCallsFrom` (it's closed by default).
 - **Spawn refused** — add the template to the spawner's `allowSpawn.templates`

@@ -68,7 +68,8 @@ func (w *Worker) Start(ctx context.Context) {
 		w.metrics.WorkerUp.Set(1)
 	}
 	w.logger.Info().Int("workers", concurrency).Msg("memory embed worker started")
-	if w.embedder != nil && !w.embedder.configured() {
+	// A refused embedder has already logged its own reason (GitHub #1191).
+	if w.embedder != nil && !w.embedder.configured() && w.embedder.refused == nil {
 		w.logger.Info().Msg("memory: keyword search only (no embedding endpoint); notes are kept unembedded")
 	}
 }

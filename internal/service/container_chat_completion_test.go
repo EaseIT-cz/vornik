@@ -389,13 +389,6 @@ func TestEmailIsNotAnnouncedTwice(t *testing.T) {
 		t.Error("email channels must NOT also be registered as their own CompletionNotifier — " +
 			"they are on the durable allowlist, so this would announce every task twice")
 	}
-	// And its follow-up registrar must be gone too: only Channel's own
-	// NotifyTaskCompleted drained that map, so registering without draining
-	// leaks one entry per awaited task for the life of the process.
-	if strings.Contains(string(sub), "SetChannelFollowupRegistrar") {
-		t.Error("the email follow-up registrar must be unwired — nothing drains Channel.followups now, " +
-			"so registering grows that map unboundedly")
-	}
 }
 
 func guardRepoRootForService(t *testing.T) string {

@@ -2,10 +2,26 @@ package api
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"vornik.io/vornik/internal/retention"
 )
+
+// retentionProfile and daemonConfigFile name the real files, where known.
+func (h *DoctorHandlers) retentionProfile() string {
+	if h.configDir != "" {
+		return filepath.Join(h.configDir, "retention-recommended.yaml")
+	}
+	return "<config-dir>/configs/retention-recommended.yaml"
+}
+
+func (h *DoctorHandlers) daemonConfigFile() string {
+	if h.configPath != "" {
+		return h.configPath
+	}
+	return "config.yaml"
+}
 
 // checkRetentionEnabled warns when the retention sweeper is off.
 //
@@ -37,12 +53,10 @@ func (h *DoctorHandlers) checkRetentionEnabled() DoctorCheck {
 		return DoctorCheck{
 			Name:   name,
 			Status: "WARNING",
-			Message: "retention.enabled=false — this deployment keeps personal data INDEFINITELY, " +
-				"which does not satisfy GDPR Art 5(1)(e) (storage limitation). The default is off " +
-				"deliberately so an upgrade never deletes data you did not agree to lose, so only you " +
-				"can close this. Start from the profile shipped alongside your config " +
-				"(<config-dir>/configs/retention-recommended.yaml): copy the block into config.yaml, " +
-				"set the windows to YOUR purposes, and set enabled: true.",
+			Message: "Vornik never deletes old data here (retention.enabled=false), so it keeps personal data INDEFINITELY; " +
+				"GDPR Art 5(1)(e) does not allow that. It is off until you decide, because turning it on deletes data. " +
+				"To close this: 1. read " + h.retentionProfile() + " and choose how many days to keep each kind of data; " +
+				"2. copy its retention: block, with your numbers, into " + h.daemonConfigFile() + "; 3. restart Vornik.",
 		}
 	}
 

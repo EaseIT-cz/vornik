@@ -13,6 +13,7 @@ func TestRouteMaxTokens_1074(t *testing.T) {
 		"http":                16384, // inherits chat.max_tokens
 		"openrouter":          16384,
 		"ollama_cloud":        16384,
+		"anthropic":           16384,
 		"vertex":              0, // does not inherit
 		"claude-subscription": 0,
 		"codex-subscription":  0, // sends no cap

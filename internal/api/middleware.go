@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"vornik.io/vornik/internal/approval"
@@ -150,6 +149,11 @@ type AuthConfig struct {
 	// the backend out.
 	CompanionCallTickets auth.CompanionCallTicketConsumer
 	CompanionOAuthState  func() (enabled bool, publicURL string)
+
+	// PreviewHandler serves the agent key of a running workflow preview
+	// (GitHub #992): the only routes such a key has. It returns nil for a
+	// preview that is not running; nil itself refuses every preview key.
+	PreviewHandler func(taskID string) http.Handler
 
 	// APIKeyToucher fires an async last_used_at update on every
 	// successful DB-backed auth. Nil disables — the auth path
@@ -329,6 +333,12 @@ func AuthMiddleware(config AuthConfig) func(http.Handler) http.Handler {
 			// ownership claim. Set this BEFORE any return path so
 			// every request the handler sees carries the flag.
 			r = r.WithContext(context.WithValue(r.Context(), authEnabledKey, config.Enabled))
+			// Before the public pages: the sign-in and OAuth pages post with a
+			// session cookie too, a dead one included, and the OAuth pages do so
+			// with auth off as well (GitHub #1707).
+			if isPageLoad(r) {
+				refreshCSRFCookie(w, r)
+			}
 			// Health and metrics endpoints are intentionally public for probes and scrapes.
 			if isPublicEndpoint(r.URL.Path) {
 				next.ServeHTTP(w, r)
@@ -463,6 +473,9 @@ func (c AuthConfig) serveAuthEnabled(w http.ResponseWriter, r *http.Request, nex
 			Str("origin", r.Header.Get("Origin")).
 			Str("host", r.Host).
 			Msg("CSRF gate blocked a mutating request; programmatic clients should use Authorization: Bearer or X-API-Key")
+		if cause != csrfCauseNoSameOrigin {
+			refreshCSRFCookie(w, r)
+		}
 		respondError(w, http.StatusForbidden, "CSRF_BLOCKED", csrfBlockedMessage(cause, isBasic, hasSessionCookie))
 		return
 	}
@@ -500,27 +513,23 @@ func (c AuthConfig) serveAuthEnabled(w http.ResponseWriter, r *http.Request, nex
 		if enforceKeyRateLimit(w, c.APIKeyLimiter, c.RateLimitMetrics, dbRow) {
 			return
 		}
-		if dbRow.ClientKind != "" && !isCompanionAllowedPathFor(dbRow, r.URL.Path) {
-			respondError(w, http.StatusForbidden, "FORBIDDEN",
-				"companion API keys may only use /api/v1/mcp/companion")
-			return
+		// A running preview serves its key's requests itself, whatever the path
+		// (GitHub #992); with none running, storedKeyRefusal refuses the key.
+		if taskID, ok := persistence.PreviewTaskOfKeyName(dbRow.Name); ok && dbRow.ClientKind == "" {
+			if h := c.previewHandler(taskID); h != nil {
+				h.ServeHTTP(w, r.WithContext(stampIdentityContext(r.Context(), identity, apiKey, c)))
+				return
+			}
 		}
-		// An agent container's key (per-task or warm-pool) is confined to the
-		// agent route set on every listener, as the unix socket already
-		// confined it: otherwise it is a full project key that can cancel,
-		// retry, create and steer tasks, mint an ordinary key, or archive its
-		// project (GitHub #467).
-		// see LLD § https://docs.vornik.io §17.7
-		if isAgentKeyRow(dbRow) && !IsAgentRoute(r.URL.Path) {
-			respondError(w, http.StatusForbidden, "AGENT_KEY_NOT_OPERATOR",
-				"an agent's key may only use the agent routes")
-			return
-		}
-		// A plain key's workflow list and memory flags bind it, and it does
-		// not manage keys (GitHub #613).
-		// see LLD § https://docs.vornik.io, Amendment 2026-11-01 (#613)
-		if code, msg := plainKeyRefusal(dbRow, r.Method, r.URL.Path); code != "" {
+		if code, msg := storedKeyRefusal(dbRow, r.Method, r.URL.Path); code != "" {
 			respondError(w, http.StatusForbidden, code, msg)
+			return
+		}
+		// A short-lived credential stands for its key at fewer addresses than
+		// the key itself (GitHub #1742).
+		if !shortLivedCredentialAllowsPath(identity, r.URL.Path) {
+			respondError(w, http.StatusForbidden, "FORBIDDEN",
+				"this short-lived credential does not work at this address; use the companion key itself here")
 			return
 		}
 	}
@@ -583,7 +592,7 @@ func stampIdentityContext(ctx context.Context, identity *auth.Identity, apiKey s
 // sentinel would close pages that are open today) and never rejected. A
 // presented per-project bearer is resolved for attribution (rate-limited even
 // with auth off — the limit is a property of the key, not the toggle).
-func (c AuthConfig) serveAuthDisabled(w http.ResponseWriter, r *http.Request, next http.Handler, dryRunDedup *sync.Map) {
+func (c AuthConfig) serveAuthDisabled(w http.ResponseWriter, r *http.Request, next http.Handler, dryRunDedup *dryRunDedup) {
 	if c.SessionBackend != nil {
 		if cookie, err := r.Cookie(authsession.SessionCookieName); err == nil {
 			cred := auth.Credential{SessionToken: cookie.Value, Path: r.URL.Path}
@@ -606,6 +615,7 @@ func (c AuthConfig) serveAuthDisabled(w http.ResponseWriter, r *http.Request, ne
 		ctx = context.WithValue(ctx, apiKeyClientKindKey, dbKey.ClientKind)
 		ctx = context.WithValue(ctx, projectIDFromKeyKey, dbKey.ProjectID)
 		ctx = context.WithValue(ctx, projectIDKey, []string{dbKey.ProjectID})
+		ctx = context.WithValue(ctx, authOffKeyRowKey, dbKey)
 		if c.APIKeyToucher != nil {
 			go func(id string) {
 				_ = c.APIKeyToucher.TouchLastUsed(context.Background(), id)
@@ -1292,9 +1302,17 @@ func isGitSmartHTTP(r *http.Request) bool {
 	return gitSmartHTTPContentTypes[ct]
 }
 
-func isCSRFSafe(r *http.Request) bool {
+// mutates reports whether r's method can change something.
+func mutates(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+func isCSRFSafe(r *http.Request) bool {
+	if !mutates(r) {
 		return true
 	}
 	// The ladder itself (Sec-Fetch-Site, else an Origin matching the host,
@@ -1349,6 +1367,13 @@ func (c AuthConfig) respondUnauthorizedTo(w http.ResponseWriter, r *http.Request
 		w.Header().Set("WWW-Authenticate", challenge)
 		respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", message)
 		return
+	}
+	// An app that tries to sign in while the surface is off is told so
+	// (GitHub #1164); the challenge stays Basic, which existing bridges use.
+	if r.URL.Path == companionMCPPath && c.CompanionOAuthState != nil && extractAPIKey(r) == "" {
+		if on, _ := c.CompanionOAuthState(); !on {
+			message += ". App sign-in is off on this Vornik; an administrator turns it on at /ui/setup, Connect AI apps"
+		}
 	}
 	respondUnauthorized(w, message)
 }

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -129,6 +132,7 @@ func TestPipeline_repairsAliasesAndEdgeProperties(t *testing.T) {
 	entRepo.byID = map[string]*persistence.KnowledgeEntity{
 		"kent-existing": {ID: "kent-existing", ProjectID: "proj-1", Type: "PERSON", CanonicalName: "Vadim"},
 	}
+	p.Metrics = NewMetrics(prometheus.NewRegistry())
 	m, err := p.RunChunk(context.Background(), chunk)
 	if err != nil {
 		t.Fatalf("RunChunk: %v", err)
@@ -153,5 +157,9 @@ func TestPipeline_repairsAliasesAndEdgeProperties(t *testing.T) {
 	}
 	if m.EdgePropertiesDropped != 1 {
 		t.Errorf("EdgePropertiesDropped = %d, want 1", m.EdgePropertiesDropped)
+	}
+	// GitHub #1499 (found at review): the count was kept and shown nowhere.
+	if n := testutil.ToFloat64(p.Metrics.SkippedTotal.WithLabelValues("edge_properties_invalid")); n != 1 {
+		t.Errorf("/metrics shows %v dropped edge properties, want 1", n)
 	}
 }

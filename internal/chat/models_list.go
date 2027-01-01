@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // ListModels implements ModelLister for the OpenAI-compatible HTTP
@@ -182,7 +184,7 @@ func compactErrorPreview(s string, max int) string {
 	}
 	out := string(b)
 	if len(out) > max {
-		out = out[:max] + "…"
+		out = textutil.TruncateBytes(out, max) + "…"
 	}
 	return out
 }

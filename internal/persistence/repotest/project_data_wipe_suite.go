@@ -37,10 +37,7 @@ import (
 // see LLD § https://docs.vornik.io "2026-10-13 — the wipe on SQLite"
 func RunProjectDataWipeSuite(t *testing.T, db *sql.DB, deleter persistence.ProjectDataDeleter, postgres bool) {
 	t.Helper()
-	f := &wipeFixture{t: t, ctx: context.Background(), db: db, postgres: postgres,
-		cat: loadWipeCatalog(t, db, postgres), seeded: map[string]map[string]map[string]any{},
-		rowsIn: map[string]map[string]int{}, keptRows: map[string]map[string]int{}, support: map[string][]any{}}
-	f.plan()
+	f := newWipeFixture(t, db, postgres)
 	inList := len(f.listed) - f.unlisted + len(f.partial)
 	t.Logf("wipe suite denominator (%s): %d listed tables present (%d of them partly wiped), %d of %d listed absent on this driver; %d required tables outside the list (wipeMustRemove); %d kept tables seeded; %d cascade edges into %d child tables seeded",
 		driverName(postgres), inList, len(f.partial), len(persistence.ProjectDataTables)-inList, len(persistence.ProjectDataTables),
@@ -56,7 +53,7 @@ func RunProjectDataWipeSuite(t *testing.T, db *sql.DB, deleter persistence.Proje
 	// removed explicitly.
 	t.Cleanup(func() {
 		for _, p := range []string{victim, control} {
-			if _, err := deleter.DeleteProjectData(context.Background(), p); err != nil {
+			if _, err := deleter.DeleteProjectData(context.Background(), p, time.Time{}); err != nil {
 				t.Errorf("cleanup: DeleteProjectData(%s): %v", p, err)
 			}
 		}
@@ -65,15 +62,48 @@ func RunProjectDataWipeSuite(t *testing.T, db *sql.DB, deleter persistence.Proje
 	f.seedProject(victim)
 	f.seedProject(control)
 
-	if _, err := deleter.DeleteProjectData(f.ctx, victim); err != nil {
+	// Each wipe also deletes links to rows that are gone; other tests leave some.
+	if _, err := deleter.DeleteProjectData(f.ctx, uniqueID("wipe-nobody"), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.wholeDatabase()
+	if _, err := deleter.DeleteProjectData(f.ctx, victim, time.Time{}); err != nil {
 		t.Fatalf("DeleteProjectData(%s): %v", victim, err)
 	}
+	f.verifyOnlyTouched(before, victim)
 	f.verifyListed(victim, control)
 	f.verifyChildren(victim, control)
 	f.verifyKept(victim, control)
 	f.verifyExactlyKept(victim)
 	f.verifyScrubbed(victim, control)
 	f.verifyUnscopedLinks(victim, control)
+	f.verifyWebChatLinks(victim, control)
+	runRestrictedProjectRecords(t, db, deleter, postgres)
+}
+
+func newWipeFixture(t *testing.T, db *sql.DB, postgres bool) *wipeFixture {
+	t.Helper()
+	f := &wipeFixture{t: t, ctx: context.Background(), db: db, postgres: postgres,
+		cat: loadWipeCatalog(t, db, postgres), seeded: map[string]map[string]map[string]any{},
+		rowsIn: map[string]map[string]int{}, keptRows: map[string]map[string]int{}, support: map[string][]any{}}
+	f.plan()
+	return f
+}
+
+// verifyWebChatLinks: the links that name a wiped web chat went with it; the
+// links of the old-key chat and of the other project's chats stay (GitHub #1445).
+func (f *wipeFixture) verifyWebChatLinks(victim, control string) {
+	if f.cat.tables["channel_sessions"] == nil {
+		return
+	}
+	for id, want := range map[string]int{
+		"webchat/member@u#" + victim + ":c": 0, "webchat/member@u:c#" + victim: 1,
+		"webchat/member@u#" + control + ":c": 1, "webchat/member@u:c#" + control: 1,
+	} {
+		if n := f.count(`SELECT count(*) FROM data_subject_links WHERE table_name = 'channel_sessions' AND row_id = $1`, id); n != want {
+			f.t.Errorf("%d link(s) to the chat %s, want %d", n, id, want)
+		}
+	}
 }
 
 // verifyScrubbed: the victim's kept proposal lost its free text (section J,
@@ -126,6 +156,7 @@ var wipeMustKeep = map[string]string{
 	"project_skills":          "partly wiped: global skills stay",
 	"control_plane_proposals": "partly wiped: radius beyond the project stays",
 	"data_subject_links":      "partly wiped: links to surviving rows stay",
+	"channel_sessions":        "partly wiped: web chats of the old key and other channels' chats stay (GitHub #1445)",
 }
 
 // wipePartialRows gives, for each partly-wiped table, the fixed column values
@@ -143,9 +174,14 @@ var wipePartialRows = map[string]func(f *wipeFixture, p string) (remove, keep ma
 			map[string]any{"blast_radius": "daemon", "title": "kept title " + p,
 				"rationale": "quotes a task of " + p, "evidence": `{"root_cause":"from ` + p + `"}`}
 	},
+	// verifyWebChats has the further cases.
+	"channel_sessions": func(_ *wipeFixture, p string) (map[string]any, map[string]any) {
+		return map[string]any{"kind": "webchat", "session_id": "member@u#" + p + ":c", "active_project": p},
+			map[string]any{"kind": "webchat", "session_id": "member@u:c#" + p, "active_project": p}
+	},
 	// The removed link points at the project's own seeded artifacts row,
 	// which the wipe deletes; the kept one at a channel_sessions row id
-	// (a table the wipe never touches), whose person must stay findable.
+	// (a Telegram chat, which the wipe keeps), whose person must stay findable.
 	"data_subject_links": func(f *wipeFixture, p string) (map[string]any, map[string]any) {
 		return map[string]any{"table_name": "artifacts", "row_id": f.seeded[p]["artifacts"]["id"]},
 			map[string]any{"table_name": "channel_sessions", "row_id": "telegram/" + p}
@@ -268,6 +304,15 @@ func (f *wipeFixture) plan() {
 			f.addEdge(wipeEdge{e.Child, e.Column, e.Parent, "id"})
 		}
 	}
+	// They name only a run or a task and outlived the project (GitHub #1450).
+	for _, tb := range persistence.RunTablesFor(f.postgres) {
+		if tb.Run != "" {
+			f.addEdge(wipeEdge{tb.Name, tb.Run, "executions", "id"})
+		}
+		if tb.Task != "" {
+			f.addEdge(wipeEdge{tb.Name, tb.Task, "tasks", "id"})
+		}
+	}
 }
 
 func (f *wipeFixture) addEdge(e wipeEdge) {
@@ -316,6 +361,12 @@ func (f *wipeFixture) seedProject(p string) {
 		f.support["data_subjects"] = append(f.support["data_subjects"], subj["id"])
 		f.seed(p, "data_subject_links", map[string]any{"project_id": nil, "subject_id": subj["id"],
 			"table_name": "artifacts", "row_id": f.seeded[p]["artifacts"]["id"]})
+		if f.cat.tables["channel_sessions"] != nil {
+			for _, id := range []string{"webchat/member@u#" + p + ":c", "webchat/member@u:c#" + p} {
+				f.seed(p, "data_subject_links", map[string]any{"project_id": nil, "subject_id": subj["id"],
+					"table_name": "channel_sessions", "row_id": id})
+			}
+		}
 	}
 }
 
@@ -394,7 +445,7 @@ func (f *wipeFixture) count(q string, arg any) int {
 
 func (f *wipeFixture) verifyListed(victim, control string) {
 	for _, tb := range f.listed {
-		q := `SELECT count(*) FROM ` + tb + ` WHERE project_id = $1`
+		q := `SELECT count(*) FROM ` + tb + ` WHERE ` + persistence.ProjectColumn(tb) + ` = $1`
 		if n := f.count(q, victim); n != 0 {
 			f.t.Errorf("%s: %d row(s) of the wiped project remain", tb, n)
 		}
@@ -426,7 +477,7 @@ func (f *wipeFixture) verifyChildren(victim, control string) {
 // its keep row while the control keeps both.
 func (f *wipeFixture) verifyKept(victim, control string) {
 	for _, tb := range append(append([]string{}, f.kept...), f.partial...) {
-		q := `SELECT count(*) FROM ` + tb + ` WHERE project_id = $1`
+		q := `SELECT count(*) FROM ` + tb + ` WHERE ` + persistence.ProjectColumn(tb) + ` = $1`
 		if n := f.count(q, victim); n != f.keptRows[victim][tb] {
 			f.t.Errorf("%s: wiped project has %d row(s) left, want %d (%s)", tb, n, f.keptRows[victim][tb], wipeMustKeep[tb])
 		}
@@ -448,11 +499,12 @@ func (f *wipeFixture) verifyExactlyKept(victim string) {
 	scoped := 0
 	var left []string
 	for _, tb := range sortedKeys(f.cat.tables) {
-		if f.cat.tables[tb].col("project_id") == nil {
+		col := persistence.ProjectColumn(tb)
+		if f.cat.tables[tb].col(col) == nil {
 			continue
 		}
 		scoped++
-		if f.count(`SELECT count(*) FROM `+tb+` WHERE project_id = $1`, victim) > 0 {
+		if f.count(`SELECT count(*) FROM `+tb+` WHERE `+col+` = $1`, victim) > 0 {
 			left = append(left, tb)
 		}
 	}
@@ -465,7 +517,7 @@ func (f *wipeFixture) verifyExactlyKept(victim string) {
 	if strings.Join(left, ",") != strings.Join(want, ",") {
 		f.t.Errorf("after the wipe the deleted project's rows remain in %v, want exactly %v (archival design section J)", left, want)
 	}
-	f.t.Logf("residue check (%s): %d tables with a project_id column examined; victim rows remain in %d: %v",
+	f.t.Logf("residue check (%s): %d tables with a project column examined; victim rows remain in %d: %v",
 		driverName(f.postgres), scoped, len(left), left)
 }
 
@@ -476,7 +528,7 @@ func (f *wipeFixture) cleanupKept(projects ...string) {
 	ctx := context.Background()
 	for _, tb := range append(append([]string{}, f.kept...), f.partial...) {
 		for _, p := range projects {
-			if _, err := f.db.ExecContext(ctx, `DELETE FROM `+tb+` WHERE project_id = $1`, p); err != nil {
+			if _, err := f.db.ExecContext(ctx, `DELETE FROM `+tb+` WHERE `+persistence.ProjectColumn(tb)+` = $1`, p); err != nil {
 				f.t.Errorf("cleanup %s: %v", tb, err)
 			}
 		}
@@ -533,8 +585,13 @@ var wipeValueOverrides = map[string]any{
 	"companion_oauth_device_codes.status": "pending",  // its CHECK (GitHub #1024)
 	"instinct_replays.decision":           "rejected", // its CHECK (#1069)
 	"memory_chunk_provenance.state":       "unverified",
-	"companion_events.kind":               "run", // its CHECK (GitHub #1115)
+	"companion_events.kind":               "run",    // its CHECK (GitHub #1115)
+	"missions.status":                     "ACTIVE", // its CHECK (GitHub #1230)
+	"mission_events.kind":                 "task",   // its CHECK (GitHub #1230)
+	"mission_messages.kind":               "event",  // its CHECK (GitHub #1230)
 	"companion_subscriptions.state":       "active",
+	"broker_key_schedules.state":          "active",  // its CHECK (GitHub #1155)
+	"agent_workflow_previews.state":       "running", // its CHECK (GitHub #992)
 }
 
 type wipeFK struct {
@@ -805,6 +862,14 @@ func wipeRefs(tb *wipeTable, postgres bool) map[string][2]string {
 	for _, e := range persistence.SQLiteCascadeGraph {
 		if _, ok := refs[e.Column]; !ok && e.Child == tb.name && (postgres || !e.PostgresOnly) {
 			refs[e.Column] = [2]string{e.Parent, "id"}
+		}
+	}
+	for _, rt := range persistence.RunTables {
+		if rt.Name == tb.name && rt.Run != "" {
+			refs[rt.Run] = [2]string{"executions", "id"}
+		}
+		if rt.Name == tb.name && rt.Task != "" {
+			refs[rt.Task] = [2]string{"tasks", "id"}
 		}
 	}
 	return refs

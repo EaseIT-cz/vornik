@@ -124,25 +124,3 @@ func TestTelegramTurnStatus_ReplacedStreamKeepsSuccessor_642(t *testing.T) {
 		t.Fatal("Close must remove its own entry")
 	}
 }
-
-// A failed status edit is terminal like a failed Append: the next Append
-// returns the error, so the receiver falls back to one Send (review eb73 F1).
-func TestTelegramTurnStatus_FailedStatusEditIsTerminal_642(t *testing.T) {
-	api := &telegramAPI{}
-	server := httptest.NewServer(api.handler())
-	defer server.Close()
-	bot := newTestBotWithStub(t, server)
-	ch := NewChannel(bot)
-	stream, err := ch.StreamingSend(context.Background(), "555")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream.(*telegramStream).minEditEvery = 0
-	// Take the API away so the status edit fails (as the existing
-	// AppendEditFails test does; a single 500 is retried by the bot).
-	server.Close()
-	ch.SetTurnStatus(context.Background(), "555", "⏳ working")
-	if err := stream.Append("text"); err == nil {
-		t.Fatal("Append after a failed status edit must return the terminal error")
-	}
-}

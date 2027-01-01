@@ -13,8 +13,10 @@ import (
 )
 
 // GitHub #792 (design 27 §C4): the operator's surface for trusts. Same gate
-// as CompanionGrant (the caller must be allowed the project); a companion key
-// cannot reach it (isCompanionAllowedPath).
+// as CompanionGrant (the caller must be allowed the project), and a trust is
+// made or removed only by who may manage its key: a trust lets a workflow act
+// as the key (GitHub #1714). A companion key cannot reach it
+// (isCompanionAllowedPath).
 //
 //	GET    /api/v1/companion/trusts?projectId=P
 //	POST   /api/v1/companion/trusts            {projectId, keyId, repository, repositoryId, ref, workflow, events, audience}
@@ -126,6 +128,9 @@ func (s *Server) createCompanionTrust(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "NOT_A_COMPANION_KEY", "a trust binds only a companion key")
 		return
 	}
+	if !s.requireKeyManager(w, r, key) {
+		return
+	}
 	if key.RevokedAt != nil {
 		respondError(w, http.StatusBadRequest, "KEY_REVOKED", "the key is revoked")
 		return
@@ -169,7 +174,28 @@ func (s *Server) deleteCompanionTrust(w http.ResponseWriter, r *http.Request) {
 	if !s.trustProject(w, r, projectID) {
 		return
 	}
-	ok, err := s.oidcTrusts.DeleteOIDCTrust(r.Context(), projectID, strings.TrimSpace(r.URL.Query().Get("id")))
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if !s.mayAdministerKeys(r) {
+		rows, err := s.oidcTrusts.OIDCTrustsForProject(r.Context(), projectID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to read trusts")
+			return
+		}
+		for _, t := range rows {
+			if t.ID != id {
+				continue
+			}
+			key, err := s.apiKeyRepo.GetByID(r.Context(), t.KeyID)
+			if err != nil {
+				respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to read the trust's key")
+				return
+			}
+			if !s.requireKeyManager(w, r, key) {
+				return
+			}
+		}
+	}
+	ok, err := s.oidcTrusts.DeleteOIDCTrust(r.Context(), projectID, id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to remove the trust")
 		return

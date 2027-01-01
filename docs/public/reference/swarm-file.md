@@ -12,9 +12,9 @@ A swarm file (`configs/swarms/<id>.md`) declares a team of roles: each role's mo
 | `displayName` | string | Human-readable name for the swarm. |
 | `roles[].name` | string | Unique name for this role within the swarm; required. |
 | `roles[].description` | string | One-line summary of the role's purpose, injected into the lead agent's planning prompt as part of the role catalog for adaptive workflows. |
-| `roles[].count` | int | Number of agents for this role. Default 1. |
+| `roles[].count` | int | Has no effect today: each step that names the role starts one agent. |
 | `roles[].suppressedGuidanceBlocks` | list | Names daemon-authored advisory guidance blocks that this role's agents should not receive, in addition to the swarm-level list. Entries must be block names, not prose; an invariant name fails the file and an unknown name produces a warning. |
-| `roles[].runtimePolicy` | string | Defines the container lifecycle for this role: ephemeral or warm. |
+| `roles[].runtimePolicy` | string | Container lifecycle for this role: ephemeral. Every step gets its own container. The older value warm is accepted and means the same. |
 | `roles[].model` | string | Overrides the daemon-level LLM model for this role. Empty uses the daemon's configured model. |
 | `roles[].modelFallback` | string | Names a backup model the executor switches to when the primary model fails in a model-shaped way, such as a schema or plausibility violation or an iteration-limit failure. Empty disables fallback; it is tried at most once per step, and if it also fails the most recent error is reported. |
 | `roles[].modelTier` | string | Declares the capability the role needs instead of naming a model: trivial, standard, complex, coding or vision. The instance's runtime.agent_llm.tiers map resolves it to a model and fallback at load; if unmapped, the role uses the setup model. |
@@ -27,7 +27,8 @@ A swarm file (`configs/swarms/<id>.md`) declares a team of roles: each role's mo
 | `roles[].requiredModalities` | list | Declares what the role's work needs to perceive, such as vision for images or audio for sound. Validation rejects a primary or fallback model that lacks a declared modality; empty skips the check entirely. |
 | `roles[].maxTokens` | int | Overrides the daemon-level maximum output tokens for this role. 0 uses the daemon default, or the model's model_limits entry when the role overrides the model. |
 | `roles[].contextSize` | int | Overrides the daemon-level context window for this role. 0 uses the daemon default, or the model's model_limits entry when the role overrides the model. |
-| `roles[].reasoning` | string | Sets how much the role's model reasons: off, low, medium or high. Empty uses the model's model_limits entry, or sends no reasoning setting if none exists; each provider maps the level to its own field. |
+| `roles[].reasoning` | string | Sets how much the role's model reasons: off, low, medium, high, xhigh or max. A model may treat neighbouring levels as the same. Empty uses the model's model_limits entry, or sends no reasoning setting if none exists; each provider maps the level to its own field. |
+| `roles[].reasoningBudgetTokens` | int | Caps how many tokens the role's model may spend thinking, for providers that take such a cap. Set a reasoning level with it, and keep it below maxTokens. 0 uses the model's model_limits entry, or sends no cap if none exists. |
 | `roles[].systemPrompt` | string | System message for this role; when set, it replaces the agent's default role-based system prompt. The effective prompt still includes the daemon's always-on hardening prelude and any swarm rolePrelude. |
 | `roles[].requiredOutputKeys` | list | Top-level JSON keys that the role's result.json must contain; the executor checks them after each step, and a missing key fails the step as INVALID_OUTPUT. An empty list disables this validation. |
 | `roles[].responseFormat` | string | Constrains the role's output shape at the gateway; currently json_object enforces a parseable JSON envelope. Empty applies no constraint and leaves free-form text; an unknown value is passed to the gateway, which returns a 400 and fails the step with a descriptive error. |
@@ -52,14 +53,14 @@ A swarm file (`configs/swarms/<id>.md`) declares a team of roles: each role's mo
 | `roles[].outputSchema.plausibility[].warnOnly` | bool | When true, turns the rule into an advisory log entry instead of a gate that fails the step. Useful for staging a rule against historical data before enforcing it. |
 | `roles[].injectSchemaIntoPrompt` | bool | When true, appends the output schema's rendered prose to the role's step prompt at runtime. Off by default, so adding an output schema only affects validation until this is enabled. |
 | `roles[].runtime.image` | string | Container image to use for this role; required. |
-| `roles[].runtime.cpu` | string | CPU limit for the role's container, for example "2". |
-| `roles[].runtime.memory` | string | Memory limit for the role's container, for example "4Gi". |
+| `roles[].runtime.cpu` | string | CPU limit meant for the role's container, for example "2". Recorded, but not applied today: agent containers have no CPU limit. |
+| `roles[].runtime.memory` | string | Memory limit meant for the role's container, for example "4Gi". Recorded, but not applied today: runtime.agent_memory_limit in the daemon's configuration sets the limit, the same for every role. |
 | `roles[].runtime.envVars` | map | Map of environment variable names to values passed to the role's container. |
-| `roles[].runtime.network` | string | The container's network: empty (outbound access through rootless Podman, the default), none, daemon-only (only the daemon) or host. host is refused unless the daemon runs with VORNIK_ALLOW_NETWORK_HOST set. |
-| `roles[].permissions.allowedTools` | list | Lists the tools this role is allowed to use, restricting its tool set. |
-| `roles[].permissions.delegationAllowed` | bool | Allows this role to delegate work to other roles when true. |
-| `roles[].permissions.autonomousTaskCreation` | bool | Allows this role to create tasks autonomously when true. |
-| `roles[].permissions.maxDelegations` | int | Limits how many tasks this role can delegate. |
+| `roles[].runtime.network` | string | The container's network: empty (the daemon's runtime.default_network), daemon-only (only the daemon), egress (internet access from the container's own network; the choice for a role that needs the internet), none, or host. host shares the host's network and is refused unless the daemon runs with VORNIK_ALLOW_NETWORK_HOST set. |
+| `roles[].permissions.allowedTools` | list | Lists the tools this role is allowed to use, restricting its tool set. Empty is not "none": the role gets file_read, file_write, run_shell, current_time and every MCP tool of its project. |
+| `roles[].permissions.delegationAllowed` | bool | Whether this role's model may create tasks through delegatedTasks in its result. Only an explicit false denies it: the answer is refused, the model is told why and answers once more, and no task is created. Left out means allowed; from 2027.2 it will mean not allowed. A step that names delegated_workflow may start that workflow whatever this says; parallel steps, call_project and the adaptive route step are not affected. |
+| `roles[].permissions.autonomousTaskCreation` | bool | Has no effect; accepted so that existing files load. What lets a role create tasks is its allowedTools list. |
+| `roles[].permissions.maxDelegations` | int | Has no effect; accepted so that existing files load. The daemon's runtime.delegation_fanout_limit (default 20) limits how many tasks one task may create. |
 | `leadRole` | string | The role that acts as the lead agent. Optional. |
 | `rolePrelude` | string | Operator-authored text prepended to every role's system prompt in this swarm, so a shared instruction does not need to be repeated per role. It is combined with the daemon's built-in prelude and the role's own system prompt. |
 | `config_assistant_enabled` | bool | Boolean per-swarm kill switch for the configuration assistant. Only an explicit false disables it; leaving it unset keeps the assistant enabled. |

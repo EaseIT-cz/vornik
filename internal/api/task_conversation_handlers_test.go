@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -719,6 +720,26 @@ func TestCloseTask_HappyPath(t *testing.T) {
 	}
 }
 
+// GitHub #1541: `vornikctl task close` and the API refused every FAILED task
+// with 409 "drifted" and left a "closed by operator" message on it; the
+// console closed it.
+func TestCloseTask1541_FailedTaskCloses(t *testing.T) {
+	taskRepo := &mocks.MockTaskRepository{
+		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) {
+			return tcTask(persistence.TaskStatusFailed), nil
+		},
+		TransitionConditionalFunc: func(_ context.Context, _ string, from []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			return slices.Contains(from, persistence.TaskStatusFailed), nil // as the store's WHERE status IN (...)
+		},
+	}
+	srv := tcServer(taskRepo, &tcStubMessageRepo{})
+	rec := httptest.NewRecorder()
+	srv.CloseTask(rec, httptest.NewRequest(http.MethodPost, tcURL("/close"), strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: got %d, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCloseTask_TransitionError(t *testing.T) {
 	taskRepo := &mocks.MockTaskRepository{
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) {
@@ -746,7 +767,11 @@ func TestCloseTask_TransitionDrift(t *testing.T) {
 			return false, nil
 		},
 	}
-	srv := tcServer(taskRepo, &tcStubMessageRepo{})
+	// GitHub #1558: the conversation said "closed" although nothing was.
+	srv := tcServer(taskRepo, &tcStubMessageRepo{insertFn: func(context.Context, *persistence.TaskMessage) error {
+		t.Error("a close that did not happen wrote its message")
+		return nil
+	}})
 	req := httptest.NewRequest(http.MethodPost, tcURL("/close"), strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	srv.CloseTask(rec, req)
@@ -755,10 +780,14 @@ func TestCloseTask_TransitionDrift(t *testing.T) {
 	}
 }
 
+// The task is closed by then, and its row names the closer.
 func TestCloseTask_InsertError(t *testing.T) {
 	taskRepo := &mocks.MockTaskRepository{
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) {
 			return tcTask(persistence.TaskStatusCompleted), nil
+		},
+		TransitionConditionalFunc: func(context.Context, string, []persistence.TaskStatus, persistence.TaskStatus, persistence.TransitionOpts) (bool, error) {
+			return true, nil
 		},
 	}
 	msgRepo := &tcStubMessageRepo{
@@ -770,7 +799,7 @@ func TestCloseTask_InsertError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, tcURL("/close"), strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	srv.CloseTask(rec, req)
-	if rec.Code != http.StatusInternalServerError {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("status: got %d", rec.Code)
 	}
 }
@@ -975,10 +1004,15 @@ func TestResumeTask_HappyPath(t *testing.T) {
 	}
 }
 
+// The record comes after the change, so a record that cannot be written does
+// not undo it (2026-12-26).
 func TestSimpleStatusFlip_InsertError(t *testing.T) {
 	taskRepo := &mocks.MockTaskRepository{
 		GetFunc: func(_ context.Context, _ string) (*persistence.Task, error) {
 			return tcTask(persistence.TaskStatusPending), nil
+		},
+		TransitionConditionalFunc: func(_ context.Context, _ string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			return true, nil
 		},
 	}
 	msgRepo := &tcStubMessageRepo{
@@ -990,7 +1024,7 @@ func TestSimpleStatusFlip_InsertError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, tcURL("/pause"), nil)
 	rec := httptest.NewRecorder()
 	srv.PauseTask(rec, req)
-	if rec.Code != http.StatusInternalServerError {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("status: got %d", rec.Code)
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/report"
 	"vornik.io/vornik/internal/taskcancel"
+	"vornik.io/vornik/internal/taskstatus"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // BudgetGate carries the dependencies executeCreateTask needs to atomically
@@ -48,12 +50,13 @@ type Action struct {
 	Input    map[string]interface{} `json:"input,omitempty"`
 	// Confirm gates destructive actions (cancel_task, retry_task): ExecuteAction refuses a
 	// destructive action unless it is true. It is NOT decodable from JSON (`json:"-"`), so no
-	// model-emitted text — a tool argument or an action block parsed by ParseActions — can set
+	// model-emitted text — a tool argument — can set
 	// it. INVARIANT (chat memory-write design §12): ExecuteAction's only production callers are
 	// the dispatcher's task tools, which set it only after dispatcher.authorizeTaskAction granted
 	// — the user's own acknowledgement, stamped from their inbound turn.
 	Confirm bool `json:"-"`
-	// Teardown is what a cancel_task owes once the row moved: stop the live
+	// Teardown is what a cancel_task owes once the row moved, and what ends
+	// the children of a retry_task's last attempt: stop the live
 	// execution, unblock a waiting parent, cascade to children (05-scheduler
 	// §4.11, GitHub #300). Like Confirm it is NOT decodable from JSON; the
 	// dispatcher sets it from its wired executor. Nil means the write only —
@@ -100,19 +103,6 @@ const (
 	ActionGetStatus  = "get_status"
 )
 
-// DefaultSystemPrompt is the default system prompt for the task assistant.
-const DefaultSystemPrompt = `You are a task scheduling assistant for vornik.
-
-Available actions:
-- list_tasks(project, status?) → list tasks
-- create_task(project, type, input?) → create task
-- cancel_task(task_id) → cancel a task
-- retry_task(task_id) → retry a failed task
-- get_status(task_id) → get task status
-
-Respond naturally. When executing an action, include a JSON block:
-` + "```json\n" + `{"action": "create_task", "project": "alpha", "type": "backup"}` + "\n```\n"
-
 // ActionResult contains the result of an action execution.
 type ActionResult struct {
 	Success bool        `json:"success"`
@@ -146,71 +136,6 @@ func confirmationPrompt(action Action) string {
 	default:
 		return fmt.Sprintf("Confirmation required for %s: it needs the user's own confirmation. Nothing was done.", action.Type)
 	}
-}
-
-// ParseActions extracts JSON action blocks from LLM response.
-// It looks for JSON objects with an "action" field.
-func ParseActions(response string) []Action {
-	var actions []Action
-
-	// Find JSON objects by bracket counting
-	for i := 0; i < len(response); i++ {
-		if response[i] != '{' {
-			continue
-		}
-
-		// Find the matching closing brace
-		depth := 0
-		inString := false
-		escape := false
-		end := -1
-
-		for j := i; j < len(response); j++ {
-			ch := response[j]
-
-			if escape {
-				escape = false
-				continue
-			}
-
-			switch ch {
-			case '\\':
-				escape = true
-			case '"':
-				inString = !inString
-			case '{':
-				if !inString {
-					depth++
-				}
-			case '}':
-				if !inString {
-					depth--
-					if depth == 0 {
-						end = j + 1
-						break
-					}
-				}
-			}
-			if end > 0 {
-				break
-			}
-		}
-
-		if end < 0 {
-			continue
-		}
-
-		jsonStr := response[i:end]
-		var action Action
-		if err := json.Unmarshal([]byte(jsonStr), &action); err == nil {
-			if action.Type != "" {
-				actions = append(actions, action)
-			}
-		}
-		i = end - 1 // Move past this JSON object
-	}
-
-	return actions
 }
 
 // ExecuteAction executes an action against the task API.
@@ -280,7 +205,7 @@ func executeListTasks(ctx context.Context, action Action, taskRepo persistence.T
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Found %d task(s):\n", len(tasks))
 	for i, task := range tasks {
-		fmt.Fprintf(&summary, "%d. %s (%s) - %s\n", i+1, task.ID, task.ProjectID, task.Status)
+		fmt.Fprintf(&summary, "%d. %s (%s) - %s\n", i+1, task.ID, task.ProjectID, taskstatus.ForModel(task.Status))
 	}
 
 	return ActionResult{
@@ -383,6 +308,9 @@ func executeCreateTask(ctx context.Context, action Action, taskRepo persistence.
 	}
 
 	if err := taskRepo.Create(ctx, task); err != nil {
+		if gate != nil {
+			_ = budget.Release(ctx, gate.Reservations, task.ID) // else the stale sweep drops it
+		}
 		return ActionResult{
 			Success: false,
 			Message: fmt.Sprintf("Failed to create task: %v", err),
@@ -429,7 +357,7 @@ func executeCancelTask(ctx context.Context, action Action, taskRepo persistence.
 	if !slices.Contains(cancellable, task.Status) {
 		return ActionResult{
 			Success: false,
-			Message: fmt.Sprintf("Task %s was not cancelled: %s.", task.ID, taskcancel.RefusalReason(task.Status, cancellable)),
+			Message: fmt.Sprintf("Task %s was not cancelled: %s.", task.ID, taskcancel.RefusalReasonInWords(task.Status, cancellable)),
 		}, fmt.Errorf("task is not cancellable in status %s", task.Status)
 	}
 
@@ -451,7 +379,7 @@ func executeCancelTask(ctx context.Context, action Action, taskRepo persistence.
 		// Report the row's CURRENT status: the snapshot is what went stale.
 		now := "a non-cancellable state"
 		if fresh, ferr := taskRepo.Get(ctx, action.TaskID); ferr == nil && fresh != nil {
-			now = string(fresh.Status)
+			now = taskstatus.ForModel(fresh.Status)
 		}
 		return ActionResult{
 			Success: false,
@@ -504,7 +432,7 @@ func executeRetryTask(ctx context.Context, action Action, taskRepo persistence.T
 	// bumps the attempt budget and stamps retry_requested_at. The
 	// read-check-write it replaces could overwrite a task the scheduler had
 	// just picked up.
-	ok, err := taskRepo.RequeueTerminalTask(ctx, task.ID, 1, task.MaxAttempts)
+	ok, detachErr, err := taskcancel.Retry(ctx, taskRepo, action.Teardown, task.ID, 1, task.MaxAttempts)
 	if err != nil {
 		return ActionResult{
 			Success: false,
@@ -518,13 +446,18 @@ func executeRetryTask(ctx context.Context, action Action, taskRepo persistence.T
 		}
 		return ActionResult{
 			Success: false,
-			Message: fmt.Sprintf("Task %s can't be retried in status %s (only failed, cancelled or completed tasks).", task.ID, now),
+			Message: fmt.Sprintf("Task %s can't be retried in status %s (only failed, cancelled or completed tasks).", task.ID, taskstatus.ForModel(now)),
 		}, fmt.Errorf("task is not retriable in status %s", now)
 	}
 
+	message := fmt.Sprintf("Task %s has been queued for retry.", action.TaskID)
+	if detachErr != nil {
+		// Fixed wording: the store's error does not go to a chat.
+		message += " The subtasks of its last attempt could not be detached, so it may fail again at once; then retry it once more."
+	}
 	return ActionResult{
 		Success: true,
-		Message: fmt.Sprintf("Task %s has been queued for retry.", action.TaskID),
+		Message: message,
 		Data:    task,
 	}, nil
 }
@@ -562,7 +495,7 @@ func executeGetStatus(ctx context.Context, action Action, taskRepo persistence.T
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Task: %s\n", task.ID)
 	fmt.Fprintf(&summary, "Project: %s\n", task.ProjectID)
-	fmt.Fprintf(&summary, "Status: %s\n", task.Status)
+	fmt.Fprintf(&summary, "Status: %s\n", taskstatus.ForModel(task.Status))
 	fmt.Fprintf(&summary, "Priority: %d\n", task.Priority)
 	fmt.Fprintf(&summary, "Attempt: %d/%d\n", task.Attempt, task.MaxAttempts)
 
@@ -598,7 +531,7 @@ func executeGetStatus(ctx context.Context, action Action, taskRepo persistence.T
 				// #497 decision A: the same view, before the cut.
 				msg := action.errorView(result.Message)
 				if len(msg) > 500 {
-					msg = msg[:500] + "... (truncated)"
+					msg = textutil.TruncateBytes(msg, 500) + "... (truncated)"
 				}
 				fmt.Fprintf(&summary, "\nAgent output:\n%s\n", msg)
 			}

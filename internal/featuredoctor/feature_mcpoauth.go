@@ -59,7 +59,12 @@ func mcpOAuthPublicURL(d Deps) string {
 // is https, and does not name a loopback host or a private IP literal.
 // The operator fixes it in config; the doctor cannot.
 func checkMCPOAuthPublicURL(_ context.Context, d Deps) PrereqResult {
-	raw := mcpOAuthPublicURL(d)
+	return CheckMCPOAuthPublicURL(mcpOAuthPublicURL(d))
+}
+
+// CheckMCPOAuthPublicURL is that check for one address; the setup page makes
+// it before it writes one (GitHub #1164).
+func CheckMCPOAuthPublicURL(raw string) PrereqResult {
 	fix := "set companion.oauth.public_url to the https address apps reach Vornik at (docs/public/guides/connectors.md), then restart"
 	bad := func(detail string) PrereqResult {
 		return PrereqResult{OK: false, Fixable: false, Detail: detail, Remediation: fix}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"gopkg.in/yaml.v3"
+	"reflect"
 	"testing"
 
 	"vornik.io/vornik/internal/mcpauth"
@@ -218,5 +219,35 @@ func TestMCPServersFormSave983_WritesThePreservedAuthBlock(t *testing.T) {
 	client, _ := got.MCP.Servers[0].Auth["client"].(map[string]any)
 	if len(scopes) != 2 || client["name"] != "vornik" {
 		t.Fatalf("nested list or map in auth lost: %+v", got.MCP.Servers[0].Auth)
+	}
+}
+
+// GitHub #1290: the form rebuilds mcp.servers, and kept only `auth`. A save
+// dropped a server's safety settings, its timeout and a stdio server's command.
+func TestMCPServersFormSave1290_KeepsEveryKeyItDoesNotShow(t *testing.T) {
+	var want registry.Project
+	in := []byte("mcp:\n  servers:\n" +
+		"    - name: broker\n      allowed_tools: [quotes]\n      timeout_seconds: 300\n      broker_read_only: true\n      guarded_writes: true\n      require_declared_tools: true\n      operator_authored: true\n" +
+		"    - name: local\n      transport: stdio\n      command: local-bin\n      args: [\"--port\", \"1\"]\n      env:\n        TOKEN: ${LOCAL_TOKEN}\n" +
+		"    - name: plain\n      transport: sse\n      url: http://127.0.0.1:1/sse\n")
+	if err := yaml.Unmarshal(in, &want); err != nil {
+		t.Fatal(err)
+	}
+	data := &ProjectConfigFormData{}
+	populateMCPSection(data, nil, &want)
+	if _, ok := data.MCPPreservedFields["plain"]; ok {
+		t.Errorf("nothing to keep for a plain server: %v", data.MCPPreservedFields["plain"])
+	}
+	value, _ := buildMCPServersValue(data)
+	out, err := applyYAMLPatches(in, []yamlPatch{{Path: []string{"mcp", "servers"}, Value: value}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got registry.Project
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !reflect.DeepEqual(got.MCP.Servers, want.MCP.Servers) {
+		t.Errorf("a save changed the servers:\ngot  %+v\nwant %+v\n%s", got.MCP.Servers, want.MCP.Servers, out)
 	}
 }

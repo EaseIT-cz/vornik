@@ -37,7 +37,7 @@ func (c *Container) memorySearchRolePolicy(ctx context.Context, who api.AgentKey
 	if err != nil {
 		return nil, fmt.Errorf("execution of task %s: %w", who.TaskID, err)
 	}
-	return resolveMemorySearchRolePolicy(exec, c.Registry.GetWorkflow, getSwarm)
+	return resolveMemorySearchRolePolicy(exec, c.Registry, getSwarm)
 }
 
 // resolveWarmRoleMemorySearchPolicy returns the policy of a warm-pool key's
@@ -58,36 +58,33 @@ func resolveWarmRoleMemorySearchPolicy(projectID, role string, getSwarm func(pro
 	return nil, fmt.Errorf("role %q is not in the swarm of project %q", role, projectID)
 }
 
-// resolveMemorySearchRolePolicy finds the role of exec's current step in
-// exec's own workflow (not the project's default, #551) and returns that
-// role's policy.
-func resolveMemorySearchRolePolicy(exec *persistence.Execution, getWorkflow func(id string) *registry.Workflow,
+type workflowLookup interface {
+	GetWorkflow(id string) *registry.Workflow
+}
+
+// resolveMemorySearchRolePolicy returns the policy of the role exec runs now,
+// by the rule every task-to-role lookup shares: exec's own workflow (#551), a
+// planned role and a parallel branch included (GitHub #1765).
+func resolveMemorySearchRolePolicy(exec *persistence.Execution, workflows workflowLookup,
 	getSwarm func(projectID string) (*registry.Swarm, error)) (*registry.MemorySearchPolicy, error) {
 	if exec == nil {
 		return nil, errors.New("no execution for this task")
 	}
-	if exec.CurrentStepID == nil || *exec.CurrentStepID == "" {
+	if exec.CurrentStepID == nil {
 		return nil, errors.New("the execution has no current step")
 	}
-	wf := getWorkflow(exec.WorkflowID)
-	if wf == nil {
-		return nil, fmt.Errorf("workflow %q is not loaded", exec.WorkflowID)
-	}
-	step, ok := wf.Steps[*exec.CurrentStepID]
-	if !ok {
-		return nil, fmt.Errorf("step %q is not in workflow %q", *exec.CurrentStepID, exec.WorkflowID)
-	}
-	if step.Role == "" {
-		return nil, nil // a system step runs no agent role
+	role := api.ExecutionStepRole(workflows, exec, "")
+	if role == "" {
+		return nil, fmt.Errorf("workflow %q, step %q: no role runs now", exec.WorkflowID, *exec.CurrentStepID)
 	}
 	swarm, err := getSwarm(exec.ProjectID)
 	if err != nil || swarm == nil {
 		return nil, fmt.Errorf("swarm of project %q: %v", exec.ProjectID, err)
 	}
 	for i := range swarm.Roles {
-		if swarm.Roles[i].Name == step.Role {
+		if swarm.Roles[i].Name == role {
 			return swarm.Roles[i].MemorySearch, nil
 		}
 	}
-	return nil, fmt.Errorf("role %q is not in the swarm of project %q", step.Role, exec.ProjectID)
+	return nil, fmt.Errorf("role %q is not in the swarm of project %q", role, exec.ProjectID)
 }

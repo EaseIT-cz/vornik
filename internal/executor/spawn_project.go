@@ -107,6 +107,9 @@ func (e *Executor) handleSpawnProjectStep(
 	if isReplayTask(task) { // #1076: no new project
 		return spawnProjectResult{}, e.refuseInReplay(task, "spawn_project", currentStepID)
 	}
+	if err := refuseInMission(task, "spawn_project", currentStepID); err != nil {
+		return spawnProjectResult{}, err
+	}
 	if !interProjectEnabled() || e.spawnRepo == nil || e.templateCatalog == nil || strings.TrimSpace(e.configsDir) == "" {
 		return spawnProjectResult{}, errSpawnDisabled
 	}
@@ -336,7 +339,7 @@ func (e *Executor) seedInitialTask(
 	}
 	payload := map[string]any{
 		"context": map[string]any{
-			"prompt": "spawned-project initial task — see args.spawn_payload",
+			"prompt": calledPrompt(parentTask.ProjectID, initial.Payload), // GitHub #1312
 		},
 		"args": map[string]any{
 			"spawn_payload": initial.Payload,

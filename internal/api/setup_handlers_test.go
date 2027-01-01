@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -432,8 +433,18 @@ func (r *inMemorySetupSessions) Cancel(_ context.Context, id, op string) error {
 	}
 	return nil
 }
-func (r *inMemorySetupSessions) ListByOperator(_ context.Context, _ string, _ int) ([]*persistence.InstallationOnboardingSession, error) {
-	return nil, nil
+func (r *inMemorySetupSessions) ListByOperator(_ context.Context, op string, n int) ([]*persistence.InstallationOnboardingSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*persistence.InstallationOnboardingSession
+	for _, s := range r.sessions {
+		if s.OperatorID == op {
+			cp := *s
+			out = append(out, &cp)
+		}
+	}
+	slices.SortFunc(out, func(a, b *persistence.InstallationOnboardingSession) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return out[:min(n, len(out))], nil
 }
 func (r *inMemorySetupSessions) HasCommitted(_ context.Context) (bool, error) {
 	r.mu.Lock()

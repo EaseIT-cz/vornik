@@ -73,7 +73,7 @@ func provenanceForTool(qualifiedName string) outputguard.Provenance {
 // scanResult runs the guard over a tool result and reports what it found.
 //
 // Returns the body UNCHANGED — phase 1 is detect-only, and that is the property
-// TestPhase1DoesNotAlterContent pins.
+// TestMCPResultIsScanned pins.
 //
 // Fails open on panic, for the reason the dispatcher's guard states: a
 // malformed pattern that panicked would otherwise take down every tool call.

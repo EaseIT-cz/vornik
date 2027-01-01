@@ -191,3 +191,24 @@ func TestRetentionStatement_DefaultsWhenSweeperOn(t *testing.T) {
 	}
 	t.Fatal("the tool audit window is missing")
 }
+
+// GitHub #1430: the two chat memory records have a period, and the report says
+// when it is not applied.
+func TestSubjectRetention1430_ChatMemoryRecords(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		cfg := &config.Config{}
+		cfg.Retention.Enabled = on
+		got := map[string]string{}
+		for _, w := range subjectRetention(cfg).Windows {
+			for _, table := range w.Tables {
+				got[table] = w.Period
+			}
+		}
+		if !strings.Contains(got["chat_memory_write_confirmations"], "1 day after") {
+			t.Errorf("sweeper on %v: the open questions read %q", on, got["chat_memory_write_confirmations"])
+		}
+		if strings.Contains(got["chat_memory_write_audit"], "deleted 97 days") != on || strings.Contains(got["chat_memory_write_audit"], "sweeper is off") == on {
+			t.Errorf("sweeper on %v: the records of who allowed a note read %q", on, got["chat_memory_write_audit"])
+		}
+	}
+}

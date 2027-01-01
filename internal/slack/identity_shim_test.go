@@ -17,9 +17,15 @@ import (
 // channels with two implementations of one authorization rule is how they
 // drift, and the rule here is a security boundary.
 
-type fakeResolver struct{ linked map[string]*authz.Principal }
+type fakeResolver struct {
+	linked map[string]*authz.Principal
+	err    error // the accounts cannot be read
+}
 
 func (f fakeResolver) Resolve(_ context.Context, channel, externalID string) (*authz.Principal, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	p, ok := f.linked[channel+":"+externalID]
 	if !ok {
 		return nil, authz.ErrUnknownIdentity
@@ -37,7 +43,7 @@ func shimmedChannel(t *testing.T, senders map[string]struct{}, linked map[string
 	}
 	c := &Channel{
 		logger:        zerolog.Nop(),
-		installations: []*installation{buildInstallation(InstallationConfig{SenderAllowlist: keys})},
+		installations: []*installation{buildInstallation(InstallationConfig{ProjectID: "alpha", SenderAllowlist: keys})},
 	}
 	c.SetIdentityShim(chatauth.New(fakeResolver{linked: linked}, chatauth.NewMetrics(reg), zerolog.New(logs)))
 	return c, reg, logs
@@ -110,14 +116,14 @@ func countLegacy(t *testing.T, reg *prometheus.Registry) float64 {
 	return total
 }
 
-// TestSlack_BothGatesAgreeAcrossTheWholeMatrix — Slack asks "may this speaker
-// act" at two places: channel-wide (ResolveSpeaker → authorizeSpeaker) and
-// per-installation, after routing (resolveSpeakerForInstallation). A speaker
-// allowed by one and refused by the other is authorized and then dropped at
-// dispatch, with no message anywhere saying why.
+// TestSlack_BothGatesAgreeAcrossTheWholeMatrix: Slack asks "may this speaker
+// act" for the app a message came to (resolveSpeakerForInstallation) and across
+// every app, for the operator's view and the configuration assistant
+// (authorizeCtx). For a person whose account has the app's project both must
+// give the answer that the lists and the account say. A speaker allowed by one
+// and refused by the other is dropped with no message anywhere saying why
+// (review-20260914-3c36 F2).
 //
-// The two used to re-derive the legacy rule separately — the same answer by
-// coincidence, since both omitted the same field (review-20260914-3c36 F2).
 // This walks the full cross-product rather than a sample, because a drift
 // that only shows up in one cell is exactly the kind that ships.
 func TestSlack_BothGatesAgreeAcrossTheWholeMatrix(t *testing.T) {
@@ -149,7 +155,7 @@ func TestSlack_BothGatesAgreeAcrossTheWholeMatrix(t *testing.T) {
 						name += "/shim"
 					}
 					t.Run(name, func(t *testing.T) {
-						inst := buildInstallation(InstallationConfig{SenderAllowlist: allowlist.senders, AllowUnlistedSenders: unlisted})
+						inst := buildInstallation(InstallationConfig{ProjectID: "alpha", SenderAllowlist: allowlist.senders, AllowUnlistedSenders: unlisted})
 						c := &Channel{logger: zerolog.Nop(), installations: []*installation{inst}}
 						if shim {
 							c.SetIdentityShim(chatauth.New(
@@ -159,14 +165,13 @@ func TestSlack_BothGatesAgreeAcrossTheWholeMatrix(t *testing.T) {
 							))
 						}
 
-						channelWide := c.authorizeSpeaker("U1").Allowed
-						_, err := c.resolveSpeakerForInstallation(inst, "U1")
-						perInstallation := err == nil
-
-						if channelWide != perInstallation {
-							t.Errorf("the two gates disagree: channel-wide=%v, per-installation=%v — "+
-								"a speaker authorized by one and refused by the other is dropped at dispatch with no explanation",
-								channelWide, perInstallation)
+						want := allowlist.name == "lists_the_speaker" || allowlist.senders == nil && unlisted ||
+							shim && link.name == "linked"
+						if _, err := c.resolveSpeakerForInstallation(inst, "U1"); (err == nil) != want {
+							t.Errorf("the app's gate: %v, want admitted=%v", err, want)
+						}
+						if got := c.authorizeCtx(context.Background(), "U1", c.legacySenderAccess("U1")).Allowed; got != want {
+							t.Errorf("the gate across the apps: admitted=%v, want %v", got, want)
 						}
 					})
 				}

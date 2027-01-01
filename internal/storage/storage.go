@@ -20,6 +20,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -134,11 +135,15 @@ type Repositories struct {
 	// oidc-identity-permissions-design §5.2 — the table shipped with the
 	// identity core and had no producer or consumer until Phase 4.
 	// Present on BOTH backends, like the rest of the identity core.
-	LinkCodes            persistence.LinkCodeRepository
-	Webhooks             persistence.WebhookEventRepository
-	Messages             persistence.TaskMessageRepository
-	Scratchpads          persistence.TaskScratchpadRepository
-	TelegramThreads      persistence.TelegramThreadRepository
+	LinkCodes       persistence.LinkCodeRepository
+	Webhooks        persistence.WebhookEventRepository
+	Messages        persistence.TaskMessageRepository
+	Scratchpads     persistence.TaskScratchpadRepository
+	TelegramThreads persistence.TelegramThreadRepository
+	// TaskChatMessages: which task a message in a chat is about (GitHub #1382).
+	TaskChatMessages persistence.TaskChatMessageRepository
+	// TaskEndNotices: which ends were told to a chat or a webhook (GitHub #1520).
+	TaskEndNotices       persistence.TaskEndNoticeRepository
 	KnowledgeEntities    persistence.KnowledgeEntityRepository
 	KnowledgeEdges       persistence.KnowledgeEdgeRepository
 	EntityMentions       persistence.EntityMentionRepository
@@ -349,6 +354,17 @@ type Repositories struct {
 	// CompanionCallTickets holds one-use companion call tickets (GitHub
 	// #1227); the OAuth repository implements it on both drivers.
 	CompanionCallTickets persistence.CompanionCallTickets
+	// Missions holds missions, their inbox and their transcript (GitHub
+	// #1230).
+	Missions persistence.MissionRepository
+	// ObservedSources holds the outside text a task has read, stored while
+	// its step still runs (GitHub #1289).
+	ObservedSources *persistence.ObservedSources
+	// WriteJudgments holds the outside texts and decisions of mode judge
+	// (GitHub #1288), and the hashes of the texts in enforce (#1292).
+	WriteJudgments *persistence.WriteJudgments
+	// Activity reads what happened lately for the console's Home (GitHub #250).
+	Activity *persistence.ActivityRepository
 	// GitHubAppBindings holds the App's installation bindings (GitHub #800).
 	GitHubAppBindings persistence.GitHubAppBindingRepository
 	// AgentGrants holds what a device approved for agent namespaces:
@@ -363,6 +379,12 @@ type Repositories struct {
 	// CompanionSubscriptions holds the per-key event subscriptions (GitHub
 	// #1115): one webhook row per key. The event table is CompanionEvents.
 	CompanionSubscriptions persistence.CompanionSubscriptionRepository
+	// BrokerKeySchedules holds the schedules broker keys proposed (GitHub
+	// #1155; agent-administered design §17.8).
+	BrokerKeySchedules persistence.BrokerKeyScheduleRepository
+	// WorkflowPreviews records the previews of workflows waiting for approval
+	// (GitHub #992): never what one read or answered.
+	WorkflowPreviews persistence.WorkflowPreviewRepository
 	// ClusterNodes backs the fleet heartbeat registry (migration 95,
 	// Slice C1). Every DB-having node (ui/worker/all) upserts its
 	// own row; the /api/v1/cluster endpoint reads the table.
@@ -409,6 +431,15 @@ type Backend struct {
 	MigratedAtOpen  bool
 }
 
+// Flush puts every commit so far on disk. On SQLite a commit alone does not
+// (GitHub #1349); on Postgres it does, so there is nothing to do.
+func (b *Backend) Flush(ctx context.Context) error {
+	if b.Driver != "sqlite" {
+		return nil
+	}
+	return sqlite.Flush(ctx, b.DB)
+}
+
 // Open dispatches to the configured driver, establishes the
 // connection, and runs pending migrations. Migration failures are
 // returned to the caller — the daemon's historical behaviour of
@@ -450,14 +481,36 @@ func openSQLite(ctx context.Context, cfg config.DatabaseConfig) (*Backend, error
 	if err != nil {
 		return nil, fmt.Errorf("storage: connect sqlite: %w", err)
 	}
-	if err := db.Migrate(ctx); err != nil {
+	// No deadline for the upgrade: a caller's limit is meant for its own work,
+	// and vornikctl's 30 s was too short for a file of 1.37 GB (GitHub #1492).
+	start := time.Now()
+	mctx, cancel := withoutDeadline(ctx)
+	defer cancel()
+	if err := db.Migrate(mctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("storage: migrate sqlite: %w", err)
+	}
+	if ctx.Err() != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("the database is upgraded now, but that took %s, longer than this command may run; run it again: %w",
+			time.Since(start).Round(time.Second), ctx.Err())
 	}
 
 	backend := NewSQLiteBackend(db)
 	backend.MigratedAtOpen = true // migrated just above, or returned the error
 	return backend, nil
+}
+
+// withoutDeadline returns ctx without its deadline; any other end of ctx, such
+// as Ctrl-C, still ends the result.
+func withoutDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+		}
+	})
+	return out, func() { stop(); cancel() }
 }
 
 // NewSQLiteBackend is the Backend for an open SQLite database: its
@@ -573,11 +626,19 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		CompanionOIDCTrusts:     sqlite.NewCompanionOIDCTrustRepository(db),
 		CompanionOAuth:          sqlite.NewCompanionOAuthRepository(db),
 		CompanionCallTickets:    sqlite.NewCompanionOAuthRepository(db),
+		Missions:                sqlite.NewMissionRepository(db),
+		TaskChatMessages:        persistence.NewTaskChatMessages(db),
+		TaskEndNotices:          persistence.NewTaskEndNotices(db),
+		ObservedSources:         persistence.NewObservedSources(db),
+		WriteJudgments:          persistence.NewWriteJudgments(db),
+		Activity:                sqlite.NewActivityRepository(db),
 		GitHubAppBindings:       sqlite.NewGitHubAppBindingRepository(db),
 		AgentGrants:             sqlite.NewAgentGrantRepository(db),
 		AgentAdminRefusals:      sqlite.NewAgentAdminRefusalRepository(db),
 		CompanionPushOutbox:     sqlite.NewCompanionPushOutbox(db),
 		CompanionSubscriptions:  sqlite.NewCompanionSubscriptionRepository(db),
+		BrokerKeySchedules:      sqlite.NewBrokerKeyScheduleRepository(db),
+		WorkflowPreviews:        sqlite.NewWorkflowPreviewRepository(db),
 		// Round 3 — memory + KG.
 		StepOutcomes:         sqlite.NewExecutionStepOutcomeRepository(db),
 		StepPrompts:          sqlite.NewStepPromptRepository(db),
@@ -777,11 +838,19 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		CompanionOIDCTrusts:            postgres.NewCompanionOIDCTrustRepository(dbtx),
 		CompanionOAuth:                 postgres.NewCompanionOAuthRepository(dbtx),
 		CompanionCallTickets:           postgres.NewCompanionOAuthRepository(dbtx),
+		Missions:                       postgres.NewMissionRepository(dbtx),
+		TaskChatMessages:               persistence.NewTaskChatMessages(dbtx),
+		TaskEndNotices:                 persistence.NewTaskEndNotices(dbtx),
+		ObservedSources:                persistence.NewObservedSources(dbtx),
+		WriteJudgments:                 persistence.NewWriteJudgments(dbtx),
+		Activity:                       postgres.NewActivityRepository(dbtx),
 		GitHubAppBindings:              postgres.NewGitHubAppBindingRepository(dbtx),
 		AgentGrants:                    postgres.NewAgentGrantRepository(dbtx),
 		AgentAdminRefusals:             postgres.NewAgentAdminRefusalRepository(dbtx),
 		CompanionPushOutbox:            postgres.NewCompanionPushOutbox(dbtx),
 		CompanionSubscriptions:         postgres.NewCompanionSubscriptionRepository(dbtx),
+		BrokerKeySchedules:             postgres.NewBrokerKeyScheduleRepository(dbtx),
+		WorkflowPreviews:               postgres.NewWorkflowPreviewRepository(dbtx),
 		ExecutionNarration:             postgres.NewExecutionNarrationRepository(dbtx),
 	}
 	withPostgresTradingStores(r, dbtx)

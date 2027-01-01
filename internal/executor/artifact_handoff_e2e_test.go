@@ -2,12 +2,15 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/artifacts/s3"
+	"vornik.io/vornik/internal/artifacts/s3/s3test"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -51,7 +54,49 @@ func TestArtifactHandoff_E2E_ResearcherToWriter_e9a5(t *testing.T) {
 	storeBase := t.TempDir()
 	store, err := artifacts.New(artifacts.WithBasePath(storeBase))
 	require.NoError(t, err)
+	staged, _ := runStoreHandoff(t, store, storeBase, researcherContent)
 
+	// The researcher (index 0) starts with an empty artifacts/out — nothing
+	// upstream to stage. (Guards against a false positive where the capture
+	// merely echoes the step's own output.)
+	assert.Empty(t, staged[0], "researcher step must start with no staged inputs")
+	assert.Equal(t, researcherContent, staged[1]["research.md"],
+		"the writer must receive the researcher's exact file (e9a5)")
+}
+
+// GitHub #1424 (found at review, 2026-12-25): with S3 storage the forwarded
+// path is on no disk, so the writer ran without the researcher's file and
+// nothing but a missing file said so.
+func TestArtifactHandoff1424_E2E_S3(t *testing.T) {
+	s3Store := func(t *testing.T) (*artifacts.Store, *s3test.Client, string) {
+		base, server := t.TempDir(), s3test.NewClient()
+		store, err := artifacts.New(artifacts.WithBasePath(base),
+			artifacts.WithBackend(s3.NewWithClient(s3.Options{Region: "r", Bucket: "b"}, server)))
+		require.NoError(t, err)
+		return store, server, base
+	}
+	t.Run("the next step gets the file", func(t *testing.T) {
+		store, _, base := s3Store(t)
+		staged, notes := runStoreHandoff(t, store, base, "from S3")
+		assert.Equal(t, "from S3", staged[1]["research.md"])
+		assert.Empty(t, notes)
+	})
+	t.Run("a file that cannot be read is said in the task", func(t *testing.T) {
+		store, server, base := s3Store(t)
+		server.GetErr = errors.New("503")
+		staged, notes := runStoreHandoff(t, store, base, "from S3")
+		assert.Empty(t, staged[1])
+		require.Len(t, notes, 1)
+		assert.Contains(t, notes[0], "Step write runs without these files")
+		assert.Contains(t, notes[0], "research.md")
+	})
+}
+
+// runStoreHandoff runs research -> write on store and returns the files each
+// container found in artifacts/out, and the system notes on the task.
+func runStoreHandoff(t *testing.T, store *artifacts.Store, storeBase, researcherContent string) (staged []map[string]string, notes []string) {
+	t.Helper()
+	messages := &noteRepo{}
 	rt := NewMockRuntime()
 	// Per-step result.json: researcher reports one output artifact, writer
 	// reports none. The path the researcher claims is the container-relative
@@ -75,6 +120,7 @@ func TestArtifactHandoff_E2E_ResearcherToWriter_e9a5(t *testing.T) {
 	ar := &stubArtifactRepo{}
 
 	e := NewWithOptions(rt, er, ar, tr, nil, WithArtifactStore(store))
+	e.taskMessageRepo = messages
 	e.config.RetryDelay = 0
 	// The bridge: the store's basePath must be an allowed staging root so
 	// the forwarded store StoragePath passes resolveStagingSrc.
@@ -145,24 +191,22 @@ func TestArtifactHandoff_E2E_ResearcherToWriter_e9a5(t *testing.T) {
 	assert.Equal(t, persistence.TaskStatusCompleted, task.Status)
 	require.Equal(t, 2, rt.StartCalls(), "both the researcher and writer steps must launch a container")
 
-	// 5. The e9a5 guard: the writer step (StartContainer call index 1) must
-	// have had research.md staged into its workspace artifacts/out BEFORE it
-	// ran, with the researcher's exact content — proving the cross-step
-	// handoff bridged the durable store into the next step's ephemeral
-	// workspace.
-	staged := rt.StagedInputsSeen()
+	staged = rt.StagedInputsSeen()
 	require.Len(t, staged, 2, "one staged-inputs snapshot per StartContainer call")
+	return staged, messages.notes
+}
 
-	// The researcher (index 0) starts with an empty artifacts/out — nothing
-	// upstream to stage. (Guards against a false positive where the capture
-	// merely echoes the step's own output.)
-	assert.Empty(t, staged[0], "researcher step must start with no staged inputs")
+// noteRepo records the system notes.
+type noteRepo struct {
+	persistence.TaskMessageRepository
+	notes []string
+}
 
-	writerStaged := staged[1]
-	require.Contains(t, writerStaged, "research.md",
-		"writer container did not receive the researcher's research.md — e9a5 handoff regressed")
-	assert.Equal(t, researcherContent, writerStaged["research.md"],
-		"the staged file must carry the researcher's exact content, proving it came from the store-backed output, not a stub")
+func (r *noteRepo) Insert(_ context.Context, m *persistence.TaskMessage) error {
+	if m.MessageKind == persistence.TaskMessageKindSystem {
+		r.notes = append(r.notes, m.Content)
+	}
+	return nil
 }
 
 // TestArtifactHandoff_StagesIntoArtifactsOut_e9a5 pins the second half of

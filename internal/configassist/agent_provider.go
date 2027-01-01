@@ -66,8 +66,12 @@ var agentToolParams = json.RawMessage(`{"type":"object","properties":{` +
 // Tools advertises the entrypoint. One tool, and it proposes: apply and
 // rollback are NOT here and never become agent-reachable (§6.3.2a). An agent
 // proposes; a human applies.
+//
+// It is offered while config_assistant.agent_entrypoint is on, asked at each
+// listing so that a reload opens and closes it (GitHub #1486). The engine
+// refuses a call that was already on its way.
 func (p *AgentProvider) Tools(_ string) []chat.Tool {
-	if p == nil {
+	if p == nil || p.engine == nil || p.engine.Config == nil || !p.engine.Config().AgentEntrypoint {
 		return nil
 	}
 	return []chat.Tool{{

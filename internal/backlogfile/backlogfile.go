@@ -9,9 +9,12 @@ package backlogfile
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+
+	"vornik.io/vornik/internal/atomicfile"
 )
 
 // FormatHeader is written at the top of a freshly created
@@ -77,7 +80,7 @@ func (s *Store) lockFor(projectID string) *sync.Mutex {
 
 // WithLock runs fn while holding projectID's mutex, the one every Store
 // mutation takes. For a reader outside the Store that must not observe a
-// half-written file: every write here is os.WriteFile (truncate + write).
+// change in progress. Each write replaces the file whole (atomicfile, #1542).
 // The executor's failed-terminal backlog checkpoint commits the file under it
 // (workspace-state hygiene design §4.2b, 2026-10-12). fn must not call back
 // into the Store for the same project (the mutex is not reentrant).
@@ -111,7 +114,7 @@ func (s *Store) Append(path, projectID, itemText string) error {
 
 	content = appendLine(content, "- [?] "+itemText)
 
-	return os.WriteFile(path, []byte(content), 0o600)
+	return atomicfile.Write(path, []byte(content))
 }
 
 // Items parses every marker line in path. It returns nil, nil if the
@@ -188,7 +191,7 @@ func (s *Store) MarkInFlight(path, projectID, text, taskID string) (bool, error)
 			continue
 		}
 		lines[i] = m[1] + "[~] " + text + fmt.Sprintf(" (task: %s)", taskID)
-		return true, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+		return true, atomicfile.Write(path, []byte(strings.Join(lines, "\n")))
 	}
 	return false, nil
 }
@@ -220,7 +223,7 @@ func (s *Store) MarkDone(path, projectID, taskID string) (bool, error) {
 			continue
 		}
 		lines[i] = m[1] + "[x] " + m[3]
-		return true, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+		return true, atomicfile.Write(path, []byte(strings.Join(lines, "\n")))
 	}
 	return false, nil
 }
@@ -255,7 +258,7 @@ func (s *Store) MarkConsumed(path, projectID, text, taskID string) (bool, error)
 			continue
 		}
 		lines[i] = m[1] + "[x] " + text + fmt.Sprintf(" (task: %s)", taskID)
-		return true, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+		return true, atomicfile.Write(path, []byte(strings.Join(lines, "\n")))
 	}
 	return false, nil
 }
@@ -294,7 +297,7 @@ func (s *Store) MarkFailed(path, projectID, taskID string) (bool, error) {
 		}
 		newText := strings.TrimSuffix(m[3], ")") + ", failed)"
 		lines[i] = m[1] + "[!] " + newText
-		return true, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+		return true, atomicfile.Write(path, []byte(strings.Join(lines, "\n")))
 	}
 	return false, nil
 }
@@ -309,13 +312,15 @@ func stripTaskAnnotation(s string) string {
 }
 
 // MergeConsumedMarks returns origin's BACKLOG.md content with the local file's
-// consumption marks ([x] done, [!] failed) re-applied to matching items.
+// consumption marks ([~] in progress, [x] done, [!] failed) re-applied to
+// matching items. Without [~] an item already dispatched reads as new, and
+// holds up the items after it (GitHub #1279).
 //
 // The workspace-refresh contract (autonomous-dev-loop follow-up): origin is
 // authoritative for the item SET, text, and [ ]/[?] states — operator
 // promotions and external contributions merged to main — while local is
 // authoritative for which items the daemon has already dispatched. An origin
-// `[ ]` item whose base text matches a local `[x]`/`[!]` item (ignoring the
+// `[ ]` item whose base text matches a local `[~]`/`[x]`/`[!]` item (ignoring the
 // `(task: id)` annotation) is re-stamped with the local marker + annotation, so
 // resetting the workspace to origin never re-runs an already-consumed item.
 // Items removed from origin drop out; items new/re-opened on origin keep their
@@ -334,7 +339,7 @@ func MergeConsumedMarks(origin, local string) string {
 	consumed := map[string]mark{}
 	for _, line := range strings.Split(local, "\n") {
 		m := itemRE.FindStringSubmatch(line)
-		if m == nil || (m[2] != "x" && m[2] != "!") {
+		if m == nil || (m[2] != "~" && m[2] != "x" && m[2] != "!") {
 			continue
 		}
 		if base := stripTaskAnnotation(m[3]); base != "" {
@@ -360,7 +365,7 @@ func MergeConsumedMarks(origin, local string) string {
 // RefreshFromOrigin reconciles the workspace BACKLOG.md with origin under the
 // per-project lock. It snapshots the local consumption marks, runs gitReset
 // (which overwrites the working tree — BACKLOG.md included — with origin/main),
-// then re-applies the local [x]/[!] marks onto origin's version via
+// then re-applies the local [~]/[x]/[!] marks onto origin's version via
 // MergeConsumedMarks and writes the result. Holding the lock across gitReset
 // stops a concurrent deposit / MarkConsumed from racing the reset.
 //
@@ -391,16 +396,16 @@ func (s *Store) RefreshFromOrigin(path, projectID string, gitReset func() error)
 		if !localExisted || strings.TrimSpace(local) == "" {
 			return nil
 		}
-		return os.WriteFile(path, []byte(local), 0o600)
+		return atomicfile.Write(path, []byte(local))
 	}
 	merged := MergeConsumedMarks(origin, local)
 	if merged == origin {
 		return nil // gitReset already wrote origin's version; nothing to re-apply
 	}
-	return os.WriteFile(path, []byte(merged), 0o600)
+	return atomicfile.Write(path, []byte(merged))
 }
 
-// RevertToPending finds the consumed line ('x' or '!' marker) whose text
+// RevertToPending finds the consumed line ('~', 'x' or '!' marker) whose text
 // carries "(task: <taskID>)", flips it back to a pending '[ ]' item, and
 // strips the task annotation — so a dispatched item whose task did NOT
 // succeed (failed / cancelled) returns to the queue for another attempt
@@ -420,7 +425,7 @@ func (s *Store) RevertToPending(path, projectID, taskID string) (bool, error) {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
 		m := itemRE.FindStringSubmatch(line)
-		if m == nil || (m[2] != "x" && m[2] != "!") {
+		if m == nil || (m[2] != "~" && m[2] != "x" && m[2] != "!") {
 			continue
 		}
 		// Match the task by its annotation — [x] has "(task: id)",
@@ -430,7 +435,7 @@ func (s *Store) RevertToPending(path, projectID, taskID string) (bool, error) {
 			continue
 		}
 		lines[i] = m[1] + "[ ] " + base
-		return true, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+		return true, atomicfile.Write(path, []byte(strings.Join(lines, "\n")))
 	}
 	return false, nil
 }
@@ -438,7 +443,14 @@ func (s *Store) RevertToPending(path, projectID, taskID string) (bool, error) {
 // readFile reads path, reporting existed=false (with a nil error)
 // when the file is absent so callers can distinguish "empty
 // backlog" from a real I/O failure.
+//
+// The caller passes a path without links (safepath.JoinProject). One that has a
+// link now got it since, from the git reset of RefreshFromOrigin, and could
+// lead out of the project's folder (GitHub #1594).
 func readFile(path string) (content string, existed bool, err error) {
+	if target, err := filepath.EvalSymlinks(path); err == nil && target != filepath.Clean(path) {
+		return "", false, fmt.Errorf("backlogfile: %s is or is behind a symbolic link; not read", filepath.Base(path))
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -39,7 +39,7 @@ func (s *Server) companionProgress(ctx context.Context, key *persistence.APIKey,
 		return nil
 	}
 	out := map[string]any{"step_id": stepID, "attempt": task.Attempt}
-	chain := successChain(wf)
+	chain := SuccessChain(wf)
 	if len(chain) > 0 {
 		out["step_count"] = len(chain)
 	}
@@ -105,9 +105,9 @@ func (s *Server) progressDefinition(ctx context.Context, exec *persistence.Execu
 	return live
 }
 
-// successChain walks on_success from the entrypoint while the next id is a
+// SuccessChain walks on_success from the entrypoint while the next id is a
 // declared, unvisited step, up to progressMaxChain steps.
-func successChain(wf *registry.Workflow) []string {
+func SuccessChain(wf *registry.Workflow) []string {
 	var chain []string
 	seen := map[string]bool{}
 	for id := wf.Entrypoint; len(chain) < progressMaxChain; {

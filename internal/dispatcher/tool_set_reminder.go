@@ -24,22 +24,9 @@ import (
 	"vornik.io/vornik/internal/reminders"
 )
 
-// reminderMaxPendingPerOperator caps how many pending reminders
-// one operator can stack. Prevents a hallucinating LLM from
-// scheduling 10,000 reminders in a loop. Operator-tunable via
-// VORNIK_REMINDERS_MAX_PENDING_PER_OPERATOR (read at boot in the
-// service container; passed in here as a configured field on a
-// future iteration — v1 uses the constant).
-const reminderMaxPendingPerOperator = 50
-
-// reminderMaxFutureWindow caps how far ahead a reminder can be
-// scheduled. Defends against the LLM emitting "remind me in 50
-// years" — unlikely but cheap to block.
-const reminderMaxFutureWindow = 365 * 24 * time.Hour
-
 // defaultReminderMaxTaskPerOperator caps concurrent task-kind reminders
 // per operator — a mis-fired cron costs an executor slot + model spend,
-// so it's tighter than the general pending cap above. Overridable via
+// so it's tighter than reminders.MaxPendingPerOperator. Overridable via
 // VORNIK_REMINDERS_MAX_TASK_PER_OPERATOR (resolved per call by
 // resolveMaxTaskPerOperator).
 const defaultReminderMaxTaskPerOperator = 20
@@ -110,9 +97,6 @@ func (te *ToolExecutor) setReminderForSession(ctx context.Context, argsJSON stri
 	if args.Content == "" {
 		return ToolResult{Content: "set_reminder: `content` is required (the body the reminder will deliver)."}
 	}
-	if len(args.Content) > 2000 {
-		return ToolResult{Content: "set_reminder: `content` must be ≤ 2000 characters."}
-	}
 
 	kind := persistence.ReminderKindText
 	if strings.EqualFold(strings.TrimSpace(args.Kind), "task") {
@@ -129,16 +113,6 @@ func (te *ToolExecutor) setReminderForSession(ctx context.Context, argsJSON stri
 		return *errResult
 	}
 
-	n, err := te.reminderRepo.CountPendingByOperator(ctx, operatorID)
-	if err != nil {
-		return ToolResult{Content: "set_reminder: failed to check pending cap: " + err.Error()}
-	}
-	if n >= reminderMaxPendingPerOperator {
-		return ToolResult{
-			Content: fmt.Sprintf("set_reminder: you already have %d pending reminders (cap=%d). Cancel one with `vornikctl reminders cancel <id>` or wait for some to fire.", n, reminderMaxPendingPerOperator),
-		}
-	}
-
 	rem := &persistence.Reminder{
 		OperatorID: operatorID,
 		Channel:    channel,
@@ -149,6 +123,13 @@ func (te *ToolExecutor) setReminderForSession(ctx context.Context, argsJSON stri
 		CreatedVia: "chat",
 		Kind:       kind,
 		CronExpr:   cronExpr,
+	}
+	refusal, err := reminders.CheckLimits(ctx, te.reminderRepo, rem, time.Now())
+	if err != nil {
+		return ToolResult{Content: "set_reminder: " + err.Error()}
+	}
+	if refusal != "" {
+		return ToolResult{Content: "set_reminder: " + refusal}
 	}
 	if err := te.reminderRepo.Insert(ctx, rem); err != nil {
 		return ToolResult{Content: "set_reminder: insert failed: " + err.Error()}
@@ -211,8 +192,8 @@ func resolveReminderDestination(ctx context.Context, chatID int64, sessionKey st
 // set_reminder call: a non-empty cron always wins (recurring —
 // task-kind updates are inherently recurring, but a recurring
 // text reminder is allowed too). Otherwise falls back to the
-// one-shot fire_at / fire_in_seconds modes, with the past/future
-// window guards. Returns a non-nil errResult (ready to hand
+// one-shot fire_at / fire_in_seconds modes, with the past guard
+// (reminders.CheckLimits holds the future one). Returns a non-nil errResult (ready to hand
 // straight back to the caller) on any validation failure. Extracted
 // out of setReminder to keep that function's size within lint
 // bounds.
@@ -234,9 +215,6 @@ func resolveReminderSchedule(args setReminderArgs) (time.Time, string, *ToolResu
 	}
 	if fireAt.Before(time.Now().Add(-1 * time.Minute)) {
 		return time.Time{}, "", &ToolResult{Content: "set_reminder: fire time is in the past."}
-	}
-	if fireAt.After(time.Now().Add(reminderMaxFutureWindow)) {
-		return time.Time{}, "", &ToolResult{Content: fmt.Sprintf("set_reminder: fire time is more than %s in the future (cap).", reminderMaxFutureWindow)}
 	}
 	return fireAt, "", nil
 }

@@ -60,9 +60,10 @@ func TestArchiveDeleteNow_RecreatedAgentProjectInheritsNoApproval_370(t *testing
 		}
 	}
 	write("swarms/hermes--s.md", "---\nswarmId: hermes--s\nroles:\n  - name: worker\n    runtime:\n      image: test-image\n---\n")
-	write("workflows/"+workflow+".md", "---\nworkflowId: "+workflow+"\nentrypoint: run\nbroker:\n  input_schema: {type: object, additionalProperties: false}\n"+
-		"  egress:\n    output: \"result.json\"\n    max_bytes: 4096\n    schema: {type: object, additionalProperties: false, properties: {note: {type: string, maxLength: 100}}}\n"+
-		"steps:\n  run:\n    type: agent\n    role: worker\n    prompt: \"do work\"\n    on_success: done\nterminals:\n  done:\n    status: COMPLETED\n---\n")
+	workflowMD := "---\nworkflowId: " + workflow + "\nentrypoint: run\nbroker:\n  input_schema: {type: object, additionalProperties: false}\n" +
+		"  egress:\n    output: \"result.json\"\n    max_bytes: 4096\n    schema: {type: object, additionalProperties: false, properties: {note: {type: string, maxLength: 100}}}\n" +
+		"steps:\n  run:\n    type: agent\n    role: worker\n    prompt: \"do work\"\n    on_success: done\nterminals:\n  done:\n    status: COMPLETED\n---\n"
+	write("workflows/"+workflow+".md", workflowMD)
 	write("projects/"+project+".yaml", archived)
 	reg := registry.New()
 	if err := reg.Load(configs); err != nil {
@@ -113,12 +114,17 @@ func TestArchiveDeleteNow_RecreatedAgentProjectInheritsNoApproval_370(t *testing
 	done := make(chan struct{})
 	go func() { defer close(done); c.archiveSweeper.Run(runCtx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	res, err := lc.DeleteNowAndWait(ctx, project, true, testwait.ForOutcome(t))
+	res, err := lc.DeleteNowAndWait(ctx, project, true, testwait.ForOutcome(t), "")
 	if err != nil || res.State != projectarchive.DeleteNowDeleted {
 		t.Fatalf("delete-now = %q (%v, %v), want deleted", res.State, res.Err, err)
 	}
 
+	// The project's own workflow went with it (GitHub #1156).
+	if _, err := os.Stat(filepath.Join(configs, "workflows", workflow+".md")); !os.IsNotExist(err) {
+		t.Fatalf("the deleted project's workflow file: %v, want it gone", err)
+	}
 	// The operator re-creates the project under the same ID, same workflow.
+	write("workflows/"+workflow+".md", workflowMD)
 	write("projects/"+project+".yaml", projectYAML)
 	if err := reg.Load(configs); err != nil {
 		t.Fatalf("reload registry: %v", err)

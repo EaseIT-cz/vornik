@@ -23,6 +23,7 @@ func TestHardEvict_HappyPath_TxSnapshotInsertDelete(t *testing.T) {
 	repo := NewRepository(db)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE data_subject_restrictions").WillReturnResult(sqlmock.NewResult(0, 0))
 	// The run header is written FIRST — the tombstones foreign-key to it.
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_runs")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -38,6 +39,7 @@ func TestHardEvict_HappyPath_TxSnapshotInsertDelete(t *testing.T) {
 			AddRow("chunk_2", "hash2", "src2", "research", "scout"))
 	// One audit insert per evicted chunk — both must land before
 	// the DELETE.
+	mock.ExpectQuery("SELECT rc.id").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_audit")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_audit")).
@@ -86,7 +88,7 @@ func TestHardEvict_HappyPath_TxSnapshotInsertDelete(t *testing.T) {
 	mock.ExpectCommit()
 
 	res, err := repo.HardEvict(context.Background(), "family",
-		[]string{"chunk_1", "chunk_2"}, "GDPR DSAR 12", "operator-jane")
+		[]string{"chunk_1", "chunk_2"}, "GDPR DSAR 12", "operator-jane", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -131,6 +133,7 @@ func TestHardEvict_NoMatchingChunks_CommitsEmptyTx(t *testing.T) {
 	repo := NewRepository(db)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE data_subject_restrictions").WillReturnResult(sqlmock.NewResult(0, 0))
 	// The run header is written even when nothing matches, and KEPT: it records
 	// that an operator asked to erase these ids and that none of them existed.
 	// An attempt that removed nothing is still an operator action on personal
@@ -146,7 +149,7 @@ func TestHardEvict_NoMatchingChunks_CommitsEmptyTx(t *testing.T) {
 	mock.ExpectCommit()
 
 	res, err := repo.HardEvict(context.Background(), "family",
-		[]string{"ghost_1"}, "stale id check", "tester")
+		[]string{"ghost_1"}, "stale id check", "tester", false)
 	if err != nil {
 		t.Fatalf("HardEvict: %v", err)
 	}
@@ -171,7 +174,7 @@ func TestHardEvict_EmptyInput_NoSQL(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	repo := NewRepository(db)
 
-	res, err := repo.HardEvict(context.Background(), "family", nil, "r", "by")
+	res, err := repo.HardEvict(context.Background(), "family", nil, "r", "by", false)
 	if err != nil || res != nil {
 		t.Errorf("nil chunks: res=%v err=%v, want (nil,nil)", res, err)
 	}
@@ -192,6 +195,7 @@ func TestHardEvict_AuditInsertFailure_RollsBack(t *testing.T) {
 	repo := NewRepository(db)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE data_subject_restrictions").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_runs")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM project_memory_chunks")).
@@ -199,12 +203,13 @@ func TestHardEvict_AuditInsertFailure_RollsBack(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "content_hash", "source_name", "content_class", "producer_role",
 		}).AddRow("chunk_1", "h1", "s1", "c1", "r1"))
+	mock.ExpectQuery("SELECT rc.id").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_audit")).
 		WillReturnError(errors.New("disk-full or constraint"))
 	mock.ExpectRollback()
 
 	_, err := repo.HardEvict(context.Background(), "family",
-		[]string{"chunk_1"}, "test", "tester")
+		[]string{"chunk_1"}, "test", "tester", false)
 	if err == nil {
 		t.Fatalf("expected error from audit insert failure, got nil")
 	}
@@ -222,6 +227,7 @@ func TestHardEvict_DeleteFailure_RollsBackAudit(t *testing.T) {
 	repo := NewRepository(db)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE data_subject_restrictions").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_runs")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM project_memory_chunks")).
@@ -229,6 +235,7 @@ func TestHardEvict_DeleteFailure_RollsBackAudit(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "content_hash", "source_name", "content_class", "producer_role",
 		}).AddRow("chunk_1", "h", "s", "c", "r"))
+	mock.ExpectQuery("SELECT rc.id").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_audit")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT DISTINCT em.entity_id")).
@@ -245,7 +252,7 @@ func TestHardEvict_DeleteFailure_RollsBackAudit(t *testing.T) {
 	mock.ExpectRollback()
 
 	_, err := repo.HardEvict(context.Background(), "family",
-		[]string{"chunk_1"}, "test", "tester")
+		[]string{"chunk_1"}, "test", "tester", false)
 	if err == nil {
 		t.Fatalf("expected error from DELETE failure, got nil")
 	}
@@ -258,13 +265,13 @@ func TestHardEvict_DeleteFailure_RollsBackAudit(t *testing.T) {
 // than panic. Mirrors the MarkRefutedByIDs nil-safety pattern.
 func TestHardEvict_NotConfigured(t *testing.T) {
 	var nilRepo *Repository
-	_, err := nilRepo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by")
+	_, err := nilRepo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by", false)
 	if err == nil {
 		t.Error("nil repo: expected error, got nil")
 	}
 
 	repo := &Repository{} // db unset
-	_, err = repo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by")
+	_, err = repo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by", false)
 	if err == nil {
 		t.Error("nil db: expected error, got nil")
 	}
@@ -277,7 +284,7 @@ func TestHardEvict_EmptyProjectID(t *testing.T) {
 	db, _, _ := sqlmock.New()
 	defer func() { _ = db.Close() }()
 	repo := NewRepository(db)
-	_, err := repo.HardEvict(context.Background(), "", []string{"chunk_1"}, "r", "by")
+	_, err := repo.HardEvict(context.Background(), "", []string{"chunk_1"}, "r", "by", false)
 	if err == nil {
 		t.Error("empty project: expected error, got nil")
 	}
@@ -288,13 +295,13 @@ func TestHardEvict_EmptyProjectID(t *testing.T) {
 // errors rather than panic.
 func TestCorrector_HardEvict_NilSafe(t *testing.T) {
 	var nilCorr *Corrector
-	_, err := nilCorr.HardEvict(context.Background(), "p", []string{"c"}, "r", "by")
+	_, err := nilCorr.HardEvict(context.Background(), "p", []string{"c"}, "r", "by", false)
 	if err == nil {
 		t.Error("nil corrector: expected error, got nil")
 	}
 
 	corrWithNilRepo := &Corrector{Repo: nil}
-	_, err = corrWithNilRepo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by")
+	_, err = corrWithNilRepo.HardEvict(context.Background(), "p", []string{"c"}, "r", "by", false)
 	if err == nil {
 		t.Error("corrector with nil repo: expected error, got nil")
 	}
@@ -307,12 +314,12 @@ func TestCorrector_HardEvict_EmptyInputsAreNoop(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	corr := NewCorrector(NewRepository(db), nil)
 
-	_, err := corr.HardEvict(context.Background(), "", []string{"c"}, "r", "by")
+	_, err := corr.HardEvict(context.Background(), "", []string{"c"}, "r", "by", false)
 	if err == nil {
 		t.Error("empty project: expected error, got nil")
 	}
 
-	res, err := corr.HardEvict(context.Background(), "p", nil, "r", "by")
+	res, err := corr.HardEvict(context.Background(), "p", nil, "r", "by", false)
 	if err != nil {
 		t.Errorf("nil chunks: err=%v, want nil", err)
 	}
@@ -330,6 +337,7 @@ func TestCorrector_HardEvict_Delegates(t *testing.T) {
 	corr := NewCorrector(NewRepository(db), nil)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE data_subject_restrictions").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_runs")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM project_memory_chunks")).
@@ -337,6 +345,7 @@ func TestCorrector_HardEvict_Delegates(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "content_hash", "source_name", "content_class", "producer_role",
 		}).AddRow("c1", "h", "s", "c", "r"))
+	mock.ExpectQuery("SELECT rc.id").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_eviction_audit")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT DISTINCT em.entity_id")).
@@ -359,7 +368,7 @@ func TestCorrector_HardEvict_Delegates(t *testing.T) {
 	mock.ExpectCommit()
 
 	res, err := corr.HardEvict(context.Background(), "p",
-		[]string{"c1"}, "reason text", "by-id")
+		[]string{"c1"}, "reason text", "by-id", false)
 	if err != nil {
 		t.Fatalf("Corrector.HardEvict: %v", err)
 	}

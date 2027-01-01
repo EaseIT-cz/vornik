@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/configdrift"
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -278,6 +280,36 @@ func (s *Server) userCopyView(r *http.Request, k copyKind, id string) *UserCopyV
 	return v
 }
 
+// offered returns the ids a form may list for the caller to choose from. A
+// caller limited to projects is not told of a definition that only other
+// projects use or own, because its id often names them (GitHub #1401). What
+// ships with Vornik names nobody and stays; so does what no project uses, and,
+// where no baseline says what ships, everything without an owner.
+func (s *Server) offered(r *http.Request, k copyKind, ids []string) []string {
+	if _, limited := api.RequestScopedProjects(r); !limited {
+		return ids
+	}
+	shipped, known := configdrift.Shipped(s.configDir())
+	var out []string
+	for _, id := range ids {
+		if s.userCanRead(r, k, id) || s.ownerOf(k, id) == "" && (!known || shipped[string(k)+"/"+id+".md"] || !s.anyProjectUses(k, id)) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// ownedElsewhere reports whether the caller is limited to projects and the
+// definition belongs to another one.
+func (s *Server) ownedElsewhere(r *http.Request, k copyKind, id string) bool {
+	_, limited := api.RequestScopedProjects(r)
+	return limited && s.ownerOf(k, id) != "" && !s.userCanRead(r, k, id)
+}
+
+func (s *Server) anyProjectUses(k copyKind, id string) bool {
+	return slices.ContainsFunc(s.projectReg.ListProjects(), func(p *registry.Project) bool { return s.projectReads(p, k, id) })
+}
+
 func (s *Server) userWorkflowsList(w http.ResponseWriter, r *http.Request) {
 	projects := s.userProjects(r)
 	var out []*registry.Workflow
@@ -482,7 +514,6 @@ func (s *Server) writeUserCopy(r *http.Request, k copyKind, id, projectID string
 		return "", perr
 	}
 	undo := func(why string, counts bool) *userSaveError {
-		s.auditUserSave(r, k, id, target, projectID, "rolled_back")
 		var failed []string
 		for _, e := range edits {
 			var err error
@@ -497,6 +528,11 @@ func (s *Server) writeUserCopy(r *http.Request, k copyKind, id, projectID string
 				failed = append(failed, e.path)
 			}
 		}
+		outcome := "rolled_back"
+		if len(failed) > 0 {
+			outcome = "rollback_failed" // files of the refused save remain (GitHub #1231)
+		}
+		s.auditUserSave(r, k, id, target, projectID, outcome)
 		u := s.undoneError(failed, why, counts)
 		u.audited = true
 		return u
@@ -549,6 +585,11 @@ func (s *Server) planUserCopy(r *http.Request, k copyKind, id, projectID string)
 			s.logger.Warn().Err(err).Str("definition", id).Msg("project user save: read failed")
 			return "", nil, &userSaveError{code: http.StatusInternalServerError, msg: "Could not read " + id + "; tell an admin."}
 		}
+	}
+	// The page showed the file it writes only when the project owns it already;
+	// a first copy starts from the shared file as it is now.
+	if target == id && staleForm(r, targetPath) {
+		return "", nil, &userSaveError{code: http.StatusConflict, msg: "This file was changed after you opened the page. Nothing was saved. Open the page again and make your change there."}
 	}
 	var own []yamlPatch
 	if existing == nil {
@@ -627,6 +668,8 @@ func (s *Server) repointEdits(k copyKind, p *registry.Project, id, target string
 func (s *Server) undoneError(failed []string, why string, counts bool) *userSaveError {
 	if len(failed) > 0 {
 		s.logger.Error().Strs("files", failed).Msg("project user save: restoring the config failed")
+		// Load what is on disk now, so what runs is what the files say.
+		s.applyConfigEdit("partial undo of a refused project edit")
 		return &userSaveError{code: http.StatusInternalServerError, counts: true,
 			msg: "The change was refused (" + why + "), and restoring some files failed; tell an admin."}
 	}

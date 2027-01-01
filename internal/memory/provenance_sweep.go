@@ -297,6 +297,9 @@ func (s *ProvenanceSweeper) supersedeVerified(ctx context.Context, projectID str
 		return
 	}
 	for d := range docs {
+		if ctx.Err() != nil { // the daemon stops: 861 warnings in one second, 2026-12-26
+			return
+		}
 		if d.scope == "" || d.path == "" {
 			continue
 		}

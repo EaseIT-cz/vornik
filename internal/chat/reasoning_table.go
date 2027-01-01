@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
+
+	"vornik.io/vornik/internal/config"
 )
 
 // ReasoningSupport is what a sub-provider kind does with a requested
@@ -22,59 +25,95 @@ const (
 	ReasoningApproximated ReasoningSupport = "approximated"
 	// ReasoningUnsupported means the kind sends nothing for the level.
 	ReasoningUnsupported ReasoningSupport = "unsupported"
-	// ReasoningRefused means the model rejected the field and the call was
-	// retried without it. A runtime answer, never a table entry.
+	// ReasoningRefused means the model refused the level and every lower one,
+	// and the call was sent without a level. A runtime answer, never a table
+	// entry.
 	ReasoningRefused ReasoningSupport = "refused"
 )
 
 // allLevels maps every level to one answer.
 func allLevels(s ReasoningSupport) map[string]ReasoningSupport {
-	return map[string]ReasoningSupport{
-		ReasoningEffortOff: s, ReasoningEffortLow: s, ReasoningEffortMedium: s, ReasoningEffortHigh: s,
+	m := map[string]ReasoningSupport{}
+	for _, level := range config.ReasoningLevels {
+		m[level] = s
 	}
-}
-
-// withOff maps off to one answer and the other levels to another.
-func withOff(off, rest ReasoningSupport) map[string]ReasoningSupport {
-	m := allLevels(rest)
-	m[ReasoningEffortOff] = off
 	return m
 }
 
+// sentExcept is sent for every level but the named ones, which are
+// approximated.
+func sentExcept(levels ...string) map[string]ReasoningSupport {
+	m := allLevels(ReasoningSent)
+	for _, level := range levels {
+		m[level] = ReasoningApproximated
+	}
+	return m
+}
+
+// reasoningRow is what one kind does with each level, and with a thinking cap
+// (GitHub #1259).
+type reasoningRow struct {
+	levels map[string]ReasoningSupport
+	budget ReasoningSupport
+}
+
 // reasoningTable is the one declaration of what each sub-provider kind does
-// with each level. A kind that is not here cannot be registered
+// with each level and the cap. A kind that is not here cannot be registered
 // (SubProviders.Add), so a provider added later must declare its mapping.
 //
-// It states what the code does: codex-cli ignores the effort flag, so it
-// reads unsupported.
-var reasoningTable = map[string]map[string]ReasoningSupport{
-	// OpenAI-compatible routes write reasoning_effort ("none" for off).
-	"http":         allLevels(ReasoningSent),
-	"openrouter":   allLevels(ReasoningSent),
-	"ollama_cloud": allLevels(ReasoningSent),
-	"vertex":       allLevels(ReasoningSent),
-	// Bedrock writes reasoning_effort in AdditionalModelRequestFields.
-	"bedrock": allLevels(ReasoningSent),
-	// Claude: a thinking budget per level, off sends no block. A budget the
-	// request's max_tokens cannot hold is clamped or dropped at run time
-	// (claudeBudgetForLevel); that is not counted.
-	"claude-subscription": allLevels(ReasoningSent),
+// It states what the code sends. "sent" does not promise that the model tells
+// the level from its neighbours: a model may treat them as the same. A level a
+// model refuses is sent lower at run time (reasoning_stepdown.go), which is
+// counted as approximated.
+var reasoningTable = map[string]reasoningRow{
+	// OpenAI-compatible routes write reasoning_effort ("none" for off). The
+	// cap is llama.cpp's reasoning_budget_tokens: self-hosted servers only.
+	"http":         {allLevels(ReasoningSent), ReasoningSent},
+	"openrouter":   {allLevels(ReasoningSent), ReasoningUnsupported},
+	"ollama_cloud": {allLevels(ReasoningSent), ReasoningUnsupported},
+	// Google's page lists nothing above high; higher levels are sent as high.
+	"vertex": {sentExcept(ReasoningEffortXHigh, ReasoningEffortMax), ReasoningUnsupported},
+	// Bedrock writes reasoning_effort in AdditionalModelRequestFields. A cap
+	// has no field that is the same for every model family.
+	"bedrock": {allLevels(ReasoningSent), ReasoningUnsupported},
+	// The Claude subscription: a thinking budget on the models that take one,
+	// output_config.effort on the rest (claudeTakesBudget). off is no thinking
+	// on the first and the lowest effort on Claude 4.7 and later, most of which
+	// always think. The cap lowers the budget; the rest have none.
+	"claude-subscription": {sentExcept(ReasoningEffortOff), ReasoningApproximated},
+	// An Anthropic API key: output_config.effort, off as low, because most
+	// current Claude models always think. A model that takes fewer levels is
+	// sent its highest, or none (claudeEffort); that is not counted. No
+	// thinking budget is ever sent, so a cap has nothing to lower.
+	"anthropic": {sentExcept(ReasoningEffortOff), ReasoningUnsupported},
 	// Codex and the Claude CLI have no "off": their lowest effort is sent.
-	"codex-subscription": withOff(ReasoningApproximated, ReasoningSent),
-	"claude-cli":         withOff(ReasoningApproximated, ReasoningSent),
+	"codex-subscription": {sentExcept(ReasoningEffortOff), ReasoningUnsupported},
+	"claude-cli":         {sentExcept(ReasoningEffortOff), ReasoningUnsupported},
 	// codex-cli ignores the effort flag (design A2).
-	"codex-cli": allLevels(ReasoningUnsupported),
+	"codex-cli": {allLevels(ReasoningUnsupported), ReasoningUnsupported},
+}
+
+// reasoningKind is the table row of kind: a named endpoint is an http one
+// (GitHub #819).
+func reasoningKind(kind string) string {
+	if _, named := config.NamedEndpointKind(kind); named {
+		return "http"
+	}
+	return kind
 }
 
 // ReasoningSupportFor reports what kind does with level, and false when the
 // kind or the level is not declared.
 func ReasoningSupportFor(kind, level string) (ReasoningSupport, bool) {
-	levels, ok := reasoningTable[kind]
-	if !ok {
-		return "", false
-	}
-	s, ok := levels[level]
+	s, ok := reasoningTable[reasoningKind(kind)].levels[level]
 	return s, ok
+}
+
+// ReasoningBudgetSupportFor reports what kind does with a thinking cap, and
+// false when the kind is not declared.
+func ReasoningBudgetSupportFor(kind string) (ReasoningSupport, bool) {
+	row, ok := reasoningTable[reasoningKind(kind)]
+	return row.budget, ok
 }
 
 // SubProviders is the router's set of sub-providers by kind. Its map is
@@ -94,8 +133,8 @@ func NewSubProviders() *SubProviders {
 // recipient (KindRecipient) is stamped on the leaf provider at or beneath p,
 // so every call it serves names who received the prompt (GDPR design §4.24).
 func (s *SubProviders) Add(kind string, p Provider, recipient string) error {
-	if _, ok := reasoningTable[kind]; !ok {
-		return fmt.Errorf("chat: sub-provider kind %q has no reasoning-table entry (internal/chat/reasoning_table.go); declare how it maps off, low, medium and high, or that it cannot", kind)
+	if _, ok := reasoningTable[reasoningKind(kind)]; !ok {
+		return fmt.Errorf("chat: sub-provider kind %q has no reasoning-table entry (internal/chat/reasoning_table.go); declare how it maps %s and a thinking cap, or that it cannot", kind, config.ReasoningLevelList())
 	}
 	stampRecipient(p, recipient)
 	s.m[kind] = p
@@ -135,14 +174,74 @@ func lowestForOff(level, route string) string {
 	}
 }
 
+// Which Claude models take what (Anthropic's effort and extended-thinking
+// pages, read 2026-12-24). Claude 4.7 and later take every effort level and
+// answer 400 to a thinking budget, and a model not named here is taken for one
+// of those. Prefixes, because an id can carry a date.
+var (
+	claudeNoEffort      = []string{"claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1", "claude-opus-4-0", "claude-opus-4-20", "claude-sonnet-4-0", "claude-sonnet-4-20", "claude-3"}
+	claudeEffortToHigh  = []string{"claude-opus-4-5"}
+	claudeEffortNoXHigh = []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-mythos-preview"}
+	// These take adaptive thinking and do not think without it; later models
+	// think when the field is absent (Anthropic's thinking configuration page).
+	claudeThinksWhenAsked = []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-7", "claude-opus-4-8"}
+)
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
+}
+
+// claudeEffort is output_config.effort for a level on model: off as low, a
+// level the model lacks as its highest below, "" when it takes no effort.
+func claudeEffort(model, level string) string {
+	level = lowestForOff(level, "")
+	switch {
+	case hasAnyPrefix(model, claudeNoEffort):
+		return ""
+	case hasAnyPrefix(model, claudeEffortToHigh) && (level == ReasoningEffortXHigh || level == ReasoningEffortMax),
+		hasAnyPrefix(model, claudeEffortNoXHigh) && level == ReasoningEffortXHigh:
+		return ReasoningEffortHigh
+	}
+	return level
+}
+
+// claudeTakesBudget reports whether model accepts a thinking budget.
+func claudeTakesBudget(model string) bool {
+	return hasAnyPrefix(model, claudeNoEffort) || hasAnyPrefix(model, claudeEffortToHigh) || hasAnyPrefix(model, claudeEffortNoXHigh)
+}
+
+// claudeForcedTool are the models after 4.6 that take a forced tool, by whole
+// name: claude-opus-5 does, claude-opus-5-5 does not (Anthropic, "Define
+// tools", Forcing tool use, read 2026-12-24).
+var claudeForcedTool = []string{"claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-fable-5", "claude-mythos-5"}
+
+// claudeTakesForcedTool reports whether model accepts tool_choice on one tool.
+// False for a model not named here: every model takes an offered tool, and the
+// newest refuse a forced one.
+func claudeTakesForcedTool(model string) bool {
+	return claudeTakesBudget(model) || slices.ContainsFunc(claudeForcedTool, func(m string) bool {
+		return model == m || strings.HasPrefix(model, m+"-20") // a dated id
+	})
+}
+
 // claudeBudgetForLevel is the Anthropic thinking budget for a level: 0 for
-// off (no thinking block), else 1024 / 4096 / 16384, clamped to half of
-// maxTokens because Anthropic requires budget_tokens below max_tokens, and 0
-// when even 1024 does not fit under that half.
-func claudeBudgetForLevel(level string, maxTokens int) int {
-	budget := map[string]int{ReasoningEffortLow: 1024, ReasoningEffortMedium: 4096, ReasoningEffortHigh: 16384}[level]
-	if budget > maxTokens/2 {
-		budget = maxTokens / 2
+// off (no thinking block), else 1024 / 4096 / 16384 / 32768, lowered to the
+// thinking cap (0 = none) and to half of maxTokens, because Anthropic requires
+// budget_tokens below max_tokens. 0 when that leaves less than 1024, the
+// smallest it takes. xhigh and max are the same budget: Anthropic advises
+// against larger ones on a request that is not batched.
+func claudeBudgetForLevel(level string, maxTokens, capTokens int) int {
+	budget := min(map[string]int{
+		ReasoningEffortLow: 1024, ReasoningEffortMedium: 4096, ReasoningEffortHigh: 16384,
+		ReasoningEffortXHigh: 32768, ReasoningEffortMax: 32768,
+	}[level], maxTokens/2)
+	return capClaudeBudget(budget, capTokens)
+}
+
+// capClaudeBudget lowers a budget to the cap, 0 when under Anthropic's 1024.
+func capClaudeBudget(budget, capTokens int) int {
+	if capTokens > 0 {
+		budget = min(budget, capTokens)
 	}
 	if budget < 1024 {
 		return 0
@@ -150,29 +249,11 @@ func claudeBudgetForLevel(level string, maxTokens int) int {
 	return budget
 }
 
-// reasoningRefusals remembers, per endpoint and model, that the model refused
-// the reasoning field (design B4, round-one review H3). It lasts until the
-// daemon restarts, so a model that rejects the field costs one retried call,
-// not one per request.
-var reasoningRefusals sync.Map
-
 func reasoningRefusalKey(endpoint, model string) string { return endpoint + "|" + model }
 
-func reasoningRefused(endpoint, model string) bool {
-	_, ok := reasoningRefusals.Load(reasoningRefusalKey(endpoint, model))
-	return ok
-}
-
-// rememberReasoningRefusal records a refusal and reports whether it is new,
-// so the caller warns once.
-func rememberReasoningRefusal(endpoint, model string) bool {
-	_, loaded := reasoningRefusals.LoadOrStore(reasoningRefusalKey(endpoint, model), true)
-	return !loaded
-}
-
 // reasoningOffAsLow remembers, per endpoint and model, that the model
-// refused the value "none", so off is sent as "low" (design B17). Like
-// reasoningRefusals it lasts until restart.
+// refused the value "none", so off is sent as "low" (design B17). It lasts
+// until restart.
 var reasoningOffAsLow sync.Map
 
 func reasoningOffAsLowFor(endpoint, model string) bool {
@@ -187,21 +268,47 @@ func rememberReasoningOffAsLow(endpoint, model string) bool {
 	return !loaded
 }
 
-// isReasoningRefusal reports whether err is a 400 that names the reasoning
-// field: the structured error.param first, then the message text, for
-// providers that send text alone. A 400 about anything else is not one.
-func isReasoningRefusal(err error) bool {
+// refusesField reports whether err has one of the statuses and names field.
+func refusesField(err error, field string, statuses ...int) bool {
 	var ge *GatewayError
-	if !errors.As(err, &ge) || ge.Status != 400 {
-		return false
-	}
-	var body struct {
+	return errors.As(err, &ge) && slices.Contains(statuses, ge.Status) && ge.asRefusal().names(field)
+}
+
+// maxErrorBody is how much of an error body is read for what it refuses.
+const maxErrorBody = 64 << 10
+
+// refusal is what a provider's error says: error.param, "" without one, and
+// the whole text. It is read from the full body, because GatewayError.Body is
+// cut for the log, and cut JSON has no param.
+type refusal struct{ param, text string }
+
+func readRefusal(body string) refusal {
+	var b struct {
 		Error struct {
 			Param string `json:"param"`
 		} `json:"error"`
 	}
-	if json.Unmarshal([]byte(ge.Body), &body) == nil && body.Error.Param != "" {
-		return body.Error.Param == "reasoning_effort"
+	if json.Unmarshal([]byte(body), &b) != nil {
+		b.Error.Param = ""
 	}
-	return strings.Contains(strings.ToLower(ge.Message+" "+ge.Body), "reasoning_effort")
+	return refusal{param: b.Error.Param, text: body[:min(len(body), maxErrorBody)]}
+}
+
+// asRefusal is the error's refusal, from its message and body when it was
+// built without one.
+func (g *GatewayError) asRefusal() refusal {
+	if g.refusal.text != "" {
+		return g.refusal
+	}
+	return refusal{param: readRefusal(g.Body).param, text: g.Message + " " + g.Body}
+}
+
+// names reports whether the refusal is about one of fields: error.param alone
+// when it is given, else the text, for providers that send text alone.
+func (r refusal) names(fields ...string) bool {
+	if r.param != "" {
+		return slices.Contains(fields, r.param)
+	}
+	text := strings.ToLower(r.text)
+	return slices.ContainsFunc(fields, func(f string) bool { return strings.Contains(text, f) })
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/textutil"
 )
 
 var (
@@ -247,6 +248,7 @@ func runBlackBoxTriggerList(_ *cobra.Command, _ []string) error {
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "ID\tSTATUS\tPROJECT/WORKFLOW\tCLASS\tBASELINE→COMPARISON\tOPENED")
+	defer noteCut(len(out.Entries), triggerListLimit)
 	for _, t := range out.Entries {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%s\t%.4f→%.4f\t%s\n",
 			t.ID, t.Status, t.ProjectID, t.WorkflowID, t.TriggerClass,
@@ -391,7 +393,7 @@ func runBlackBoxOverrideList(_ *cobra.Command, _ []string) error {
 		}
 		notes := o.Notes
 		if len(notes) > 40 {
-			notes = notes[:37] + "..."
+			notes = textutil.TruncateBytes(notes, 37) + "..."
 		}
 		_, _ = fmt.Fprintf(tw, "%s/%s\t%s\t%s\t%s\t%s\t%s\n",
 			o.ProjectID, o.WorkflowID, o.TriggerClass, thresh, mute, notes, o.UpdatedAt)

@@ -82,7 +82,7 @@ func TestProjectBriefData_RejectsTraversalID(t *testing.T) {
 func TestProjectConfigFormData_RejectsTraversalID(t *testing.T) {
 	s := NewServer(WithProjectRegistry(buildPopulatedUIRegistry(t)))
 	for _, id := range pathInjectionTraversalIDs {
-		if data := s.projectConfigFormData(id); !strings.Contains(data.Error, "Invalid project id") {
+		if data := s.projectConfigFormData(httptest.NewRequest(http.MethodGet, "/", nil), id); !strings.Contains(data.Error, "Invalid project id") {
 			t.Errorf("projectConfigFormData(%q).Error = %q, want %q", id, data.Error, "Invalid project id")
 		}
 	}
@@ -137,7 +137,7 @@ func TestWizardGenerate_RejectsTraversalProjectID(t *testing.T) {
 	s := NewServer(WithProjectRegistry(buildPopulatedUIRegistry(t)))
 	for _, id := range pathInjectionTraversalIDs {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/projects/x/wizard", strings.NewReader(""))
+		req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/x/wizard", strings.NewReader("")))
 		s.WizardGenerate(rec, req, id)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("WizardGenerate(%q) status = %d, want 404", id, rec.Code)

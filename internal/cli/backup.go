@@ -1,26 +1,32 @@
 package cli
 
 import (
+	"archive/tar"
 	"bufio"
+	"compress/gzip"
+	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
-	"vornik.io/vornik/internal/fileowner"
-
+	"github.com/lib/pq"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
 	"vornik.io/vornik/internal/archiveutil"
 	"vornik.io/vornik/internal/config"
-
-	_ "github.com/lib/pq"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/postgres"
 )
 
 var (
@@ -43,10 +49,14 @@ var backupCmd = &cobra.Command{
   - the project workspaces directory (per-project git repos)
   - a snapshot of the main config file + configs/ directory
 
-Output path defaults to ./vornik-backup-YYYYMMDD-HHMMSS.tgz. The archive
-is portable across hosts when restored via 'vornikctl restore'.
+It does not contain the secrets/ directory. For a restore on another host
+add --restorable: without the key in secrets/ the stored credentials do not
+open there.
 
-Requires: pg_dump on PATH with credentials resolved from config.
+Output path defaults to ./vornik-backup-YYYYMMDD-HHMMSS.tgz. The archive
+appears there only when it is complete.
+
+Requires: PostgreSQL (not SQLite), and pg_dump on PATH with credentials resolved from config.
 The pg_dump major version must be at least the PostgreSQL server major version.
 
 Examples:
@@ -59,10 +69,20 @@ Examples:
 var restoreCmd = &cobra.Command{
 	Use:   "restore",
 	Short: "Restore a vornik deployment from a backup archive",
-	Long: `Restore the database, artifacts directory, project workspaces, and
-configs from an archive produced by 'vornikctl backup'. The daemon
-MUST NOT be running. Requires psql on PATH. Refuses to run unless
---force is set.
+	Long: `Restore the database, artifacts directory, project workspaces and,
+from a --restorable archive, the secrets/ directory. The archived config
+file and configs/ are not applied. The daemon MUST NOT be running. Refuses to
+run unless --force is set.
+
+Requires psql on PATH, version 13.22, 14.19, 15.14, 16.10, 17.6 or later. An
+older psql would run shell commands that somebody put into the archive, so it
+is refused and nothing changes.
+
+An archive that is damaged or comes from a newer version is refused, and
+nothing changes. So is one whose dump runs a program on the database server or
+adds an extension that vornik does not use and the database does not have. The
+archive's SQL runs with the rights of the daemon's database role: when that is a
+superuser, restore warns, and you should trust the archive's maker.
 
 Two safety gates run before the restore proceeds:
   1. Schema-presence gate (B-8): if the target already carries a
@@ -108,7 +128,7 @@ func runBackup(cmd *cobra.Command, args []string) error {
 	if backupExport && backupRestorable {
 		return errors.New("--export and --restorable refuse each other: an export leaves the secrets out, a restorable backup adds them")
 	}
-	cfg, configPath, err := config.Load()
+	cfg, configPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -132,6 +152,22 @@ func runBackup(cmd *cobra.Command, args []string) error {
 // outPath (0600). restorable adds the secrets/ directory; export writes the
 // owner export instead. Shared by the plain command and --scheduled (#1203).
 func writeBackupArchive(cfg *config.Config, configPath, outPath, stagingParent string, restorable, export bool) error {
+	if err := refuseSQLite(&cfg.Database); err != nil {
+		return err
+	}
+	// The archive grows beside its place and is renamed at the end, so that a
+	// failure leaves nothing that looks like a backup, and an older one of the
+	// same name stays (#1381). It is 0600 before a byte is written: it holds
+	// the database (#581 D4). Made first, so that a folder without the right
+	// to write is refused before an hour's dump.
+	partial := outPath + ".partial"
+	early, err := archiveutil.CreatePrivate(partial)
+	if err != nil {
+		return fmt.Errorf("archive: %w", err)
+	}
+	_ = early.Close()
+	defer func() { _ = os.Remove(partial) }()
+
 	// Stage everything into a temp dir, then tar it up. pg_dump goes in
 	// first because it's the most likely to fail (missing tool, bad creds)
 	// and we want to fail fast before touching anything else.
@@ -144,10 +180,13 @@ func writeBackupArchive(cfg *config.Config, configPath, outPath, stagingParent s
 	if err := stageDatabaseDump(cfg, staging, export); err != nil { // 1
 		return err
 	}
-	if err := stageArtifacts(cfg.Storage.ArtifactsPath, staging); err != nil { // 2
+	if cfg.Storage.ArtifactsPath == "" && cfg.Storage.Backend != "s3" {
+		fmt.Printf(folderNotNamed, "artifacts", "storage.artifacts_path")
+	}
+	if err := stageArtifacts(cfg.Storage.ArtifactsPath, configPath, staging); err != nil { // 2
 		return err
 	}
-	if err := stageWorkspaces(cfg.Runtime.ProjectWorkspacePath, staging, export); err != nil { // 3
+	if err := stageWorkspaces(cfg.Runtime.ProjectWorkspacePath, configPath, staging, export); err != nil { // 3
 		return err
 	}
 	if err := stageConfig(configPath, staging, export); err != nil { // 4
@@ -165,23 +204,38 @@ func writeBackupArchive(cfg *config.Config, configPath, outPath, stagingParent s
 			return err
 		}
 		fmt.Printf("✔ %d secret file(s) added from %s: this archive is as sensitive as those secrets\n", n, secretsDirFor(configPath))
+	} else if !export {
+		fmt.Println("  (not in this archive: the secrets/ directory. Without its store.key the stored credentials do not open on another machine; --restorable adds it)")
 	}
 
-	// 5. Marker file so restore can validate it's a real vornik archive.
-	if err := os.WriteFile(filepath.Join(staging, "VORNIK_BACKUP"), []byte("vornik-backup-v1\n"), 0o644); err != nil {
+	// 5. Marker file so restore can validate it's a real vornik archive. Its
+	// second line lets a restore move the files' recorded paths.
+	if err := os.WriteFile(filepath.Join(staging, "VORNIK_BACKUP"),
+		[]byte("vornik-backup-v1\n"+markerArtifactsPath+cfg.Storage.ArtifactsPath+"\n"), 0o644); err != nil {
 		return err
 	}
 
-	// 6. tar.gz the staging dir, into a file that is 0600 before a byte is
-	// written: it holds the database (#581 D4).
-	if err := createPrivateFile(outPath); err != nil {
+	// 6. tar.gz the staging dir.
+	if err := tarGzDir(staging, partial); err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
-	if err := tarGzDir(staging, outPath); err != nil {
+	if err := os.Rename(partial, outPath); err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
 	fmt.Printf("\nbackup written: %s (%d bytes)\n", outPath, fileSize(outPath))
 	return nil
+}
+
+// refuseSQLite: backup and restore run pg_dump and psql. On SQLite the
+// server settings hold their defaults, so without this the commands went to
+// whatever PostgreSQL listens on localhost (#1381).
+func refuseSQLite(db *config.DatabaseConfig) error {
+	if db.Driver != "sqlite" {
+		return nil
+	}
+	return fmt.Errorf("vornikctl backup and restore work with PostgreSQL only, and this installation uses SQLite (%s); "+
+		"to back it up, stop the daemon and copy that file with any -wal and -shm file beside it, the artifacts and workspaces folders, "+
+		"and the configuration folder with secrets/", db.Path)
 }
 
 // stageDatabaseDump runs pg_dump into staging/db.sql; for an export it leaves
@@ -238,9 +292,15 @@ func pgDumpError(err error, out []byte) error {
 	return fmt.Errorf("pg_dump failed: %w\n%s", err, out)
 }
 
+// folderNotNamed: the daemon's service may set VORNIK_DATA_DIR where this shell
+// does not. A package install from before 2026.12.7 has no workspace path in its
+// config, and its backup left the workspaces out without a word.
+const folderNotNamed = "  WARNING: NOT in this archive: the %s. Neither %s in the config nor VORNIK_DATA_DIR in this shell names the folder. " +
+	"If the daemon has one (the Enterprise package: /var/lib/vornik), set the key and make the backup again\n"
+
 // stageArtifacts copies the artifacts directory, when it exists (a fresh
 // deployment may have none).
-func stageArtifacts(src, staging string) error {
+func stageArtifacts(src, configPath, staging string) error {
 	if src == "" {
 		return nil
 	}
@@ -248,7 +308,7 @@ func stageArtifacts(src, staging string) error {
 		fmt.Printf("  (skipping artifacts: %s not found)\n", src)
 		return nil
 	}
-	if err := copyDir(src, filepath.Join(staging, "artifacts")); err != nil {
+	if err := copyDataFolder(src, configPath, filepath.Join(staging, "artifacts")); err != nil {
 		return fmt.Errorf("copy artifacts: %w", err)
 	}
 	fmt.Printf("✔ artifacts copied from %s\n", src)
@@ -257,8 +317,9 @@ func stageArtifacts(src, staging string) error {
 
 // stageWorkspaces copies the project workspaces directory, when it exists;
 // an export leaves workspace credentials out.
-func stageWorkspaces(src, staging string, export bool) error {
+func stageWorkspaces(src, configPath, staging string, export bool) error {
 	if src == "" {
+		fmt.Printf(folderNotNamed, "project workspaces", "runtime.project_workspace_path")
 		return nil
 	}
 	if info, err := os.Stat(src); err != nil || !info.IsDir() {
@@ -266,7 +327,7 @@ func stageWorkspaces(src, staging string, export bool) error {
 		return nil
 	}
 	dst := filepath.Join(staging, "workspaces")
-	if err := copyDir(src, dst); err != nil {
+	if err := copyDataFolder(src, configPath, dst); err != nil {
 		return fmt.Errorf("copy project workspaces: %w", err)
 	}
 	fmt.Printf("✔ project workspaces copied from %s\n", src)
@@ -307,9 +368,12 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	if !restoreForce {
 		return fmt.Errorf("--force is required. stop the vornik daemon and confirm you want to overwrite the target database")
 	}
-	cfg, configPath, err := config.Load()
+	cfg, configPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if err := refuseSQLite(&cfg.Database); err != nil {
+		return err
 	}
 
 	// B-8: schema-presence guard. The fresh-install path
@@ -369,12 +433,39 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	defer func() { _ = os.RemoveAll(staging) }()
 
 	if err := untarGz(restoreIn, staging); err != nil {
-		return fmt.Errorf("extract archive: %w", err)
+		return fmt.Errorf("extract archive (nothing was changed): %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(staging, "VORNIK_BACKUP")); err != nil {
 		return fmt.Errorf("not a vornik backup archive (missing VORNIK_BACKUP marker)")
 	}
-	fmt.Println("✔ archive validated")
+	// Before the database, which commits first: a restore that stopped here
+	// afterwards left a new database without the key to its credentials (#1381).
+	secretsSrc := filepath.Join(staging, "secrets")
+	hasSecrets := false
+	if info, err := os.Stat(secretsSrc); err == nil && info.IsDir() {
+		hasSecrets = true
+		if configPath == "" {
+			return errors.New("restore secrets (nothing was changed): no config file path, so no secrets/ directory to restore into")
+		}
+		root, err := openSecretsRoot(secretsDirFor(configPath))
+		if err != nil {
+			return fmt.Errorf("restore secrets (nothing was changed): %w. The installer makes it, on a managed machine provision; install first, or create it with mode 0700, then restore", err)
+		}
+		_ = root.Close()
+	}
+
+	// Before the database too: a folder that root must not write to.
+	artifactsSrc, workspacesSrc := filepath.Join(staging, "artifacts"), filepath.Join(staging, "workspaces")
+	artifacts, err := restoreTarget(artifactsSrc, cfg.Storage.ArtifactsPath, configPath)
+	if err != nil {
+		return fmt.Errorf("restore artifacts (nothing was changed): %w", err)
+	}
+	defer artifacts.close()
+	workspaces, err := restoreTarget(workspacesSrc, cfg.Runtime.ProjectWorkspacePath, configPath)
+	if err != nil {
+		return fmt.Errorf("restore project workspaces (nothing was changed): %w", err)
+	}
+	defer workspaces.close()
 
 	// Restore the database with psql in a single transaction so a
 	// mid-restore failure leaves the target consistent (--set
@@ -385,9 +476,29 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	// With --clean the transaction runs cleanTargetSQL first, so the clean
 	// and the replay commit together or not at all (GitHub #864).
 	replayPath := filepath.Join(staging, "db.restore.sql")
-	if err := writeRestoreDump(filepath.Join(staging, "db.sql"), replayPath); err != nil {
+	newest, err := writeRestoreDump(filepath.Join(staging, "db.sql"), replayPath)
+	if err != nil {
 		return err
 	}
+	// The daemon refuses a schema newer than itself, so this archive would
+	// replace a working database with one that nothing here can open (#1381).
+	known := 0
+	for _, m := range persistence.DefaultMigrations {
+		known = max(known, m.Version)
+	}
+	if newest > known {
+		return fmt.Errorf("the archive comes from a newer version of Vornik: its database has migration %d and this version knows up to %d. "+
+			"Nothing was changed; install that version or a later one, then restore", newest, known)
+	}
+	superuser, extensions, err := restoreRole(&cfg.Database)
+	if err != nil {
+		return fmt.Errorf("%w (nothing was changed)", err)
+	}
+	warnSuperuser(os.Stdout, superuser, cfg.Database.User)
+	if err := checkDumpStatements(filepath.Join(staging, "db.sql"), extensions); err != nil {
+		return err
+	}
+	fmt.Println("✔ archive validated")
 	pgpassPath, cleanup, err := writePGPassFile(&cfg.Database)
 	if err != nil {
 		return fmt.Errorf("write pgpass: %w", err)
@@ -399,9 +510,20 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		"-p", fmt.Sprint(cfg.Database.Port),
 		"-U", cfg.Database.User,
 		"-d", cfg.Database.Name,
+		"--no-psqlrc",
 		"--single-transaction",
 		"--set", "ON_ERROR_STOP=on",
 	}
+	// The archive's SQL is data that others can have written, and psql runs
+	// shell commands that it finds in a file. So the first file puts psql into
+	// its restricted mode, under a key that nothing in the archive can know;
+	// psql then refuses every command of its own until it ends (GitHub #1410).
+	// A psql without that mode refuses this file, before anything changed.
+	restrictPath := filepath.Join(staging, "restrict.sql")
+	if err := os.WriteFile(restrictPath, []byte(`\restrict `+rand.Text()+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write the restricted mode's file: %w", err)
+	}
+	pgArgs = append(pgArgs, "-f", restrictPath)
 	if restoreClean {
 		cleanPath := filepath.Join(staging, "clean.sql")
 		if err := os.WriteFile(cleanPath, []byte(cleanTargetSQL), 0o600); err != nil {
@@ -410,10 +532,27 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		pgArgs = append(pgArgs, "-f", cleanPath)
 	}
 	pgArgs = append(pgArgs, "-f", replayPath)
+	movedFrom := archivedArtifactsPath(staging)
+	if movedFrom != "" && cfg.Storage.ArtifactsPath != "" && movedFrom != filepath.Clean(cfg.Storage.ArtifactsPath) {
+		movePath := filepath.Join(staging, "move.sql")
+		if err := os.WriteFile(movePath, []byte(moveArtifactsSQL(movedFrom, filepath.Clean(cfg.Storage.ArtifactsPath))), 0o600); err != nil {
+			return fmt.Errorf("write the step that moves the files' paths: %w", err)
+		}
+		pgArgs = append(pgArgs, "-f", movePath)
+	} else {
+		movedFrom = ""
+	}
 	pgCmd := exec.Command("psql", pgArgs...)
 	pgCmd.Env = pgEnv
 	if out, err := pgCmd.CombinedOutput(); err != nil {
 		hint := ""
+		if strings.Contains(string(out), `invalid command \restrict`) {
+			hint = "\nthis psql has no restricted mode, and without it a dump can run shell commands on this machine: " +
+				"update the PostgreSQL client to 13.22, 14.19, 15.14, 16.10, 17.6 or later, then restore again"
+		}
+		if strings.Contains(string(out), "backslash commands are restricted") || strings.Contains(string(out), `\unrestrict: `) {
+			hint = "\nthe archive's dump holds a psql command, which pg_dump does not write there: do not trust this archive before you know where it comes from"
+		}
 		if strings.Contains(string(out), "permission denied to create extension") {
 			hint = "\nthe database has lost an extension the dump needs, and only a superuser can create it: " +
 				"run CREATE EXTENSION <name> in this database as a superuser (or re-run db-bootstrap), then restore again"
@@ -426,13 +565,16 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		fmt.Println("✔ database restored (single-transaction)")
 	}
 
+	if movedFrom != "" {
+		fmt.Printf("✔ the files' recorded paths moved from %s to %s\n", movedFrom, cfg.Storage.ArtifactsPath)
+	}
+
 	// Restore artifacts.
-	artifactsSrc := filepath.Join(staging, "artifacts")
 	if info, err := os.Stat(artifactsSrc); err == nil && info.IsDir() {
 		if cfg.Storage.ArtifactsPath == "" {
 			fmt.Println("  (skipping artifacts: no storage.artifacts_path configured)")
 		} else {
-			if err := restoreTree(artifactsSrc, cfg.Storage.ArtifactsPath); err != nil {
+			if err := artifacts.restoreFrom(artifactsSrc); err != nil {
 				return fmt.Errorf("restore artifacts: %w", err)
 			}
 			fmt.Printf("✔ artifacts restored to %s\n", cfg.Storage.ArtifactsPath)
@@ -440,12 +582,14 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	}
 
 	// Restore project workspaces.
-	workspacesSrc := filepath.Join(staging, "workspaces")
 	if info, err := os.Stat(workspacesSrc); err == nil && info.IsDir() {
 		if cfg.Runtime.ProjectWorkspacePath == "" {
 			fmt.Println("  (skipping project workspaces: no runtime.project_workspace_path configured)")
 		} else {
-			if err := restoreTree(workspacesSrc, cfg.Runtime.ProjectWorkspacePath); err != nil {
+			if err := moveWorktrees(workspacesSrc, cfg.Runtime.ProjectWorkspacePath); err != nil {
+				return fmt.Errorf("restore project workspaces: %w", err)
+			}
+			if err := workspaces.restoreFrom(workspacesSrc); err != nil {
 				return fmt.Errorf("restore project workspaces: %w", err)
 			}
 			fmt.Printf("✔ project workspaces restored to %s\n", cfg.Runtime.ProjectWorkspacePath)
@@ -454,11 +598,8 @@ func runRestore(cmd *cobra.Command, args []string) error {
 
 	// secrets/ from a --restorable archive (#581 D4), into the directory
 	// provision made, with its owner.
-	if info, err := os.Stat(filepath.Join(staging, "secrets")); err == nil && info.IsDir() {
-		if configPath == "" {
-			return errors.New("restore secrets: no config file path, so no secrets/ directory to restore into")
-		}
-		n, err := restoreSecrets(filepath.Join(staging, "secrets"), secretsDirFor(configPath))
+	if hasSecrets {
+		n, err := restoreSecrets(secretsSrc, secretsDirFor(configPath))
 		if err != nil {
 			return fmt.Errorf("restore secrets: %w", err)
 		}
@@ -479,57 +620,73 @@ func runRestore(cmd *cobra.Command, args []string) error {
 
 func copyFile(src, dst string) error { return archiveutil.CopyFile(src, dst) }
 
-func copyDir(src, dst string) error { return archiveutil.CopyDir(src, dst) }
+func copyDir(src, dst string) error { return archiveutil.CopyDir(src, dst, nil) }
 
-// restoreEUID and restoreLchown are restore_owner_706_test.go's seams.
-var (
-	restoreEUID   = os.Geteuid
-	restoreLchown = os.Lchown
-)
-
-// restoreTree copies src into dst and, as root, gives the destination and
-// every copied directory and regular file the owner of dst's parent
-// (Lchown; archiveutil.CopyDir skips links). On a package install the parent
-// is /var/lib/vornik, the service user's, so the daemon can write what was
-// restored; before GitHub #706 only the start-time chown walk handed it back
-// (enterprise-packaging-design.md amendment 2026-11-14). Run as another
-// user, it changes no owner.
-func restoreTree(src, dst string) error {
-	if err := copyDir(src, dst); err != nil {
+// moveWorktrees makes the archived projects' task worktrees point at the folder
+// they are restored to. Git records both ends of a worktree with absolute
+// paths, so under another folder a task that waited for an approval could not
+// go on: its worktree did not verify, and its branch still belonged to the old
+// one (#1381). A pair whose ends do not name each other under one project
+// folder was not intact before, and stays for the daemon to judge: the
+// worktree's end is a file that an agent can write.
+func moveWorktrees(archived, target string) error {
+	target, err := filepath.Abs(target)
+	if err != nil {
 		return err
 	}
-	if restoreEUID() != 0 {
-		return nil
-	}
-	info, err := os.Stat(filepath.Dir(filepath.Clean(dst)))
+	ends, err := filepath.Glob(filepath.Join(archived, "*", ".git", "worktrees", "*", "gitdir"))
 	if err != nil {
-		return fmt.Errorf("owner of %s: %w", filepath.Dir(dst), err)
+		return err
 	}
-	uid, gid, ok := fileowner.Owner(info)
-	if !ok {
-		return fmt.Errorf("owner of %s: no uid on this platform; the restored tree kept the copy's owner", filepath.Dir(dst))
-	}
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	for _, end := range ends {
+		admin := filepath.Dir(end)
+		id := filepath.Base(admin)
+		project := filepath.Dir(filepath.Dir(filepath.Dir(admin)))
+		pointer := filepath.Join(project, ".worktrees", id, ".git")
+		if st, err := os.Lstat(pointer); err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		toWorktree, err := os.ReadFile(end)
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(src, p)
+		toAdmin, err := os.ReadFile(pointer)
 		if err != nil {
 			return err
 		}
-		if err := restoreLchown(filepath.Join(dst, rel), uid, gid); err != nil {
-			return fmt.Errorf("give %s to %d:%d: %w", filepath.Join(dst, rel), uid, gid, err)
+		names := func(root string) (string, string) {
+			return filepath.Join(root, ".worktrees", id, ".git") + "\n", "gitdir: " + filepath.Join(root, ".git", "worktrees", id) + "\n"
 		}
-		return nil
-	})
+		old, ok := strings.CutSuffix(strings.TrimSpace(string(toWorktree)), filepath.Join("/", ".worktrees", id, ".git"))
+		if !ok {
+			continue
+		}
+		if a, b := names(old); a != string(toWorktree) || b != string(toAdmin) {
+			continue
+		}
+		a, b := names(filepath.Join(target, filepath.Base(project)))
+		if err := os.WriteFile(end, []byte(a), 0o600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(pointer, []byte(b), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func tarGzDir(dir, out string) error { return archiveutil.TarGzDir(dir, out) }
 
-func untarGz(archive, dir string) error { return archiveutil.UntarGz(archive, dir) }
+// untarGz extracts the operator's own backup. UntarGz's limits are for an
+// archive somebody else sends: with them a backup of more than 100,000 files,
+// or 10 GiB unpacked, could be made and not restored (#1381).
+func untarGz(archive, dir string) error {
+	err := archiveutil.UntarGzWithLimits(archive, dir, archiveutil.ExtractLimits{MaxEntries: math.MaxInt, MaxBytes: math.MaxInt64})
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, gzip.ErrChecksum) || errors.Is(err, gzip.ErrHeader) || errors.Is(err, tar.ErrHeader) {
+		return fmt.Errorf("%s is damaged or cut short: %w", archive, err)
+	}
+	return err
+}
 
 func fileSize(p string) int64 { return archiveutil.FileSize(p) }
 
@@ -551,9 +708,7 @@ func fileSize(p string) int64 { return archiveutil.FileSize(p) }
 // avoids the awkward "COALESCE around a subquery in a WHERE
 // clause" form.
 func checkTargetEmpty(db *config.DatabaseConfig) error {
-	connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		db.Host, db.Port, db.User, db.Password, db.Name, fallbackSSLMode(db.SSLMode))
-	conn, err := sql.Open("postgres", connStr)
+	conn, err := sql.Open("postgres", restoreDSN(db))
 	if err != nil {
 		return fmt.Errorf("open target database for non-empty probe: %w", err)
 	}
@@ -600,9 +755,7 @@ func checkTargetEmpty(db *config.DatabaseConfig) error {
 // restore into: no `migrations` rows AND none of the canonical
 // vornik-owned types present.
 func checkTargetSchemaAbsent(db *config.DatabaseConfig) error {
-	connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		db.Host, db.Port, db.User, db.Password, db.Name, fallbackSSLMode(db.SSLMode))
-	conn, err := sql.Open("postgres", connStr)
+	conn, err := sql.Open("postgres", restoreDSN(db))
 	if err != nil {
 		return fmt.Errorf("open target database for schema probe: %w", err)
 	}
@@ -709,8 +862,8 @@ END
 $vornik_clean$;
 `
 
-// writeRestoreDump copies a pg_dump plain-SQL file to out without the two
-// statements a restore must not replay (GitHub #864):
+// writeRestoreDump copies a pg_dump plain-SQL file to out without what a
+// restore must not replay (GitHub #864, #1410):
 //
 //   - COMMENT ON EXTENSION: only the extension's owner may run it, and on a
 //     packaged instance the superuser owns vector, so the daemon's role fails
@@ -719,6 +872,11 @@ $vornik_clean$;
 //   - SET transaction_timeout = 0: pg_dump 17 and later write it, and a 16
 //     server refuses the parameter. 0 is the default, so dropping it changes
 //     nothing on a server that knows it.
+//   - \restrict and \unrestrict, with which pg_dump has bracketed its output
+//     since 13.22, 14.19, 15.14, 16.10 and 17.6. The restore is already in
+//     that mode under its own key, where both are refused. Only the pair that
+//     pg_dump writes is dropped: \restrict before the first statement, and
+//     \unrestrict with the same key. Any other stays and stops the restore.
 //
 // The filter runs at restore time, so archives written before it restore.
 // A COMMENT ON EXTENSION is dropped as a whole statement: pg_dump writes the
@@ -726,26 +884,41 @@ $vornik_clean$;
 // the first line that ends with ";" outside a string literal (an even count
 // of single quotes so far; two apostrophes are a quote inside one). A dump
 // that ends inside one refuses the restore before anything runs.
-func writeRestoreDump(in, out string) error {
+//
+// It returns the newest migration the dump's database had, 0 when the dump
+// lists none.
+func writeRestoreDump(in, out string) (newest int, err error) {
 	src, err := os.Open(in)
 	if err != nil {
-		return fmt.Errorf("open the dump: %w", err)
+		return 0, fmt.Errorf("open the dump: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 	dst, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("create the replay copy: %w", err)
+		return 0, fmt.Errorf("create the replay copy: %w", err)
 	}
 	r, w := bufio.NewReaderSize(src, 1<<20), bufio.NewWriterSize(dst, 1<<20)
 	inComment, quotes, startLine := false, 0, 0
+	inMigrations := false
+	var pair restrictPair
 	for lineNo := 1; ; lineNo++ {
 		line, readErr := r.ReadString('\n')
 		if readErr != nil && readErr != io.EOF {
 			_ = dst.Close()
-			return fmt.Errorf("read the dump: %w", readErr)
+			return 0, fmt.Errorf("read the dump: %w", readErr)
 		}
 		body := strings.TrimRight(line, "\r\n")
+		if inMigrations {
+			version, _, _ := strings.Cut(body, "\t")
+			if n, err := strconv.Atoi(version); err == nil {
+				newest = max(newest, n)
+			}
+			inMigrations = body != `\.`
+		} else {
+			inMigrations = strings.HasPrefix(body, "COPY public.migrations (version,")
+		}
 		switch {
+		case pair.has(body):
 		case inComment || strings.HasPrefix(body, "COMMENT ON EXTENSION "):
 			if !inComment {
 				inComment, quotes, startLine = true, 0, lineNo
@@ -758,7 +931,7 @@ func writeRestoreDump(in, out string) error {
 		default:
 			if _, err := w.WriteString(line); err != nil {
 				_ = dst.Close()
-				return fmt.Errorf("write the replay copy: %w", err)
+				return 0, fmt.Errorf("write the replay copy: %w", err)
 			}
 		}
 		if readErr == io.EOF {
@@ -767,13 +940,110 @@ func writeRestoreDump(in, out string) error {
 	}
 	if inComment {
 		_ = dst.Close()
-		return fmt.Errorf("the dump ends inside the COMMENT ON EXTENSION that starts at line %d; refusing to replay it (nothing was changed)", startLine)
+		return 0, fmt.Errorf("the dump ends inside the COMMENT ON EXTENSION that starts at line %d; refusing to replay it (nothing was changed)", startLine)
 	}
 	if err := w.Flush(); err != nil {
 		_ = dst.Close()
-		return fmt.Errorf("write the replay copy: %w", err)
+		return 0, fmt.Errorf("write the replay copy: %w", err)
 	}
-	return dst.Close()
+	return newest, dst.Close()
+}
+
+// restrictPair finds the \restrict and \unrestrict that pg_dump writes around a
+// dump, line by line.
+type restrictPair struct {
+	pastHeader bool   // a line that is neither empty nor a comment was seen
+	end        string // the \unrestrict that belongs to the header's \restrict
+}
+
+// has reports whether line is one of the pair. An \unrestrict with the same key
+// counts wherever it stands: without it psql only stays restricted.
+func (p *restrictPair) has(line string) bool {
+	if p.pastHeader || line == "" || strings.HasPrefix(line, "--") {
+		return p.end != "" && line == p.end
+	}
+	p.pastHeader = true
+	key, ok := strings.CutPrefix(line, `\restrict `)
+	if ok {
+		p.end = `\unrestrict ` + key
+	}
+	return ok
+}
+
+// markerArtifactsPath starts the marker file's second line.
+const markerArtifactsPath = "artifacts_path: "
+
+// archivedArtifactsPath is the artifacts folder of the installation that made
+// the archive: from the marker, or for an archive made before 2027.1.0 from its
+// config.yaml. Empty when neither names one.
+func archivedArtifactsPath(staging string) string {
+	marker, _ := os.ReadFile(filepath.Join(staging, "VORNIK_BACKUP"))
+	for _, line := range strings.Split(string(marker), "\n") {
+		if p, ok := strings.CutPrefix(line, markerArtifactsPath); ok && filepath.IsAbs(p) {
+			return filepath.Clean(p)
+		}
+	}
+	var old struct {
+		Storage   config.StorageConfig `yaml:"storage"`
+		Artifacts config.StorageConfig `yaml:"artifacts"`
+	}
+	b, err := os.ReadFile(filepath.Join(staging, "config.yaml"))
+	if err != nil || yaml.Unmarshal(b, &old) != nil {
+		return ""
+	}
+	p := old.Artifacts.ArtifactsPath // the loader lets it win, too
+	if p == "" {
+		p = old.Storage.ArtifactsPath
+	}
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+// moveArtifactsSQL runs after the replay, in its transaction. The database
+// records each file with its absolute path, and the daemon opens nothing
+// outside its artifacts folder, so on a machine with another folder every old
+// file was unreadable (#1381). In the JSON columns only a string that starts
+// with the old folder changes: what a waiting task hands to its next step.
+func moveArtifactsSQL(from, to string) string {
+	from, to = strings.TrimRight(from, "/")+"/", strings.TrimRight(to, "/")+"/"
+	inJSON := func(p string) string {
+		// As PostgreSQL prints it: Marshal would write & as \u0026.
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(p)
+		return strings.TrimSuffix(b.String(), "\"\n")
+	}
+	// The tag around each statement is one that neither folder contains.
+	body := "$vornik_move$"
+	for i := 0; strings.Contains(from+to, body); i++ {
+		body = fmt.Sprintf("$vornik_move_%d$", i)
+	}
+	var b strings.Builder
+	column := func(table, column, set, where string) {
+		// An archive of an older version may lack the table. Its triggers rest,
+		// or every old run would say that it was changed at the restore.
+		fmt.Fprintf(&b, "DO %s BEGIN IF to_regclass('public.%s') IS NOT NULL THEN\n  ALTER TABLE public.%s DISABLE TRIGGER USER;\n  UPDATE public.%s SET %s = %s WHERE %s;\n  ALTER TABLE public.%s ENABLE TRIGGER USER;\nEND IF; END %s;\n",
+			body, table, table, table, column, set, where, table, body)
+	}
+	for _, table := range []string{"artifacts", "extracted_documents"} {
+		column(table, "storage_path", fmt.Sprintf("%s || substr(storage_path, length(%s) + 1)", pq.QuoteLiteral(to), pq.QuoteLiteral(from)),
+			fmt.Sprintf("starts_with(storage_path, %s)", pq.QuoteLiteral(from)))
+	}
+	old, moved := pq.QuoteLiteral(inJSON(from)), pq.QuoteLiteral(inJSON(to))
+	for _, c := range [][2]string{{"executions", "state_snapshot"}, {"executions", "result"}, {"tasks", "payload"}} {
+		column(c[0], c[1], fmt.Sprintf("replace(%s::text, %s, %s)::jsonb", c[1], old, moved), fmt.Sprintf("strpos(%s::text, %s) > 0", c[1], old))
+	}
+	return b.String()
+}
+
+// restoreDSN is how restore reaches the target database for its own questions,
+// with the escaping the daemon uses: a password may hold a space or a quote.
+func restoreDSN(db *config.DatabaseConfig) string {
+	return postgres.Config{Host: db.Host, Port: db.Port, User: db.User, Password: db.Password,
+		Database: db.Name, SSLMode: fallbackSSLMode(db.SSLMode)}.DSN()
 }
 
 // fallbackSSLMode picks a safe default when the config didn't set

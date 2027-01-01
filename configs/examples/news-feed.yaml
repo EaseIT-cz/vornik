@@ -51,16 +51,8 @@ autonomy:
 
 permissions:
   secrets: []
-  allowedTools:
-    - "file_read"
-    - "file_write"
-    - "file_edit"
-    - "memory_search"
-    - "current_time"
-    - "set_reminder"
-    - "cancel_reminder"
-    - "update_reminder"
-    - "update_operator_profile"
+  # No allowedTools list here: each role's list in the swarm file decides.
+  # A list here narrows every role further, so it must name each tool they need.
 
 # ---------------------------------------------------------------
 # Budget — cheap LLM model + few items per tick = low daily spend.
@@ -73,12 +65,12 @@ budget:
   timezone: "UTC"
 
 # ---------------------------------------------------------------
-# Retention — news content rotates fast. Trim tool audit + chat
+# Retention — news content rotates fast. Trim chat
 # history aggressively; keep cost rows the standard 90 days.
 # ---------------------------------------------------------------
 retention:
   task_llm_usage_days: 90
-  tool_audit_days: 14
+  tool_audit_days: 180   # the least the daemon keeps (EU AI Act Art 26(6)); lower is raised to it
   tasks_days: 30
   executions_days: 30
   artifacts_days: 60

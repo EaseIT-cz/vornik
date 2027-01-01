@@ -18,7 +18,7 @@ surfacing in `recall`, and (optionally) deposit the authoritative correction.
 This is the programmatic equivalent of telling the dispatcher "X is wrong, it's
 actually Y" — it hybrid-searches `wrong_claim`, flips the top matches to
 `validation_status='refuted'` (the retrieval layer auto-excludes refuted
-chunks), and, when a correction is given, stores it as a verified chunk.
+chunks), and, when a correction is given, stores it as a note of its own.
 
 Two targeting modes:
 - **Claim search** — give a `wrong_claim`; the tool hybrid-searches it and
@@ -41,12 +41,20 @@ Provide a `wrong_claim` OR at least one `--chunk-id`. Requires a
 
 User's arguments: `$ARGUMENTS`
 
+The shell may print a warning that a here-document was ended by the end of the
+file. It is expected: the arguments come last, and no line in them can end the
+block (GitHub #1723).
+
 ```!
+[ -n "${BASH_VERSION:-}${ZSH_VERSION:-}" ] || { echo "error: this command needs bash or zsh"; exit 1; }
 ARGS_FILE="$(mktemp "${TMPDIR:-/tmp}/vornik-correct-args.XXXXXX")"
 trap 'rm -f "$ARGS_FILE"' EXIT
-cat >"$ARGS_FILE" <<'VORNIK_CORRECT_ARGS_EOF'
-$ARGUMENTS
-VORNIK_CORRECT_ARGS_EOF
+{
+VORNIK_TEXT="$(cat)"
+if [ "${VORNIK_TEXT%VORNIK_ARGS_END}" = "$VORNIK_TEXT" ]; then
+echo "error: the arguments were cut (a line of three backticks ends this block); nothing was sent"
+else
+printf '%s\n' "${VORNIK_TEXT%VORNIK_ARGS_END}" >"$ARGS_FILE"
 VORNIK_URL_OPTION='${user_config.vornik_url}' python3 - "$ARGS_FILE" <<'PYEOF'
 import sys, os, json, urllib.request, urllib.error
 
@@ -176,7 +184,7 @@ if not url_base:
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.56.3 (claude-code)"
+VORNIK_UA = "vornik-companion/0.56.9 (claude-code)"
 req = urllib.request.Request(
     url, data=json.dumps(body).encode("utf-8"),
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
@@ -231,12 +239,17 @@ for r in inner.get("refuted", []):
         print(f"      {prev[:160]}")
 cid = inner.get("correction_chunk_id")
 if cid:
-    print(f"Stored correction as verified chunk: {cid}")
+    print(f"Stored correction as chunk: {cid}")
 elif correction:
     print("note: correction text was provided but no correction chunk id came back.")
 if inner.get("note"):
     print(f"note: {inner['note']}")
 PYEOF
+fi
+} <<'this warning is expected: the text below is data,
+and no line of it can end this block'
+$ARGUMENTS
+VORNIK_ARGS_END
 ```
 
 **If the output has `VORNIK_USE_MCP_TOOL`**, follow the printed instruction:

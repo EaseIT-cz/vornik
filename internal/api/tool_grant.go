@@ -77,12 +77,12 @@ type GrantOutcome struct {
 // silently trimming: a lead that believes it scoped a step, and did not, would
 // otherwise proceed on a false premise. The refusal is generic to the agent and
 // itemised in the audit.
-func EvaluateToolGrant(requested, ceiling []string) GrantOutcome {
+func EvaluateToolGrant(requested []string, ceiling agenttools.Allowlist) GrantOutcome {
 	out := GrantOutcome{CeilingHash: CeilingHash(ceiling)}
 	// An empty ceiling means "unrestricted" everywhere else in this system, so a
 	// grant against it can only narrow — nothing to refuse.
 	for _, want := range requested {
-		if agenttools.AllowlistAdmits(ceiling, want) {
+		if ceiling.Admits(want) {
 			out.Accepted = append(out.Accepted, want)
 			continue
 		}
@@ -122,12 +122,12 @@ func EvaluateToolGrant(requested, ceiling []string) GrantOutcome {
 // Layered on advertisedTools rather than replacing it, so the ceiling is applied
 // even if a grant somehow names something outside it — belt and braces around the
 // subtract-only invariant.
-func GrantedTools(all []chat.Tool, ceiling, grant []string) []chat.Tool {
+func GrantedTools(all []chat.Tool, ceiling agenttools.Allowlist, grant []string) []chat.Tool {
 	scoped := advertisedTools(all, ceiling)
 	if len(grant) == 0 {
 		return scoped
 	}
-	return advertisedTools(scoped, grant)
+	return advertisedTools(scoped, agenttools.Allowlist{Role: grant})
 }
 
 // MayEscalate reports whether a step has escalation budget left.
@@ -140,14 +140,21 @@ func MayEscalate(g *ToolGrant) bool {
 // Recorded with every grant so a later reviewer can distinguish "this tool was never
 // in the ceiling" from "the ceiling was tightened after the grant" — contents alone
 // cannot separate those (§10.4). Order-independent, because a reordered allowlist is
-// the same ceiling.
-func CeilingHash(ceiling []string) string {
-	if len(ceiling) == 0 {
+// the same ceiling. A project list is hashed in only when there is one, so rows
+// written before it counted keep their hash.
+func CeilingHash(ceiling agenttools.Allowlist) string {
+	if ceiling.Unrestricted() {
 		return "unrestricted"
 	}
-	sorted := make([]string, len(ceiling))
-	copy(sorted, ceiling)
-	sort.Strings(sorted)
-	sum := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	joined := func(list []string) string {
+		sorted := append([]string(nil), list...)
+		sort.Strings(sorted)
+		return strings.Join(sorted, "\x00")
+	}
+	text := joined(ceiling.Role)
+	if len(ceiling.Project) > 0 {
+		text += "\x00\x00project\x00" + joined(ceiling.Project)
+	}
+	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:8])
 }

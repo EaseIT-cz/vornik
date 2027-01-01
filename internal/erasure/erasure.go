@@ -79,6 +79,13 @@ type Service struct {
 	// does not use it, so retention callers may leave it nil.
 	Artifacts ArtifactStore
 
+	// Documents is required only by EraseDocument and PlanDocument.
+	Documents DocumentRows
+
+	// Files removes the artifact's own stored file, from the disk or from S3.
+	// Required with Artifacts.
+	Files ArtifactFiles
+
 	// ArtifactRoot bounds every filesystem deletion this service performs.
 	// StoragePath values come out of the database and are handed to a
 	// recursive remove, so an unbounded service is one bad row away from

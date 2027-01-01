@@ -123,15 +123,13 @@ func (w *NarrativeWriter) Write(ctx context.Context, terms []TermFrequency, samp
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		resp, err := client.Complete(callCtx, msgs)
+		// Before judging the answer, as Titler does (GitHub #1459).
+		w.recordUsage(ctx, resp, projectID)
 		if err == nil && resp != nil && len(resp.Choices) > 0 {
 			cleaned := cleanNarrative(resp.Choices[0].Message.Content)
 			if cleaned != "" {
-				w.recordUsage(ctx, resp, projectID)
 				return cleaned, nil
 			}
-			// Empty cleaned output — surface as error but record
-			// usage; we still paid the tokens.
-			w.recordUsage(ctx, resp, projectID)
 			return "", fmt.Errorf("NarrativeWriter.Write: empty cleaned response")
 		}
 		if err != nil {
@@ -232,5 +230,7 @@ func (w *NarrativeWriter) recordUsage(ctx context.Context, resp *chat.ChatRespon
 		CompletionTokens:    resp.Usage.CompletionTokens,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
 }

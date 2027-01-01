@@ -249,7 +249,7 @@ func (e *Executor) RetryFromStep(ctx context.Context, executionID, stepID string
 	// activeExecutions registration + goroutine wiring we need; it
 	// already short-circuits if the task is already running, and
 	// already validates the workflow drift case.
-	return e.recoverExecution(ctx, exec)
+	return e.recoverExecution(ctx, exec, false)
 }
 
 // retryFromStepResult maps a RetryFromStep return error to the

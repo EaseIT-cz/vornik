@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/approval"
+	"vornik.io/vornik/internal/registry"
 )
 
 // Renderer renders verbs from the agent templates.
@@ -188,6 +189,9 @@ func attachRendered(c *Change, input json.RawMessage) error {
 	if c.Plain != nil {
 		doc["plain"] = c.Plain
 	}
+	if len(c.CallerText) > 0 {
+		doc["caller_text"] = c.CallerText
+	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return err
@@ -238,17 +242,36 @@ type projectData struct {
 	Servers                                                         []ServerState
 	APIs                                                            []APIState
 	Secrets                                                         []string
+	// Kept holds the lines that write back the operator's switches
+	// (keptLines), ServerKept those of each server by name.
+	Kept       []string
+	ServerKept map[string][]string
+	// The same for the two blocks that the template writes itself.
+	BudgetKept, PermissionsKept []string
 }
 
-func (r *Renderer) renderProject(ns string, p *ProjectState) (string, error) {
+func (r *Renderer) renderProject(st *State, p *ProjectState) (string, error) {
 	servers := append([]ServerState(nil), p.Servers...)
 	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
 	apis := append([]APIState(nil), p.APIs...)
 	sort.Slice(apis, func(i, j int) bool { return apis[i].Name < apis[j].Name })
 	secrets := append([]string(nil), p.Secrets...)
 	sort.Strings(secrets)
+	inForce := projectInForce(st, p)
+	serverKept := map[string][]string{}
+	var kept, budgetKept, permissionsKept []string
+	if inForce != nil {
+		budgetKept, permissionsKept = keptLines(&inForce.Budget), keptLines(&inForce.Permissions)
+		rest := *inForce
+		rest.Budget, rest.Permissions = registry.ProjectBudget{}, registry.ProjectPermissions{}
+		kept = keptLines(&rest)
+		for i := range inForce.MCP.Servers {
+			serverKept[inForce.MCP.Servers[i].Name] = keptLines(&inForce.MCP.Servers[i])
+		}
+	}
 	return r.exec(tmplProject, projectData{
-		Namespace: ns, ID: p.ID, DisplayName: p.DisplayName, Purpose: p.Purpose,
+		Namespace: st.Namespace, ID: p.ID, DisplayName: p.DisplayName, Purpose: p.Purpose,
+		Kept: kept, ServerKept: serverKept, BudgetKept: budgetKept, PermissionsKept: permissionsKept,
 		SwarmID: p.Swarm.ID, DefaultWorkflowID: p.DefaultWorkflowID,
 		MonthlyUSD: formatUSD(p.MonthlyUSD), MaxConcurrentTasks: p.MaxConcurrentTasks,
 		Servers: servers, APIs: apis, Secrets: secrets, SharedMemory: p.SharedMemory,
@@ -258,6 +281,11 @@ func (r *Renderer) renderProject(ns string, p *ProjectState) (string, error) {
 type swarmData struct {
 	Namespace, ID, DisplayName, Description, LeadRole, AgentImage string
 	Roles                                                         []RoleSpec
+	// Kept holds the lines that write back the operator's switches and limits
+	// (keptLines). By role name: RoleOwnKept those of the role itself,
+	// RuntimeKept of its runtime block, RoleKept of its permissions.
+	Kept                               []string
+	RoleOwnKept, RuntimeKept, RoleKept map[string][]string
 }
 
 func (r *Renderer) renderSwarm(st *State, p *ProjectState) (string, error) {
@@ -265,10 +293,33 @@ func (r *Renderer) renderSwarm(st *State, p *ProjectState) (string, error) {
 	if len(p.Swarm.Roles) > 0 {
 		lead = p.Swarm.Roles[0].Name
 	}
+	inForce := swarmInForce(st, p)
+	own, runtime, permissions := map[string][]string{}, map[string][]string{}, map[string][]string{}
+	if inForce != nil {
+		for i := range inForce.Roles {
+			role := &inForce.Roles[i]
+			own[role.Name], runtime[role.Name] = roleOwnLines(*role), keptLines(&role.Runtime)
+			permissions[role.Name] = keptLines(&role.Permissions)
+		}
+	}
 	return r.exec(tmplSwarm, swarmData{
 		Namespace: st.Namespace, ID: p.Swarm.ID, DisplayName: p.DisplayName + " roles",
 		Description: "Roles of " + p.ID, LeadRole: lead, AgentImage: st.AgentImage, Roles: p.Swarm.Roles,
+		Kept: keptLines(inForce), RoleOwnKept: own, RuntimeKept: runtime, RoleKept: permissions,
 	})
+}
+
+// renderWorkflow renders a workflow file.
+func (r *Renderer) renderWorkflow(st *State, data workflowData) (string, error) {
+	inForce := workflowInForce(st, data.ID)
+	data.Kept = keptLines(inForce)
+	data.StepKept = map[string][]string{}
+	if inForce != nil {
+		for name, step := range inForce.Steps {
+			data.StepKept[name] = keptLines(&step)
+		}
+	}
+	return r.exec(tmplWorkflow, data)
 }
 
 func formatUSD(v float64) string {

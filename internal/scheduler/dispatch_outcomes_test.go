@@ -274,29 +274,6 @@ func TestCompleteTask_NormalizesAttemptZeroToOne(t *testing.T) {
 	assert.Equal(t, 2, updated.Attempt)
 }
 
-// TestIsTerminalTaskStatus covers every branch.
-func TestIsTerminalTaskStatusBranches(t *testing.T) {
-	terminal := []persistence.TaskStatus{
-		persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled,
-	}
-	for _, s := range terminal {
-		assert.True(t, isTerminalTaskStatus(s), "%s should be terminal", s)
-	}
-	nonTerminal := []persistence.TaskStatus{
-		persistence.TaskStatusQueued,
-		persistence.TaskStatusLeased,
-		persistence.TaskStatusRunning,
-		persistence.TaskStatusPaused,
-		persistence.TaskStatusAwaitingInput,
-		persistence.TaskStatusAwaitingExternal,
-	}
-	for _, s := range nonTerminal {
-		assert.False(t, isTerminalTaskStatus(s), "%s should be non-terminal", s)
-	}
-}
-
 // TestDispatchTask_FallbackWithoutExecutor — when s.executor is nil,
 // dispatchTask falls back to completeTask(success=true) — exercising
 // the fallback branch that's otherwise hard to reach.

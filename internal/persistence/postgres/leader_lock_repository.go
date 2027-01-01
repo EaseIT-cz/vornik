@@ -20,12 +20,31 @@ import (
 // extends the lease; Release flips expires_at to NOW() so a
 // successor can take over without waiting the full TTL.
 type LeaderLockRepository struct {
-	db DBTX
+	db    DBTX
+	slots chan struct{}
+}
+
+// leaseConns is the most pool connections lease writes hold at once. Every
+// elector starts with the daemon and renews on the same 20 s beat, so when the
+// disk stalled on 2026-12-26 the renewals held 24 of the pool's 25 connections
+// for 14 s and every read, which needs no disk write, waited behind them.
+// A renewal that waits here starts its lease after the wait, by the database's
+// clock; the elector counts from before it, so it never believes in more.
+const leaseConns = 4
+
+// slot waits for one of the leaseConns and returns its release.
+func (r *LeaderLockRepository) slot(ctx context.Context) (func(), error) {
+	select {
+	case r.slots <- struct{}{}:
+		return func() { <-r.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // NewLeaderLockRepository constructs the repo over db.
 func NewLeaderLockRepository(db DBTX) *LeaderLockRepository {
-	return &LeaderLockRepository{db: db}
+	return &LeaderLockRepository{db: db, slots: make(chan struct{}, leaseConns)}
 }
 
 // Acquire atomically grants the lock to holderID, either by
@@ -38,14 +57,17 @@ func NewLeaderLockRepository(db DBTX) *LeaderLockRepository {
 //     an unexpired lock (epoch will be 0 in that case).
 //   - epoch is the fence token of the lock after this call — it
 //     strictly increases on takeover and is preserved on renew.
-func (r *LeaderLockRepository) Acquire(ctx context.Context, workerID, holderID string, now time.Time, ttl time.Duration) (bool, int64, error) {
+//
+// Expiry is by the database's clock. A node whose own clock ran ahead by more
+// than the TTL took the lock from a live leader, and both led (GitHub #1539).
+// The caller's now is for stores with one process.
+func (r *LeaderLockRepository) Acquire(ctx context.Context, workerID, holderID string, _ time.Time, ttl time.Duration) (bool, int64, error) {
 	if workerID == "" || holderID == "" {
 		return false, 0, fmt.Errorf("leader_lock: workerID + holderID required")
 	}
 	if ttl <= 0 {
 		return false, 0, fmt.Errorf("leader_lock: ttl must be positive")
 	}
-	expires := now.Add(ttl)
 	// INSERT new row OR take over an expired lock OR refresh
 	// our own row. The DO UPDATE … WHERE clause is the
 	// atomicity-critical bit: Postgres evaluates the predicate
@@ -64,7 +86,7 @@ func (r *LeaderLockRepository) Acquire(ctx context.Context, workerID, holderID s
 	// row, queried via RETURNING in the same statement.
 	const q = `
 INSERT INTO daemon_leader_locks (worker_id, holder_id, acquired_at, renewed_at, expires_at, epoch)
-VALUES ($1, $2, $3, $3, $4, 1)
+VALUES ($1, $2, NOW(), NOW(), NOW() + make_interval(secs => $3), 1)
 ON CONFLICT (worker_id) DO UPDATE
 SET holder_id = EXCLUDED.holder_id,
     acquired_at = CASE WHEN daemon_leader_locks.holder_id = EXCLUDED.holder_id THEN daemon_leader_locks.acquired_at ELSE EXCLUDED.acquired_at END,
@@ -76,9 +98,14 @@ SET holder_id = EXCLUDED.holder_id,
 WHERE daemon_leader_locks.expires_at < EXCLUDED.renewed_at
    OR daemon_leader_locks.holder_id = EXCLUDED.holder_id
 RETURNING holder_id, epoch`
+	release, err := r.slot(ctx)
+	if err != nil {
+		return false, 0, fmt.Errorf("leader_lock: acquire: %w", err)
+	}
+	defer release()
 	var winningHolder string
 	var epoch int64
-	err := r.db.QueryRowContext(ctx, q, workerID, holderID, now.UTC(), expires.UTC()).Scan(&winningHolder, &epoch)
+	err = r.db.QueryRowContext(ctx, q, workerID, holderID, ttl.Seconds()).Scan(&winningHolder, &epoch)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// ON CONFLICT WHERE didn't match — someone else
@@ -94,7 +121,7 @@ RETURNING holder_id, epoch`
 // Renew extends the lease only when holderID still matches the
 // row's holder. A losing Renew is the signal that another
 // daemon took over (clock skew, network partition).
-func (r *LeaderLockRepository) Renew(ctx context.Context, workerID, holderID string, now time.Time, ttl time.Duration) (bool, error) {
+func (r *LeaderLockRepository) Renew(ctx context.Context, workerID, holderID string, _ time.Time, ttl time.Duration) (bool, error) {
 	if workerID == "" || holderID == "" {
 		return false, fmt.Errorf("leader_lock: workerID + holderID required")
 	}
@@ -103,9 +130,14 @@ func (r *LeaderLockRepository) Renew(ctx context.Context, workerID, holderID str
 	}
 	const q = `
 UPDATE daemon_leader_locks
-SET renewed_at = $3, expires_at = $4
+SET renewed_at = NOW(), expires_at = NOW() + make_interval(secs => $3)
 WHERE worker_id = $1 AND holder_id = $2`
-	res, err := r.db.ExecContext(ctx, q, workerID, holderID, now.UTC(), now.Add(ttl).UTC())
+	release, err := r.slot(ctx)
+	if err != nil {
+		return false, fmt.Errorf("leader_lock: renew: %w", err)
+	}
+	defer release()
+	res, err := r.db.ExecContext(ctx, q, workerID, holderID, ttl.Seconds())
 	if err != nil {
 		return false, fmt.Errorf("leader_lock: renew: %w", err)
 	}
@@ -139,7 +171,7 @@ WHERE worker_id = $1 AND holder_id = $2`
 // ONE STATEMENT, predicate in the WHERE, rows-affected as the verdict. A
 // caller that classified first and deleted second would race BootstrapAcquire:
 // the row reads expired, a holder inserts a fresh lease, and the delete takes a
-// live one. Re-evaluating `expires_at < $2` inside the statement makes that
+// live one. Re-evaluating the expiry inside the statement makes that
 // race refuse itself, and every refusal — unknown worker, no longer expired,
 // someone else got there first — arrives as the same zero-row answer that
 // cannot be mistaken for success.
@@ -154,7 +186,7 @@ WHERE worker_id = $1 AND holder_id = $2`
 func (r *LeaderLockRepository) DeleteExpired(ctx context.Context, workerID string, now time.Time) (*persistence.DaemonLeaderLock, error) {
 	const q = `
 DELETE FROM daemon_leader_locks
-WHERE worker_id = $1 AND expires_at < $2
+WHERE worker_id = $1 AND expires_at < LEAST($2, NOW())
 RETURNING worker_id, holder_id, acquired_at, renewed_at, expires_at, epoch`
 	row := r.db.QueryRowContext(ctx, q, workerID, now)
 	var l persistence.DaemonLeaderLock

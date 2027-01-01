@@ -21,6 +21,20 @@ type ChatConfigProposal struct {
 	Model    string `json:"model"`
 }
 
+// KeylessAPIKey stands in for a key the operator left blank: a local model
+// server may need none. It is what the check sends and what is saved, so a
+// configured model always has a key, and a lost one is still told apart at
+// start (GitHub #1036, #1354).
+const KeylessAPIKey = "local"
+
+// WithKey is the proposal with a blank key replaced by KeylessAPIKey.
+func (p ChatConfigProposal) WithKey() ChatConfigProposal {
+	if strings.TrimSpace(p.APIKey) == "" {
+		p.APIKey = KeylessAPIKey
+	}
+	return p
+}
+
 // CheckFailure is one structured validation finding with remediation
 // text the UI renders inline.
 type CheckFailure struct {
@@ -170,11 +184,15 @@ func (v ChatValidator) Validate(ctx context.Context, p ChatConfigProposal) ChatV
 			return result
 		}
 		if isAuthError(err) {
+			remediation := "The API key was rejected. Verify the key and that it has access to this endpoint."
+			if p.APIKey == KeylessAPIKey {
+				remediation = "This service needs an API key. Enter it and try again."
+			}
 			result.Failures = append(result.Failures, CheckFailure{
 				Name:        "key_rejected",
 				Severity:    "blocking",
 				Message:     err.Error(),
-				Remediation: "The API key was rejected. Verify the key and that it has access to this endpoint.",
+				Remediation: remediation,
 			})
 		} else {
 			result.Failures = append(result.Failures, CheckFailure{

@@ -10,9 +10,15 @@ defaultPriority: 50
 maxConcurrentTasks: {{.MaxConcurrentTasks}}
 
 broker: true
+{{- range .Kept}}
+{{.}}
+{{- end}}
 
 budget:
   monthly_hard_usd: {{.MonthlyUSD}}
+{{- range .BudgetKept}}
+  {{.}}
+{{- end}}
 {{- if .SharedMemory}}
 
 memory:
@@ -48,6 +54,9 @@ mcp:
       broker_write: true
 {{- else}}
       broker_read_only: true
+{{- end}}
+{{- range index $.ServerKept .Name}}
+      {{.}}
 {{- end}}
 {{- if .Tools}}
       allowed_tools:
@@ -120,11 +129,16 @@ apis:
 {{- end}}
 {{- end}}
 {{- end}}
-{{- if .Secrets}}
+{{- if or .Secrets .PermissionsKept}}
 
 permissions:
+{{- range .PermissionsKept}}
+  {{.}}
+{{- end}}
+{{- if .Secrets}}
   secrets:
 {{- range .Secrets}}
     - {{q .}}
+{{- end}}
 {{- end}}
 {{- end}}

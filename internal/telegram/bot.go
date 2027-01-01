@@ -16,10 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/aidisclosure"
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/report"
 
@@ -28,7 +31,9 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/chatauth"
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/deliverables"
 	"vornik.io/vornik/internal/dispatcher"
+	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/idfmt"
 	"vornik.io/vornik/internal/leaderelection"
 	"vornik.io/vornik/internal/persistence"
@@ -39,6 +44,11 @@ import (
 	"vornik.io/vornik/internal/secrets"
 	"vornik.io/vornik/internal/sessionstore"
 	"vornik.io/vornik/internal/taskcancel"
+	"vornik.io/vornik/internal/taskcred"
+	"vornik.io/vornik/internal/taskreply"
+	"vornik.io/vornik/internal/taskstatus"
+	"vornik.io/vornik/internal/textutil"
+	"vornik.io/vornik/internal/untrusted"
 )
 
 // Common errors.
@@ -174,8 +184,15 @@ type Message struct {
 	// ReplyToMessageID is the message_id this message is a reply
 	// to (Telegram's "swipe to reply" feature). Used by the
 	// conversational task lifecycle (Phase 28) to route replies
-	// to specific tasks via notifMessageMap.
+	// to specific tasks (replies.go).
 	ReplyToMessageID int64
+	// Quoted is the message it replies to, and About the task that message is
+	// about (#1382). Neither is part of Text.
+	Quoted *conversation.Quoted
+	About  *conversation.AboutTask
+	// NotOwnWords: the sender did not write Text here: it was forwarded or made
+	// by an inline bot. A file and a voice message are told by FileID and IsVoice.
+	NotOwnWords bool
 	// MessageThreadID is non-zero when the message was posted
 	// inside a Telegram Forum Topic. Phase 29's forum routing
 	// uses it to look up the task whose topic this message
@@ -274,12 +291,18 @@ type Update struct {
 		// routes them through the STT provider. Either field being
 		// non-nil and non-empty FileID overrides the Document /
 		// Photo branches in HandleUpdate.
-		Voice          *TelegramVoice `json:"voice,omitempty"`
-		Audio          *TelegramAudio `json:"audio,omitempty"`
-		Caption        string         `json:"caption,omitempty"`
-		ReplyToMessage *struct {
-			ID int64 `json:"message_id"`
-		} `json:"reply_to_message,omitempty"`
+		Voice          *TelegramVoice  `json:"voice,omitempty"`
+		Audio          *TelegramAudio  `json:"audio,omitempty"`
+		Caption        string          `json:"caption,omitempty"`
+		ReplyToMessage *repliedMessage `json:"reply_to_message,omitempty"`
+		// Quote is the part of that message the person marked. It comes alone
+		// for a message of another chat.
+		Quote *messageQuote `json:"quote,omitempty"`
+		// Any of these is set when somebody else wrote the text. forward_date
+		// is the older API's sign of a forwarded message.
+		ForwardOrigin json.RawMessage `json:"forward_origin,omitempty"`
+		ForwardDate   int64           `json:"forward_date,omitempty"`
+		ViaBot        json.RawMessage `json:"via_bot,omitempty"`
 	} `json:"message"`
 	// CallbackQuery is set when the update originates from an
 	// inline-keyboard button click (added 2026.6.0 for the
@@ -303,10 +326,11 @@ type Update struct {
 
 // SendMessageRequest is the request body for sending a message.
 type SendMessageRequest struct {
-	ChatID      int64                 `json:"chat_id"`
-	Text        string                `json:"text"`
-	ParseMode   string                `json:"parse_mode,omitempty"`
-	ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	ChatID          int64                 `json:"chat_id"`
+	MessageThreadID int64                 `json:"message_thread_id,omitempty"`
+	Text            string                `json:"text"`
+	Entities        []messageEntity       `json:"entities,omitempty"`
+	ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 }
 
 // AnswerCallbackQueryRequest is the request body for Telegram's
@@ -331,7 +355,18 @@ type SendMessageResponse struct {
 		}
 	} `json:"result"`
 	Description string `json:"description,omitempty"`
+	refusal
 }
+
+// refusal is the part of a refused call that says when to try again.
+type refusal struct {
+	ErrorCode  int `json:"error_code,omitempty"`
+	Parameters struct {
+		RetryAfter int `json:"retry_after"` // seconds, with error_code 429
+	} `json:"parameters"`
+}
+
+func (r refusal) rateLimited() bool { return r.ErrorCode == http.StatusTooManyRequests }
 
 // GetUpdatesResponse is the response from getUpdates API.
 type GetUpdatesResponse struct {
@@ -374,6 +409,10 @@ type Bot struct {
 	// the pre-feature behaviour.
 	exposure        *chatauth.ExposureGuard
 	receiver        conversation.Receiver
+	missionTalk     conversation.MissionTalk     // nil without missions; mission_talk.go
+	healthReport    func(context.Context) string // nil until SetHealthReport; health_240.go
+	healthRuns      atomic.Bool
+	fileSend        sync.Mutex // one file at a time; files_240.go
 	memorySearcher  dispatcher.MemorySearcher
 	memoryCorrector dispatcher.MemoryCorrector
 	auditRepo       dispatcher.AuditRepository         // optional; enables audit log for dispatcher tool calls
@@ -400,6 +439,10 @@ type Bot struct {
 	// activeProjects[chatID]; "" (no project pinned) is its own lane.
 	conversations  map[convKey]*chat.Conversation
 	activeProjects map[int64]string
+	// projectChoices counts, per chat, the times that somebody chose its
+	// project. A turn that switches the project loses to a choice made since it
+	// began (GitHub #1473).
+	projectChoices map[int64]uint64
 	receiverLocks  map[int64]*sync.Mutex
 	// receiverWaiting counts, per chat, the turns waiting for the chat's
 	// receiver lock; guarded by mu (GitHub #369, at most maxWaitingTurns).
@@ -408,6 +451,9 @@ type Bot struct {
 	// GitHub #644).
 	stops      stopRegistry
 	rateLimits map[int64]*rateLimitEntry
+	// refusedAt is when a person was last told that they are refused
+	// (sendMessageOnce).
+	refusedAt map[refusalKey]time.Time
 
 	// sessionPersister (optional) DB-backs the in-memory
 	// conversations + activeProjects maps. Wired via
@@ -490,16 +536,15 @@ type Bot struct {
 	taskCredentialRepo persistence.TaskCredentialRepository
 	registry           *registry.Registry
 	// Phase 28 — conversational task lifecycle. taskMessageRepo
-	// + rescheduler enable per-task reply routing. notifTracker
-	// maps notification message_id → task_id so replies can find
-	// the right thread. All nil-safe.
+	// + rescheduler enable per-task reply routing. All nil-safe.
 	taskMessageRepo persistence.TaskMessageRepository
 	rescheduler     Rescheduler
 	childCanceller  ChildCanceller
 	// taskTeardown is what /cancel owes once the row moved (05-scheduler
 	// §4.11, GitHub #300). Nil means the write only.
 	taskTeardown taskcancel.Teardown
-	notifTracker *taskNotifTracker
+	// taskNotices knows which task a sent message is about (replies.go).
+	taskNotices *taskreply.Notices
 
 	// Operator-profile cross-channel linking (Phase A finalisation,
 	// 2026-05-25). When all three are wired, the /link command is
@@ -980,8 +1025,8 @@ func WithMemorySearcher(m dispatcher.MemorySearcher) BotOption {
 
 // WithMemoryCorrector enables the memory_correct dispatcher tool — the
 // LLM calls it when the user says "fact X is wrong, it's actually Y" to
-// refute matching memory chunks and store the correction as a verified
-// chunk. Without this wiring the tool surfaces a "not enabled" message.
+// refute matching memory chunks and store the correction as a chat
+// note. Without this wiring the tool surfaces a "not enabled" message.
 func WithMemoryCorrector(c dispatcher.MemoryCorrector) BotOption {
 	return func(b *Bot) {
 		b.memoryCorrector = c
@@ -1016,9 +1061,11 @@ func botMenuCommands() []map[string]string {
 		{"command": "inbox", "description": "List tasks awaiting your input"},
 		{"command": "tasks", "description": "List recent tasks (active or named project)"},
 		{"command": "status", "description": "Show a task's status + last step"},
+		{"command": "files", "description": "Get a file of a task or project"},
 		{"command": "cancel", "description": "Cancel a task"},
 		{"command": "stop", "description": "Stop what the assistant is doing in this chat"},
 		{"command": "retry", "description": "Retry a failed/terminal task"},
+		{"command": "health", "description": "What works and what needs a person (administrators)"},
 		{"command": "help", "description": "Show available commands"},
 	}
 }
@@ -1027,13 +1074,13 @@ func (b *Bot) registerBotMenu(ctx context.Context) {
 	commands := botMenuCommands()
 	body, _ := json.Marshal(map[string]any{"commands": commands})
 	url := fmt.Sprintf("%s/setMyCommands", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := newRequest(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		b.logger.Warn().Err(err).Msg("failed to create setMyCommands request")
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		b.logger.Warn().Err(err).Msg("failed to register bot commands")
 		return
@@ -1164,28 +1211,13 @@ func (b *Bot) findActiveDescendant(parentID string) string {
 				continue
 			}
 			visited[child.ID] = struct{}{}
-			if !isTerminalTaskStatus(child.Status) {
+			if !child.Status.IsTerminal() {
 				return child.ID
 			}
 			queue = append(queue, child.ID)
 		}
 	}
 	return ""
-}
-
-// isTerminalTaskStatus is a local helper because the
-// persistence package doesn't expose this predicate. Kept
-// in sync with the TaskStatus* constants — adding a new
-// terminal status means updating both this and the
-// scheduler.
-func isTerminalTaskStatus(s persistence.TaskStatus) bool {
-	switch s {
-	case persistence.TaskStatusCompleted,
-		persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled:
-		return true
-	}
-	return false
 }
 
 // claimFollowup atomically pops and returns the followup for taskID,
@@ -1247,6 +1279,14 @@ func (b *Bot) triggerFollowup(task *persistence.Task, success bool, message stri
 	}
 	fu, ok := b.claimFollowup(task.ID)
 	if !ok {
+		return
+	}
+	// Somebody ended this task on purpose: do not ask the model what to do
+	// next about work they do not want (GitHub #1250).
+	if taskcancel.AskedFor(message) {
+		return
+	}
+	if !b.mayStillRead(fu.chatID, task) {
 		return
 	}
 
@@ -1435,7 +1475,7 @@ func (b *Bot) deliverCoalescedTurn(turnID string, chatID int64) {
 		start := time.Now()
 		err := func() error {
 			defer done() // released even if Receive panics (review 6f20 F4)
-			return r.Receive(ctx, cm)
+			return conversation.Guarded(func() error { return r.Receive(ctx, cm) })
 		}()
 		if err != nil {
 			b.logger.Warn().
@@ -1493,6 +1533,10 @@ func (b *Bot) composeSyntheticTurn(ctx context.Context, outcomes []taskOutcome) 
 //
 // The error and status text take the chat's view (#497 L3): compose, view,
 // then cut, so a cut never leaves a fragment the scrubber did not see whole.
+//
+// The model reads this turn as the person's own message. What a task wrote may
+// repeat a page it read, so it stands in a block marked as data (GitHub
+// #1721); the file names do too.
 func (b *Bot) appendOutcomeBlock(ctx context.Context, sb *strings.Builder, o taskOutcome) {
 	task := o.task
 	view := b.taskTextView(ctx, o.fu.chatID)
@@ -1500,19 +1544,22 @@ func (b *Bot) appendOutcomeBlock(ctx context.Context, sb *strings.Builder, o tas
 	if o.success {
 		fmt.Fprintf(sb, "[Task %s completed successfully.]\n", taskRef)
 	} else {
-		fmt.Fprintf(sb, "[Task %s did NOT complete successfully. Status: %s.]\n", taskRef, task.Status)
+		fmt.Fprintf(sb, "[Task %s did NOT complete successfully.%s]\n", taskRef, taskstatus.EndedNote(" Status: %s.", task.Status))
 	}
 	if !o.success && task.LastError != nil && *task.LastError != "" {
-		fmt.Fprintf(sb, "Error: %s\n", chatview.Cut(view(*task.LastError), 1500))
+		fmt.Fprintf(sb, "Error: %s\n", untrusted.WrapLabeled("task_error", chatview.Cut(view(*task.LastError), 1500)))
 	}
 	if task.LastErrorClass != nil && *task.LastErrorClass != "" {
 		fmt.Fprintf(sb, "Failure class: %s\n", *task.LastErrorClass)
 	}
 	if o.message != "" {
-		humanized := chatview.Cut(view(humanizeTaskMessage(o.message)), 800)
+		humanized := chatview.Cut(view(textutil.HumanizeTaskMessage(o.message)), 800)
 		if humanized != "" {
-			fmt.Fprintf(sb, "Last status: %s\n", humanized)
+			fmt.Fprintf(sb, "Last status: %s\n", untrusted.WrapLabeled("task_status", humanized))
 		}
+	}
+	if o.success {
+		sb.WriteString(b.CredentialNote(ctx, o.fu.chatID, task.ID))
 	}
 	if o.success && b.artifactRepo != nil {
 		b.appendArtifactListing(sb, task)
@@ -1541,16 +1588,16 @@ func (b *Bot) appendArtifactListing(sb *strings.Builder, task *persistence.Task)
 	listCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	ownOutputs := b.listOutputArtifacts(listCtx, task.ID)
+	var tree deliverables.Tree // what is not listed, for the note (GitHub #401)
+	ownOutputs := b.listOutputArtifacts(listCtx, task.ID, &tree)
 	if len(ownOutputs) > 0 {
 		// Own artifacts present — use them verbatim. Per-row task_id
 		// annotation isn't needed because every row belongs to
 		// this task.
 		fmt.Fprintf(sb, "\nProduced %d artifact(s):\n", len(ownOutputs))
-		for _, a := range ownOutputs {
-			sb.WriteString(formatArtifactLine(a, "") + "\n")
-		}
+		sb.WriteString(artifactLines(ownOutputs, nil))
 		sb.WriteString("\nUse read_artifact(task_id, artifact_name) to fetch any of these into your context, or send_artifact to deliver the full file to the user.\n")
+		writeFilesNote(sb, &tree)
 		return
 	}
 
@@ -1558,17 +1605,16 @@ func (b *Bot) appendArtifactListing(sb *strings.Builder, task *persistence.Task)
 	// parent / fan-out parent), aggregate THEIR OUTPUT artifacts
 	// so the dispatcher LLM can read them.
 	if b.taskRepo == nil {
+		writeFilesNote(sb, &tree)
 		return
 	}
-	descArtifacts, descAttribution := b.collectDescendantOutputArtifacts(listCtx, task.ID)
+	descArtifacts, descAttribution := b.collectDescendantOutputArtifacts(listCtx, task.ID, &tree)
+	defer writeFilesNote(sb, &tree)
 	if len(descArtifacts) == 0 {
 		return
 	}
 	fmt.Fprintf(sb, "\nProduced %d artifact(s) on descendant tasks:\n", len(descArtifacts))
-	for _, a := range descArtifacts {
-		owner := descAttribution[a.ID]
-		sb.WriteString(formatArtifactLine(a, owner) + "\n")
-	}
+	sb.WriteString(artifactLines(descArtifacts, descAttribution))
 	sb.WriteString("\nEach row's task id is annotated — pass it to read_artifact(task_id, artifact_name) or send_artifact to fetch the file. This task is a route/fan-out parent; its real output lives on the child shown per row.\n")
 }
 
@@ -1576,11 +1622,13 @@ func (b *Bot) appendArtifactListing(sb *strings.Builder, task *persistence.Task)
 // task. Errors are swallowed back to an empty slice — losing the
 // listing degrades the dispatcher's reply but does not block the
 // chat reply path.
-func (b *Bot) listOutputArtifacts(ctx context.Context, taskID string) []*persistence.Artifact {
-	arts, err := b.artifactRepo.List(ctx, persistence.ArtifactFilter{TaskID: &taskID, PageSize: 25})
-	if err != nil || len(arts) == 0 {
+func (b *Bot) listOutputArtifacts(ctx context.Context, taskID string, tree *deliverables.Tree) []*persistence.Artifact {
+	sel, err := b.taskFiles(ctx, taskID, 25)
+	if err != nil {
 		return nil
 	}
+	tree.Add(taskID, sel)
+	arts := sel.Files
 	out := arts[:0:0]
 	for _, a := range arts {
 		if a.ArtifactClass == persistence.ArtifactClassOutput {
@@ -1596,7 +1644,7 @@ func (b *Bot) listOutputArtifacts(ctx context.Context, taskID string) []*persist
 // task ID) so the caller can annotate the rendered line with the
 // owning task. Bounded by both the BFS step count and a per-list
 // cap so a pathological tree can't blow up the synthetic turn.
-func (b *Bot) collectDescendantOutputArtifacts(ctx context.Context, parentID string) ([]*persistence.Artifact, map[string]string) {
+func (b *Bot) collectDescendantOutputArtifacts(ctx context.Context, parentID string, tree *deliverables.Tree) ([]*persistence.Artifact, map[string]string) {
 	const (
 		maxWalk      = 32 // matches findActiveDescendant
 		maxArtifacts = 50 // soft cap on synthetic-turn size
@@ -1620,7 +1668,7 @@ func (b *Bot) collectDescendantOutputArtifacts(ctx context.Context, parentID str
 				continue
 			}
 			visited[child.ID] = struct{}{}
-			for _, a := range b.listOutputArtifacts(ctx, child.ID) {
+			for _, a := range b.listOutputArtifacts(ctx, child.ID, tree) {
 				collected = append(collected, a)
 				attribution[a.ID] = child.ID
 				if len(collected) >= maxArtifacts {
@@ -1631,6 +1679,16 @@ func (b *Bot) collectDescendantOutputArtifacts(ctx context.Context, parentID str
 		}
 	}
 	return collected, attribution
+}
+
+// artifactLines renders the rows in one block marked as data: a task chose the
+// file names (GitHub #1721). owners is nil when all rows belong to the task.
+func artifactLines(arts []*persistence.Artifact, owners map[string]string) string {
+	var rows strings.Builder
+	for _, a := range arts {
+		rows.WriteString(formatArtifactLine(a, owners[a.ID]) + "\n")
+	}
+	return untrusted.WrapLabeled("artifact_names", rows.String()) + "\n"
 }
 
 // formatArtifactLine renders one row of the synthetic turn's
@@ -1658,9 +1716,9 @@ func formatArtifactLine(a *persistence.Artifact, ownerTaskID string) string {
 // renderCredentialsSection builds the completion-notification block listing
 // the task's tool-issued access credentials (credential carryover), and the
 // per-call redactor allowlist of their exact values. Each credential is
-// rendered as "label: `value`" so renderTelegramHTML turns the backtick span
-// into a tap-to-copy <code>. Returns ("", nil) when the repo is unwired or the
-// task captured no credential (the common case — caller then takes the
+// rendered as "label: `value`" (codespan.Quote, so a backtick in the value is
+// kept), which the send turns into tap-to-copy code. Returns ("", nil) when the
+// repo is unwired or the task captured no credential (the common case — caller then takes the
 // unchanged send path). Credentials are read from the latest execution only.
 //
 // Only a private chat (a positive id) receives the values (GitHub #518,
@@ -1671,11 +1729,7 @@ func (b *Bot) renderCredentialsSection(ctx context.Context, task *persistence.Ta
 	if b.taskCredentialRepo == nil || task == nil {
 		return "", nil
 	}
-	creds, err := b.taskCredentialRepo.ListByTaskLatestExecution(ctx, task.ID)
-	if err != nil {
-		b.logger.Warn().Err(err).Str("task_id", task.ID).Msg("notify: failed to load task credentials")
-		return "", nil
-	}
+	creds := b.taskCredentials(ctx, task)
 	if len(creds) == 0 {
 		return "", nil
 	}
@@ -1686,17 +1740,11 @@ func (b *Bot) renderCredentialsSection(ctx context.Context, task *persistence.Ta
 		}
 		return pointer, nil
 	}
-	var sb strings.Builder
 	allow := make([][]byte, 0, len(creds))
-	sb.WriteString("\n\n🔑 Access credentials:")
 	for _, c := range creds {
-		fmt.Fprintf(&sb, "\n%s: `%s`", c.Label, c.Value)
-		if c.ArtifactURL != "" {
-			sb.WriteString("\n  " + c.ArtifactURL)
-		}
 		allow = append(allow, []byte(c.Value))
 	}
-	return sb.String(), allow
+	return taskcred.Section(creds), allow
 }
 
 func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, success bool, message string) {
@@ -1786,10 +1834,10 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 	}
 
 	emoji := "✅"
-	status := "completed"
+	status := persistence.TaskStatusCompleted
 	if !success {
 		emoji = "❌"
-		status = "failed"
+		status = persistence.TaskStatusFailed
 	}
 
 	// Per-chat verbosity preference governs what reaches the user
@@ -1799,10 +1847,11 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 	//     the task repo (DB-side), so an in-flight conversation
 	//     waiting on data still resumes — only the push to chat
 	//     is suppressed.
-	//   - short: one-line "✅ Task <id> completed" / "❌ Task <id>
-	//     failed: <reason>". No artifact uploads, no humanized
+	//   - short: one-line "✅ Task <id> Completed" / "❌ Task <id>
+	//     Failed: <reason>", and the access credentials when the task
+	//     captured one. No artifact uploads, no humanized
 	//     output prose.
-	//   - full: legacy rich notification with humanizeTaskMessage,
+	//   - full: legacy rich notification with textutil.HumanizeTaskMessage,
 	//     artifact uploads to watchers, the works.
 	// Watchers are removed regardless of mode so the watcher row
 	// doesn't leak across modes; "silent" is "process internally,
@@ -1811,10 +1860,13 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 	// L3: compose, view, cut).
 	rawHumanized := message
 	if rawHumanized != "" {
-		rawHumanized = humanizeTaskMessage(rawHumanized)
+		rawHumanized = textutil.HumanizeTaskMessage(rawHumanized)
 	}
 
 	for _, chatID := range chatIDs {
+		if !b.mayStillRead(chatID, task) {
+			continue
+		}
 		mode := b.getVerbosity(chatID)
 		humanized := rawHumanized
 		if humanized != "" && mode != "silent" {
@@ -1836,7 +1888,7 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 				Msg("notify: silent mode — skipping push, dispatcher wait_for_task still receives terminal status via DB")
 			continue
 		case "short":
-			line := fmt.Sprintf("%s Task %s %s", emoji, idfmt.Short(task.ID), strings.ToUpper(status))
+			line := fmt.Sprintf("%s Task %s %s", emoji, idfmt.Short(task.ID), taskstatus.Label(status))
 			if !success && humanized != "" {
 				line += ": " + chatview.Cut(humanized, 200)
 			}
@@ -1844,14 +1896,23 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 			// message_id and remember the chat→task mapping. Lets
 			// the operator reply to this notification and have the
 			// reply route to task_messages for this task.
-			if mid, err := b.sendMessageGetID(ctx, chatID, line); err != nil {
+			// The credentials section goes with it (GitHub #1383): "short" is
+			// the default, and the section is the only copy of a captured
+			// password this chat gets.
+			var allow [][]byte
+			if success {
+				var section string
+				section, allow = b.renderCredentialsSection(ctx, task, chatID)
+				line += section
+			}
+			if mid, err := b.sendMessageGetIDAllow(ctx, chatID, line, allow); err != nil {
 				b.logger.Error().Err(err).Str("task_id", task.ID).Int64("chat_id", chatID).Msg("notify: short send failed")
-			} else if b.notifTracker != nil {
-				b.notifTracker.remember(chatID, mid, task.ID, task.ProjectID)
+			} else {
+				b.rememberNotice(ctx, chatID, mid, task.ID)
 			}
 		default: // "full" or unset
 			text := fmt.Sprintf("%s Task %s (%s)\n\nProject: %s\nStatus: %s",
-				emoji, status, task.ID, task.ProjectID, strings.ToUpper(status))
+				emoji, strings.ToLower(taskstatus.Label(status)), task.ID, task.ProjectID, taskstatus.Label(status))
 			body := humanized
 			if body != "" {
 				if success {
@@ -1873,7 +1934,7 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 				text += b.renderDeliverableLinks(ctx, task)
 			}
 			// Credential carryover: surface any tool-issued access
-			// credential (e.g. a PageDrop viewing password) captured for
+			// credential (e.g. a published page's viewing password) captured for
 			// this task, code-formatted + copyable. Only present when the
 			// task actually captured one, so notifications without
 			// credentials take the unchanged sendMessageGetID path.
@@ -1892,8 +1953,8 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 			}
 			if err != nil {
 				b.logger.Error().Err(err).Str("task_id", task.ID).Int64("chat_id", chatID).Msg("notify: full send failed")
-			} else if b.notifTracker != nil {
-				b.notifTracker.remember(chatID, mid, task.ID, task.ProjectID)
+			} else {
+				b.rememberNotice(ctx, chatID, mid, task.ID)
 			}
 			// Artifacts only fire on full mode — short / silent
 			// users don't want the file-upload spam either. And
@@ -1929,9 +1990,18 @@ func (b *Bot) NotifyTaskCompleted(_ context.Context, task *persistence.Task, suc
 // "daily soft breach at 2026-04-20" fires once on 2026-04-20 and
 // doesn't re-fire on the same day. A process restart clears the
 // cache and re-alerts — intentional, since the operator wants to
-// see state after a restart.
-func (b *Bot) NotifyBudgetBreach(ctx context.Context, projectID, level, period string, d budget.Decision) {
+// see state after a restart. When every send failed, it is not kept, so the
+// next breach tries again.
+//
+// The periods "task" and "forecast" are about one task, not the project: the
+// executor decides how often a task is told, so they are sent each time
+// (GitHub #1512).
+func (b *Bot) NotifyBudgetBreach(_ context.Context, projectID, level, period string, d budget.Decision) {
 	if b == nil || projectID == "" || level == "" || period == "" {
+		return
+	}
+	if text := taskBudgetText(projectID, level, period, d.Reason); text != "" {
+		b.sendBudgetAlert(projectID, level, period, text)
 		return
 	}
 	now := time.Now()
@@ -1991,11 +2061,34 @@ func (b *Bot) NotifyBudgetBreach(ctx context.Context, projectID, level, period s
 	text := fmt.Sprintf("%s %s (%s)\n\nProject: %s\nSpent this %s: $%.2f\n%s\n\n%s",
 		emoji, headline, period, projectID, period, spent, d.Reason, tail)
 
+	if !b.sendBudgetAlert(projectID, level, period, text) {
+		b.budgetAlertMu.Lock()
+		delete(b.budgetAlertsSent, dedupKey)
+		b.budgetAlertMu.Unlock()
+	}
+}
+
+// taskBudgetText is the notice about one task's own budget, else "".
+func taskBudgetText(projectID, level, period, reason string) string {
+	switch {
+	case period == "forecast":
+		return fmt.Sprintf("🚫 a task was not started\n\nProject: %s\n%s", projectID, reason)
+	case period == "task" && level == "hard":
+		return fmt.Sprintf("🚫 a task reached its own budget and waits for you\n\nProject: %s\n%s\n\nraise its budget or cancel it on the task's page; other tasks go on.", projectID, reason)
+	case period == "task":
+		return fmt.Sprintf("⚠️ a task is close to its own budget\n\nProject: %s\n%s\n\nit goes on until the budget is spent.", projectID, reason)
+	}
+	return ""
+}
+
+// sendBudgetAlert sends text to everybody with access to the project. false:
+// there were recipients and no message reached one.
+func (b *Bot) sendBudgetAlert(projectID, level, period, text string) bool {
 	recipients := b.budgetAlertRecipients(projectID)
 	if len(recipients) == 0 {
 		b.logger.Debug().Str("project", projectID).Str("level", level).Str("period", period).
 			Msg("budget alert: no eligible telegram recipients — skipping send")
-		return
+		return true
 	}
 	b.logger.Info().Str("project", projectID).Str("level", level).Str("period", period).
 		Int("recipients", len(recipients)).Msg("budget alert: sending telegram notification")
@@ -2005,13 +2098,16 @@ func (b *Bot) NotifyBudgetBreach(ctx context.Context, projectID, level, period s
 	// best-effort, not on the critical task path.
 	sendCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_ = ctx // intentionally unused; see comment above
+	sent := false
 	for _, chatID := range recipients {
 		if err := b.sendMessage(sendCtx, chatID, text); err != nil {
 			b.logger.Error().Err(err).Int64("chat_id", chatID).
 				Str("project", projectID).Msg("budget alert: send failed")
+			continue
 		}
+		sent = true
 	}
+	return sent
 }
 
 // NotifyFill enqueues a trading_fills row into the per-order
@@ -2140,7 +2236,7 @@ func (b *Bot) NotifyEffectiveCostDrift(ctx context.Context, alert budget.Effecti
 	// allowed user sees them, regardless of project list.
 	var recipients []int64
 	for chatID, ua := range b.config.AllowedUsers {
-		if ua.Allowed {
+		if ua.Allowed && b.mayGetNotices(chatID, "") {
 			recipients = append(recipients, chatID)
 		}
 	}
@@ -2172,7 +2268,7 @@ func (b *Bot) NotifyEffectiveCostDrift(ctx context.Context, alert budget.Effecti
 func (b *Bot) budgetAlertRecipients(projectID string) []int64 {
 	var out []int64
 	for chatID, ua := range b.config.AllowedUsers {
-		if !ua.Allowed {
+		if !ua.Allowed || !b.mayGetNotices(chatID, projectID) {
 			continue
 		}
 		if ua.Wildcard() {
@@ -2206,13 +2302,16 @@ func (b *Bot) renderDeliverableLinks(ctx context.Context, task *persistence.Task
 	if b == nil || task == nil || b.artifactRepo == nil {
 		return ""
 	}
-	filter := persistence.ArtifactFilter{TaskID: &task.ID, PageSize: 25}
-	arts, err := b.artifactRepo.List(ctx, filter)
-	if err != nil || len(arts) == 0 {
+	sel, err := b.taskFiles(ctx, task.ID, 25)
+	if err != nil {
 		return ""
 	}
+	note := sel.Note(task.ID)
+	if note != "" {
+		note = "\n\n" + note
+	}
 	var names []string
-	for _, a := range arts {
+	for _, a := range sel.Files {
 		if a == nil {
 			continue
 		}
@@ -2222,41 +2321,73 @@ func (b *Bot) renderDeliverableLinks(ctx context.Context, task *persistence.Task
 		// Skip the raw-response dumps the same way
 		// sendArtifactsToWatchers does — they're per-step debug
 		// transcripts, not the operator deliverable.
-		if strings.HasSuffix(a.Name, "-response.md") {
+		if executor.IsTranscriptArtifact(a.Name) {
 			continue
 		}
 		names = append(names, a.Name)
 	}
 	if len(names) == 0 {
-		return ""
+		return note
 	}
 	links := conversation.BuildDeliverableLinks(b.config.WebUIBaseURL, task.ProjectID, names)
-	return conversation.RenderDeliverableLinks(links)
+	return conversation.RenderDeliverableLinks(links) + note
+}
+
+// unsentFilesNote names the task's files that did not reach the chat; the log
+// alone reaches nobody (GitHub #1424).
+func unsentFilesNote(names []string) string {
+	return "These files could not be sent here: " + strings.Join(names, ", ") + "."
+}
+
+// tellUnsentFiles sends the note. Art 50: no file may have reached this chat
+// yet, so the chat is told about the AI first.
+func (b *Bot) tellUnsentFiles(ctx context.Context, chatID int64, names []string) {
+	if err := b.discloseChat(ctx, chatID); err != nil {
+		b.logger.Warn().Err(err).Int64("chat_id", chatID).Msg("notify: AI notice could not be delivered; the note about unsent files is withheld")
+		return
+	}
+	if err := b.sendMessage(ctx, chatID, unsentFilesNote(names)); err != nil {
+		b.logger.Warn().Err(err).Int64("chat_id", chatID).Msg("notify: could not name the files that were not sent")
+	}
 }
 
 // sendArtifactsToWatchers sends OUTPUT artifacts for a completed task to all watching chats.
 func (b *Bot) sendArtifactsToWatchers(ctx context.Context, taskID string, chatIDs []int64) {
-	filter := persistence.ArtifactFilter{TaskID: &taskID, PageSize: 20}
-	artifacts, err := b.artifactRepo.List(ctx, filter)
-	if err != nil || len(artifacts) == 0 {
+	files, err := b.taskFiles(ctx, taskID, 20)
+	if err != nil {
 		return
 	}
 
 	// Send only OUTPUT artifacts, excluding raw agent response dumps (*-response.md).
+	source, _ := b.artifactStore.(artifacts.FileSource)
 	sent := 0
-	for _, a := range artifacts {
+	unsent := map[int64][]string{}
+	for _, a := range files.Files {
 		if a.ArtifactClass != persistence.ArtifactClassOutput {
 			continue
 		}
-		if strings.HasSuffix(a.Name, "-response.md") {
+		if executor.IsTranscriptArtifact(a.Name) {
+			continue
+		}
+		path, done, err := artifacts.LocalFile(ctx, source, a.ProjectID, a.StoragePath)
+		if err != nil {
+			b.logger.Warn().Err(err).Str("artifact", a.Name).Msg("notify: failed to read artifact")
+			for _, chatID := range chatIDs {
+				unsent[chatID] = append(unsent[chatID], a.Name)
+			}
 			continue
 		}
 		for _, chatID := range chatIDs {
-			if err := b.SendDocument(ctx, chatID, a.StoragePath, a.Name); err != nil {
+			if err := b.SendDocument(ctx, chatID, path, a.Name); err != nil {
 				b.logger.Warn().Err(err).Str("artifact", a.Name).Int64("chat_id", chatID).Msg("notify: failed to send artifact")
+				unsent[chatID] = append(unsent[chatID], a.Name)
 			}
 		}
+		done()
 		sent++
+	}
+	for chatID, names := range unsent {
+		b.tellUnsentFiles(ctx, chatID, names)
 	}
 	if sent > 0 {
 		b.logger.Info().Str("task_id", taskID).Int("artifacts", sent).Msg("notify: sent output artifacts to watchers")
@@ -2274,20 +2405,21 @@ func NewBot(config BotConfig, chatClient chat.Provider, opts ...BotOption) (*Bot
 	}
 
 	b := &Bot{
-		config:           config,
-		llmClient:        chatClient,
-		conversations:    make(map[convKey]*chat.Conversation),
-		activeProjects:   make(map[int64]string),
-		receiverLocks:    make(map[int64]*sync.Mutex),
-		verbosity:        make(map[int64]string),
-		rateLimits:       make(map[int64]*rateLimitEntry),
-		pendingFollowups: make(map[string]followupContext),
-		chatUsers:        make(map[int64]int64),
-		baseURL:          fmt.Sprintf("https://api.telegram.org/bot%s", config.Token),
-		logger:           zerolog.Nop(),
-		stopChan:         make(chan struct{}),
-		notifTracker:     newTaskNotifTracker(),
-		forumCreateInFly: make(map[string]chan struct{}),
+		config:            config,
+		llmClient:         chatClient,
+		conversations:     make(map[convKey]*chat.Conversation),
+		activeProjects:    make(map[int64]string),
+		projectChoices:    make(map[int64]uint64),
+		receiverLocks:     make(map[int64]*sync.Mutex),
+		verbosity:         make(map[int64]string),
+		rateLimits:        make(map[int64]*rateLimitEntry),
+		redemptionLimiter: chatauth.NewRedemptionLimiter(),
+		pendingFollowups:  make(map[string]followupContext),
+		chatUsers:         make(map[int64]int64),
+		baseURL:           fmt.Sprintf("https://api.telegram.org/bot%s", config.Token),
+		logger:            zerolog.Nop(),
+		stopChan:          make(chan struct{}),
+		forumCreateInFly:  make(map[string]chan struct{}),
 	}
 
 	for _, opt := range opts {
@@ -2368,6 +2500,7 @@ func (b *Bot) Stop() error {
 func (b *Bot) restoreConversations() {
 	if b.config.SessionPath != "" && b.snapshotSuperseded() {
 		b.removeSupersededSnapshot()
+		b.makeSavesRoot()
 	} else if b.config.SessionPath != "" {
 		loaded, err := chat.LoadConversations(b.config.SessionPath, b.config.MaxHistory)
 		if err != nil {
@@ -2447,7 +2580,7 @@ func (b *Bot) pollLoop(ctx context.Context) {
 	defer b.wg.Done()
 
 	offset := b.loadInitialOffset(ctx)
-	wasLeader := false
+	wasLeader, toldMissed := false, false
 	for {
 		select {
 		case <-b.stopChan:
@@ -2506,16 +2639,22 @@ func (b *Bot) pollLoop(ctx context.Context) {
 			continue
 		}
 
+		if !toldMissed { // one watch, begun by the leader
+			toldMissed = true
+			b.wg.Add(1)
+			go b.watchMissedEnds(ctx, time.Now(), missedEndLook)
+		}
+
 		updates, err := b.getUpdates(ctx, offset)
 		if err != nil {
-			b.logger.Warn().Str("error", sanitizeTelegramError(err)).Msg("telegram getUpdates failed")
+			b.logger.Warn().Err(err).Msg("telegram getUpdates failed")
 			time.Sleep(5 * time.Second)
 			continue
 		}
 
 		for _, upd := range updates {
 			offset = upd.UpdateID + 1
-			if err := b.HandleUpdate(ctx, &upd); err != nil {
+			if err := conversation.Guarded(func() error { return b.HandleUpdate(ctx, &upd) }); err != nil {
 				b.logger.Warn().
 					Err(err).
 					Int64("update_id", upd.UpdateID).
@@ -2581,15 +2720,15 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]Update, error) {
 		Dur("poll_timeout", telegramLongPollTimeout).
 		Msg("telegram getUpdates started")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := newRequest(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		b.logger.Warn().
-			Str("error", sanitizeTelegramError(err)).
+			Err(err).
 			Int64("offset", offset).
 			Dur("duration", time.Since(start)).
 			Msg("telegram getUpdates request failed")
@@ -2643,12 +2782,12 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]Update, error) {
 // sendChatAction sends a "typing" indicator to the chat.
 func (b *Bot) sendChatAction(ctx context.Context, chatID int64, action string) {
 	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "action": action})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.baseURL+"/sendChatAction", bytes.NewReader(body))
+	req, err := newRequest(ctx, http.MethodPost, b.baseURL+"/sendChatAction", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err == nil {
 		_ = resp.Body.Close()
 	}
@@ -2657,11 +2796,11 @@ func (b *Bot) sendChatAction(ctx context.Context, chatID int64, action string) {
 // getFile retrieves the file path from Telegram for a given file_id.
 func (b *Bot) getFile(ctx context.Context, fileID string) (string, error) {
 	url := fmt.Sprintf("%s/getFile?file_id=%s", b.baseURL, fileID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := newRequest(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return "", fmt.Errorf("getFile request failed: %w", err)
 	}
@@ -2692,11 +2831,11 @@ var maxTelegramDownloadBytes int64 = 100 * 1024 * 1024
 // downloadFile downloads a file from Telegram to the specified local path.
 func (b *Bot) downloadFile(ctx context.Context, telegramPath, destPath string) error {
 	url := fmt.Sprintf("https://api.telegram.org/file/bot%s/%s", b.config.Token, telegramPath)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := newRequest(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return fmt.Errorf("file download failed: %w", err)
 	}
@@ -2706,11 +2845,21 @@ func (b *Bot) downloadFile(ctx context.Context, telegramPath, destPath string) e
 		return fmt.Errorf("file download returned status %d", resp.StatusCode)
 	}
 
-	out, err := os.Create(destPath)
+	part := destPath + ".part"
+	out, err := os.Create(part)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer func() { _ = out.Close() }()
+	// The file gets its name when it is whole: a full disk or a broken connection
+	// must not leave a part that a task takes for the file (GitHub #1548), nor
+	// take away an earlier file of that name.
+	whole := false
+	defer func() {
+		if !whole {
+			_ = out.Close()
+			_ = os.Remove(part)
+		}
+	}()
 
 	// Cap the copy at the limit; detect oversize by peeking one more byte
 	// from the raw body afterwards. io.LimitReader prevents writing past
@@ -2722,10 +2871,15 @@ func (b *Bot) downloadFile(ctx context.Context, telegramPath, destPath string) e
 	}
 	var probe [1]byte
 	if n, _ := resp.Body.Read(probe[:]); n > 0 {
-		_ = out.Close()
-		_ = os.Remove(destPath)
 		return fmt.Errorf("telegram file exceeds %d byte limit", maxTelegramDownloadBytes)
 	}
+	if err := out.Close(); err != nil {
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	if err := os.Rename(part, destPath); err != nil {
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	whole = true
 	return nil
 }
 
@@ -2787,14 +2941,14 @@ func (b *Bot) sendDocumentFromReader(ctx context.Context, chatID int64, body io.
 	}()
 
 	url := fmt.Sprintf("%s/sendDocument", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, pr)
+	req, err := newRequest(ctx, http.MethodPost, url, pr)
 	if err != nil {
 		_ = pr.Close()
 		return err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return fmt.Errorf("sendDocument failed: %w", err)
 	}
@@ -2881,6 +3035,8 @@ func (b *Bot) HandleUpdate(ctx context.Context, upd *Update) error {
 	if upd.Message.ReplyToMessage != nil {
 		msg.ReplyToMessageID = upd.Message.ReplyToMessage.ID
 	}
+	msg.Quoted = b.quotedMessage(upd.Message.ReplyToMessage, upd.Message.Quote, msg.UserID)
+	msg.NotOwnWords = len(upd.Message.ForwardOrigin) > 0 || upd.Message.ForwardDate != 0 || len(upd.Message.ViaBot) > 0
 	if upd.Message.MessageThreadID != 0 {
 		msg.MessageThreadID = upd.Message.MessageThreadID
 	}
@@ -2961,11 +3117,10 @@ func (b *Bot) sendMessageWithMarkup(ctx context.Context, chatID int64, text stri
 
 // prepareOutbound applies the outbound secret-redactor (with a per-call
 // allowlist so provenance-known values survive) and then command/backtick
-// rendering, returning the final text and parse mode ("HTML" when anything was
-// wrapped, else ""). The redactor is the backstop for anything that slipped
+// rendering, returning the final text and its code entities. The redactor is the backstop for anything that slipped
 // past the upstream checkpoints; rendering runs AFTER it, so a wrapped value
 // is one that legitimately survived (never a bypass).
-func (b *Bot) prepareOutbound(chatID int64, text string, allow [][]byte) (string, string) {
+func (b *Bot) prepareOutbound(chatID int64, text string, allow [][]byte) (string, []messageEntity) {
 	if b.secretsDetector != nil {
 		findings := secrets.FilterAllowlisted(b.secretsDetector.Scan([]byte(text)), allow)
 		if len(findings) > 0 {
@@ -2974,10 +3129,7 @@ func (b *Bot) prepareOutbound(chatID int64, text string, allow [][]byte) (string
 				Msg("telegram sendMessage: redacted secret(s) before transmit")
 		}
 	}
-	if rendered, isHTML := renderTelegramHTML(text); isHTML {
-		return rendered, "HTML"
-	}
-	return text, ""
+	return renderText(text, true)
 }
 
 // sendMessageWithMarkupAllow is sendMessageWithMarkup with a per-call redactor
@@ -2987,91 +3139,115 @@ func (b *Bot) prepareOutbound(chatID int64, text string, allow [][]byte) (string
 // for anything else. The allowlist is system-supplied from the trusted store,
 // never agent-controlled. allow=nil is identical to sendMessageWithMarkup.
 func (b *Bot) sendMessageWithMarkupAllow(ctx context.Context, chatID int64, text string, markup *InlineKeyboardMarkup, allow [][]byte) error {
-	if text == "" {
-		return ErrEmptyMessage
-	}
-
-	text, parseMode := b.prepareOutbound(chatID, text, allow)
-	reqBody := SendMessageRequest{
-		ChatID:      chatID,
-		Text:        text,
-		ParseMode:   parseMode,
-		ReplyMarkup: markup,
-	}
-	_, err := b.doSendMessage(ctx, chatID, reqBody)
+	_, err := b.sendPromptGetID(ctx, chatID, text, markup, allow)
 	return err
 }
 
-// doSendMessage marshals reqBody, POSTs it to sendMessage, and parses the
-// response — the shared HTTP round-trip for the send helpers. Returns the
-// Telegram message ID on success.
+// sendPromptGetID sends a message with buttons and returns its Telegram id, so
+// a reply to it can be routed.
+func (b *Bot) sendPromptGetID(ctx context.Context, chatID int64, text string, markup *InlineKeyboardMarkup, allow [][]byte) (int64, error) {
+	if text == "" {
+		return 0, ErrEmptyMessage
+	}
+	text, entities := b.prepareOutbound(chatID, text, allow)
+	return b.doSendMessage(ctx, chatID, SendMessageRequest{ChatID: chatID, Text: text, Entities: entities, ReplyMarkup: markup})
+}
+
+// doSendMessage sends one message and returns its Telegram message ID: the one
+// place that posts to sendMessage. A message refused for its entities is sent
+// again without them, and one refused for Telegram's rate limit when the time
+// Telegram named is over (GitHub #1381). Any other failure is an error at once:
+// the message may have arrived, and it is not sent twice.
 func (b *Bot) doSendMessage(ctx context.Context, chatID int64, reqBody SendMessageRequest) (int64, error) {
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return 0, fmt.Errorf("failed to marshal request: %w", err)
+	result, err := b.postSendMessage(ctx, chatID, reqBody)
+	for attempt := 1; attempt < telegramSendRetries && err == nil && b.waitRateLimit(ctx, chatID, result.refusal); attempt++ {
+		result, err = b.postSendMessage(ctx, chatID, reqBody)
 	}
-	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/sendMessage", b.baseURL), bytes.NewReader(body))
-	if err != nil {
-		return 0, fmt.Errorf("failed to create request: %w", err)
+	if err == nil && len(reqBody.Entities) > 0 && refusedEntities(result.OK, result.Description) {
+		b.logger.Warn().Int64("chat_id", chatID).Str("description", result.Description).
+			Msg("telegram refused the message's formatting; sending it again without")
+		reqBody.Entities = nil
+		result, err = b.postSendMessage(ctx, chatID, reqBody)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		b.logger.Warn().Str("error", sanitizeTelegramError(err)).Int64("chat_id", chatID).
-			Dur("duration", time.Since(start)).Msg("telegram sendMessage request failed")
-		return 0, fmt.Errorf("failed to send message: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	respBody, err := readTelegramResponse(resp.Body, maxTelegramAPIResponseBytes)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read response: %w", err)
-	}
-	var result SendMessageResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		b.logger.Warn().Err(err).Int64("chat_id", chatID).
-			Str("response_body", truncateTelegramLogString(string(respBody), 512)).
-			Msg("telegram sendMessage response parse failed")
-		return 0, fmt.Errorf("failed to parse response: %w", err)
+		return 0, err
 	}
 	if !result.OK {
 		b.logger.Warn().Int64("chat_id", chatID).Str("description", result.Description).
 			Msg("telegram sendMessage returned not ok")
 		return 0, fmt.Errorf("sendMessage failed: %s", result.Description)
 	}
-	b.logger.Info().Int64("chat_id", chatID).Int64("message_id", result.Result.MessageID).
-		Dur("duration", time.Since(start)).Msg("telegram message sent")
 	b.recordAIText(ctx, reqBody.Text) // Art 50(2): the ledger row is the mark
 	return result.Result.MessageID, nil
 }
 
-// sendMessageGetID sends a message and returns the Telegram message ID.
-func (b *Bot) sendMessageGetID(ctx context.Context, chatID int64, text string) (int64, error) {
-	if text == "" {
-		return 0, ErrEmptyMessage
+// waitRateLimit waits as long as a 429 answer asks and says whether to send
+// again. A wait over the cap, or one the caller has no time for, is not begun.
+func (b *Bot) waitRateLimit(ctx context.Context, chatID int64, r refusal) bool {
+	if !r.rateLimited() {
+		return false
 	}
-	body, _ := json.Marshal(SendMessageRequest{ChatID: chatID, Text: text})
-	url := fmt.Sprintf("%s/sendMessage", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	wait := max(time.Duration(r.Parameters.RetryAfter)*time.Second, time.Second)
+	if deadline, ok := ctx.Deadline(); wait > telegramRetryAfterCap || (ok && time.Until(deadline) < wait) {
+		return false
+	}
+	b.logger.Warn().Int64("chat_id", chatID).Dur("retry_after", wait).
+		Msg("telegram limits the rate; the message is sent again after the wait")
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	}
+}
+
+// postSendMessage is one HTTP round-trip to sendMessage.
+func (b *Bot) postSendMessage(ctx context.Context, chatID int64, reqBody SendMessageRequest) (SendMessageResponse, error) {
+	var result SendMessageResponse
+	body, err := json.Marshal(reqBody)
 	if err != nil {
-		return 0, err
+		return result, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	start := time.Now()
+	req, err := newRequest(ctx, http.MethodPost, fmt.Sprintf("%s/sendMessage", b.baseURL), bytes.NewReader(body))
+	if err != nil {
+		return result, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
-		return 0, err
+		b.logger.Warn().Err(err).Int64("chat_id", chatID).
+			Dur("duration", time.Since(start)).Msg("telegram sendMessage request failed")
+		return result, fmt.Errorf("failed to send message: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, err := readTelegramResponse(resp.Body, maxTelegramAPIResponseBytes)
 	if err != nil {
-		return 0, err
+		return result, fmt.Errorf("failed to read response: %w", err)
 	}
-	var result SendMessageResponse
-	if err := json.Unmarshal(respBody, &result); err != nil || !result.OK {
-		return 0, fmt.Errorf("sendMessage failed: %s", result.Description)
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		// The body is not logged: Telegram's answer repeats the message.
+		b.logger.Warn().Err(err).Int64("chat_id", chatID).Int("response_bytes", len(respBody)).
+			Msg("telegram sendMessage response parse failed")
+		return result, fmt.Errorf("failed to parse response: %w", err)
 	}
-	b.recordAIText(ctx, text) // Art 50(2): the ledger row is the mark
-	return result.Result.MessageID, nil
+	if result.OK {
+		b.logger.Info().Int64("chat_id", chatID).Int64("message_id", result.Result.MessageID).
+			Dur("duration", time.Since(start)).Msg("telegram message sent")
+	}
+	return result, nil
+}
+
+// sendMessageGetID sends a message and returns the Telegram message ID. It is
+// the path of the assistant's answers: backticks become code, commands stay
+// tappable, and the secrets check is the one upstream (conversation-channel
+// design, "a value to copy is sent as code").
+func (b *Bot) sendMessageGetID(ctx context.Context, chatID int64, text string) (int64, error) {
+	if text == "" {
+		return 0, ErrEmptyMessage
+	}
+	text, entities := renderText(text, false)
+	return b.doSendMessage(ctx, chatID, SendMessageRequest{ChatID: chatID, Text: text, Entities: entities})
 }
 
 // sendMessageGetIDAllow is sendMessageGetID plus the outbound redactor (with a
@@ -3083,8 +3259,8 @@ func (b *Bot) sendMessageGetIDAllow(ctx context.Context, chatID int64, text stri
 	if text == "" {
 		return 0, ErrEmptyMessage
 	}
-	text, parseMode := b.prepareOutbound(chatID, text, allow)
-	return b.doSendMessage(ctx, chatID, SendMessageRequest{ChatID: chatID, Text: text, ParseMode: parseMode})
+	text, entities := b.prepareOutbound(chatID, text, allow)
+	return b.doSendMessage(ctx, chatID, SendMessageRequest{ChatID: chatID, Text: text, Entities: entities})
 }
 
 // editMessageText edits a previously sent message.
@@ -3092,8 +3268,7 @@ func (b *Bot) editMessageText(ctx context.Context, chatID, messageID int64, text
 	if text == "" {
 		return nil
 	}
-	// Telegram rejects edits with identical text — truncate to 4096 chars.
-	return b.editMessageTextAndMarkup(ctx, chatID, messageID, editText(text), nil)
+	return b.editMessageTextAndMarkup(ctx, chatID, messageID, text, nil)
 }
 
 // editMessageTextAndMarkup edits a message's text AND its inline keyboard in
@@ -3102,31 +3277,90 @@ func (b *Bot) editMessageText(ctx context.Context, chatID, messageID int64, text
 // buttons (the "✓ recorded" path, so a tapped steering prompt visibly stops
 // looking actionable). Empty text is a no-op (Telegram rejects it).
 func (b *Bot) editMessageTextAndMarkup(ctx context.Context, chatID, messageID int64, text string, markup *InlineKeyboardMarkup) error {
-	if text == "" {
-		return nil
+	_, err := b.postEditText(ctx, chatID, messageID, text, markup)
+	return err
+}
+
+// editFinalText is the edit that nothing follows: one that Telegram refuses for
+// its rate limit, or whose answer is lost, is made again, and it is an error
+// when it stays so (GitHub #1381). An edit made twice shows the text once. A
+// server error or an unreadable answer counts as lost; any other refusal is an
+// error at once, so that the caller can send the text (#1394).
+func (b *Bot) editFinalText(ctx context.Context, chatID, messageID int64, text string) error {
+	for attempt := 1; ; attempt++ {
+		once, cancel := context.WithTimeout(ctx, streamEditTimeout)
+		result, err := b.postEditText(once, chatID, messageID, text, nil)
+		cancel()
+		if err == nil && (result.OK || strings.Contains(result.Description, "message is not modified")) {
+			return nil
+		}
+		lost := err != nil || result.ErrorCode == 0 || result.ErrorCode >= http.StatusInternalServerError
+		if attempt < telegramSendRetries && ctx.Err() == nil && (lost || b.waitRateLimit(ctx, chatID, result.refusal)) {
+			continue
+		}
+		if err == nil {
+			err = fmt.Errorf("editMessageText failed: %d %s", result.ErrorCode, result.Description)
+		}
+		return err
 	}
-	text = editText(text)
+}
+
+// postEditText renders the text and edits the message once.
+func (b *Bot) postEditText(ctx context.Context, chatID, messageID int64, text string, markup *InlineKeyboardMarkup) (editResponse, error) {
+	if text == "" {
+		return editResponse{}, nil
+	}
+	text, entities := editText(text)
 	payload := map[string]any{
 		"chat_id":    chatID,
 		"message_id": messageID,
 		"text":       text,
 	}
+	if len(entities) > 0 {
+		payload["entities"] = entities
+	}
 	if markup != nil {
 		payload["reply_markup"] = markup
 	}
-	body, _ := json.Marshal(payload)
-	url := fmt.Sprintf("%s/editMessageText", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	result, err := b.postEdit(ctx, payload)
+	if err == nil && len(entities) > 0 && refusedEntities(result.OK, result.Description) {
+		b.logger.Warn().Int64("chat_id", chatID).Str("description", result.Description).
+			Msg("telegram refused the edit's formatting; sending it again without")
+		delete(payload, "entities")
+		result, err = b.postEdit(ctx, payload)
+	}
+	return result, err
+}
+
+// editResponse is the part of Telegram's answer to an edit that is read.
+type editResponse struct {
+	OK          bool   `json:"ok"`
+	Description string `json:"description"`
+	refusal
+}
+
+// postEdit is one HTTP round-trip to editMessageText. Only a failed request is
+// an error: Telegram also refuses an edit that changes nothing.
+func (b *Bot) postEdit(ctx context.Context, payload map[string]any) (editResponse, error) {
+	var result editResponse
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return result, err
+	}
+	req, err := newRequest(ctx, http.MethodPost, fmt.Sprintf("%s/editMessageText", b.baseURL), bytes.NewReader(body))
+	if err != nil {
+		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
-		return err
+		return result, err
 	}
-	_ = resp.Body.Close()
-	return nil
+	defer func() { _ = resp.Body.Close() }()
+	if respBody, rerr := readTelegramResponse(resp.Body, maxTelegramAPIResponseBytes); rerr == nil {
+		_ = json.Unmarshal(respBody, &result)
+	}
+	return result, nil
 }
 
 // getVerbosity returns the per-chat notification verbosity.
@@ -3232,6 +3466,17 @@ func (b *Bot) removeSupersededSnapshot() {
 	case !errors.Is(err, os.ErrNotExist):
 		b.logger.Warn().Err(err).Str("path", b.config.SessionPath).
 			Msg("could not remove the superseded telegram session snapshot")
+	}
+}
+
+// makeSavesRoot creates the folder of the named saves. An erasure run by
+// vornikctl reads a missing folder as "not the daemon's host" and leaves the
+// person's request open, so a daemon nobody ever told to /save has it too
+// (GitHub #1381, art17 redact design §15.20).
+func (b *Bot) makeSavesRoot() {
+	if err := os.MkdirAll(filepath.Dir(b.config.SessionPath), 0o750); err != nil {
+		b.logger.Warn().Err(err).Str("path", b.config.SessionPath).
+			Msg("could not create the folder of telegram.session_path; an erasure of a Telegram conversation will stay open")
 	}
 }
 
@@ -3356,25 +3601,17 @@ func (b *Bot) getProjectList() []*registry.Project {
 // dispatcher so tools like list_projects / switch_project can't hand
 // the model a project the operator isn't cleared for.
 func (b *Bot) getProjectListForUser(userID int64) []*registry.Project {
-	all := b.getProjectList()
-	if len(b.config.AllowedUsers) == 0 {
-		// No allowlist configured → dev mode, everyone sees everything.
-		return all
-	}
-	ua, ok := b.config.AllowedUsers[userID]
-	if !ok || !ua.Allowed {
-		return nil
-	}
-	if ua.Wildcard() {
-		return all
-	}
-	filtered := make([]*registry.Project, 0, len(ua.Projects))
-	for _, p := range all {
-		if ua.CanAccessProject(p.ID) {
-			filtered = append(filtered, p)
+	return b.projectsIn(b.AllowedProjectsForUser(userID))
+}
+
+// projectsIn returns the registered projects that a scope opens.
+func (b *Bot) projectsIn(scope []string) (open []*registry.Project) {
+	for _, p := range b.getProjectList() {
+		if p != nil && authz.ScopeAllows(scope, p.ID) {
+			open = append(open, p)
 		}
 	}
-	return filtered
+	return open
 }
 
 // resolveLeadSystemPrompt builds the lead system prompt for the active
@@ -3460,14 +3697,7 @@ func (b *Bot) runLockedTurn(r conversation.Receiver, msg *Message) {
 		Msg("telegram receiver-path: dispatching to receiver")
 
 	start := time.Now()
-	cm := MessageToChannelMessage(msg)
-	// §5.2b: a link code that reaches the receiver path was not typed as a
-	// redemption (/link handles that before here), so it is about to reach a
-	// model and a transcript. Scrub it and burn it — the reply the speaker sees
-	// is unchanged either way, which is what keeps the store consultation from
-	// becoming the redemption oracle §5.2 refuses to build.
-	cm.Text = b.exposure.Scrub(ctx, "telegram", cm.Text)
-	err := r.Receive(ctx, cm)
+	err := conversation.Guarded(func() error { return b.receiveTurn(ctx, r, msg) })
 	dur := time.Since(start)
 	if err != nil {
 		b.logger.Warn().
@@ -3476,12 +3706,29 @@ func (b *Bot) runLockedTurn(r conversation.Receiver, msg *Message) {
 			Int64("user_id", msg.UserID).
 			Dur("duration", dur).
 			Msg("telegram receiver-path: Receive returned error")
+		// Every other failure is told by the receiver.
+		if errors.Is(err, conversation.ErrTurnPanicked) && msg.UserID != 0 {
+			_ = b.sendMessage(ctx, msg.ChatID, dispatcher.FailureNotice(ctx, err, false))
+		}
 		return
 	}
 	b.logger.Info().
 		Int64("chat_id", msg.ChatID).
 		Dur("duration", dur).
 		Msg("telegram receiver-path: Receive completed")
+}
+
+// receiveTurn hands msg to the receiver.
+func (b *Bot) receiveTurn(ctx context.Context, r conversation.Receiver, msg *Message) error {
+	cm := MessageToChannelMessage(msg)
+	// §5.2b: a link code that reaches the receiver path was not typed as a
+	// redemption (/link handles that before here), so it is about to reach a
+	// model and a transcript. Scrub it and burn it — the reply the speaker sees
+	// is unchanged either way, which is what keeps the store consultation from
+	// becoming the redemption oracle §5.2 refuses to build.
+	cm.Text = b.exposure.Scrub(ctx, "telegram", cm.Text)
+	cm.Quoted, cm.About = b.replyForModel(ctx, msg)
+	return r.Receive(ctx, cm)
 }
 
 // maxWaitingTurns is how many turns may wait for one chat's receiver lock;
@@ -3538,31 +3785,5 @@ func truncateTelegramLogString(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "...(truncated)"
-}
-
-func sanitizeTelegramError(err error) string {
-	if err == nil {
-		return ""
-	}
-
-	msg := err.Error()
-	for _, raw := range strings.Fields(msg) {
-		trimmed := strings.Trim(raw, "\"")
-		if parsed, parseErr := url.Parse(trimmed); parseErr == nil && parsed.Host == "api.telegram.org" {
-			parsed.Path = sanitizeTelegramPath(parsed.Path)
-			msg = strings.ReplaceAll(msg, trimmed, parsed.String())
-		}
-	}
-	return msg
-}
-
-func sanitizeTelegramPath(path string) string {
-	parts := strings.Split(path, "/")
-	for i, part := range parts {
-		if strings.HasPrefix(part, "bot") {
-			parts[i] = "bot<redacted>"
-		}
-	}
-	return strings.Join(parts, "/")
+	return textutil.TruncateBytes(s, limit) + "...(truncated)"
 }

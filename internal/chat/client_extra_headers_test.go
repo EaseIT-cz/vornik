@@ -98,6 +98,51 @@ func TestClient_WithExtraHeaders_NilAndEmpty(t *testing.T) {
 	}
 }
 
+// TestClient_WithExtraHeaders_SentOnStream verifies the static extra
+// headers ride a streamed completion too — GitHub #1293: CompleteWithToolsStream
+// set only the auth header, so streamed OpenRouter calls lost attribution.
+func TestClient_WithExtraHeaders_SentOnStream(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer or-key", r.Header.Get("Authorization"))
+		assert.Equal(t, "vornik/2026.4.5", r.Header.Get("HTTP-Referer"))
+		assert.Equal(t, "vornik", r.Header.Get("X-Title"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "or-key", "deepseek/deepseek-r1:free",
+		WithExtraHeaders(map[string]string{
+			"HTTP-Referer": "vornik/2026.4.5",
+			"X-Title":      "vornik",
+		}),
+	)
+	resp, err := client.CompleteWithToolsStream(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Choices, 1)
+	assert.Equal(t, "ok", resp.Choices[0].Message.Content)
+}
+
+// TestClient_WithExtraHeaders_StreamCannotOverrideAuth guards, on the
+// streamed path, the invariant that extra headers never clobber the real
+// Authorization header (GitHub #1293).
+func TestClient_WithExtraHeaders_StreamCannotOverrideAuth(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer real-key", r.Header.Get("Authorization"),
+			"extra header named Authorization must not override the configured api key")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "real-key", "m",
+		WithExtraHeaders(map[string]string{"Authorization": "Bearer hijacked"}),
+	)
+	_, err := client.CompleteWithToolsStream(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	require.NoError(t, err)
+}
+
 // TestClient_WithExtraHeaders_CannotOverrideAuth guards the invariant that
 // extra headers never clobber the real Authorization header — a fat-
 // fingered config can't silently disable auth.

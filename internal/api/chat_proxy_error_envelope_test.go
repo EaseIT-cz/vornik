@@ -63,7 +63,7 @@ func TestOllamaChat_StreamErrorBeforeText_IsAnHTTPError(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	if rr.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rr.Code)
 	}
@@ -116,7 +116,7 @@ func TestOllamaChat_StreamErrorLine_TruncatesLongError(t *testing.T) {
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
-	s.OllamaChat(rr, req)
+	s.OllamaChat(rr, asModelCaller(req))
 	msg, done := ollamaErrorLineOf(t, rr.Body.String())
 	if done {
 		t.Error("the error line carries done: a client reading done would take a cut stream as finished")
@@ -133,7 +133,7 @@ func TestOllamaGenerate_StreamErrorLine_TruncatesLongError(t *testing.T) {
 	body := bytes.NewBufferString(`{"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
-	s.OllamaGenerate(rr, req)
+	s.OllamaGenerate(rr, asModelCaller(req))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (text was streamed before the error)", rr.Code)
 	}
@@ -212,7 +212,7 @@ func TestOllamaChat_FailureModes_ReturnWellFormedEnvelope(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(tc.body))
 			rr := httptest.NewRecorder()
-			s.OllamaChat(rr, req)
+			s.OllamaChat(rr, asModelCaller(req))
 
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d — body=%s", rr.Code, tc.wantStatus, rr.Body.String())
@@ -332,7 +332,7 @@ func TestChatProxy_FailureModes_ReturnWellFormedEnvelope(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", reqBody)
 			rr := httptest.NewRecorder()
-			s.ChatCompletions(rr, req)
+			s.ChatCompletions(rr, asModelCaller(req))
 
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d — body=%s", rr.Code, tc.wantStatus, rr.Body.String())

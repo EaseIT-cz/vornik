@@ -392,11 +392,11 @@ func TestIngestArtifact_AdmittedHappy_RoleOfRecord(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// SupersedeBySameSource. Args reordered + extended after the
 	// 2026-05-16 disambig-aware update: (project, class, task,
-	// artifact, legacy_exact, like_pattern). For source_name="s.md"
+	// artifact, legacy_exact, pattern). For source_name="s.md"
 	// (un-disambig'd), stem="s", ext=".md" so legacy_exact="s.md"
-	// and like_pattern="s-________-____.md".
+	// and pattern=`^s-[0-9]{8}-[0-9a-f]{4}\.md$`.
 	mock.ExpectExec("UPDATE project_memory_chunks").
-		WithArgs("p", string(ClassDecision), "t", "a", "s.md", "s-________-____.md", "").
+		WithArgs("p", string(ClassDecision), "t", "a", "s.md", `^s-[0-9]{8}-[0-9a-f]{4}\.md$`, "").
 		WillReturnResult(sqlmock.NewResult(0, 2))
 
 	// An operator's task: role-of-record applies (an unwired origin hook

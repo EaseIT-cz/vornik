@@ -29,7 +29,6 @@ func (r *recordingPromptRepo) Get(_ context.Context, hash string) (*persistence.
 	}
 	return nil, persistence.ErrNotFound
 }
-func (r *recordingPromptRepo) PruneUnreferenced(context.Context) (int64, error) { return 0, nil }
 
 func TestRecordingPromptRepo_KeepsTheMissContract(t *testing.T) {
 	repotest.AssertMissRepo(t, "StepPromptRepository.Get", (&recordingPromptRepo{}).Get)

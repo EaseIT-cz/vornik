@@ -49,6 +49,9 @@ type GitLabConfig struct {
 	// AllowedCIDRs lets the client reach a self-managed instance on a
 	// private address; every other private address stays refused.
 	AllowedCIDRs []string
+	// LabelsOnOpen makes an issue opened with a label a labelled one. GitHub
+	// sends a labeled event for it; GitLab sends only open (GitHub #1137).
+	LabelsOnOpen bool
 }
 
 // GitHubConfig carries the GitHub App credentials. The private key is read from

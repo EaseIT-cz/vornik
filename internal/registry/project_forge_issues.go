@@ -8,7 +8,7 @@ import (
 
 // ProjectForgeIssues grants task agents bounded issue access. All writes default off.
 type ProjectForgeIssues struct {
-	Repos         []string `yaml:"repos" since:"2026.10.6" doc:"Repositories (owner/repo) task agents may read and write issues in, together with the project's other configured repositories. Never inferred from task input."`
+	Repos         []string `yaml:"repos" since:"2026.10.6" doc:"Repositories (owner/repo, or a GitLab project with all its groups, such as group/subgroup/project) task agents may read and write issues in, together with the project's other configured repositories. Never inferred from task input."`
 	LabelsEnabled bool     `yaml:"labels_enabled" since:"2026.10.6" doc:"Lets task agents add labels from allowed_labels. Off by default."`
 	AllowedLabels []string `yaml:"allowed_labels" since:"2026.10.6" doc:"The only labels task agents may add; every requested label must be on the list."`
 	CloseEnabled  bool     `yaml:"close_enabled" since:"2026.10.6" doc:"Lets task agents close an issue as a duplicate of another, with an explanation."`
@@ -47,6 +47,9 @@ type ProjectForgeIssues struct {
 	// most MaxCustomerLinesPerRun a run. It adds a line, never replaces one.
 	CustomerLinesEnabled   bool `yaml:"customer_lines_enabled" since:"2026.12.6" doc:"Lets the grooming run add a plain-words 'For the customer' line at the top of an open issue that has none, at most max_customer_lines_per_run per run. It never replaces a line a person wrote."`
 	MaxCustomerLinesPerRun int  `yaml:"max_customer_lines_per_run" since:"2026.12.6" doc:"Most customer lines the grooming run adds in one run, 1 to 500; required when customer_lines_enabled is on."`
+	// OpenChangeRequests lets a mission's task publish its change for an issue
+	// (GitHub #1260; missions design 10.15).
+	OpenChangeRequests bool `yaml:"open_change_requests" since:"2027.1.0" doc:"Lets a mission start a task for an open, unassigned issue and lets that task open a draft pull request (on GitLab a draft merge request), when its workflow has the step forge.open_change_request. The repository is the origin of the project's clone and must be in repos. The GitHub App then needs write access to contents and pull requests there; a GitLab access token needs the Developer role and the scopes api and write_repository. The mission may also add commits and one comment to such a draft of its own, for its review comments and failed checks (on GitLab failed jobs); the App then needs read access to checks and Actions. Nothing marks the draft ready or merges it."`
 	// MaxReadsPerRun raises one task's forge read budget above the default
 	// 100 calls (GitHub #1050): a grooming run reads up to 10 listing pages
 	// and 8 issues a page. 0 keeps 100; the byte ceiling is unchanged.
@@ -66,13 +69,9 @@ func (p ProjectForgeIssues) WritesEffective() bool {
 	return p.WritesWithoutApproval && (p.LabelsEnabled || p.CloseEnabled || p.CommentsEnabled || p.CustomerLinesEnabled)
 }
 
-// Validate checks configured repo and label scopes.
+// Validate checks the label scopes and caps; Project.Validate checks Repos,
+// whose form depends on the forge.
 func (p ProjectForgeIssues) Validate() error {
-	for _, repo := range p.Repos {
-		if err := forge.ValidateIssueRepo(repo); err != nil {
-			return err
-		}
-	}
 	if err := forge.ValidateIssueLabels(p.AllowedLabels); err != nil {
 		return err
 	}
@@ -100,6 +99,8 @@ func (p ProjectForgeIssues) validateGrooming() error {
 		}
 	}
 	switch {
+	case p.OpenChangeRequests && len(p.Repos) == 0:
+		return fmt.Errorf("forge.issues.open_change_requests: name the repository in repos")
 	case p.CommentsEnabled && p.MaxCommentsPerRun == 0:
 		return fmt.Errorf("forge.issues.max_comments_per_run: set a cap above 0 when comments_enabled is on")
 	case len(p.RemovableLabels) > 0 && p.MaxLabelWritesPerRun == 0:
@@ -131,9 +132,39 @@ func containsLabel(set []string, name string) bool {
 	return false
 }
 
+// validateForgeRepo accepts owner/repo, and on GitLab a project in nested
+// groups too (GitHub #1137).
+func (p *Project) validateForgeRepo(repo string) error {
+	if strings.TrimSpace(p.Forge.Provider) == forge.ProviderGitLab {
+		return forge.ValidateRepoPath(repo)
+	}
+	return forge.ValidateIssueRepo(repo)
+}
+
+// ChangeRequestRepo is the listed repository that a clone with this origin
+// (host/owner/repository, or host/group/subgroup/project) pushes to, or "" when a mission may open no change
+// request there. The push carries the forge's token, so its host must be the
+// forge's own. host has a path when the forge runs under one.
+func (p *Project) ChangeRequestRepo(host, origin string) string {
+	if p == nil || !p.Forge.Issues.OpenChangeRequests {
+		return ""
+	}
+	at := len(host)
+	if host == "" || len(origin) <= at+1 || !strings.EqualFold(origin[:at+1], host+"/") {
+		return ""
+	}
+	repo := origin[at+1:]
+	for _, listed := range p.Forge.Issues.Repos {
+		if strings.EqualFold(listed, repo) {
+			return listed
+		}
+	}
+	return ""
+}
+
 // ForgeIssueRepoAllowed never infers scope from task input or clone remotes.
 func (p *Project) ForgeIssueRepoAllowed(repo string) bool {
-	if p == nil || forge.ValidateIssueRepo(repo) != nil {
+	if p == nil || p.validateForgeRepo(repo) != nil {
 		return false
 	}
 	// One set for "the repositories this project is scoped to", shared with
@@ -164,6 +195,19 @@ func (p ProjectForgeIssues) LabelsAllowed(labels []string) bool {
 		}
 	}
 	return true
+}
+
+// IssueLabelName is the project's own name for a label a tool call asks for. The
+// grooming workflow says release:next; a GitLab project can list the scoped
+// release::next instead (GitHub #1137). A listed name always means itself.
+func (p *Project) IssueLabelName(name string) string {
+	if p == nil || strings.TrimSpace(p.Forge.Provider) != forge.ProviderGitLab || containsLabel(p.Forge.Issues.AllowedLabels, name) {
+		return name
+	}
+	if scoped := strings.Replace(name, ":", "::", 1); containsLabel(p.Forge.Issues.AllowedLabels, scoped) {
+		return scoped
+	}
+	return name
 }
 
 // ManagedLabels preserves labels beyond the grant while replacing managed labels.

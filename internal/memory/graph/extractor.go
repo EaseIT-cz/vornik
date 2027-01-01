@@ -2,9 +2,7 @@ package graph
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +60,13 @@ type ExtractMetrics struct {
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
-	Outcome          string
+	// Input the provider wrote to and served from its prompt cache; not part
+	// of PromptTokens.
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ProviderCostUSD     *float64 // what the provider said it charged (GitHub #1240)
+	Recipient           string   // who received the prompt (GitHub #819); "" on a cache hit
+	Outcome             string
 
 	// CacheHit means the response cache served this extraction — no provider call
 	// happened, so the token counts above are what a real call WOULD have used rather
@@ -188,7 +192,7 @@ func (e *Extractor) Extract(ctx context.Context, content string) ([]Candidate, *
 	// on hit so JSON-shape evolutions remain effective.
 	cacheKey := ""
 	if e.Cache != nil {
-		cacheKey = responseCacheKey(e.Model, responseCachePurposeKGExtract, msgs)
+		cacheKey = chat.ResponseCacheKey(e.Model, responseCachePurposeKGExtract, msgs)
 		if rawCached, pTok, cTok, hit, _ := e.Cache.Get(ctx, cacheKey); hit {
 			cands, perr := parseCandidates(stripJSONFence(rawCached))
 			if perr == nil {
@@ -217,6 +221,9 @@ func (e *Extractor) Extract(ctx context.Context, content string) ([]Candidate, *
 		if resp != nil {
 			m.PromptTokens = resp.Usage.PromptTokens
 			m.CompletionTokens = resp.Usage.CompletionTokens
+			m.CacheCreationTokens, m.CacheReadTokens = resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens
+			m.ProviderCostUSD = resp.Usage.ProviderCostUSD
+			m.Recipient = resp.Recipient
 			if resp.Model != "" {
 				m.Model = resp.Model
 			}
@@ -230,9 +237,13 @@ func (e *Extractor) Extract(ctx context.Context, content string) ([]Candidate, *
 			fmt.Errorf("extractor LLM call failed: %w", err)
 	}
 	metrics := &ExtractMetrics{
-		Model:            e.Model,
-		PromptTokens:     resp.Usage.PromptTokens,
-		CompletionTokens: resp.Usage.CompletionTokens,
+		Model:               e.Model,
+		PromptTokens:        resp.Usage.PromptTokens,
+		CompletionTokens:    resp.Usage.CompletionTokens,
+		CacheCreationTokens: resp.Usage.CacheCreationTokens,
+		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	}
 	if resp.Model != "" {
 		metrics.Model = resp.Model
@@ -250,7 +261,7 @@ func (e *Extractor) Extract(ctx context.Context, content string) ([]Candidate, *
 	}
 	if e.Cache != nil && cacheKey != "" {
 		_ = e.Cache.Put(ctx, cacheKey, e.Model, responseCachePurposeKGExtract,
-			rawResp, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+			rawResp, resp.InputTokens(), resp.Usage.CompletionTokens)
 	}
 	validated := validateCandidates(cands, body)
 	metrics.Outcome = classifyExtractOutcome(len(cands), len(validated))
@@ -270,26 +281,6 @@ func classifyExtractOutcome(rawCount, validatedCount int) string {
 	default:
 		return ExtractOutcomeProduced
 	}
-}
-
-// responseCacheKey hashes the (model, purpose, messages) triple
-// into the canonical cache key. SHA-256 hex over a NUL-delimited
-// fingerprint — chat content is JSON-serialised over the wire so
-// NUL is collision-safe. Structurally identical to
-// memory.ResponseCacheKey; duplicated to avoid an import cycle.
-func responseCacheKey(model, purpose string, messages []chat.Message) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(model))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(purpose))
-	_, _ = h.Write([]byte{0})
-	for _, m := range messages {
-		_, _ = h.Write([]byte(m.Role))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(m.Content))
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // parseCandidates accepts either a bare JSON array or a JSON

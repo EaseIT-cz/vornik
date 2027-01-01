@@ -17,10 +17,12 @@ import (
 	"vornik.io/vornik/internal/agentloop"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/modelfamily"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/secrethygiene"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // ProposedBy is the reserved proposer identity the assistant stamps
@@ -131,7 +133,7 @@ type Applier interface {
 // UsageRecorder records model spend (assistant + judge) so the request is
 // attributable to the project (plan §10: an operator-invoked assistant
 // always has a project in scope). Nil = not recorded.
-type UsageRecorder func(ctx context.Context, projectID, callSite, model string, promptTokens, completionTokens int)
+type UsageRecorder func(ctx context.Context, projectID, callSite, model string, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens int, reported llmspend.Reported)
 
 // Engine is the assistant. Construct with the deployed tree root (the
 // `configs/` directory — never its parent, which holds config.yaml and
@@ -226,6 +228,9 @@ func (e *Engine) Propose(ctx context.Context, req Request) (*Result, error) {
 	if req.Entrypoint == EntrypointChat && !cfg.ChatEntrypoint {
 		return refuse(res, RefuseEntrypointCeiling, "the chat entrypoint is not open (config_assistant.chat_entrypoint)"), nil
 	}
+	if req.Entrypoint == EntrypointAgent && !cfg.AgentEntrypoint {
+		return refuse(res, RefuseEntrypointCeiling, "the agent entrypoint is not open (config_assistant.agent_entrypoint)"), nil
+	}
 	if e.Registry == nil {
 		return nil, errors.New("configassist: registry not wired")
 	}
@@ -298,7 +303,10 @@ func (e *Engine) Propose(ctx context.Context, req Request) (*Result, error) {
 	if cfg.Consult.Enabled && e.Peer != nil {
 		consultant = &Consultant{Peer: e.Peer, Audit: e.Audit, Actor: req.Actor, Req: req, Now: e.Now, Cfg: ConsultConfig{
 			Enabled: true, PeerName: cfg.Consult.Peer, MaxQuestionBytes: cfg.Consult.MaxQuestionBytes, MaxAnswerBytes: cfg.Consult.MaxAnswerBytes,
-			Timeout: cfg.Consult.EffectiveTimeout(), StillEnabled: func() bool { c := e.Config(); return c.Consult.Enabled && c.Consult.Peer == cfg.Consult.Peer },
+			Timeout: cfg.Consult.EffectiveTimeout(), StillEnabled: func() bool {
+				c := e.Config()
+				return !c.Paused && c.Consult.Enabled && c.Consult.Peer == cfg.Consult.Peer
+			},
 		}}
 		lcfg.Extra = append(lcfg.Extra, ExtraTool{Def: consultant.Tool(), Handle: consultant.Handle})
 	}
@@ -312,7 +320,7 @@ func (e *Engine) Propose(ctx context.Context, req Request) (*Result, error) {
 	// 2026-09-15 CA-14).
 	if loop != nil {
 		res.Usage.AssistantModel, res.Usage.PromptTokens, res.Usage.CompletionTokens, res.Usage.ToolTurns = loop.Model, loop.PromptTokens, loop.CompletionTokens, loop.Turns
-		e.record(ctx, req.ProjectID, "config-assistant", loop.Model, loop.PromptTokens, loop.CompletionTokens)
+		e.record(ctx, req.ProjectID, "config-assistant", loop.Model, loop.PromptTokens, loop.CompletionTokens, loop.CacheCreationTokens, loop.CacheReadTokens, loop.Reported)
 	}
 	if err != nil {
 		return nil, err
@@ -432,7 +440,7 @@ func (e *Engine) Propose(ctx context.Context, req Request) (*Result, error) {
 	res.Verdict = &verdict
 	res.Usage.JudgeModel = verdict.Model
 	if verdict.Judged {
-		e.record(ctx, req.ProjectID, "config-assistant-judge", verdict.Model, verdict.PromptTok, verdict.CompleteTok)
+		e.record(ctx, req.ProjectID, "config-assistant-judge", verdict.Model, verdict.PromptTok, verdict.CompleteTok, verdict.cacheCreationTok, verdict.cacheReadTok, llmspend.Reported{CostUSD: verdict.providerCost, Recipient: verdict.recipient})
 	}
 
 	// File the proposal — unless this is a SHADOW request, which builds the
@@ -459,7 +467,9 @@ func (e *Engine) Propose(ctx context.Context, req Request) (*Result, error) {
 	// Auto-apply (design §6, §7.1): classes A/B only, opt-in per project,
 	// judged PASS, operator entrypoints only. C/D/E never (tests 8, 19); chat and
 	// agent entrypoints never (test 22); abstain/unavailable never (tests 6, 7).
-	if e.mayAutoApply(req, cfg, bc.Class, verdict) {
+	// The configuration is read again: a pause or a withdrawn opt-in that
+	// arrived while the models worked must hold here (GitHub #1486).
+	if e.mayAutoApply(req, e.Config(), bc.Class, verdict) {
 		if err := e.autoApply(ctx, p); err != nil {
 			e.Logger.Warn().Err(err).Str("proposal", p.ID).Msg("config-assistant: auto-apply failed; proposal stays filed")
 		} else {
@@ -570,13 +580,13 @@ func withModel(p chat.Provider, model string) chat.Provider {
 // It stays bounded — a detached context with no deadline is how a shutdown
 // hangs — and keeps the request's values (trace ids, call site) so the row
 // still attributes correctly.
-func (e *Engine) record(ctx context.Context, projectID, site, model string, prompt, completion int) {
+func (e *Engine) record(ctx context.Context, projectID, site, model string, prompt, completion, cacheCreation, cacheRead int, reported llmspend.Reported) {
 	if e.Usage == nil || (prompt <= 0 && completion <= 0) {
 		return
 	}
 	acct, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageRecordTimeout)
 	defer cancel()
-	e.Usage(acct, projectID, site, model, prompt, completion)
+	e.Usage(acct, projectID, site, model, prompt, completion, cacheCreation, cacheRead, reported)
 }
 
 // usageRecordTimeout bounds the detached accounting write.
@@ -899,7 +909,7 @@ func (e *Engine) fileProposal(ctx context.Context, req Request, res *Result, ops
 	}
 	title := strings.TrimSpace(req.Intent)
 	if len(title) > 120 {
-		title = title[:117] + "…"
+		title = textutil.TruncateBytes(title, 117) + "…"
 	}
 	rationale := loop.Summary
 	if res.Verdict != nil && res.Verdict.Judged {
@@ -1003,7 +1013,7 @@ func workspaceApplyPath(projectID string) string {
 }
 
 func workspaceContextPath(root, projectID string) (string, error) {
-	return safepath.JoinUnder(root, projectID, ".autonomy", "PROJECT_CONTEXT.md")
+	return safepath.JoinProject(root, projectID, ".autonomy", "PROJECT_CONTEXT.md")
 }
 
 func truncate(s string, n int) string {
@@ -1071,7 +1081,7 @@ func (s *Snapshot) readDependencies(touched, read []string) []string {
 
 // mayAutoApply is the whole auto-apply decision (design §6, §6.3, §7.1).
 func (e *Engine) mayAutoApply(req Request, cfg config.AssistantConfig, class string, v JudgeVerdict) bool {
-	if e.Applier == nil || !MayAutoApply(req.Entrypoint) {
+	if e.Applier == nil || cfg.Paused || !MayAutoApply(req.Entrypoint) {
 		return false
 	}
 	if req.Shadow {

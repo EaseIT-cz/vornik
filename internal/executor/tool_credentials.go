@@ -14,7 +14,7 @@ import (
 // See https://docs.vornik.io
 //
 // When a trusted tool (operator-configured) returns an access credential in
-// its structured output (e.g. a PageDrop viewing password), the daemon
+// its structured output (e.g. a published page's viewing password), the daemon
 // captures it deterministically — no LLM — into task_credentials so it can be
 // surfaced code-formatted + copyable instead of being redacted as a generic
 // secret. A value matching a STRONG credential pattern is never captured.
@@ -25,7 +25,7 @@ import (
 //
 // Two extraction modes: a JSON dotted-path (CredentialField, for tools that
 // return a JSON object) or a text regexp (CredRE, one capture group, for tools
-// that return human-readable prose like PageDrop). CredRE takes precedence.
+// that return human-readable prose). CredRE takes precedence.
 type ToolCredentialMapping struct {
 	// Tool is the tool-name prefix whose output carries the credential.
 	Tool string
@@ -147,7 +147,7 @@ func (e *Executor) matchCredentialMapping(tool string) (ToolCredentialMapping, b
 
 // toolResultText returns the human-readable text of a tool result for regexp
 // extraction: the first type:"text" item's text when the output is an MCP
-// content envelope, else the raw output verbatim (PageDrop returns prose, not
+// content envelope, else the raw output verbatim (a publishing tool may return prose, not
 // JSON).
 func toolResultText(raw string) string {
 	raw = strings.TrimSpace(raw)

@@ -31,16 +31,19 @@ const (
 	// ReasonSetupIncomplete: an integration's credential is not set (design
 	// §19.8 F4); the slot is skipped, never started.
 	ReasonSetupIncomplete = "setup_incomplete"
+	// ReasonBlocked: a broker key's schedule whose key may not run it now
+	// (§17.8, GitHub #1155).
+	ReasonBlocked = "blocked"
 )
 
 var (
 	fired = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik", Name: "broker_schedule_fired_total",
-		Help: "Scheduled agent broker workflow slots that created (or found) their task.",
+		Help: "Scheduled broker workflow slots that created (or found) their task.",
 	}, []string{"workflow"})
 	skipped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik", Name: "broker_schedule_skipped_total",
-		Help: "Scheduled agent broker workflow slots not run, by reason.",
+		Help: "Scheduled broker workflow slots not run, by reason.",
 	}, []string{"reason"})
 )
 
@@ -50,8 +53,12 @@ const DefaultWindow = 15 * time.Minute
 // DefaultTick is the scheduler's interval.
 const DefaultTick = time.Minute
 
-// Entry is one scheduled agent workflow as the scheduler sees it.
+// Entry is one schedule as the scheduler sees it.
 type Entry struct {
+	// ScheduleID names a broker key's schedule (§17.8). It is what is fired
+	// and what the slot key carries; empty for an agent workflow's own
+	// schedule, which WorkflowID names.
+	ScheduleID string
 	WorkflowID string
 	Cron       string
 	Timezone   string
@@ -59,16 +66,32 @@ type Entry struct {
 	// approved. ApprovedAt is when.
 	Approved   bool
 	ApprovedAt time.Time
+	// Until ends the schedule: a slot after it does not run. Zero: no end.
+	Until time.Time
 }
 
-// Source lists the scheduled agent workflows from the live registry.
+// id is what the schedule is fired and counted by.
+func (e Entry) id() string {
+	if e.ScheduleID != "" {
+		return e.ScheduleID
+	}
+	return e.WorkflowID
+}
+
+// ended reports whether slot is after the schedule's end.
+func (e Entry) ended(slot time.Time) bool { return !e.Until.IsZero() && slot.After(e.Until) }
+
+// Source lists the schedules: the live registry's agent workflows, or the
+// broker keys' approved schedules.
 type Source interface {
 	Scheduled(ctx context.Context) ([]Entry, error)
 }
 
-// Firer creates a slot's task (api.Server.FireScheduledBroker).
+// Firer creates a slot's task (api.Server.FireScheduledBroker, or
+// FireKeySchedule for a broker key's schedule). id is the entry's ScheduleID,
+// or its WorkflowID when it has none.
 type Firer interface {
-	FireScheduledBroker(ctx context.Context, workflowID, idempotencyKey string) (string, error)
+	FireScheduledBroker(ctx context.Context, id, idempotencyKey string) (string, error)
 }
 
 // LeaderGate is the elector's contract (reminders.LeaderGate's shape).
@@ -175,7 +198,7 @@ func (s *Scheduler) consider(ctx context.Context, e Entry, now, prev time.Time) 
 			// The loader refuses such a file, so this means the zone
 			// database changed under a running daemon: say so once
 			// (review 20261002-fc9c F5).
-			if s.countOnce(ReasonError, e.WorkflowID+":zone", now) {
+			if s.countOnce(ReasonError, e.id()+":zone", now) {
 				s.cfg.Logger.Warn().Err(err).Str("workflow", e.WorkflowID).Msg("broker schedule: the timezone does not load; the schedule cannot run")
 			}
 			return
@@ -183,7 +206,7 @@ func (s *Scheduler) consider(ctx context.Context, e Entry, now, prev time.Time) 
 		loc = l
 	}
 	if !e.Approved {
-		s.countOnce(ReasonNotApproved, e.WorkflowID+":unapproved", now)
+		s.countOnce(ReasonNotApproved, e.id()+":unapproved", now)
 		return
 	}
 	s.countMissed(e, loc, now, prev)
@@ -192,20 +215,20 @@ func (s *Scheduler) consider(ctx context.Context, e Entry, now, prev time.Time) 
 		// A cron that does not parse used to read as "not due yet", with no
 		// log and no count: say so once, as the timezone branch does
 		// (GitHub #369, outcome-quality LLD §S8.11 row 14a).
-		if s.countOnce(ReasonError, e.WorkflowID+":cron", now) {
+		if s.countOnce(ReasonError, e.id()+":cron", now) {
 			s.cfg.Logger.Warn().Err(err).Str("workflow", e.WorkflowID).Str("cron", e.Cron).
 				Msg("broker schedule: the cron expression does not parse; the schedule cannot run")
 		}
 		return
 	}
-	if slot.After(now) || !slot.After(e.ApprovedAt) {
+	if slot.After(now) || !slot.After(e.ApprovedAt) || e.ended(slot) {
 		return
 	}
-	key := SlotKey(e.WorkflowID, slot, loc)
+	key := SlotKey(e.id(), slot, loc)
 	s.mu.Lock()
 	s.seen[key] = now
 	s.mu.Unlock()
-	if _, err := s.cfg.Firer.FireScheduledBroker(ctx, e.WorkflowID, key); err != nil {
+	if _, err := s.cfg.Firer.FireScheduledBroker(ctx, e.id(), key); err != nil {
 		reason := ReasonError
 		switch {
 		case errors.Is(err, ErrInputs):
@@ -214,6 +237,8 @@ func (s *Scheduler) consider(ctx context.Context, e Entry, now, prev time.Time) 
 			reason = ReasonBudget
 		case errors.Is(err, ErrSetupIncomplete):
 			reason = ReasonSetupIncomplete
+		case errors.Is(err, ErrBlocked):
+			reason = ReasonBlocked
 		}
 		if s.countOnce(reason, key, now) {
 			s.cfg.Logger.Warn().Err(err).Str("workflow", e.WorkflowID).Str("slot", key).Str("reason", reason).
@@ -237,8 +262,8 @@ func (s *Scheduler) countMissed(e Entry, loc *time.Location, now, prev time.Time
 		from = e.ApprovedAt
 	}
 	cutoff := now.Add(-s.cfg.Window)
-	for slot, err := cronexpr.NextFireAtIn(e.Cron, from, loc); err == nil && !slot.After(cutoff); slot, err = cronexpr.NextFireAtIn(e.Cron, slot, loc) {
-		key := SlotKey(e.WorkflowID, slot, loc)
+	for slot, err := cronexpr.NextFireAtIn(e.Cron, from, loc); err == nil && !slot.After(cutoff) && !e.ended(slot); slot, err = cronexpr.NextFireAtIn(e.Cron, slot, loc) {
+		key := SlotKey(e.id(), slot, loc)
 		s.mu.Lock()
 		_, attempted := s.seen[key]
 		s.mu.Unlock()

@@ -28,23 +28,31 @@ func (h *DoctorHandlers) checkMCPOAuthTokensSealed(ctx context.Context) DoctorCh
 		                           OR (refresh_token <> '' AND refresh_token NOT LIKE $1) THEN 1 ELSE 0 END), 0)
 		  FROM mcp_oauth_tokens`, pattern).Scan(&total, &unsealed)
 	if err != nil {
-		// The table is created by migration; a deployment mid-upgrade (or a
-		// partial test schema) has nothing to check, as connector_auth treats
-		// the same query failure.
-		return DoctorCheck{Name: name, Status: "OK", Message: "no OAuth grants stored"} //nolint:nilerr // absent table = nothing to check
+		if isMissingRelation(err) {
+			return DoctorCheck{Name: name, Status: "SKIPPED", Message: "mcp_oauth_tokens table absent; skipping"}
+		}
+		return DoctorCheck{Name: name, Status: "WARNING", Message: "could not check OAuth token sealing: " + err.Error()}
 	}
-	// GitHub #578 B4: task credentials are sealed the same way. A failed
-	// query (the table absent mid-upgrade) counts as none.
+	// GitHub #578 B4: task credentials are sealed the same way.
 	var credTotal, credUnsealed int
-	_ = h.db.QueryRowContext(ctx, `
+	err = h.db.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN value <> '' AND value NOT LIKE $1 THEN 1 ELSE 0 END), 0)
 		  FROM task_credentials`, pattern).Scan(&credTotal, &credUnsealed)
+	if err != nil && unsealed == 0 { // with an unsealed grant, both are told below
+		if isMissingRelation(err) {
+			return DoctorCheck{Name: name, Status: "SKIPPED", Message: "task_credentials table absent; skipping"}
+		}
+		return DoctorCheck{Name: name, Status: "WARNING", Message: "could not check task credential sealing: " + err.Error()}
+	}
 	if unsealed == 0 && credUnsealed == 0 {
 		return DoctorCheck{Name: name, Status: "OK", Message: fmt.Sprintf("%d OAuth grant(s), every token sealed; %d task credential(s), every value sealed", total, credTotal)}
 	}
 	var msgs []string
 	if unsealed > 0 {
 		msgs = append(msgs, fmt.Sprintf("%d of %d OAuth grant(s) hold an unsealed token, which is never served: reconnect them", unsealed, total))
+	}
+	if err != nil {
+		msgs = append(msgs, "task credentials were not checked: "+err.Error())
 	}
 	if credUnsealed > 0 {
 		msgs = append(msgs, fmt.Sprintf("%d of %d task credential(s) are stored unsealed and are not shown: restart the daemon so its seal pass seals them", credUnsealed, credTotal))

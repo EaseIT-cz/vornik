@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -282,7 +283,7 @@ func TestFormatTaskBrief(t *testing.T) {
 			Priority:  50,
 			Payload:   []byte(`{"taskType":"trading","context":{"prompt":"Run one trading tick on the ibkr-trader watchlist per the strategy."}}`),
 		}
-		got := formatTaskBrief(task)
+		got := formatTaskBrief(task, chatview.View(true, nil))
 		mustContain := []string{
 			"task_20260511180002_e008225fbece811a",
 			"ibkr-trader",
@@ -304,7 +305,7 @@ func TestFormatTaskBrief(t *testing.T) {
 			Priority:  5,
 			Payload:   []byte(`{}`),
 		}
-		got := formatTaskBrief(task)
+		got := formatTaskBrief(task, chatview.View(true, nil))
 		if !strings.Contains(got, "task_no_prompt") {
 			t.Errorf("brief must include task id even without prompt; got %q", got)
 		}
@@ -318,7 +319,7 @@ func TestFormatTaskBrief(t *testing.T) {
 			Payload: []byte(`{"context":{"prompt":"` +
 				strings.Repeat("a", 10000) + `"}}`),
 		}
-		got := formatTaskBrief(task)
+		got := formatTaskBrief(task, chatview.View(true, nil))
 		if len(got) >= 4096 {
 			t.Errorf("brief must stay under Telegram's 4096-char sendMessage cap; got %d", len(got))
 		}
@@ -472,14 +473,12 @@ func TestFormatTaskEvent_AwaitingInputWithCheckpoint(t *testing.T) {
 			},
 		},
 	}
-	bot := &Bot{taskMessageRepo: mrepo}
-	task := &persistence.Task{
-		ID:               "t3",
-		Status:           persistence.TaskStatusAwaitingInput,
-		OpenCheckpointID: &cpID,
-	}
+	bot := &Bot{taskMessageRepo: mrepo, taskTextScrub: scrubGHP1250}
+	// The executor's in-memory task carries no OpenCheckpointID; the topic
+	// lost every question while it was required (GitHub #1250).
+	task := &persistence.Task{ID: "t3", Status: persistence.TaskStatusAwaitingInput}
 	got := bot.formatTaskEvent(context.Background(), task, true, "Need decision", false)
-	for _, want := range []string{"⏸ Task awaiting input", "Which vendor?", "acme — ACME Co", "globex — Globex", "Reply in this thread"} {
+	for _, want := range []string{"⏸ Waiting for your answer", "Which vendor?", "acme — ACME Co", "globex — Globex", "Reply in this thread"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}

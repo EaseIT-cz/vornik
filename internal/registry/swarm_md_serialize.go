@@ -26,6 +26,7 @@ package registry
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -55,7 +56,7 @@ func MarshalSwarmMarkdown(sw *Swarm) ([]byte, error) {
 	if err := node.Encode(&cp); err != nil {
 		return nil, fmt.Errorf("%s: encode frontmatter: %w", swarmKindLabel, err)
 	}
-	pruneZeroValueNodes(&node)
+	pruneLeftOut(&node, reflect.ValueOf(&cp))
 	frontmatterBytes, err := yaml.Marshal(&node)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal frontmatter: %w", swarmKindLabel, err)

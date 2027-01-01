@@ -52,7 +52,7 @@ func postChat117(t *testing.T, s *Server, key *persistence.APIKey, header map[st
 		req = req.WithContext(context.WithValue(req.Context(), identityKey, &auth.Identity{Extra: map[string]any{auth.ExtraDBKeyRow: key}}))
 	}
 	rec := httptest.NewRecorder()
-	s.ChatCompletions(rec, req)
+	s.ChatCompletions(rec, asModelCaller(req))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -96,9 +96,10 @@ func TestChatAPI117_MarksTheReplyText(t *testing.T) {
 func TestChatAPI117_AgentKeyIsNotMarked(t *testing.T) {
 	marker, _, ledger := testMarker()
 	s := NewServer(WithChatProvider(stubChatProviderWithUsage{model: "m", respModel: "m"}), WithAIMarker(marker))
+	s.projectRegistry = registryOfModel1756("p1", "m")
 	for _, key := range []*persistence.APIKey{
-		{Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "executor"},
-		{Name: "agent:warm_p:coder", CreatedBy: "executor-warm"},
+		{ProjectID: "p1", Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "executor"},
+		{ProjectID: "p1", Name: "agent:warm_p:coder", CreatedBy: "executor-warm"},
 	} {
 		rec := postChat117(t, s, key, nil)
 		if rec.Header().Get("X-Vornik-AI-Mark") != "" || strings.Contains(rec.Body.String(), "ai_generated") {
@@ -113,15 +114,16 @@ func TestChatAPI117_AgentKeyIsNotMarked(t *testing.T) {
 func TestChatAPI117_HeadersAndLookalikeKeysCannotOptOut(t *testing.T) {
 	marker, _, ledger := testMarker()
 	s := NewServer(WithChatProvider(stubChatProviderWithUsage{model: "m", respModel: "m"}), WithAIMarker(marker))
+	s.projectRegistry = registryOfModel1756("p1", "m")
 	cases := []struct {
 		name   string
 		key    *persistence.APIKey
 		header map[string]string
 	}{
 		{"task header, no key", nil, map[string]string{"X-Vornik-Task-ID": "task_1", "X-Vornik-Execution-ID": "exec_1"}},
-		{"task-prefixed name, operator-created", &persistence.APIKey{Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "akey_op"}, nil},
-		{"executor-created, client kind set", &persistence.APIKey{Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "executor", ClientKind: "claude-code"}, nil},
-		{"executor-created, other name", &persistence.APIKey{Name: "my-key", CreatedBy: "executor"}, nil},
+		{"task-prefixed name, operator-created", &persistence.APIKey{ProjectID: "p1", Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "akey_op"}, nil},
+		{"executor-created, client kind set", &persistence.APIKey{ProjectID: "p1", Name: persistence.TaskKeyNamePrefix + "t1", CreatedBy: "executor", ClientKind: "claude-code"}, nil},
+		{"executor-created, other name", &persistence.APIKey{ProjectID: "p1", Name: "my-key", CreatedBy: "executor"}, nil},
 	}
 	for _, c := range cases {
 		if rec := postChat117(t, s, c.key, c.header); rec.Header().Get("X-Vornik-AI-Mark") == "" {

@@ -243,7 +243,7 @@ func TestScanOrphanWorktrees_ClassifiesMissingAndTerminalTasks(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "project-1", ".worktrees", taskID), 0o755))
 	}
 
-	findings, projectsChecked, err := scanOrphanWorktrees(root, func(taskID string) (string, error) {
+	findings, projectsChecked, _, err := scanOrphanWorktrees(root, func(taskID string) (string, error) {
 		switch taskID {
 		case "task-missing":
 			return "", sql.ErrNoRows
@@ -275,7 +275,7 @@ func TestCheckOrphanWorktrees_FixRemovesOnlyClassifiedOrphans(t *testing.T) {
 		require.NoError(t, os.MkdirAll(path, 0o755))
 	}
 
-	findings, _, err := scanOrphanWorktrees(root, func(taskID string) (string, error) {
+	findings, _, _, err := scanOrphanWorktrees(root, func(taskID string) (string, error) {
 		switch taskID {
 		case "task-missing":
 			return "", sql.ErrNoRows
@@ -293,10 +293,10 @@ func TestCheckOrphanWorktrees_FixRemovesOnlyClassifiedOrphans(t *testing.T) {
 	// vornikctl doctor --fix can clean git's side on the host (process-spawn
 	// law, S2: the git worktree prune / branch -D left the daemon).
 	fixed, items, removed := fixOrphanWorktreeFindings(findings)
-	assert.Equal(t, 2, fixed)
+	assert.Equal(t, 1, fixed)
 	assert.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{"project-1/task-missing", "project-1/task-failed"}, removed)
-	assert.NoDirExists(t, missing)
+	assert.Equal(t, []string{"project-1/task-failed"}, removed)
+	assert.DirExists(t, missing, "the task may belong to another daemon")
 	assert.NoDirExists(t, failed)
 	assert.DirExists(t, running)
 }

@@ -12,16 +12,18 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/taskreply"
 )
 
 // newNotifyTestBot wires a bot whose outgoing messages go to the
 // telegramRecorder + the memWatcherRepo / per-chat verbosity setup
 // each test needs.
+// newNotifyTestBot: nil users means that anybody may use the bot.
 func newNotifyTestBot(t *testing.T, allowedUsers map[int64]UserAccess) (*Bot, *telegramRecorder) {
 	t.Helper()
 	rec := newTelegramRecorder(t)
 	chatClient := chat.NewClient("https://example.com", "k", "m")
-	b, err := NewBot(BotConfig{Token: "tok", AllowedUsers: allowedUsers}, chatClient,
+	b, err := NewBot(BotConfig{Token: "tok", AllowedUsers: allowedUsers, AllowUnlistedUsers: allowedUsers == nil}, chatClient,
 		WithHTTPClient(rec.server.Client()), WithAIDisclosure(alreadyDisclosed()),
 	)
 	if err != nil {
@@ -99,8 +101,8 @@ func TestNotifyTaskCompleted_ShortMode(t *testing.T) {
 	if len(snap) != 1 {
 		t.Fatalf("expected 1 short message, got %d", len(snap))
 	}
-	// Short = single-line "✅ Task <id> COMPLETED" (no big body).
-	if !strings.Contains(snap[0].Text, "COMPLETED") {
+	// Short = single-line "✅ Task <id> Completed" (no big body).
+	if !strings.Contains(snap[0].Text, "Completed") {
 		t.Errorf("short mode: %q", snap[0].Text)
 	}
 	// Should NOT contain "Status:" — that's the full-mode prefix.
@@ -124,7 +126,7 @@ func TestNotifyTaskCompleted_ShortModeFailureWithBody(t *testing.T) {
 	if len(snap) != 1 {
 		t.Fatalf("expected 1 short failure message, got %d", len(snap))
 	}
-	if !strings.Contains(snap[0].Text, "FAILED") {
+	if !strings.Contains(snap[0].Text, "Failed") {
 		t.Errorf("short failure: %q", snap[0].Text)
 	}
 	if !strings.Contains(snap[0].Text, "panic in step 7") {
@@ -189,26 +191,20 @@ func TestNotifyTaskCompleted_MultipleWatchersAllNotified(t *testing.T) {
 	}
 }
 
-func TestNotifyTaskCompleted_NotifTrackerRemembersMessageID(t *testing.T) {
+func TestNotifyTaskCompleted_RecordsMessageID(t *testing.T) {
 	wrepo := newMemWatcherRepo()
 	_ = wrepo.Watch(context.Background(), "task-8", 100)
 	b, _ := newNotifyTestBot(t, nil)
 	b.watcherRepo = wrepo
-	if b.notifTracker == nil {
-		t.Fatal("notifTracker should be initialised by NewBot")
-	}
+	b.taskNotices = &taskreply.Notices{Store: memTaskMessages{}}
 
 	b.NotifyTaskCompleted(context.Background(),
 		&persistence.Task{ID: "task-8", ProjectID: "p1", Status: persistence.TaskStatusCompleted},
 		true, "ok")
 
-	// Recorder's fake message_id is 1. The tracker should now have
-	// a mapping for (100, 1) → task-8 / p1.
-	taskID, projID, ok := b.notifTracker.lookup(100, 1)
-	if !ok {
-		t.Fatal("notifTracker did not remember the message_id")
-	}
-	if taskID != "task-8" || projID != "p1" {
-		t.Errorf("tracked: %s/%s, want task-8/p1", taskID, projID)
+	// Recorder's fake message_id is 1.
+	got, err := b.taskNotices.Find(context.Background(), "telegram", "100", "1")
+	if err != nil || got == nil || got.TaskID != "task-8" || got.ToTask {
+		t.Fatalf("recorded %+v (%v)", got, err)
 	}
 }

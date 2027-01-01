@@ -163,7 +163,7 @@ func (r *MemoryRetrievalAuditRepository) List(ctx context.Context, filter persis
 	if len(where) > 0 {
 		q += " WHERE " + joinAndSqlite(where)
 	}
-	q += " ORDER BY retrieved_at DESC LIMIT ? OFFSET ?"
+	q += " ORDER BY retrieved_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, filter.PageSize, filter.Offset)
 
 	rows, err := r.db.QueryContext(ctx, q, args...)

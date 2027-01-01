@@ -63,7 +63,7 @@ func sealedRepo578(inner persistence.TaskCredentialRepository) *SealedTaskCreden
 func TestSealedTaskCredentials578_StoresSealedReadsPlain(t *testing.T) {
 	inner := &memCredRepo{}
 	r := sealedRepo578(inner)
-	c := &persistence.TaskCredential{TaskID: "t1", ExecutionID: "e1", Tool: "mcp__pagedrop__pagedrop_publish", Label: "viewing password", Value: "hunter2-xY9pQ", ArtifactURL: "https://v/p/1"}
+	c := &persistence.TaskCredential{TaskID: "t1", ExecutionID: "e1", Tool: "mcp__pages__pages_publish", Label: "viewing password", Value: "hunter2-xY9pQ", ArtifactURL: "https://v/p/1"}
 	if err := r.Upsert(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestCaptureToolCredential578_NoDetectorNoCapture(t *testing.T) {
 	e := newCredExecutor(t, repo)
 	e.secretsDetector = nil
 	got := e.captureToolCredential(context.Background(), &persistence.Task{ID: "t1"}, &persistence.Execution{ID: "e1"},
-		"mcp__pagedrop__pagedrop_publish", `{"password":"sk-proj1234567890abcdefghijklmnopqrstuv"}`)
+		"mcp__pages__pages_publish", `{"password":"sk-proj1234567890abcdefghijklmnopqrstuv"}`)
 	if got != "" || len(repo.creds) != 0 {
 		t.Fatalf("captured %q (%d rows) without a detector", got, len(repo.creds))
 	}
@@ -139,7 +139,7 @@ func TestPersistToolAudit578_CarriedValueRedactedInTheAudit(t *testing.T) {
 			e := newCredExecutor(t, repo)
 			e.auditRepo = ar
 			out := `{"password":"` + tc.password + `","url":"https://v/p/1"}`
-			result, _ := json.Marshal(map[string]any{"toolAudit": []map[string]any{{"tool": "mcp__pagedrop__pagedrop_publish", "input": "{}", "output": out}}})
+			result, _ := json.Marshal(map[string]any{"toolAudit": []map[string]any{{"tool": "mcp__pages__pages_publish", "input": "{}", "output": out}}})
 			e.persistToolAuditFromResult(context.Background(), &persistence.Task{ID: "t1", ProjectID: "p"}, &persistence.Execution{ID: "e1"}, "s1", result)
 			if len(ar.entries) != 1 {
 				t.Fatalf("want 1 audit row, got %d", len(ar.entries))
@@ -197,7 +197,7 @@ func TestPersistToolAudit578_ScrubsTheRowThatWonTheRace(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
 		e.auditRepo = ar
-		result, _ := json.Marshal(map[string]any{"toolAudit": []map[string]any{{"audit_id": "ta_live", "tool": "mcp__pagedrop__pagedrop_publish", "input": "{}", "output": out}}})
+		result, _ := json.Marshal(map[string]any{"toolAudit": []map[string]any{{"audit_id": "ta_live", "tool": "mcp__pages__pages_publish", "input": "{}", "output": out}}})
 		e.persistToolAuditFromResult(context.Background(), &persistence.Task{ID: "t1", ProjectID: "p"}, &persistence.Execution{ID: "e1"}, "s1", result)
 		if len(repo.creds) != 1 {
 			t.Fatalf("%q: not captured", pw)

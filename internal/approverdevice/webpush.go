@@ -213,7 +213,7 @@ func (s *Service) pushRouter(w http.ResponseWriter, r *http.Request, rest string
 	}
 	switch {
 	case rest == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-		data := pushPageData{Device: d, Available: true, Key: s.pushSender.PublicKey(), Flash: r.URL.Query().Get("done")}
+		data := pushPageData{Device: d, Available: true, Key: s.pushSender.PublicKey(), Flash: doneFlash(r.URL.Query().Get("done"))}
 		if row, err := s.PushStatus(r.Context(), d.ID); err == nil {
 			data.On, data.Row = true, row
 		}

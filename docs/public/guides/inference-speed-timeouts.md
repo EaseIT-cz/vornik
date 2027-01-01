@@ -70,8 +70,7 @@ contention** — a scheduling story, not a model one.
 
 > **As built, September 2026:** the factor scales every **step timeout**, after
 > the task's tier factor, and the task lease. Per-call LLM and shell timeouts
-> follow the step budget. It is time only: tool-call budgets never move. A
-> warm-pool role is stretched on slow hardware but never shrunk on fast. The
+> follow the step budget. It is time only: tool-call budgets never move. The
 > factor is computed once at startup from the DECLARED rates below, so change
 > them and restart. The `hardware_too_slow` failure class described below is
 > designed but not built.

@@ -17,6 +17,7 @@ type manageCard struct {
 // managePurpose is each Manage destination's one line, in plain words.
 var managePurpose = map[string]string{
 	"projects":     "Your assistants: what each does, its settings and its keys.",
+	"missions":     "Long-running work: what each mission has done, what it does now, and what it needs from you.",
 	"companion":    "Create a key for Claude Code, Codex or another assistant, and see the ones you made.",
 	"integrations": "The channels and services your assistants can use.",
 	"admin-keys":   "API keys and the credentials Vornik keeps for you.",
@@ -31,18 +32,18 @@ var managePurpose = map[string]string{
 
 // manageCards decides on the server which Manage cards the viewer sees
 // (design §17.2 M1). It reads the Manage entries of the edition-filtered
-// model the rail renders, with one trading predicate; that model is built in
+// model the rail renders, with one capability predicate; that model is built in
 // memory, so the overview costs no query. An admin (an admin key or session,
 // or auth off) sees every card. The owner (tenant_admin) sees the non-admin
 // cards, and each OwnerHref entry at that address. Everyone else sees the
 // non-admin cards. A card is a view, not a gate: each destination keeps its
 // own server gate.
-func (s *Server) manageCards(r *http.Request, tradingEnabled func() bool) []manageCard {
+func (s *Server) manageCards(r *http.Request, has func(capability string) bool) []manageCard {
 	ctx := r.Context()
 	isAdmin := admin.IsAdminFromContext(ctx) || !api.IsAuthEnabledFromContext(ctx)
 	isOwner := api.SessionRoleFromContext(ctx) == auth.RoleTenantAdmin
 	var cards []manageCard
-	for _, a := range navModelFunc(tradingEnabled)() {
+	for _, a := range navModelFunc(has)() {
 		if a.Key != "manage" {
 			continue
 		}
@@ -78,15 +79,15 @@ type ManageData struct {
 
 // Manage serves /ui/manage, the Manage door's landing page.
 func (s *Server) Manage(w http.ResponseWriter, r *http.Request) {
-	s.serveManage(w, r, s.tradingNavEnabled)
+	s.serveManage(w, r, s.navCap)
 }
 
-// serveManage is Manage with the trading predicate given (a seam for tests;
+// serveManage is Manage with the capability predicate given (a seam for tests;
 // the rail uses the same predicate).
-func (s *Server) serveManage(w http.ResponseWriter, r *http.Request, tradingEnabled func() bool) {
+func (s *Server) serveManage(w http.ResponseWriter, r *http.Request, has func(capability string) bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.render(w, "manage.html", ManageData{Title: "Manage", CurrentPage: "manage-overview", Cards: s.manageCards(r, tradingEnabled)})
+	s.render(w, "manage.html", ManageData{Title: "Manage", CurrentPage: "manage-overview", Cards: s.manageCards(r, has)})
 }

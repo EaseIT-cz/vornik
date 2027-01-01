@@ -47,17 +47,18 @@ func TestChatEntrypoint_IsActuallyHung(t *testing.T) {
 		t.Error("the Telegram bot never receives the adapter")
 	}
 
-	// The GATING RELATIONSHIP, not two substrings that happen to co-occur.
-	// Asserting only that both appear somewhere in the file passes against a
-	// refactor that builds the adapter unconditionally and gates only the
-	// handing-out — which advertises the entrypoint and then refuses every
-	// call, the shape the container comment calls worse than not advertising
-	// it at all (F2).
-	gated := regexp.MustCompile(
-		`if c\.Config\.ConfigAssistant\.ChatEntrypoint \{[^}]*configassist\.NewChatAdapter\(`)
-	if !gated.MatchString(src) {
-		t.Error("the adapter is not constructed INSIDE the ChatEntrypoint gate; a deployment " +
-			"that has not opened the entrypoint would advertise a surface refusing every request")
+	// The switch is asked at each message, not once at the start: a gate here
+	// on the start's configuration made a reload neither open nor close the
+	// door (GitHub #1486). That a closed door behaves as a feature that is not
+	// there is tested in the channels (TestConfigEntrypoint_Closed*1486,
+	// TestConfigCommand_Closed1486); this holds both to asking.
+	if strings.Contains(src, "ConfigAssistant.ChatEntrypoint") {
+		t.Error("the chat door is decided from the configuration of the start; ask ChatAdapter.Open at each message")
+	}
+	for _, ch := range []string{"../slack/config_entrypoint.go", "../telegram/handler_config_assist.go"} {
+		if !strings.Contains(readServiceSource(t, ch), "configAssistant.Open()") {
+			t.Errorf("%s does not ask whether the chat entrypoint is open", ch)
+		}
 	}
 }
 

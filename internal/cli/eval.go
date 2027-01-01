@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/persistence"
 )
 
 type evalCase struct {
@@ -173,7 +175,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 		for {
 			allTerminal := true
 			for i := range scoreboard {
-				if isTerminalTaskStatus(scoreboard[i].Status) {
+				if persistence.TaskStatus(scoreboard[i].Status).IsTerminal() {
 					continue
 				}
 				status, err := fetchEvalTask(client, suite.ProjectID, scoreboard[i].TaskID)
@@ -185,7 +187,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 				if status.ActiveExecutionID != "" {
 					scoreboard[i].ExecutionID = status.ActiveExecutionID
 				}
-				allTerminal = allTerminal && isTerminalTaskStatus(status.Status)
+				allTerminal = allTerminal && persistence.TaskStatus(status.Status).IsTerminal()
 			}
 			if allTerminal {
 				break
@@ -320,15 +322,6 @@ func fetchEvalTask(client *Client, projectID, taskID string) (*evalTaskResponse,
 		return nil, err
 	}
 	return &out, nil
-}
-
-func isTerminalTaskStatus(status string) bool {
-	switch status {
-	case "COMPLETED", "FAILED", "CANCELLED":
-		return true
-	default:
-		return false
-	}
 }
 
 // expectationNeedsResult reports whether evaluating the predicate

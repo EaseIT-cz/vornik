@@ -30,7 +30,7 @@ func TestChatCompletions_ReasoningEffortPropagates_869(t *testing.T) {
 		s := NewServer(WithChatProvider(captured))
 		body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}],` + tc.body + `}`)
 		rr := httptest.NewRecorder()
-		s.ChatCompletions(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body))
+		s.ChatCompletions(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d", tc.body, rr.Code)
 		}
@@ -63,7 +63,7 @@ func TestChatCompletions_ReasoningEffortReachesTheWire_869(t *testing.T) {
 		s := NewServer(WithChatProvider(chat.NewClient(srv.URL, "k", "m")))
 		body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"` + tc.sent + `"}`)
 		rr := httptest.NewRecorder()
-		s.ChatCompletions(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body))
+		s.ChatCompletions(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)))
 		srv.Close()
 		if rr.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d: %s", tc.sent, rr.Code, rr.Body.String())
@@ -85,8 +85,8 @@ func TestChatCompletions_ReportsReasoningBytes_869(t *testing.T) {
 	defer srv.Close()
 	s := NewServer(WithChatProvider(chat.NewClient(srv.URL, "k", "m")))
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
-		bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)))
+	s.ChatCompletions(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`))))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -100,5 +100,43 @@ func TestChatCompletions_ReportsReasoningBytes_869(t *testing.T) {
 	}
 	if out.Usage.ReasoningBytes != 10 {
 		t.Errorf("usage.reasoning_bytes = %d, want 10", out.Usage.ReasoningBytes)
+	}
+}
+
+// GitHub #1259: every level and the cap, from the agent's body (or a model
+// endpoint client's) through the proxy and a real client to the upstream.
+func TestChatCompletions_LevelsAndCapReachTheWire_1259(t *testing.T) {
+	for _, tc := range []struct {
+		sent             string
+		effort, capValue any
+	}{
+		{`"reasoning_effort":"low"`, "low", nil},
+		{`"reasoning_effort":"medium"`, "medium", nil},
+		{`"reasoning_effort":"high"`, "high", nil},
+		{`"reasoning_effort":"xhigh"`, "xhigh", nil},
+		{`"reasoning_effort":"max"`, "max", nil},
+		{`"reasoning_effort":"xhigh","reasoning_budget_tokens":2048`, "xhigh", 2048.0},
+		{`"reasoning_effort":"none","reasoning_budget_tokens":2048`, "none", nil},
+		{`"reasoning_budget_tokens":2048`, nil, 2048.0},
+		{`"reasoning_budget_tokens":-1`, nil, nil},
+	} {
+		var upstream map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &upstream)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+		}))
+		s := NewServer(WithChatProvider(chat.NewClient(srv.URL, "k", "m")))
+		rr := httptest.NewRecorder()
+		s.ChatCompletions(rr, asModelCaller(httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+			bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}],`+tc.sent+`}`))))
+		srv.Close()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", tc.sent, rr.Code, rr.Body.String())
+		}
+		if upstream["reasoning_effort"] != tc.effort || upstream["reasoning_budget_tokens"] != tc.capValue {
+			t.Errorf("%s: upstream got %v / %v, want %v / %v", tc.sent, upstream["reasoning_effort"], upstream["reasoning_budget_tokens"], tc.effort, tc.capValue)
+		}
 	}
 }

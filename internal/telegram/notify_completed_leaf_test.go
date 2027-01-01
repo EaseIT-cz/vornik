@@ -25,6 +25,8 @@ package telegram
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -75,6 +77,12 @@ func (m *memWatcherRepo) GetWatchers(_ context.Context, taskID string) ([]int64,
 		out = append(out, cid)
 	}
 	return out, nil
+}
+
+func (m *memWatcherRepo) WatchedTasks(context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.byTask)), nil
 }
 
 func (m *memWatcherRepo) RemoveWatchers(_ context.Context, taskID string) error {

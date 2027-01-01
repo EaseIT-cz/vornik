@@ -1817,8 +1817,8 @@ func TestServer_GetExecution_ForbiddenProject(t *testing.T) {
 
 	server.GetExecution(rec, req)
 
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Contains(t, rec.Body.String(), "FORBIDDEN")
+	assert.Equal(t, http.StatusNotFound, rec.Code) // as for a missing id (GitHub #1400)
+	assert.Contains(t, rec.Body.String(), "NOT_FOUND")
 }
 
 // ListExecutions tests
@@ -2075,7 +2075,7 @@ func TestServer_PauseExecution_ForbiddenProject(t *testing.T) {
 
 	server.PauseExecution(rec, req)
 
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusNotFound, rec.Code) // as for a missing id (GitHub #1400)
 }
 
 // ResumeExecution tests
@@ -2193,7 +2193,7 @@ func TestServer_ResumeExecution_ForbiddenProject(t *testing.T) {
 
 	server.ResumeExecution(rec, req)
 
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusNotFound, rec.Code) // as for a missing id (GitHub #1400)
 }
 
 // --- MCP proxy endpoints ---

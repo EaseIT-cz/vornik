@@ -27,7 +27,7 @@ func tradingHeadline(d *TradingDashboardData) []headlineLine {
 	account := fmt.Sprintf("%s%s account: equity %s, %s", strings.ToUpper(mode[:1]), mode[1:],
 		fmtMoney(d.Panel.EquityUSD), plural(d.Panel.OpenPositions, "open position", "open positions"))
 	if d.AccountFromSnapshot { // the section badges it; the headline says it too (review 88fc F6)
-		account += fmt.Sprintf(" (stored snapshot as of %s)", d.SnapshotAsOf.Format("Jan 2 15:04 UTC"))
+		account += fmt.Sprintf(" (stored snapshot as of %s)", d.SnapshotAsOf.UTC().Format("Jan 2 15:04 UTC"))
 	}
 	out = append(out, headlineLine{Label: "Account", Text: account + "."})
 	// What the strategy did.
@@ -82,7 +82,7 @@ func tradingHeadline(d *TradingDashboardData) []headlineLine {
 	if es.NewestWarning != nil {
 		warn = true
 		parts = append(parts, fmt.Sprintf("%s unresolved, newest %s %s", plural(es.Warnings, "warning", "warnings"),
-			es.NewestWarning.Kind, es.NewestWarning.RecordedAt.Format("Jan 2 15:04 UTC")))
+			es.NewestWarning.Kind, es.NewestWarning.RecordedAt.UTC().Format("Jan 2 15:04 UTC")))
 	}
 	out = append(out, headlineLine{Label: "Health", Text: strings.Join(parts, "; ") + ".", Warn: warn})
 	return out

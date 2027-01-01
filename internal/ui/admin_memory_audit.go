@@ -38,6 +38,7 @@ type AdminMemoryAuditData struct {
 	FilterSince     string
 	Limit           int
 	LimitOptions    []int
+	Paginator       Paginator
 	// One slice populated per tab.
 	Retrieval []*persistence.MemoryRetrievalAudit
 	Ingest    []*persistence.MemoryIngestAudit
@@ -58,6 +59,7 @@ func (s *Server) AdminMemoryAudit(w http.ResponseWriter, r *http.Request) {
 		tab = "retrieval"
 	}
 	limit := adminClampLimit(q.Get("limit"))
+	page := parsePageParam(q)
 	data := AdminMemoryAuditData{
 		adminCommonData: adminCommonData{
 			Title:       "Memory Audit",
@@ -104,6 +106,7 @@ func (s *Server) AdminMemoryAudit(w http.ResponseWriter, r *http.Request) {
 			Decision:  data.FilterDecision,
 			Since:     since,
 			PageSize:  limit,
+			Offset:    (page - 1) * limit,
 		}
 		rows, err := s.memoryIngestAudit.List(ctx, filter)
 		if err != nil {
@@ -122,6 +125,7 @@ func (s *Server) AdminMemoryAudit(w http.ResponseWriter, r *http.Request) {
 			RepoScope: data.FilterRepoScope,
 			Since:     since,
 			PageSize:  limit,
+			Offset:    (page - 1) * limit,
 		}
 		rows, err := s.memoryRetrievalAudit.List(ctx, filter)
 		if err != nil {
@@ -130,6 +134,15 @@ func (s *Server) AdminMemoryAudit(w http.ResponseWriter, r *http.Request) {
 		} else {
 			data.Retrieval = rows
 		}
+	}
+
+	q.Set("tab", tab)
+	shown := len(data.Retrieval) + len(data.Ingest)
+	data.Paginator = NewUnknownTotalPaginator(page, limit, shown, uiPathPrefix+"/admin/memory-audit", q)
+	if tab == "ingest" {
+		data.Paginator.Label, data.Paginator.Noun = "Memory audit", "ingest entries"
+	} else {
+		data.Paginator.Label, data.Paginator.Noun = "Memory audit", "retrieval entries"
 	}
 
 	s.render(w, "admin_memory_audit.html", data)

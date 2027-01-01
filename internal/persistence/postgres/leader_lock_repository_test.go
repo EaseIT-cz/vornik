@@ -19,7 +19,7 @@ func TestLeaderLock_Acquire_Wins(t *testing.T) {
 
 	now := time.Date(2026, 5, 23, 16, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO daemon_leader_locks")).
-		WithArgs("archive_sweeper", "host-a:42:boot1", now, now.Add(60*time.Second)).
+		WithArgs("archive_sweeper", "host-a:42:boot1", 60.0).
 		WillReturnRows(sqlmock.NewRows([]string{"holder_id", "epoch"}).AddRow("host-a:42:boot1", int64(1)))
 
 	ok, epoch, err := repo.Acquire(context.Background(), "archive_sweeper", "host-a:42:boot1", now, 60*time.Second)
@@ -66,7 +66,7 @@ func TestLeaderLock_Renew_Holder(t *testing.T) {
 	repo := NewLeaderLockRepository(db)
 
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE daemon_leader_locks")).
-		WithArgs("archive_sweeper", "host-a:42:boot1", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs("archive_sweeper", "host-a:42:boot1", 60.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	ok, err := repo.Renew(context.Background(), "archive_sweeper", "host-a:42:boot1", time.Now(), 60*time.Second)

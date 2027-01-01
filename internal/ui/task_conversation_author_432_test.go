@@ -30,7 +30,7 @@ import (
 
 const (
 	spoofUI432     = "alice@company"
-	principalUI432 = "session:u-ui-432"
+	principalUI432 = "console:u-ui-432"
 )
 
 type sessionBackendUI432 struct{}
@@ -52,6 +52,7 @@ func postUIAction432(t *testing.T, srv *Server, taskID, action string, form url.
 	req := httptest.NewRequest(http.MethodPost, "/ui/tasks/"+taskID+"/"+action, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: authsession.SessionCookieName, Value: "cookie-ui-432"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("cookie-ui-432"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

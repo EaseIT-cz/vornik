@@ -61,8 +61,8 @@ func (e *retryFromStepFakeExecutor) RetryFromStep(_ context.Context, execID, ste
 	return nil
 }
 
-func (e *retryFromStepFakeExecutor) ResumeTask(_ string) error {
-	return fmt.Errorf("retryFromStepFakeExecutor: no active execution")
+func (e *retryFromStepFakeExecutor) ResumeTask(_ string) (persistence.TaskStatus, error) {
+	return "", fmt.Errorf("retryFromStepFakeExecutor: no active execution")
 }
 
 func (e *retryFromStepFakeExecutor) NotifyChildTerminal(_ context.Context, _ string) {}
@@ -246,3 +246,6 @@ func TestExecutionRetryFromStep_EmptyFormFieldRejected(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Empty(t, exe.retries)
 }
+
+// ClaimEndNotice: this double has nobody to tell.
+func (*retryFromStepFakeExecutor) ClaimEndNotice(string) func(string) { return nil }

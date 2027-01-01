@@ -106,7 +106,7 @@ func LoadNamedConversation(basePath string, chatID int64, name string, maxHistor
 		return nil, fmt.Errorf("unmarshal saved conversation: %w", err)
 	}
 	conv := NewConversation(fmt.Sprintf("telegram-%d", chatID), maxHistory)
-	for _, msg := range record.Messages {
+	for _, msg := range WithoutGroupResults(chatID, record.Messages) {
 		conv.AddMessage(msg)
 	}
 	return conv, nil
@@ -154,6 +154,29 @@ func sanitiseSaveName(name string) string {
 	return string(out)
 }
 
+// resultNotKept stands in a group's history where a tool result was.
+const resultNotKept = "[This result was for its own turn and is not kept in a group. Call the tool again if you need it.]"
+
+// WithoutGroupResults returns the history of a Telegram chat as it is kept: in
+// a group without the text of tool results. A result can come from any project of the
+// member who asked, and the next turn can be of a member without that project
+// (GitHub #1777). The message itself stays: the calls keep their answers, and
+// the chat still counts as one that read outside text (GitHub #1704). The
+// call's arguments stay too: a confirmed write must repeat them exactly.
+func WithoutGroupResults(chatID int64, history []Message) []Message {
+	if chatID >= 0 {
+		return history
+	}
+	kept := make([]Message, len(history))
+	copy(kept, history)
+	for i := range kept {
+		if kept[i].Role == "tool" {
+			kept[i].Content, kept[i].Blocks = resultNotKept, nil
+		}
+	}
+	return kept
+}
+
 // LoadConversations reads conversations from a JSON file.
 // Returns an empty map if the file does not exist.
 func LoadConversations(path string, maxHistory int) (map[int64]*Conversation, error) {
@@ -173,7 +196,7 @@ func LoadConversations(path string, maxHistory int) (map[int64]*Conversation, er
 	conversations := make(map[int64]*Conversation, len(records))
 	for _, rec := range records {
 		conv := NewConversation(fmt.Sprintf("telegram-%d", rec.ChatID), maxHistory)
-		for _, msg := range rec.Messages {
+		for _, msg := range WithoutGroupResults(rec.ChatID, rec.Messages) {
 			conv.AddMessage(msg)
 		}
 		conversations[rec.ChatID] = conv

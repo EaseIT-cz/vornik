@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,43 +11,15 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
-	"vornik.io/vornik/internal/runtime"
 )
 
 // GitHub #352 (TZ-1) — audit 2026-10-12 (W3-11 independent review, F2): the
 // fail-closed key mint was pinned only at helper level
-// (injectPerTaskKey / injectWarmProjectKey return an error). These tests
-// drive the two CALL SITES, so a call site that discards the error and
-// starts the container on the static key fails here even though the
-// helpers still behave.
+// (injectPerTaskKey returns an error). This test drives the CALL SITE, so a
+// call site that discards the error and starts the container on the static key
+// fails here even though the helper still behaves.
 
-// recordingWarmPool is a WarmPool with no warm containers: Acquire always
-// misses, so the step takes the cold-start branch where the key is minted.
-type recordingWarmPool struct {
-	mu         sync.Mutex
-	startWarms int
-}
-
-func (p *recordingWarmPool) Acquire(runtime.PoolKey) *runtime.PoolEntry { return nil }
-func (p *recordingWarmPool) StartWarm(context.Context, runtime.PoolKey, map[string]string) (*runtime.PoolEntry, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.startWarms++
-	return nil, errors.New("recordingWarmPool: no container")
-}
-func (p *recordingWarmPool) InjectTask(*runtime.PoolEntry, []byte) error { return nil }
-func (p *recordingWarmPool) WaitForTaskDone(context.Context, *runtime.PoolEntry, time.Duration) ([]byte, error) {
-	return nil, nil
-}
-func (p *recordingWarmPool) Release(*runtime.PoolEntry, bool) {}
-
-func (p *recordingWarmPool) calls() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.startWarms
-}
-
-// TestExecuteAgentStep_MintFailureNeverStartsContainer drives the ephemeral
+// TestExecuteAgentStep_MintFailureNeverStartsContainer drives the
 // call site through Execute: with a minter wired that fails, the step never
 // reaches StartContainer.
 func TestExecuteAgentStep_MintFailureNeverStartsContainer(t *testing.T) {
@@ -81,21 +52,4 @@ func TestExecuteAgentStep_MintFailureNeverStartsContainer(t *testing.T) {
 	got, _ := tr.Get(context.Background(), "t-mint")
 	assert.NotEqual(t, persistence.TaskStatusCompleted, got.Status, "a step whose key mint failed must not complete")
 	assert.Zero(t, rt.StartCalls(), "#352: a container started although the per-task key mint failed")
-}
-
-// TestExecuteWarmAgentStep_MintFailureNeverStartsWarm drives the warm call
-// site: a failed project-key mint returns the error before StartWarm.
-func TestExecuteWarmAgentStep_MintFailureNeverStartsWarm(t *testing.T) {
-	e, _, _, _, _ := setup()
-	pool := &recordingWarmPool{}
-	e.warmPool = pool
-	e.apiKeyMinter = &stubAPIKeyMinter{projectErr: errors.New("key repository unavailable")}
-	plan := &executionPlan{project: &registry.Project{ID: "p1"}}
-	role := &registry.SwarmRole{Name: "coder", RuntimePolicy: "warm", Runtime: registry.SwarmRoleRuntime{Image: "test-image:latest"}}
-
-	_, _, err := e.executeWarmAgentStep(context.Background(), &persistence.Task{ID: "t1", ProjectID: "p1"},
-		&persistence.Execution{ID: "e1"}, plan, "s1", role, nil, t.TempDir(), 0, time.Now(), nil)
-
-	require.Error(t, err, "a failed warm key mint must refuse the step")
-	assert.Zero(t, pool.calls(), "#352: a warm container started although the project key mint failed")
 }

@@ -13,7 +13,9 @@ package api
 // the CLI deliberately doesn't merge.
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 
 	"vornik.io/vornik/internal/workspacecanonicalise"
@@ -27,6 +29,10 @@ func (h *DoctorHandlers) checkWorkspaceCanonical() DoctorCheck {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no workspaces root configured, skipping"}
 	}
 	results, err := workspacecanonicalise.Scan(h.workspacesRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		// The daemon makes the folder with its first workspace.
+		return DoctorCheck{Name: name, Status: "SKIPPED", Message: fmt.Sprintf("0 workspaces examined: %s does not exist, and is made with the first one", h.workspacesRoot)}
+	}
 	if err != nil {
 		return DoctorCheck{
 			Name:    name,

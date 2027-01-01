@@ -111,6 +111,10 @@ type StepTaint struct {
 	// treats it as Unknown and the gate never lets a latch clear it (#441).
 	// Never persisted.
 	Ungradable bool `json:"-"`
+	// DroppedLow: every dropped source was of low severity. It is inferred: the
+	// list has the most severe first and its last one is low (#1325). Set by
+	// StepTaintFromBlob, never persisted.
+	DroppedLow bool `json:"-"`
 }
 
 // ToolCall is the minimal shape Classify needs — the audited tool name and
@@ -152,6 +156,26 @@ var firstPartyBuiltins = map[string]struct{}{
 	"plan":        {},
 	"finish":      {},
 	"task_done":   {},
+
+	// The agent's other tools that touch only its workspace, or that ask the
+	// daemon about itself (GitHub #1296). A paged result is a call already
+	// judged by itself.
+	"read_many_files":  {},
+	"git_status":       {},
+	"git_diff":         {},
+	"git_log":          {},
+	"git_show":         {},
+	"test_run":         {},
+	"lint_run":         {},
+	"typecheck_run":    {},
+	"document_render":  {},
+	"current_time":     {},
+	"tool_result_read": {},
+	"tool_search":      {},
+	"backlog_deposit":  {},
+	"skill_fetch":      {},
+	"list_apis":        {},
+	"forge_run_counts": {},
 }
 
 // FirstPartyBuiltins returns the first-party allowlist, sorted. The gate
@@ -265,6 +289,11 @@ func classifyTool(tool, input string) (Severity, string) {
 	// 4. Explicit first-party builtins → None.
 	if _, ok := firstPartyBuiltins[lower]; ok {
 		return SeverityNone, ""
+	}
+
+	// 4a. The titles of a mission's issue list are anybody's words (GitHub #1332).
+	if lower == "mission_issues" {
+		return SeverityHigh, name
 	}
 
 	// 5. Any other external MCP tool → High, qualified name as ref.
@@ -399,6 +428,11 @@ func StepTaintFromBlob(blob []byte, requiresReview bool) StepTaint {
 			st.RequiresReview = true
 		}
 	}
+	// A record without its true maximum is older than the severity order.
+	if dropped > 0 && sourceSeverityValid(recordedMax) {
+		ordered := sort.SliceIsSorted(sources, func(i, j int) bool { return sources[i].Severity > sources[j].Severity })
+		st.DroppedLow = ordered && len(sources) > 0 && sources[len(sources)-1].Severity == SeverityLow
+	}
 	switch {
 	case recordedMax == SeverityNone:
 		if dropped > 0 {
@@ -492,6 +526,19 @@ type TaskTaint struct {
 	Sources       []Source // lineage union, re-bounded to MaxSources (most severe first) — DISPLAY only
 	TotalSources  int      // FULL pre-cap distinct source count (surfaced when > len(Sources), F-cap)
 	SourceSetHash string   // SHA-256 over the FULL pre-cap distinct source set (D7 latch key)
+	// TextHashes names every text the lineage has read. The change-request
+	// gate sets it, Rollup does not (GitHub #1292).
+	TextHashes []string
+}
+
+// textsKey is the latch key of an approval that covers the texts read so far:
+// the addresses' key, a colon and the hash of the texts. An addresses' key has
+// no colon, so one never matches the other.
+func (t TaskTaint) textsKey() string {
+	if t.SourceSetHash == "" {
+		return ""
+	}
+	return t.SourceSetHash + ":" + hashStepHashes(t.TextHashes)
 }
 
 // Rollup unions the writing task's own step taints with its walked ancestors'

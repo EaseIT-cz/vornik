@@ -25,15 +25,15 @@ func TestPages_CredentialSlotTakesAValue(t *testing.T) {
 	var got []string
 	storeFails := false
 	f.svc.RegisterEffect(persistence.ApprovalKindCredentialSlot, func(context.Context, persistence.AgentApprovalRequestRow) error { return nil })
-	f.svc.RegisterValueEntry(persistence.ApprovalKindCredentialSlot, func(ctx context.Context, d *Device, r persistence.AgentApprovalRequestRow, sha string, value []byte) error {
+	f.svc.RegisterValueEntry(persistence.ApprovalKindCredentialSlot, func(ctx context.Context, d *Device, r persistence.AgentApprovalRequestRow, sha string, value []byte) (int, error) {
 		if err := f.svc.Decide(ctx, d, r.ID, sha, true); err != nil {
-			return err
+			return 0, err
 		}
 		got = append(got, string(value))
 		if storeFails {
-			return ErrValueNotStored
+			return 3, ErrValueNotStored
 		}
-		return nil
+		return 0, nil
 	})
 	file := func(id string) {
 		if err := f.repo.CreateRequest(context.Background(), persistence.AgentApprovalRequestRow{ID: id, Kind: persistence.ApprovalKindCredentialSlot,
@@ -71,7 +71,7 @@ func TestPages_CredentialSlotTakesAValue(t *testing.T) {
 	file("apr_slot2")
 	storeFails = true
 	res, body = phone.do(http.MethodPost, "/ui/approve/apr_slot2", url.Values{"decision": {"approve"}, "rendered_sha256": {"hhh"}, "value": {canaryValue}}, nil)
-	if res.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "could not be stored") || strings.Contains(body, canaryValue) {
+	if res.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "could not be stored") || !strings.Contains(body, "3 standing approval(s) of this assistant are paused") || strings.Contains(body, canaryValue) {
 		t.Fatalf("store failure: %d %s", res.StatusCode, body)
 	}
 

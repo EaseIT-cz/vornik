@@ -14,18 +14,18 @@ import (
 func TestCheckHealingJudgeFamily_891(t *testing.T) {
 	t.Run("no healing assistant wired", func(t *testing.T) {
 		h := &DoctorHandlers{}
-		if got := h.checkHealingJudgeFamily(); got.Status != "SKIPPED" || got.Name != "healing_judge_family" {
+		if got := h.checkHealingJudgeFamily(t.Context()); got.Status != "SKIPPED" || got.Name != "healing_judge_family" {
 			t.Fatalf("got %+v, want SKIPPED: not evaluated is never OK", got)
 		}
 		h.SetHealingJudge(func() (bool, string) { return false, "" })
-		if got := h.checkHealingJudgeFamily(); got.Status != "SKIPPED" {
+		if got := h.checkHealingJudgeFamily(t.Context()); got.Status != "SKIPPED" {
 			t.Fatalf("got %+v, want SKIPPED", got)
 		}
 	})
 	t.Run("usable pair", func(t *testing.T) {
 		h := &DoctorHandlers{}
 		h.SetHealingJudge(func() (bool, string) { return true, "" })
-		if got := h.checkHealingJudgeFamily(); got.Status != "OK" {
+		if got := h.checkHealingJudgeFamily(t.Context()); got.Status != "OK" {
 			t.Fatalf("got %+v, want OK", got)
 		}
 	})
@@ -33,7 +33,7 @@ func TestCheckHealingJudgeFamily_891(t *testing.T) {
 		h := &DoctorHandlers{}
 		reason := `assistant "vllm/gemma4-26b" and judge "vllm/gemma4-26b" are the same family (google)`
 		h.SetHealingJudge(func() (bool, string) { return true, reason })
-		got := h.checkHealingJudgeFamily()
+		got := h.checkHealingJudgeFamily(t.Context())
 		if got.Status != "WARNING" {
 			t.Fatalf("status = %q, want WARNING", got.Status)
 		}

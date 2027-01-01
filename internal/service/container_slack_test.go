@@ -2,12 +2,18 @@ package service
 
 import (
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/secretstore"
 	"vornik.io/vornik/internal/slack"
 )
 
@@ -81,6 +87,28 @@ func TestBuildSlackChannels_OutboundConstructs(t *testing.T) {
 	}
 	if len(channels) != 1 {
 		t.Fatalf("len(channels) = %d, want 1", len(channels))
+	}
+}
+
+type storeOnlySlack map[string]string
+
+func (s storeOnlySlack) Get(name string) (string, bool) { v, ok := s[name]; return v, ok }
+
+// After `vornikctl credential import-env --apply` both Slack secrets are only
+// in the store. The bot token was read from the environment alone, so the
+// next restart failed and the whole daemon stayed down (production,
+// 2026-12-28 16:29).
+func TestBuildSlackChannels_BothSecretsOnlyInTheStore(t *testing.T) {
+	secretstore.SetProcessSource(storeOnlySlack{"SLACK_SIGN_STORED": "shhh", "SLACK_BOT_STORED": "xoxb-stored"})
+	t.Cleanup(func() { secretstore.SetProcessSource(nil) })
+	p := projectWithSlack("proj-stored", "T_S", "SLACK_SIGN_STORED", "SLACK_BOT_STORED")
+	channels, _, err := buildSlackChannels([]*registry.Project{p}, slack.VoiceProviders{}, zerolog.Nop())
+	if err != nil || len(channels) != 1 {
+		t.Fatalf("channels = %d, err = %v", len(channels), err)
+	}
+	cfg, err := resolveSlackConfig(p.Slack, p.ID)
+	if err != nil || cfg.Installations[0].BotToken != "xoxb-stored" {
+		t.Fatalf("the bot token of the store did not reach the channel: %v", err)
 	}
 }
 
@@ -246,4 +274,45 @@ func TestBuildSlackChannelForProject_ContextWrap(t *testing.T) {
 	// today the resolveSlackConfig path returns a fmt.Errorf without
 	// a sentinel, so we just check the substring.
 	_ = errors.Unwrap
+}
+
+// GitHub #1264: the Slack and GitHub App clients had no timeout, and a
+// reminder's context has none either, so a silent server held up every
+// reminder. A slow transfer is not silence: a 50 MiB file may take minutes.
+func TestChannelHTTPClient_1264_EndsOnSilenceNotOnASlowFile(t *testing.T) {
+	const answer = 200 * time.Millisecond
+	quiet := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			return
+		}
+		if r.URL.Path == "/silent" {
+			<-quiet
+		}
+	}))
+	defer srv.Close()
+	defer close(quiet)
+	client := channelHTTPClient(dialguard.LoopbackURLGuard(srv.URL, nil), answer)
+
+	if resp, err := client.Get(srv.URL + "/silent"); err == nil {
+		_ = resp.Body.Close()
+		t.Error("a silent server: no error")
+	}
+
+	slow, w := io.Pipe()
+	go func() {
+		for range 4 {
+			time.Sleep(answer / 2)
+			_, _ = w.Write([]byte("part"))
+		}
+		_ = w.Close()
+	}()
+	resp, err := client.Post(srv.URL+"/file", "text/plain", slow)
+	if err != nil {
+		t.Fatalf("an upload that takes longer than the answer timeout: %v", err)
+	}
+	_ = resp.Body.Close()
+	if client.Timeout != channelHTTPTimeout {
+		t.Errorf("Timeout = %v, want %v", client.Timeout, channelHTTPTimeout)
+	}
 }

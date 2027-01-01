@@ -1,19 +1,19 @@
 ---
 sources:
     - path: internal/registry/project.go
-      sha256: 4fd3038e970e12172e4786c6007d405a5b0f798dadb9d9f7425537412ef1f859
+      sha256: 8d3cf94d246bd86e3eca067ceafc606c56c5c589f5d1c21be03504fdaecb7fa6
     - path: internal/mcp/client.go
-      sha256: 335d3fb78e76a8607f0c3df11ed815b5ef9ccba48626dd91ff009ba0085d08dc
+      sha256: 16c95bb29388dd592a00cc15a663377ea00952cd4514ed48a4dedea4147014ce
     - path: internal/mcp/ratelimit.go
       sha256: 19ad0c64e2abd9d25e95971e1ba5e3cfe91f34852edeca6e4f9c70825b2e901d
     - path: internal/cli/mcp.go
-      sha256: ee0f583687576d0f1da676a1d9b7e5319810c879fcb2fe23de4a5c298c63ed60
+      sha256: 444388a678934fd30de1236ab3515b9c07ebf5e83e9619de828cb410a0f84613
 ---
 # Connect Your Tools (MCP)
 
 vornik gives a project its capabilities through **MCP servers** — external
 processes (or HTTP endpoints) that expose **tools** a model can call: fetch a
-web page, place a broker order, query a database, and so on. This guide covers
+web page, open a ticket, query a database, and so on. This guide covers
 the three things you do to wire tools into a project safely:
 
 1. **Declare** the MCP servers a project may use.
@@ -43,7 +43,7 @@ mcp:
       args: ["--feeds", "/etc/acme/news-feeds.yaml"]
       env:
         SCRAPER_TOKEN: "${ACME_SCRAPER_TOKEN}"
-    - name: "broker"            # an HTTP/SSE server already running
+    - name: "tracker"           # an HTTP/SSE server already running
       transport: "sse"
       url: "http://127.0.0.1:7081/sse"
 ```
@@ -111,6 +111,11 @@ scraper whose `web_fetch` hits slow or anti-bot sites, raise the limit with
 naming the server. One slow or stuck server does not hold up calls to any
 other server.
 
+The error of a failed connection or call names the server's scheme and host, never
+the path or query of its `url`, because some servers carry their token there. Before
+2027.1.0 the error of a failed call held the whole address, and the agent and the
+daemon log received it.
+
 ```yaml
 mcp:
   servers:
@@ -119,6 +124,10 @@ mcp:
       url: "http://127.0.0.1:8787"
       timeout_seconds: 90      # 0 or omitted = the default (30s; 120s for stdio)
 ```
+
+The scraper that a new Enterprise install sets up asks for a token, which only the
+daemon's own `scraper` entry sends. To use that one, list it by name
+(`- name: scraper`) without a `url`.
 
 ## Authenticating to a server
 
@@ -133,8 +142,8 @@ server's name must also appear in the project's `permissions.secrets`.
 
 **Where a `secret://NAME` value comes from.** Vornik reads the daemon's
 environment first (the files under `~/.config/vornik/secrets/`, loaded at
-start), then the **operator credentials**: values stored encrypted in the
-daemon's credential store. A server whose credential exists in neither is not
+start), then, on Enterprise Edition, the **operator credentials**: values
+stored encrypted in the daemon's credential store. A server whose credential exists in neither is not
 registered, and the MCP section of the control plane lists it under
 **Waiting for credentials**. Every server the daemon refuses to register, for
 this reason or another (an `auth:` block that does not resolve, a project
@@ -142,8 +151,9 @@ entry that names a server `config.yaml` does not define), is also listed
 under **Refused at registration** with the reason. The daemon does not retry
 a refused server; fix the configuration and reload.
 
-**Adding a value without a shell** (any install, and the only way on a hosted
-instance):
+**Adding a value to the credential store** (Enterprise Edition; on Community
+Edition, set it in the daemon's environment. The console is the only way on a
+hosted instance):
 
 - **Manage → Keys & access → Credentials** (`/ui/credentials`): enter the name and the
   value. The value is write-only: it is stored encrypted, never shown again,
@@ -151,7 +161,7 @@ instance):
   with no restart. Remove or replace a value on the same page. On a hosted
   instance the owner opens it from the same Admin menu, which shows them only
   My account and Keys & access.
-- **From a shell** (Enterprise Edition, as is the credential store):
+- **From a shell**:
   `printf '%s' "$TOKEN" | vornikctl credential set NAME`
   with an admin-class key (`VORNIK_API_KEY`); `vornikctl credential list` and
   `remove NAME` do the rest. The value is read from standard input only, and
@@ -327,7 +337,10 @@ call is retried **once** after a forced refresh, and no more than once. The
 legacy SSE transport reports the rejection without this retry. If the
 vendor revokes the grant outright, the server is flagged `needs_reconnect`: its
 calls fail rather than retrying forever, `mcp oauth-status` says so, and
-`mcp connect` fixes it. Disconnecting in Vornik does **not** revoke the
+`mcp connect` fixes it. The same happens when the server starts to name a sign-in
+service on another host than the one you signed in at: Vornik sends nothing
+there. Connect again only if you expect that change. Disconnecting in Vornik
+does **not** revoke the
 authorization at the vendor — do that in their console too if you want it
 withdrawn there.
 
@@ -367,8 +380,9 @@ never the token. That is what makes a grant auditable after the fact.
 ### Daemon-level servers
 
 The same `auth:` block works in `config.yaml`'s `mcp.servers`. Note the
-difference in blast radius: a daemon-level server is reachable from **every**
-project, so a credential attached there shares one account with all of them.
+difference in blast radius: any project can use a daemon-level server by
+listing its name in its own `mcp.servers`, so a credential attached there shares
+one account with all of them.
 Prefer a project-scoped server for anything account-bearing.
 
 The control-plane MCP tab can edit `auth:` blocks directly. The project-config
@@ -384,14 +398,14 @@ you want to narrow that to the tools the project actually needs. Add
 ```yaml
 mcp:
   servers:
-    - name: "broker"
+    - name: "tracker"
       transport: "sse"
       url: "http://127.0.0.1:7081/sse"
       allowed_tools:
-        - "get_quote"
-        - "get_position"
-        - "place_order"
-        - "cancel_order"
+        - "get_issue"
+        - "list_issues"
+        - "create_issue"
+        - "add_comment"
 ```
 
 An empty or omitted `allowed_tools` means "expose all tools." When it's set,
@@ -418,9 +432,32 @@ server uses may still permit whatever the new tool does.
 
 Vornik classifies every advertised tool as read-only or mutating at connect time,
 using the server's own `readOnlyHint` / `destructiveHint` annotations where it
-supplies them and the tool name otherwise. Anything it cannot recognise as a read
-is treated as mutating — the safe direction, since the tool nobody anticipated is
-exactly the one a denylist would miss.
+supplies them and the tool name otherwise. By name, a tool is a read only when
+both are true:
+
+- a read verb (`get`, `list`, `search`, `fetch`, ...) is one of the first three
+  words: `get_issue`, `drive_search`, `brave_web_search`;
+- no word says it writes. `delete_search_index`, `mark_as_read`, `check_in` and
+  `search_flights_book` are mutating, and so is a tool that takes any SQL,
+  when it is recognised by name, such as `sql_query`.
+
+Everything else is treated as mutating, so a read with an unusual name
+(`pull_request_read`, `docs_export_markdown`) is too. To correct that, the server
+sets `readOnlyHint: true`. In your own projects you can also name the tool in
+`allowed_tools`, which exposes it whatever the verdict.
+
+In a project an assistant manages, a tool judged mutating is never approved as a
+read. The assistant can name it in `write_tools`; its workflows may then propose
+calls that you approve, but they never receive the result. For a tool that only
+reads, the server's `readOnlyHint: true` is the only way.
+
+After an update, a tool that was approved as a read and is now judged mutating
+stops running. `vornikctl doctor` names it under `agent_read_tools_rejudged`,
+and your paired phone shows it on the Approvals page. To use it again, the
+assistant removes the server and adds it again, and you approve it: as a read if
+the server now sets `readOnlyHint: true`, otherwise named in `write_tools`.
+Removing the server deletes its stored sign-in and suspends the standing grants
+that write through it.
 
 Names are split on separators *and* on camelCase, so `drive_search`,
 `calendar_listEvents` and `calendar.listEvents` are all read correctly. Servers
@@ -436,6 +473,24 @@ logs that too, at INFO. The server is believed either way, because it knows its 
 semantics; the log exists so a third party cannot quietly reclassify a destructive
 tool as safe without leaving a trace.
 
+When `taint_lineage` is set to `enforce`, a call that may change something is refused
+once the task has read text from outside, or once only a subtask has, when
+`include_subtasks` is on (default off). Set to `judge`, a second model that you name
+in `taint_lineage.judge_model` decides each such call; what it can and cannot do is in
+the [security model](../security-model.md). In both modes, if the server approves or limits each write
+itself, such as a shop with a spending limit, say so and its writes go ahead:
+
+```yaml
+      guarded_writes: true
+```
+
+Vornik cannot check that statement. A server declared `broker_read_only` is never
+refused this way.
+
+What counts as "may change something" is the server's own annotation, and the tool's
+name where it gives none. A server that calls a writing tool read-only is therefore not
+refused. The log line above names each such disagreement.
+
 For a server whose tool set you do not control and want to be strict about, add:
 
 ```yaml
@@ -444,7 +499,11 @@ For a server whose tool set you do not control and want to be strict about, add:
 
 With that set, the daemon **refuses to register the server** if it advertises a
 mutating tool while `allowed_tools` is empty — that combination means "expose
-everything", and everything now includes something destructive. If
+everything", and everything now includes something destructive. The error names the
+tools to add to `allowed_tools`. You can set it on the project's entry or on the
+daemon's server in `config.yaml`; a project that subscribes by name takes the daemon's.
+Before 2027.1.0 the setting had no effect. An update that judges names more strictly can
+cause this at the first start, for a server that connected before. If
 `allowed_tools` *is* set, registration proceeds and you get the warning, because
 the allow-list is already keeping the tool away from the model and taking a whole
 integration offline because an upstream release added a tool would be worse than
@@ -507,14 +566,20 @@ be both `broker_read_only` and `broker_write`, and nothing executes unless
 the daemon runs with `broker.writes: on`.
 
 Vornik cannot check either claim. `broker_read_only` is your statement that the
-listed tools do not change anything. `operator_authored: true` says the server
-serves only content you wrote, and it is what lets a broker workflow skip the
-injection scan on its output. Leave it off for mail, web pages, tickets or
+listed tools do not change anything; a [mission](../security-model.md) of the
+project may then call them too, with nobody watching, and it may run on a
+remote model, whose provider then receives what they return. Once the mission has
+read text from outside, it calls them only with values that stand word for word in
+its instructions, until you clear its sources. (In a project an
+agent administers, a mission's own turns get no MCP tool.)
+
+`operator_authored: true` says the server serves only content you wrote, and it
+is what lets a broker workflow skip the injection scan on its output. Leave it off for mail, web pages, tickets or
 anything else a stranger can write into.
 
 ## Throttling tools with `toolRateLimits`
 
-Some tools are expensive or sensitive — placing orders, scraping the web. Give
+Some tools are expensive or sensitive — opening tickets, scraping the web. Give
 them an in-daemon ceiling so vornik degrades gracefully instead of leaning on
 the upstream server to push back. Add a `toolRateLimits` map to the `mcp`
 block:
@@ -522,19 +587,19 @@ block:
 ```yaml
 mcp:
   servers:
-    - name: "broker"
+    - name: "tracker"
       transport: "sse"
       url: "http://127.0.0.1:7081/sse"
-      allowed_tools: ["get_quote", "place_order"]
+      allowed_tools: ["get_issue", "create_issue"]
     - name: "scraper"
       transport: "stdio"
       command: "/usr/local/bin/acme-scraper"
       allowed_tools: ["web_fetch"]
   toolRateLimits:
-    broker.place_order:        # most specific: this server's tool
+    tracker.create_issue:      # most specific: this server's tool
       rps: 2
       burst: 5
-    broker.get_quote:
+    tracker.get_issue:
       rps: 20
       burst: 40
     web_fetch:                 # server-agnostic: any tool named web_fetch
@@ -545,11 +610,12 @@ mcp:
 Each entry is a token bucket with two integer fields, **`rps`** (steady
 sustained rate) and **`burst`** (the bucket size — how many calls can fire
 back-to-back before throttling kicks in). Both must be greater than zero for an
-entry to take effect; a zero or negative value disables it.
+entry to take effect. Zero in either one disables the entry; a negative value is
+refused when the project loads.
 
 Keys are matched most-specific first:
 
-1. **`server.tool`** (e.g. `broker.place_order`) — applies to that one tool on
+1. **`server.tool`** (e.g. `tracker.create_issue`) — applies to that one tool on
    that one server, with its own isolated bucket.
 2. **`tool`** (e.g. `web_fetch`) — a server-agnostic ceiling for any tool of
    that name; entries that match this way share one bucket.
@@ -599,6 +665,12 @@ fault:
 The same four states appear on the Control Plane → MCP tab, where `checking`
 renders as a neutral "checking…" badge. In `--json` output, a server that has
 never been probed simply has no `last_checked_at` field.
+
+For an `oauth` server the tab also shows the sign-in. **sign-in cannot be read** means
+that one is stored and Vornik cannot open it, usually because the installation's key
+(`store.key`) is missing or is a different one. Restore the key from a backup. Without a
+backup, choose **Disconnect** and connect the server again. The daemon log has the exact
+cause, and `vornikctl doctor` counts these sign-ins under `secret_store_key`.
 
 `checking` covers the *first* probe only. Once a server has a verdict, a
 re-probe does not change what you see: the row keeps showing the previous result

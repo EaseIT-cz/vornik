@@ -214,7 +214,7 @@ func TestDevice1024_AnEnterpriseMemberSignsADeviceIn(t *testing.T) {
 	device, user := startDevice(e, client)
 	b := e.browser()
 	b.cookies[authsession.SessionCookieName] = "tok-alice"
-	b.cookies[authsession.CSRFCookieName] = "csrf-alice-0123456789"
+	b.cookies[authsession.CSRFCookieName] = authsession.CSRFToken("tok-alice")
 	_, flow := enterCode(b, user)
 	page := b.get(oauthConsentPath + "?flow=" + flow).Body.String()
 	if !strings.Contains(page, user) || !strings.Contains(page, "Member alice") {

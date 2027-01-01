@@ -524,10 +524,12 @@ func (s *Service) Digest(ctx context.Context) error {
 	}
 	totals := map[string]int{}
 	var order []string
+	var errs []error
 	for _, g := range due {
 		n, ok, err := s.cfg.Grants.AdvanceDigest(ctx, g.ID, g.DigestThrough, now)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("digest advance for grant %s: %w", g.ID, err))
+			continue
 		}
 		if !ok || n == 0 {
 			continue
@@ -542,7 +544,7 @@ func (s *Service) Digest(ctx context.Context) error {
 			s.cfg.Notify(ctx, ns, totals[ns])
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // RefreshGauges replaces the live and paused gauges.

@@ -15,9 +15,11 @@ package api
 // `Sec-Fetch-Site: same-site`, which is TRUE FOR A SIBLING SUBDOMAIN: a daemon
 // on `vornik.example.com` and an XSS on `blog.example.com` are same-site and
 // different origins, so the ladder passes a request the victim never made. The
-// double-submit token closes that, because the attacking origin cannot READ
-// the `vornik_csrf` cookie — it is host-only, set without a Domain attribute,
-// so it is not visible to a sibling host at all.
+// token closes that, because it is derived from the HttpOnly session token
+// (authsession.CSRFToken), which the attacking origin can neither read nor
+// compute. The readable `vornik_csrf` cookie only brings the token to the
+// console's scripts; the check does not trust it, because a sibling subdomain
+// can WRITE a cookie of that name (GitHub #1707, design §6.4).
 //
 // It adds nothing against a cross-SITE attacker; the ladder already refuses
 // those. Stated so nobody later "simplifies" one into the other.
@@ -38,6 +40,7 @@ import (
 	"net/url"
 	"strings"
 
+	"vornik.io/vornik/internal/approval"
 	"vornik.io/vornik/internal/authsession"
 )
 
@@ -58,7 +61,7 @@ type csrfVerdict int
 
 const (
 	csrfOK       csrfVerdict = iota // token matched, or check not applicable
-	csrfMissing                     // cookie present, no header and no first-field token
+	csrfMissing                     // no header and no first-field token
 	csrfMismatch                    // a token was sent and did not match
 )
 
@@ -78,11 +81,16 @@ const (
 // then the ladder, for requests carrying Basic credentials or a session
 // cookie; then, only for a session-cookie request the ladder passed, the
 // double-submit token. A ladder refusal therefore never reads the body.
+// Basic credentials have no token of their own, and a page on a sibling
+// subdomain can plant a session cookie, so for them same-site is not enough
+// (GitHub #1767).
 func csrfGateCause(r *http.Request, isBasic, hasSessionCookie bool) csrfCause {
 	switch {
 	case isGitSmartHTTP(r):
 		return csrfCauseNone
 	case (isBasic || hasSessionCookie) && !isCSRFSafe(r):
+		return csrfCauseNoSameOrigin
+	case isBasic && mutates(r) && !approval.SameOriginStrict(r):
 		return csrfCauseNoSameOrigin
 	case hasSessionCookie:
 		switch csrfDoubleSubmitCheck(r) {
@@ -106,8 +114,8 @@ func csrfBlockedMessage(cause csrfCause, isBasic, hasSessionCookie bool) string 
 		return "CSRF token missing: this browser session must send the " + authsession.CSRFHeaderName +
 			" header (or a " + csrfTokenFieldName + " first form field) on mutating requests; reload the page"
 	case csrfCauseTokenMismatch:
-		return "CSRF token did not match this session's " + authsession.CSRFCookieName +
-			" cookie; the session may have been re-issued in another tab — reload the page"
+		return "CSRF token did not match this session; " +
+			"the session may have been re-issued in another tab — reload the page"
 	}
 	via := "Basic Auth"
 	switch {
@@ -116,8 +124,8 @@ func csrfBlockedMessage(cause csrfCause, isBasic, hasSessionCookie bool) string 
 	case hasSessionCookie:
 		via = "a session cookie"
 	}
-	return "cross-site mutating request refused: it was authenticated by " + via +
-		" but carried no same-origin signal (Sec-Fetch-Site, or an Origin matching the host); " +
+	return "mutating request refused: it was authenticated by " + via +
+		" but does not come from this console's own address (Sec-Fetch-Site same-origin, or an Origin matching the host); " +
 		"use Authorization: Bearer for programmatic clients, or open the UI in the same origin"
 }
 
@@ -128,15 +136,54 @@ func csrfDoubleSubmitOK(r *http.Request) bool {
 	return csrfDoubleSubmitCheck(r) == csrfOK
 }
 
-// csrfDoubleSubmitCheck validates the double-submit token.
-//
-// ABSENT COOKIE MEANS SKIP, and that is a deliberate compatibility seam rather
-// than a hole an attacker can open. The attacker does not choose which cookies
-// the victim's browser sends: if the victim holds a `vornik_csrf` cookie it is
-// attached, and the attacker must then produce a matching token they cannot
-// read. A victim with NO such cookie is one whose session predates this
-// mechanism, and they are protected by the ladder exactly as they were before.
-// Those sessions age out with their lifetime.
+// csrfExpectedToken is the token a mutating request must send: the one derived
+// from its session cookie. Without a session cookie (the companion OAuth pages
+// of a visitor who is not signed in) it is the vornik_csrf cookie's value, ""
+// when there is none.
+func csrfExpectedToken(r *http.Request) string {
+	if c, err := r.Cookie(authsession.SessionCookieName); err == nil {
+		return authsession.CSRFToken(c.Value)
+	}
+	if c, err := r.Cookie(authsession.CSRFCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// refreshCSRFCookie gives a browser that holds a session cookie the token of
+// that session when it does not have it: a session signed in before #1707
+// holds a random one, an older one holds none. It runs on page loads and on
+// the CSRF refusal, so an upgrade costs an open page at most one refused
+// click. It tells nobody anything: the answer goes to the holder of the
+// session cookie. No MaxAge: the next page load sets it again.
+func refreshCSRFCookie(w http.ResponseWriter, r *http.Request) {
+	session, err := r.Cookie(authsession.SessionCookieName)
+	if err != nil || session.Value == "" {
+		return
+	}
+	want := authsession.CSRFToken(session.Value)
+	for _, c := range r.CookiesNamed(authsession.CSRFCookieName) {
+		if c.Value == want {
+			return
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: authsession.CSRFCookieName, Value: want, Path: "/",
+		HttpOnly: false, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// isPageLoad reports a browser's page load. Static files are left out: a
+// shared cache may keep them, and a cookie must not be kept with them.
+func isPageLoad(r *http.Request) bool {
+	return r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/ui/static/") &&
+		strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// csrfDoubleSubmitCheck validates the token of a mutating request against
+// csrfExpectedToken. Nothing expected means nothing can match: it refuses. An
+// absent or empty vornik_csrf cookie used to skip the check, and a sibling
+// subdomain can plant an empty one (GitHub #1707).
 //
 // THE HEADER WINS. A present header is the caller's statement of the token;
 // a wrong one is a mismatch and does NOT fall through to the body. Only when
@@ -148,21 +195,18 @@ func csrfDoubleSubmitCheck(r *http.Request) csrfVerdict {
 		return csrfOK
 	}
 
-	cookie, err := r.Cookie(authsession.CSRFCookieName)
-	if err != nil || cookie.Value == "" {
-		return csrfOK
-	}
+	want := csrfExpectedToken(r)
 	sent := r.Header.Get(authsession.CSRFHeaderName)
 	if sent == "" {
 		sent = peekFormCSRFToken(r)
 	}
-	if sent == "" {
+	if sent == "" || want == "" {
 		return csrfMissing
 	}
 	// Constant-time: the comparison is against a secret the caller is trying
 	// to guess, and a length-or-prefix leak is the kind of thing that is
 	// free to avoid and awkward to explain afterwards.
-	if subtle.ConstantTimeCompare([]byte(sent), []byte(cookie.Value)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(sent), []byte(want)) != 1 {
 		return csrfMismatch
 	}
 	return csrfOK

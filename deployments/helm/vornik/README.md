@@ -12,17 +12,17 @@ Deploys the vornik daemon plus a pgvector-enabled Postgres as a self-contained u
 | `Service/<release>-postgres` | ClusterIP :5432 | internal DB service |
 | `Secret/<release>` | Opaque | DB pw + LLM keys + tokens (unless `secrets.existingSecret` set) |
 | `ConfigMap/<release>-config` | | rendered `config.yaml` |
-| `ConfigMap/<release>-{projects,swarms,workflows}` | optional | registry YAMLs (skipped if empty) |
+| `ConfigMap/<release>-{projects,swarms,workflows}` | required | the project files, see [Registry configs](#registry-configs-projects--swarms--workflows) |
 | `ConfigMap/<release>-pricing` | optional | pricing.yaml override |
 | `ServiceAccount/<release>` | created | dedicated audit identity |
 | `Ingress/<release>` | disabled by default | UI exposure |
 
 ## Prerequisites
 
-- Kubernetes 1.24+ (tested on RKE2).
+- Kubernetes 1.24+. Installed and used on 1.37 (kind) before the 2027.1.0 release; RKE2 itself was not tested.
 - A default StorageClass, or set one via `persistence.storageClass`.
 - The `vornik` daemon image and the `vornik-agent` image pushed to a registry reachable from every node. See [Building images](#building-images).
-- If `runtimeMode: privileged` (default): namespace not bound by `pod-security.kubernetes.io/enforce: restricted`. The chart needs `privileged` (or at minimum `baseline`) PSA level.
+- A namespace labelled `pod-security.kubernetes.io/enforce: privileged`, when the cluster enforces Pod Security: the daemon runs Podman in its pod.
 
 ## Quick start
 
@@ -36,10 +36,16 @@ helm install vornik deployments/helm/vornik \
   --namespace vornik --create-namespace \
   --set image.repository=your.registry.example.com/vornik \
   --set agentImage.repository=your.registry.example.com/vornik-agent \
-  --set secrets.dbPassword="$(openssl rand -base64 24)" \
+  --set secrets.dbPassword="$(openssl rand -hex 24)" \
+  --set-string secrets.apiKeys='["'"$(openssl rand -hex 32)"'"]' \
   --set secrets.chatApiKey="$YOUR_LLM_KEY" \
   --set chat.endpoint=https://api.anthropic.com \
-  --set chat.model=claude-opus-4-7
+  --set chat.model=claude-opus-4-7 \
+  --set-file registry.projects.dev-project=configs/projects/dev-project.yaml \
+  --set-file registry.swarms.dev-swarm=configs/swarms/dev-swarm.md \
+  --set-file registry.workflows.adaptive=configs/workflows/adaptive.md \
+  --set-file registry.workflows.dev-pipeline=configs/workflows/dev-pipeline.md \
+  --set-file registry.workflows.simple-workflow=configs/workflows/simple-workflow.md
 
 # 3. Verify
 kubectl -n vornik rollout status statefulset/vornik
@@ -53,6 +59,8 @@ From the repo root:
 
 ```bash
 # vornik daemon
+# A cluster needs the Enterprise daemon: set the build argument EDITION to enterprise, and
+# accept its licence with --set eula.acceptedHash=<hash> (vornik --version prints it).
 podman build -f deployments/docker/Dockerfile -t <registry>/vornik:<version> .
 podman push <registry>/vornik:<version>
 
@@ -63,17 +71,11 @@ podman push <registry>/vornik-agent:<version>
 
 The chart's `image.tag` defaults to `Chart.AppVersion`. Pass `--set image.tag=<version>` if your pushed tag differs.
 
-## Runtime mode: privileged vs host-socket
+## Agents run inside the pod
 
-vornik spawns agent containers by shelling out to `podman`. It has no Kubernetes-native runtime — the pod must contain or reach a usable podman.
+vornik starts agent containers with `podman`; it has no Kubernetes-native runtime. The pod of the single-node install, or the worker pod of a cluster, runs with `privileged: true` and uses the Podman in its own image. The agents' containers live in an `emptyDir` at `/var/lib/containers` and go with the pod. The namespace must permit privileged pods.
 
-- **`runtimeMode: privileged`** *(default)*
-  The vornik container runs `privileged: true` and ships its own podman binary (installed into the image). Container storage lives in an `emptyDir` at `/var/lib/containers` so warm containers are cleaned up with the pod.
-  Works on any node. Requires a namespace that permits privileged pods.
-
-- **`runtimeMode: host-socket`**
-  The pod is non-privileged but mounts `/run/podman/podman.sock` from the node via hostPath, and `CONTAINER_HOST` is set so the bundled podman CLI talks to the node's podman service.
-  Better privilege posture — but ties pods to specific nodes (use `nodeSelector` or a DaemonSet shape). The target nodes must have `podman.service` running and the socket world-readable (or SELinux policies aligned).
+The mode `runtimeMode: host-socket` was removed in 2027.1.0. The node's Podman looks for a task's files on the node, where they are not, so no agent could start.
 
 ## Database
 
@@ -134,53 +136,46 @@ Default: the chart creates one Secret with every sensitive field. For production
 | `agentLLMApiKey` | no | falls back to `chatApiKey` |
 | `embeddingApiKey` | no | falls back to `chatApiKey` |
 | `telegramBotToken` | only if `telegram.enabled` | |
-| `apiKeys` | if `api.authEnabled` | JSON array, e.g. `["k1","k2"]` |
+| `apiKeys` | if `api.authEnabled` (the default) | JSON list, e.g. `["k1","k2"]`; administrator keys, at least 24 characters each. Make keys for one project with `vornikctl key`. |
 
 ## Registry configs (projects / swarms / workflows)
 
-Two ways to supply them:
+The daemon does not start without at least one project, its swarm and its workflows, so the chart refuses to install without them. Two ways to supply them:
 
-1. **Inline via values** — small deployments:
-   ```yaml
-   registry:
-     projects:
-       dev: |
-         id: dev
-         swarm: dev-swarm
-         workflow: adaptive
-     swarms:
-       dev-swarm: |
-         id: dev-swarm
-         roles:
-           - name: analyst
-             model: claude-sonnet-4-6
-     workflows:
-       adaptive: |
-         workflowId: adaptive
-         entrypoint: plan
-         steps: {}
+1. **From files, into the release** (up to about 1 MB in all):
+   ```bash
+   helm upgrade --install … \
+     --set-file registry.projects.dev-project=configs/projects/dev-project.yaml \
+     --set-file registry.swarms.dev-swarm=configs/swarms/dev-swarm.md \
+     --set-file registry.workflows.adaptive=configs/workflows/adaptive.md \
+     --set-file registry.workflows.dev-pipeline=configs/workflows/dev-pipeline.md \
+     --set-file registry.workflows.simple-workflow=configs/workflows/simple-workflow.md
    ```
+   In a values file, the same keys hold the whole file as a text block.
 
-2. **External ConfigMaps** — larger deployments managed via GitOps:
+2. **External ConfigMaps**, for larger deployments managed via GitOps:
    ```yaml
    registry:
      existingProjectsConfigMap: vornik-projects
      existingSwarmsConfigMap: vornik-swarms
      existingWorkflowsConfigMap: vornik-workflows
    ```
-   Each ConfigMap's keys must be `<name>.yaml` filenames; they mount directly under `/etc/vornik/configs/<subdir>/`.
+   Their keys are the file names: `<name>.yaml` for a project, `<name>.md` for a swarm or a workflow. Files with another ending are not read.
+
+The files are read-only in the pods, so the console cannot change them. A running pod takes a changed ConfigMap over by itself.
 
 ## Chat provider
 
-The daemon's `chat.Provider` interface is pluggable. Seven concrete providers ship today:
+The daemon's `chat.Provider` interface is pluggable. These ship today:
 
 - **HTTP** (`chat.provider: http`) — default. OpenAI-compatible endpoint; needs `endpoint` + `api_key` + `model`.
 - **Claude subscription** (`chat.provider: claude-subscription` or as a router sub-provider) — talks to `api.anthropic.com/v1/messages` directly with the OAuth tokens written by `claude login`. No subprocess, native `tool_use` blocks, per-delta streaming.
+- **Anthropic API key** (router sub-provider `anthropic`) — talks to Anthropic's native Messages API with `chat.router.anthropic.{api_key, model}`. Prompt caching works here, not with the same key on the HTTP provider.
 - **Codex subscription** (router sub-provider `codex-subscription`) — talks to the ChatGPT Codex Responses API with tokens from `codex login`. No subprocess, only the tools we declare are visible to the model.
 - **Vertex AI** (router sub-provider `vertex`) — talks to Google Vertex AI's OpenAI-compat endpoint with an API key (no GCP OAuth). Requires `chat.router.vertex.{api_key, project_id, location, model}`. Default routes pick this up for `gemini-*` and `google/*` model prefixes.
 - **Claude CLI** (`chat.provider: claude-cli`) — deprecated; shells out to the `claude` binary. Prefer `claude-subscription`.
 - **Codex CLI** (`chat.provider: codex-cli`) — deprecated; shells out to `codex exec`. Prefer `codex-subscription`.
-- **Router** (`chat.provider: router`) — composes multiple providers and dispatches each request to the one whose model prefix matches. Default routes map `claude-*` → claude-subscription, `gpt-*` / `o3-` / `o4-` / `codex` → codex-subscription, `gemini-` / `google/` → vertex, falling back to the CLI variants (or the router's default) when the preferred provider isn't enabled.
+- **Router** (`chat.provider: router`) — composes multiple providers and dispatches each request to the one whose model prefix matches. Default routes map `claude-*` → claude-subscription (then the Claude CLI, then `anthropic`), `gpt-*` / `o3-` / `o4-` / `codex` → codex-subscription, `gemini-` / `google/` → vertex, falling back to the CLI variants (or the router's default) when the preferred provider isn't enabled.
 
 The stock chart is primarily targeted at HTTP deployments — bundling authenticated Claude / Codex / GCP credentials into the pod is operator-specific (derive an image, project `~/.claude/.credentials.json` or `~/.codex/auth.json` via a secret volume, set `CLAUDE_CODE_OAUTH_TOKEN` for the claude-subscription provider, or pass the Vertex API key via a Kubernetes secret mounted into the daemon's env and referenced from `extraConfig.chat.router.vertex.api_key`). The Router provider pays off most when agents pick per-role models freely and you want each `claude-*`, `gpt-5*`, or `gemini-*` request to reach its respective backend without re-routing in swarm YAMLs.
 
@@ -211,8 +206,9 @@ Migrations run automatically on the new pod's startup. The `startupProbe` gives 
 # daemon logs
 kubectl -n vornik logs -f statefulset/vornik
 
-# force the daemon to re-read config files
-kubectl -n vornik exec -it vornik-0 -- vornikctl reload
+# make the daemon re-read its config files (VORNIK_API_KEY: one of secrets.apiKeys)
+kubectl -n vornik port-forward svc/vornik 8080:8080 &
+VORNIK_API_URL=http://localhost:8080 vornikctl config reload
 
 # verify pgvector extension
 kubectl -n vornik exec -it vornik-postgres-0 -- psql -U vornik -d vornik -c '\dx vector'
@@ -222,6 +218,6 @@ Common issues:
 
 - **Agents fail with "failed to start container"** — the agent image isn't reachable from inside the vornik pod. In `privileged` mode the bundled podman pulls on demand; check registry auth and that the `agentImage.repository` points at your pushed tag.
 - **First-boot stuck in startupProbe** — DB migration is taking longer than 5 minutes, or pgvector extension creation failed. Check `kubectl logs` for `migrations` and `CREATE EXTENSION vector`.
-- **Privileged pods rejected** — your namespace enforces restricted PSA. Either switch to `runtimeMode: host-socket` (and accept node coupling) or label the namespace permissive.
+- **Privileged pods rejected** — your namespace enforces restricted PSA. Label the namespace permissive: agents need it.
 
 The in-pod CLI has no admin API key configured by the chart. Run `vornikctl doctor` from an operator host configured with an admin-class key, or use the pod logs and Kubernetes probes for deployment checks.

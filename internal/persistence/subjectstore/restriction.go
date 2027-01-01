@@ -24,7 +24,7 @@ func (r *Repository) CreateRestriction(ctx context.Context, res datasubject.Rest
 	if !res.Active() {
 		return errors.New("subjectstore: CreateRestriction records an active restriction; lift it with SaveRestrictionLift")
 	}
-	return r.withSubject(ctx, res.SubjectID, func(tx *sql.Tx) error {
+	return r.flushed(ctx, r.withSubject(ctx, res.SubjectID, func(tx *sql.Tx) error {
 		var one int
 		err := tx.QueryRowContext(ctx,
 			`SELECT 1 FROM data_subject_requests WHERE id = $1 AND subject_id = $2`,
@@ -45,8 +45,19 @@ func (r *Repository) CreateRestriction(ctx context.Context, res datasubject.Rest
 		if err = r.d.mapErr(err); errors.Is(err, persistence.ErrDuplicateKey) {
 			return datasubject.ErrRestrictionActive
 		}
-		return err
-	})
+		if err != nil {
+			return err
+		}
+		// A message or turn whose transaction is still open saw no restriction and is
+		// not in the scan yet: wait for it. A later one waits for this
+		// transaction and then sees the restriction. SQLite has one writer.
+		if r.d.RowLocks {
+			if _, err := tx.ExecContext(ctx, `LOCK TABLE task_messages, chat_audit_log IN SHARE MODE`); err != nil {
+				return fmt.Errorf("subjectstore: wait for messages and turns being written: %w", r.d.mapErr(err))
+			}
+		}
+		return r.linkAuthored(ctx, tx, res.SubjectID, writtenRow{})
+	}))
 }
 
 // ActiveRestriction returns the subject's restriction in force, or

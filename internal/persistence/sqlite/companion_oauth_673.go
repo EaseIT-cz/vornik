@@ -147,7 +147,7 @@ func (r *CompanionOAuthRepository) ConsumeOAuthCode(ctx context.Context, codeHas
 	if won != 1 {
 		return &c, persistence.ErrOAuthConsumed
 	}
-	return &c, nil
+	return &c, flushCommits(ctx, r.db)
 }
 
 const oauthTokenCols = `t.id, t.token_hash, t.kind, t.client_id, t.key_id, t.user_id, t.resource, t.family_id,
@@ -181,7 +181,7 @@ func (r *CompanionOAuthRepository) ConsumeOAuthRefreshToken(ctx context.Context,
 	if won != 1 {
 		return t, persistence.ErrOAuthConsumed
 	}
-	return t, nil
+	return t, flushCommits(ctx, r.db)
 }
 
 // ActiveOAuthAccessToken implements the interface.
@@ -206,7 +206,7 @@ func (r *CompanionOAuthRepository) RevokeOAuthFamily(ctx context.Context, family
 	}
 	_, err := r.db.ExecContext(ctx, `UPDATE companion_oauth_tokens SET revoked_at = ?
 		WHERE family_id = ? AND revoked_at IS NULL`, sqliteTime(now), familyID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // OAuthFamilyRevoked implements the interface.
@@ -220,7 +220,7 @@ func (r *CompanionOAuthRepository) OAuthFamilyRevoked(ctx context.Context, famil
 func (r *CompanionOAuthRepository) RevokeOAuthForKey(ctx context.Context, keyID string, now time.Time) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE companion_oauth_tokens SET revoked_at = ?
 		WHERE key_id = ? AND revoked_at IS NULL`, sqliteTime(now), keyID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // RevokeOAuthClientForKey implements the interface.
@@ -239,7 +239,7 @@ func (r *CompanionOAuthRepository) RevokeOAuthClientForKey(ctx context.Context, 
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	return n > 0, flushed(ctx, r.db, err)
 }
 
 // OAuthGrantsForKey implements the interface.

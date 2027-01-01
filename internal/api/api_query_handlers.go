@@ -21,6 +21,7 @@ import (
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/taintlineage"
+	"vornik.io/vornik/internal/writejudge"
 )
 
 // Agent-facing third-party API endpoints (design
@@ -287,15 +288,7 @@ func (s *Server) resolveTaskRole(ctx context.Context, taskID string) string {
 	if defaultWorkflow != nil {
 		defaultID = defaultWorkflow.ID
 	}
-	workflow, reason := workflowForGate(s.projectRegistry, exec, defaultID)
-	if reason != mcpGapNone {
-		return ""
-	}
-	step, ok := workflow.Steps[*exec.CurrentStepID]
-	if !ok {
-		return ""
-	}
-	return step.Role
+	return ExecutionStepRole(s.projectRegistry, exec, defaultID)
 }
 
 // agentAPIAllowlist returns the per-project api_providers resolver injected
@@ -474,7 +467,7 @@ type AgentQueryResponse struct {
 // endpoint, design §2), gateway-configured, the once-per-project
 // empty-allowlist warning, and task/role/execution resolution. On any
 // failure it writes the HTTP error and returns ok=false.
-func (s *Server) agentAPIPreflight(w http.ResponseWriter, r *http.Request) (string, agentAPIContext, bool) {
+func (s *Server) agentAPIPreflight(w http.ResponseWriter, r *http.Request, tool string) (string, agentAPIContext, bool) {
 	projectID := extractProjectID(r)
 	if projectID == "" {
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "projectId is required")
@@ -495,11 +488,13 @@ func (s *Server) agentAPIPreflight(w http.ResponseWriter, r *http.Request) (stri
 		respondError(w, http.StatusForbidden, "FORBIDDEN", bindErr)
 		return "", agentAPIContext{}, false
 	}
-	// An agent project's REST calls pass the fail-closed agent tool gate
-	// (plan P4.5): the task's role must hold query_api, and the project must
-	// have a live approved API. This route is not CallMCPTool, so the gate
-	// there never saw it.
-	if reason, agent := s.agentToolRefusal(r.Context(), projectID, actx.taskID, agentadmin.QueryAPITool); agent && reason != "" {
+	// The role and the project must both allow the tool (GitHub #1715). In an
+	// agent project the project must also have a live approved API (plan P4.5),
+	// and both routes answer to query_api.
+	if _, agent := agentns.FromID(projectID); agent {
+		tool = agentadmin.QueryAPITool
+	}
+	if reason := s.agentBuiltinRefusal(r, projectID, tool); reason != "" {
 		respondError(w, http.StatusForbidden, "FORBIDDEN", reason)
 		return "", agentAPIContext{}, false
 	}
@@ -555,7 +550,7 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "only POST is supported")
 		return
 	}
-	projectID, actx, ok := s.agentAPIPreflight(w, r)
+	projectID, actx, ok := s.agentAPIPreflight(w, r, agentQueryToolName)
 	if !ok {
 		return
 	}
@@ -563,6 +558,14 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+
+	auditJSON, _ := json.Marshal(audit)
+	input, observed := string(auditJSON), false
+	defer func() {
+		if !observed {
+			s.observeRefusal(r.Context(), projectID, actx.taskID, agentQueryToolName, input)
+		}
+	}()
 
 	if reason, ok := s.reserveAgentBudget(r, actx); !ok {
 		audit.Status = agentAPIStatusBudgetExceeded
@@ -603,7 +606,10 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 		audit.WalkOutcome = res.walkOutcome
 		audit.RootTaskID = res.rootTaskID
 		audit.CreationSource = res.creationSource
-
+	}
+	// A write agent_writes does not permit is refused by the service below, for
+	// that reason: nothing is asked about its sources or its text (#1495).
+	if isWrite && res.permit {
 		// Taint-lineage gate (taint-lineage-tracking §4.4): after the WHO gate
 		// (resolveAgentWrite) permits, also consult WHAT informed the write. In
 		// enforce mode a tainted (or Unknown, or incomplete-walk) lineage
@@ -612,11 +618,25 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 		// off is a no-op.
 		taint := s.resolveTaintReview(r.Context(), projectID, actx.taskID)
 		switch taint.mode {
+		case taintlineage.ModeJudge:
+			if !taint.requiresReview {
+				s.recordTaintWrite(taint.mode, "query_api", "permitted")
+				break
+			}
+			action, _ := json.MarshalIndent(map[string]any{"provider": req.Provider, "method": method, "path": req.Path, "query": req.Query, "body": req.Body}, "", " ")
+			if refusal := s.judgeWrite(r.Context(), writejudge.Action{ProjectID: projectID, TaskID: actx.taskID, ExecutionID: actx.executionID,
+				Surface: "query_api", Text: string(action)}); refusal != "" {
+				audit.Status = agentAPIStatusRefused
+				s.recordAgentWrite(res, false)
+				s.writeAgentAPIAudit(r.Context(), projectID, actx, audit)
+				respondJSON(w, http.StatusOK, AgentQueryResponse{Refusal: refusal})
+				return
+			}
 		case taintlineage.ModeEnforce:
 			if taint.requiresReview {
 				audit.Status = agentAPIStatusRefused
 				s.recordAgentWrite(res, false)
-				s.recordTaintWrite(taint.mode, "refused")
+				s.recordTaintWrite(taint.mode, "query_api", "refused")
 				s.writeAgentAPIAudit(r.Context(), projectID, actx, audit)
 				respondJSON(w, http.StatusOK, AgentQueryResponse{
 					Refusal: "This write was refused: it was derived from untrusted content and this project enforces taint-lineage review. An operator must review the untrusted sources before this API write can proceed.",
@@ -624,13 +644,13 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// Allowed under enforce (untainted / matching latch) → permitted (M6).
-			s.recordTaintWrite(taint.mode, "permitted")
+			s.recordTaintWrite(taint.mode, "query_api", "permitted")
 		case taintlineage.ModeAdvisory:
 			if taint.tainted {
-				s.recordTaintWrite(taint.mode, "flagged")
+				s.recordTaintWrite(taint.mode, "query_api", "flagged")
 			} else {
 				// Allowed + untainted → permitted, the §14 calibration denominator (M6).
-				s.recordTaintWrite(taint.mode, "permitted")
+				s.recordTaintWrite(taint.mode, "query_api", "permitted")
 			}
 		}
 
@@ -666,6 +686,15 @@ func (s *Server) AgentQueryAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if isWrite {
 		s.recordAgentWrite(res, true)
+	}
+	// In enforce the answer of a write is not a source: one write would stop
+	// the next. The judge is shown it instead (design 18.3).
+	observe := !isWrite || s.effectiveTaintMode(projectID) == taintlineage.ModeJudge
+	observed = true
+	if observe && !s.observeSource(r.Context(), projectID, actx.taskID, agentQueryToolName, input, outsideAnswer{text: outcome.Body}) {
+		s.writeAgentAPIAudit(r.Context(), projectID, actx, audit)
+		respondJSON(w, http.StatusOK, AgentQueryResponse{Refusal: sourceNotStored})
+		return
 	}
 
 	// Redaction (agent has no dispatcher output_guard pass; design §2) then
@@ -768,7 +797,7 @@ func (s *Server) AgentListAPIProviders(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "only GET is supported")
 		return
 	}
-	projectID, actx, ok := s.agentAPIPreflight(w, r)
+	projectID, actx, ok := s.agentAPIPreflight(w, r, agentListToolName)
 	if !ok {
 		return
 	}

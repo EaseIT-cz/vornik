@@ -98,7 +98,7 @@ func (s *Server) SetupDispatcherCommit(w http.ResponseWriter, r *http.Request) {
 		ProjectID string `json:"project_id"`
 	}
 	limitJSONBody(w, r)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit)).Decode(&body); err != nil {
 		respondError(w, http.StatusBadRequest, "BAD_BODY", "invalid JSON body")
 		return
 	}
@@ -116,17 +116,10 @@ func (s *Server) SetupDispatcherCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := writeDispatcherProjectConfig(r.Context(), s.setupConfigPath, projectID); err != nil {
-		if respondNotConfigWriter(w, err) {
-			return
-		}
-		var pe *configPatchError
-		if errors.As(err, &pe) {
-			respondError(w, http.StatusInternalServerError, pe.Code, pe.Msg)
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "CONFIG_PATCH", err.Error())
+		respondSetupWriteError(w, err)
 		return
 	}
+	s.setupSaved.Store(true) // applies at the next start (GitHub #1184)
 	respondJSON(w, http.StatusOK, map[string]any{
 		"committed":        true,
 		"restart_required": true,
@@ -134,8 +127,9 @@ func (s *Server) SetupDispatcherCommit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// SetupSessionCreate handles POST /api/v1/setup/session. It creates a
-// fresh onboarding session (Step 1 of the guide) and returns its JSON.
+// SetupSessionCreate handles POST /api/v1/setup/session. It returns
+// the setup the operator has not finished, or creates an onboarding session
+// (Step 1 of the guide), as JSON.
 func (s *Server) SetupSessionCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -150,28 +144,42 @@ func (s *Server) SetupSessionCreate(w http.ResponseWriter, r *http.Request) {
 		SelectedUseCase string `json:"selected_use_case"`
 	}
 	limitJSONBody(w, r)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit)).Decode(&body); err != nil {
 		respondError(w, http.StatusBadRequest, "BAD_BODY", "invalid JSON body")
 		return
 	}
-	if strings.TrimSpace(body.SelectedUseCase) == "" {
-		body.SelectedUseCase = "generic-assistant"
-	}
-	operatorID := RequestOperatorIDOrSingleTenant(r, SingleTenantOperatorIDFromConfig(s.config))
+	body.SelectedUseCase = strings.TrimSpace(body.SelectedUseCase)
+	operatorID := SetupOwner(r, SingleTenantOperatorIDFromConfig(s.config))
 	if operatorID == "" {
 		respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "operator identity required")
 		return
 	}
-	sess := &persistence.InstallationOnboardingSession{
-		ID:              setupSessionID(),
-		OperatorID:      operatorID,
-		CurrentStep:     "choose-purpose",
-		SelectedUseCase: body.SelectedUseCase,
-		Transcript:      []byte("[]"),
-	}
-	if err := s.setupSessions.Insert(r.Context(), sess); err != nil {
-		respondError(w, http.StatusInternalServerError, "SESSION_INSERT", err.Error())
+	sess, err := onboarding.OpenSession(r.Context(), s.setupSessions, operatorID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "SESSION_LOOKUP", err.Error())
 		return
+	}
+	if sess == nil {
+		sess = &persistence.InstallationOnboardingSession{
+			ID:              setupSessionID(),
+			OperatorID:      operatorID,
+			CurrentStep:     "choose-purpose",
+			SelectedUseCase: body.SelectedUseCase,
+			Transcript:      []byte("[]"),
+		}
+		if sess.SelectedUseCase == "" {
+			sess.SelectedUseCase = "generic-assistant"
+		}
+		if err := s.setupSessions.Insert(r.Context(), sess); err != nil {
+			respondError(w, http.StatusInternalServerError, "SESSION_INSERT", err.Error())
+			return
+		}
+	} else if body.SelectedUseCase != "" && body.SelectedUseCase != sess.SelectedUseCase {
+		sess.SelectedUseCase = body.SelectedUseCase
+		if err := s.setupSessions.Update(r.Context(), sess); err != nil {
+			respondError(w, http.StatusInternalServerError, "SESSION_UPDATE", err.Error())
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -302,9 +310,11 @@ func (s *Server) SetupSessionCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.setupSaved.Store(true) // applies at the next start (GitHub #1184)
+
 	// Step 3: advance the session. On-disk state is already the source of
 	// truth; a session-update failure is reported but not rolled back.
-	sess.CurrentStep = "configure-memory"
+	sess.CurrentStep = onboarding.StepChatSaved
 	sess.ProposedConfig = setupProposalJSON(proposal)
 	sess.ValidationResults = setupResultJSON(result)
 	if err := s.setupSessions.Update(r.Context(), sess); err != nil {
@@ -390,7 +400,19 @@ func writeChatConfig(ctx context.Context, configPath, secretPath string, proposa
 }
 
 func writeDispatcherProjectConfig(ctx context.Context, configPath, projectID string) error {
-	// The process's one config-write lock (GitHub #584, operations-api-contract-design.md §6.6).
+	return patchSetupConfig(ctx, configPath, []configPatch{{"telegram.dispatcher_project_id", projectID}})
+}
+
+// configPatch is one key a setup step writes.
+type configPatch struct {
+	key string
+	val any
+}
+
+// patchSetupConfig writes the patches to config.yaml as one change under the
+// process's one config-write lock (GitHub #584): the comments stay, the result
+// must validate, and any failure restores the file.
+func patchSetupConfig(ctx context.Context, configPath string, patches []configPatch) error {
 	unlock, err := configlock.LockAsWriter(ctx) // refused on a non-writer daemon (#681)
 	if err != nil {
 		return err
@@ -403,12 +425,14 @@ func writeDispatcherProjectConfig(ctx context.Context, configPath, projectID str
 	}
 	content, err := writer.Read()
 	if err != nil {
-		return &configPatchError{Code: "CONFIG_READ", Msg: fmt.Sprintf("config read failed: %v", err)}
+		return &configPatchError{Code: "CONFIG_READ", Msg: fmt.Sprintf("config read failed: %v (config unchanged)", err)}
 	}
-	content, _, err = config.SetYAMLKey(content, "telegram.dispatcher_project_id", projectID)
-	if err != nil {
-		_ = writer.Restore(backup)
-		return &configPatchError{Code: "CONFIG_PATCH", Msg: fmt.Sprintf("config patch failed and was rolled back: %v", err)}
+	for _, p := range patches {
+		content, _, err = config.SetYAMLKey(content, p.key, p.val)
+		if err != nil {
+			_ = writer.Restore(backup)
+			return &configPatchError{Code: "CONFIG_PATCH", Msg: fmt.Sprintf("config patch failed and was rolled back: %v", err)}
+		}
 	}
 	if err := writer.Write(content); err != nil {
 		_ = writer.Restore(backup)
@@ -419,6 +443,19 @@ func writeDispatcherProjectConfig(ctx context.Context, configPath, projectID str
 		return &configPatchError{Code: "CONFIG_INVALID", Msg: fmt.Sprintf("written config did not validate and was rolled back: %v", err)}
 	}
 	return nil
+}
+
+// respondSetupWriteError answers a failed patchSetupConfig.
+func respondSetupWriteError(w http.ResponseWriter, err error) {
+	if respondNotConfigWriter(w, err) {
+		return
+	}
+	var pe *configPatchError
+	if errors.As(err, &pe) {
+		respondError(w, http.StatusInternalServerError, pe.Code, pe.Msg)
+		return
+	}
+	respondError(w, http.StatusInternalServerError, "CONFIG_PATCH", err.Error())
 }
 
 // setupSessionRouter dispatches /api/v1/setup/session/{id}/{action}.
@@ -458,14 +495,27 @@ func setupSessionActionIn(actions []string, path string) string {
 	return ""
 }
 
+// SetupOwner is the owner of the installation's setup: for signed-in people the
+// shared name, because the setup is not one person's and a colleague continues
+// it (#1442). It is not a record of who decided something.
+func SetupOwner(r *http.Request, singleTenant string) string {
+	if shared := SharedOwnerName(r, singleTenant); shared != "" {
+		return shared
+	}
+	return RequestOperatorIDOrSingleTenant(r, singleTenant)
+}
+
 func (s *Server) setupSessionOwnedByRequest(r *http.Request, sess *persistence.InstallationOnboardingSession) bool {
 	if sess == nil {
 		return false
 	}
-	operatorID := RequestOperatorIDOrSingleTenant(r, SingleTenantOperatorIDFromConfig(s.config))
+	operatorID := SetupOwner(r, SingleTenantOperatorIDFromConfig(s.config))
 	return operatorID != "" && sess.OperatorID == operatorID
 }
 
+// decodeSetupChatProposal reads the chat proposal, as JSON or as a form. A blank
+// key becomes onboarding.KeylessAPIKey here, for every route, so what is tested
+// is what is saved (GitHub #1354).
 func decodeSetupChatProposal(r *http.Request) (onboarding.ChatConfigProposal, bool, error) {
 	ct := r.Header.Get("Content-Type")
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
@@ -476,10 +526,10 @@ func decodeSetupChatProposal(r *http.Request) (onboarding.ChatConfigProposal, bo
 			onboarding.ChatConfigProposal
 			Force bool `json:"force"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit)).Decode(&body); err != nil {
 			return onboarding.ChatConfigProposal{}, false, fmt.Errorf("invalid JSON body")
 		}
-		return body.ChatConfigProposal, body.Force, nil
+		return body.WithKey(), body.Force, nil
 	}
 	if err := r.ParseForm(); err != nil {
 		return onboarding.ChatConfigProposal{}, false, fmt.Errorf("invalid form body")
@@ -489,7 +539,7 @@ func decodeSetupChatProposal(r *http.Request) (onboarding.ChatConfigProposal, bo
 		Endpoint: r.FormValue("endpoint"),
 		APIKey:   r.FormValue("api_key"),
 		Model:    r.FormValue("model"),
-	}, force, nil
+	}.WithKey(), force, nil
 }
 
 func isHTMXRequest(r *http.Request) bool {
@@ -560,7 +610,10 @@ func setupSessionIDFromPath(path string) string {
 	return parts[0]
 }
 
+// setupProposalJSON is the proposal as the session row keeps it: never the
+// key (GitHub #1232).
 func setupProposalJSON(p onboarding.ChatConfigProposal) []byte {
+	p.APIKey = ""
 	b, _ := json.Marshal(p)
 	return b
 }

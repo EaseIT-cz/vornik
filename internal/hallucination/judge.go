@@ -60,6 +60,11 @@ type JudgeMetrics struct {
 	// providers without prompt caching.
 	CacheCreationTokens int
 	CacheReadTokens     int
+	// ProviderCostUSD is what the provider said it charged; nil when it said
+	// nothing (GitHub #1240).
+	ProviderCostUSD *float64
+	// Recipient names who received the prompt (GitHub #819).
+	Recipient string
 	// LLMFailure is set when the judge's model call failed: the
 	// ctxerr.Classify cause ("timeout", "cancelled" or "error"). The
 	// verdict is then an abstain the judge did not decide, and the runner
@@ -242,6 +247,8 @@ func (j *LLMJudge) Evaluate(ctx context.Context, in JudgeInput) (*Verdict, *Judg
 		CompletionTokens:    resp.Usage.CompletionTokens,
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	}
 	// Some providers report the served model under resp.Model
 	// rather than honouring the client-side WithModel pin (esp.

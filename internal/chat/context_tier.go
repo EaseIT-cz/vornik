@@ -13,8 +13,8 @@ package chat
 //	GOOD      50-75%  — comfortable; defaults still apply.
 //	DEGRADING 75-90%  — warning band; consumers should drop optional
 //	                    payload (e.g. force deferred tool loading).
-//	POOR      ≥ 90%   — emergency band; consumers should aggressively
-//	                    trim history, refuse new tool expansions.
+//	POOR      ≥ 90%   — emergency band. The dispatcher treats it as
+//	                    DEGRADING; nothing trims the history here.
 //
 // The thresholds are part of the public API of this package — tests
 // pin them so a future tuning is a deliberate change rather than a

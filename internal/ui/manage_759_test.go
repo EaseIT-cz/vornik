@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"vornik.io/vornik/internal/api"
+	"vornik.io/vornik/internal/authsession"
 )
 
 // manageAs renders /ui/manage with the given request context and returns
@@ -20,7 +21,7 @@ import (
 func manageAs(t *testing.T, srv *Server, req *http.Request, trading bool) map[string]string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	srv.serveManage(rec, req, func() bool { return trading })
+	srv.serveManage(rec, req, func(c string) bool { return c == "trading" && trading })
 	if rec.Code != http.StatusOK {
 		t.Fatalf("manage: %d", rec.Code)
 	}
@@ -45,6 +46,7 @@ func sessionReq(t *testing.T, b keysSessionBackend) *http.Request {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/manage", nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	var captured *http.Request
 	api.AuthMiddleware(api.AuthConfig{Enabled: true, SessionBackend: b})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		captured = r

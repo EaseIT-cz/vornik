@@ -12,12 +12,12 @@ import (
 	"vornik.io/vornik/internal/conversation"
 )
 
-// imageEngagement decides whether a shared image should start a turn, and the
-// thread root the reply should use. It mirrors addressedToUs for the text path,
-// which the image path historically skipped — so the bot described any image in
-// an allow-listed channel, including one posted in an unrelated thread, and
-// answered on the main channel because file_shared carries no thread_ts
-// (operator report 2026-08-01).
+// fileEngagement decides whether a shared image or recording should start a turn,
+// and the thread root the reply should use (a recording does not use the root). It
+// mirrors addressedToUs for the text path, which the image path historically
+// skipped — so the bot described any image in an allow-listed channel, including
+// one posted in an unrelated thread, and answered on the main channel because
+// file_shared carries no thread_ts (operator report 2026-08-01).
 //
 //   - DM: always ours.
 //   - channel/group image inside a thread: only if we are engaged in that
@@ -27,7 +27,7 @@ import (
 // Returns (threadRoot, allowed): threadRoot is the real thread_ts for a thread,
 // or ChannelSessionThreadRoot ("main") at channel level, so the reply lands
 // where the human posted.
-func (c *Channel) imageEngagement(ctx context.Context, p eventPayload, inst *installation, meta *slackFile) (string, bool) {
+func (c *Channel) fileEngagement(ctx context.Context, p eventPayload, inst *installation, meta *slackFile) (string, bool) {
 	ev := p.Event
 	if isDirectMessageChannel(ev.ChannelType, ev.Channel) {
 		return ChannelSessionThreadRoot, true
@@ -59,7 +59,7 @@ func (c *Channel) imageEngagement(ctx context.Context, p eventPayload, inst *ins
 	text, _, err := c.fetchSlackMessage(ctx, inst, ev.Channel, msgTs)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("file_id", meta.ID).
-			Msg("slack: image gate: message fetch failed; dropping")
+			Msg("slack: file gate: message fetch failed; dropping")
 		return "", false
 	}
 	return ChannelSessionThreadRoot, textMentionsBot(text, p.botUserID())
@@ -79,39 +79,67 @@ func textMentionsBot(text, botID string) bool {
 // (whose file_shared delivery carries no text) and the author of a thread root
 // (to recognise a thread the bot itself started).
 func (c *Channel) fetchSlackMessage(ctx context.Context, inst *installation, channelID, ts string) (text, user string, err error) {
-	if strings.TrimSpace(inst.botToken) == "" {
-		return "", "", fmt.Errorf("slack channel: no bot token for team %q", inst.teamID)
-	}
-	u := fmt.Sprintf("%s/conversations.history?channel=%s&latest=%s&oldest=%s&inclusive=true&limit=1",
-		c.apiBaseURL, url.QueryEscape(channelID), url.QueryEscape(ts), url.QueryEscape(ts))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
+	messages, err := c.readSlackMessages(ctx, inst, "conversations.history",
+		url.Values{"channel": {channelID}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {"1"}})
+	if err != nil || len(messages) == 0 {
 		return "", "", err
+	}
+	return messages[0].Text, messages[0].User, nil
+}
+
+// threadMessageText is the text of one message inside a thread, which
+// conversations.history does not return; "" when Slack does not name it.
+func (c *Channel) threadMessageText(ctx context.Context, inst *installation, channelID, threadTs, ts string) (string, error) {
+	// The thread's first message can come along whatever the range, so the limit
+	// leaves room for it and the message is picked by its ts.
+	messages, err := c.readSlackMessages(ctx, inst, "conversations.replies",
+		url.Values{"channel": {channelID}, "ts": {threadTs}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {"2"}})
+	for _, m := range messages {
+		if m.Ts == ts {
+			return m.Text, nil
+		}
+	}
+	return "", err
+}
+
+type slackMessage struct {
+	Ts   string `json:"ts"`
+	Text string `json:"text"`
+	User string `json:"user"`
+}
+
+func (c *Channel) readSlackMessages(ctx context.Context, inst *installation, method string, query url.Values) ([]slackMessage, error) {
+	if strings.TrimSpace(inst.botToken) == "" {
+		return nil, fmt.Errorf("slack channel: no bot token for team %q", inst.teamID)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBaseURL+"/"+method+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+inst.botToken)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("conversations.history HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s HTTP %d", method, resp.StatusCode)
 	}
 	var out struct {
-		OK       bool `json:"ok"`
-		Messages []struct {
-			Text string `json:"text"`
-			User string `json:"user"`
-		} `json:"messages"`
+		OK       bool           `json:"ok"`
+		Messages []slackMessage `json:"messages"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSlackMessagesBytes)).Decode(&out); err != nil {
+		return nil, err
 	}
-	if !out.OK || len(out.Messages) == 0 {
-		return "", "", nil
+	if !out.OK {
+		return nil, nil
 	}
-	return out.Messages[0].Text, out.Messages[0].User, nil
+	return out.Messages, nil
 }
+
+// maxSlackMessagesBytes bounds the answer that carries one or two messages.
+const maxSlackMessagesBytes = 4 << 20
 
 // BACKLOG 2026-07-30: a photo posted to Slack was fetched and then thrown away.
 // handleFileSharedEvent dropped everything failing isAudioMime with "not audio;
@@ -232,7 +260,7 @@ func (c *Channel) dispatchImageFile(ctx context.Context, p eventPayload, inst *i
 	// described ANY image in an allow-listed channel — including one posted in
 	// an unrelated thread — and answered on the main channel because
 	// file_shared carries no thread_ts (operator report 2026-08-01).
-	threadRoot, allowed := c.imageEngagement(ctx, p, inst, meta)
+	threadRoot, allowed := c.fileEngagement(ctx, p, inst, meta)
 	if !allowed {
 		c.logger.Debug().
 			Str("event_id", p.EventID).

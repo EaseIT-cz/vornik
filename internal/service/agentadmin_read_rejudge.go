@@ -32,8 +32,9 @@ func suspendedNote(tools []string) string {
 	if len(tools) == 0 {
 		return ""
 	}
-	return "the server now describes " + strings.Join(tools, ", ") + " as tools that change things (or no longer lists them), " +
-		"so they are suspended and no role can call them; to use them, remove the server and add it again naming them in write_tools"
+	return "Vornik now judges " + strings.Join(tools, ", ") + " to change things, by what the server says of each tool or, when it says nothing, by its name " +
+		"(or the server no longer lists them), so they are suspended and no role can call them. " + agentns.ReadHint +
+		" To use them, remove the server and add it again: as reads once it declares that, or named in write_tools to propose changes with them. " + agentns.RemovalCost
 }
 
 // heldReads are one agent read entry's held tools its current listing
@@ -50,9 +51,9 @@ func heldNote(tools []string) string {
 	if len(tools) == 0 {
 		return ""
 	}
-	return "Vornik suspended " + strings.Join(tools, ", ") + " when the server described them as tools that change things; " +
-		"they stay suspended even though it no longer says so, until the person approves them again: remove the server and add it again, " +
-		"and the person approves that on their device"
+	return "Vornik suspended " + strings.Join(tools, ", ") + " when it could not tell that they only read; " +
+		"they stay suspended, whatever the server says now, until the person approves them again: remove the server and add it again, " +
+		"and the person approves that on their device. " + agentns.ReadHint + " " + agentns.RemovalCost
 }
 
 // joinNotes joins the non-empty notes of one server.
@@ -83,14 +84,17 @@ func (c *Container) agentWithheldToolLines(_ context.Context) []approverdevice.N
 		if tools := append(append([]string(nil), v.Suspended...), v.Unlisted...); len(tools) > 0 {
 			out = append(out, approverdevice.Notice{Key: withheldNoticeKey("suspended", v.ProjectID, v.Server, tools),
 				Text: where + "Vornik stopped " + quoteNames(tools) +
-					": the server now says they change things (or no longer lists them), so they no longer run as reads. " +
-					"Your assistant can ask for them again only as changes you approve one by one."})
+					": Vornik now judges that they change things, by what the server says of each tool or, when it says nothing, by its name " +
+					"(or the server no longer lists them), so they no longer run as reads. " +
+					agentns.ReadHint + " Your assistant can then remove the server and add it again, and you approve that here. " +
+					"Without that, it can ask for them only as changes you approve one by one. " + agentns.RemovalCost})
 		}
 		if len(v.Held) > 0 {
 			out = append(out, approverdevice.Notice{Key: withheldNoticeKey("held", v.ProjectID, v.Server, v.Held),
-				Text: where + "Vornik stopped " + quoteNames(v.Held) + " when the server said they change things. " +
-					"They stay stopped, even if the server says otherwise now, until you approve them again: " +
-					"your assistant can add the server again, and you approve that here."})
+				Text: where + "Vornik stopped " + quoteNames(v.Held) + " when it could not tell that they only read. " +
+					"They stay stopped, whatever the server says now, until you approve them again: " +
+					"your assistant can remove the server and add it again, and you approve that here. " +
+					agentns.ReadHint + " " + agentns.RemovalCost})
 		}
 	}
 	return out

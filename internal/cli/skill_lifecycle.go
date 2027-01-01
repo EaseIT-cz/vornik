@@ -17,12 +17,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"vornik.io/vornik/internal/agentpackage"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -61,7 +63,7 @@ func runSkillList(cmd *cobra.Command, args []string) error {
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "HANDLE\tSKILL\tVERSION\tREVISION\tINSTALLED")
 	for _, e := range ledger.Skills {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Handle, e.Skill, e.SkillVersion, abbreviateRevision(e.SourceRevision), e.InstalledAt.Format("2006-01-02 15:04"))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Handle, e.Skill, e.SkillVersion, abbreviateRevision(e.SourceRevision), e.InstalledAt.Format("2006-01-02 15:04 MST"))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -130,7 +132,7 @@ func runSkillInfo(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  version:   %s\n", entry.SkillVersion)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  source:    %s\n", entry.Source)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  revision:  %s\n", entry.SourceRevision)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  installed: %s\n", entry.InstalledAt.Format("2006-01-02 15:04:05"))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  installed: %s\n", entry.InstalledAt.Format("2006-01-02 15:04:05 MST"))
 	if mirror != nil {
 		if mirror.Description != "" {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  description: %s\n", mirror.Description)
@@ -155,17 +157,24 @@ func runSkillInfo(cmd *cobra.Command, args []string) error {
 
 var (
 	skillRemoveKeepMirror bool
+	skillRemoveForce      bool
 
 	skillRemoveCmd = &cobra.Command{
 		Use:     "remove <handle>/<skill>",
 		Aliases: []string{"rm", "uninstall"},
 		Short:   "Remove an installed skill (deletes materialised files + ledger row)",
-		Args:    cobra.ExactArgs(1),
-		RunE:    runSkillRemove,
+		Long: `Delete the workflow and swarm files that an install wrote, and the ledger row.
+
+Nothing is deleted while a project or another workflow uses one of the files.
+A file that was edited since the install, or was installed by a version that did
+not record its content, is deleted only with --force.`,
+		Args: cobra.ExactArgs(1),
+		RunE: runSkillRemove,
 	}
 )
 
 func init() {
+	skillRemoveCmd.Flags().BoolVar(&skillRemoveForce, "force", false, "Also delete files that were edited since the install, or whose installed content is not recorded")
 	skillRemoveCmd.Flags().BoolVar(&skillRemoveKeepMirror, "keep-mirror", false, "Keep the source mirror copy (default: delete)")
 	skillCmd.AddCommand(skillRemoveCmd)
 }
@@ -188,6 +197,24 @@ func runSkillRemove(cmd *cobra.Command, args []string) error {
 	configsDir := resolveConfigsDir("")
 	if configsDir == "" {
 		return fmt.Errorf("could not locate configs/ directory (set VORNIK_CONFIGS_DIR)")
+	}
+
+	users, err := skillFileUsers(configsDir, entry.Materialised)
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return fmt.Errorf("nothing was removed: %s/%s is still used by %s. Point those at something else first", handle, skillName, strings.Join(users, ", "))
+	}
+	edited, unknown, err := editedSkillFiles(configsDir, entry.Materialised)
+	if err != nil {
+		return err
+	}
+	if len(edited) > 0 && !skillRemoveForce {
+		return fmt.Errorf("nothing was removed: edited since the install: %s. Keep a copy, then pass --force", strings.Join(edited, ", "))
+	}
+	if len(unknown) > 0 && !skillRemoveForce {
+		return fmt.Errorf("nothing was removed: the installed content of %s was not recorded, so an edit cannot be told. Look at it, then pass --force", strings.Join(unknown, ", "))
 	}
 
 	// Track every removal attempt so the operator gets a
@@ -313,6 +340,15 @@ func runSkillUpdate(cmd *cobra.Command, args []string) error {
 }
 
 func updateOneSkill(cmd *cobra.Command, entry SkillLedgerEntry) error {
+	if dir := resolveConfigsDir(""); dir != "" {
+		edited, _, err := editedSkillFiles(dir, entry.Materialised)
+		if err != nil {
+			return err
+		}
+		if len(edited) > 0 {
+			return fmt.Errorf("not updated, because the update would overwrite your changes in %s; keep a copy, then run: vornikctl skill install --force %s", strings.Join(edited, ", "), entry.Source)
+		}
+	}
 	// Re-run the install path with --force so the existing
 	// row is overwritten. Source is the ledger's recorded URL.
 	source := entry.Source
@@ -350,6 +386,59 @@ func loadLedgerForCommand() (*SkillLedger, error) {
 		return nil, err
 	}
 	return LoadSkillLedger(path)
+}
+
+// skillFileUsers names the projects and the other workflows that name a file of
+// the skill. A file is named after the id in it.
+func skillFileUsers(configsDir string, m SkillLedgerMaterialised) ([]string, error) {
+	id := func(file string) string { return strings.TrimSuffix(file, filepath.Ext(file)) }
+	projects, err := registry.LoadProjects(configsDir)
+	if err != nil {
+		return nil, fmt.Errorf("read which projects use the skill: %w", err)
+	}
+	workflows, err := registry.LoadWorkflows(configsDir)
+	if err != nil {
+		return nil, fmt.Errorf("read which workflows use the skill: %w", err)
+	}
+	var users []string
+	names := func(refs []string) bool {
+		return slices.ContainsFunc(m.Workflows, func(f string) bool { return slices.Contains(refs, id(f)) })
+	}
+	for _, p := range projects {
+		if names(registry.ProjectFileWorkflowRefs(p)) || slices.ContainsFunc(m.Swarms, func(f string) bool { return id(f) == p.SwarmID }) {
+			users = append(users, "project "+p.ID)
+		}
+	}
+	for wfID, w := range workflows {
+		if !slices.Contains(m.Workflows, wfID+".md") && names(registry.StepWorkflowRefs(w)) {
+			users = append(users, "workflow "+wfID)
+		}
+	}
+	sort.Strings(users)
+	return users, nil
+}
+
+// editedSkillFiles returns the skill's files that differ from what was installed,
+// and those whose installed content is not in the ledger. A missing file is neither.
+func editedSkillFiles(configsDir string, m SkillLedgerMaterialised) (edited, unknown []string, err error) {
+	for dir, names := range map[string][]string{"workflows": m.Workflows, "swarms": m.Swarms} {
+		for _, name := range names {
+			path := filepath.Join(configsDir, dir, name)
+			body, err := os.ReadFile(path)
+			switch {
+			case os.IsNotExist(err):
+			case err != nil:
+				return nil, nil, err
+			case m.Hashes[name] == "":
+				unknown = append(unknown, path)
+			case m.Hashes[name] != agentpackage.ContentHash(body):
+				edited = append(edited, path)
+			}
+		}
+	}
+	sort.Strings(edited)
+	sort.Strings(unknown)
+	return edited, unknown, nil
 }
 
 // splitInstalledSkillRef accepts `<handle>/<skill>` and rejects

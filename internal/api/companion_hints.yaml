@@ -22,7 +22,7 @@
 #            {rag_ingest} are replaced by each bundle's own tool or command
 #            name. Short sentences, plain words, active voice (#633).
 #
-# The seed practices are AGENTS.md Part 2 and the operator's standing rules
+# The seed practices are AGENTS.md and the operator's standing rules
 # for developing Vornik with Vornik: review until GREEN, ingest every touched
 # design, recall before reading code or debugging, design before code.
 hints:

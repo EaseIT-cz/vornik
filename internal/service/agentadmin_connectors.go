@@ -426,7 +426,9 @@ func (p connectorPages) Confirm(ctx context.Context, d *approverdevice.Device, n
 		if f.Kind == agentadmin.CredentialOAuth || len(value) == 0 {
 			continue // a sign-in follows; or already stored, checked before anything was filed
 		}
-		if why := p.storeCredential(ctx, d, c.Namespace, f, value); why != "" {
+		paused, why := p.storeCredential(ctx, d, c.Namespace, f, value)
+		out.Paused = max(out.Paused, paused) // each entry counts all of them
+		if why != "" {
 			return fail(connectorStepCredential, why)
 		}
 	}
@@ -788,8 +790,9 @@ func (p connectorPages) fileInstall(ctx context.Context, d *approverdevice.Devic
 
 // storeCredential files the credential's slot without a push and decides
 // it with the value: the agent path's decide-then-store, without its
-// detached tools listing (design §19.14.8 item 5e). It says why it failed.
-func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.Device, ns string, f agentadmin.CredentialFollowUp, value []byte) string {
+// detached tools listing (design §19.14.8 item 5e). It says how many standing
+// approvals are paused by it, and why it failed.
+func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.Device, ns string, f agentadmin.CredentialFollowUp, value []byte) (paused int, why string) {
 	s := p.s
 	slug := strings.TrimPrefix(f.Project, ns+agentns.Separator)
 	raw, _ := json.Marshal(agentadmin.RequestCredentialInput{Project: slug, Name: f.Name, Purpose: f.Purpose, Kind: f.Kind})
@@ -797,7 +800,7 @@ func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.D
 	st, err := s.loadState(ctx, ns, agentns.ID(ns, "home"))
 	if err != nil {
 		s.mu.Unlock()
-		return "the setup could not be read; try again"
+		return 0, "the setup could not be read; try again"
 	}
 	ch, err := p.r.Render(st, agentadmin.VerbRequestCredential, raw)
 	if err != nil || ch.Slot == nil {
@@ -806,7 +809,7 @@ func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.D
 		if err == nil && ch.Class == agentadmin.Refused {
 			why = ch.Reason
 		}
-		return why
+		return 0, why
 	}
 	row, err := requestRowOf(persistence.ApprovalKindCredentialSlot, approvalPayload{Change: ch.Rendered, Locks: ch.Locks, Slot: ch.Slot}, ch)
 	if err == nil {
@@ -814,12 +817,13 @@ func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.D
 	}
 	s.mu.Unlock()
 	if err != nil {
-		return "the credential request could not be filed; try again"
+		return 0, "the credential request could not be filed; try again"
 	}
-	if _, err := s.decideAndStoreCredential(ctx, d, row, row.RenderedSHA256, value); err != nil {
-		return f.Name + " was not stored"
+	_, paused, err = s.decideAndStoreCredential(ctx, d, row, row.RenderedSHA256, value)
+	if err != nil {
+		return paused, f.Name + " was not stored"
 	}
-	return ""
+	return paused, ""
 }
 
 // approveTools files approve_server_tools for one read-pending server with

@@ -13,8 +13,8 @@ const (
 
 // Metrics holds the Prometheus metrics for the scheduler package.
 type Metrics struct {
-	// HeldPutBackTotal counts put-backs of a retry leased inside its hold, by
-	// outcome: ok, retried_ok, failed (GitHub #1055).
+	// HeldPutBackTotal counts put-backs of a task leased inside a retry hold
+	// or a task drain, by outcome: ok, retried_ok, failed (GitHub #1055).
 	HeldPutBackTotal *prometheus.CounterVec
 	// FailedAttemptReleaseTotal counts taskFailed's releases of a failed
 	// attempt, by outcome: ok, retried_ok, failed (GitHub #1055, lead 2).
@@ -211,7 +211,7 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 		Namespace: "vornik",
 		Subsystem: "scheduler",
 		Name:      "held_putback_total",
-		Help:      "Put-backs of a retry leased inside its hold, by outcome (ok, retried_ok, failed).",
+		Help:      "Put-backs of a task leased inside a retry hold or a task drain, by outcome (ok, retried_ok, failed).",
 	}, []string{"outcome"})
 	m.FailedAttemptReleaseTotal = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik",

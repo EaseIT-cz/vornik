@@ -103,6 +103,10 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cq *struct {
 		err = b.handleProjectCallback(ctx, chatID, userID, cq.ID, action, payload)
 	case "skill":
 		err = b.handleSkillCallback(ctx, cq.ID, userID, action, payload)
+	case "mission":
+		err = b.handleMissionCallback(ctx, chatID, userID, msgID, cq.ID, cq.Data)
+	case "file":
+		err = b.handleFileCallback(ctx, chatID, userID, cq.ID, action, payload)
 	case "steer":
 		err = b.handleSteerCallback(ctx, chatID, userID, cq.ID, msgID, action, payload)
 	default:
@@ -146,10 +150,14 @@ func (b *Bot) handleProjectCallback(ctx context.Context, chatID, userID int64, c
 		if !b.UserCanAccessProject(userID, projectID) {
 			return b.answerCallbackQuery(ctx, callbackID, fmt.Sprintf("You are not authorized for project %q.", projectID), false)
 		}
-		b.setActiveProject(chatID, projectID)
+		if err := b.leaveMission(ctx, chatID); err != nil {
+			return b.answerCallbackQuery(ctx, callbackID, stillOnMission, true)
+		}
+		b.chooseProject(chatID, projectID)
 		// Ack with a confirming toast + send a follow-up message.
 		_ = b.answerCallbackQuery(ctx, callbackID, fmt.Sprintf("Switched to project %s", projectID), false)
 		_ = b.sendMessage(ctx, chatID, fmt.Sprintf("Active project: %s", projectID))
+		b.offerMission(ctx, chatID, userID, projectID)
 		return nil
 	default:
 		b.logger.Warn().Str("action", action).Msg("telegram: unknown project action")
@@ -187,12 +195,12 @@ func (b *Bot) answerCallbackQuery(ctx context.Context, callbackID, text string, 
 	// tests. Reusing it here keeps callback ack on the same
 	// transport as sendMessage / forum-topic operations.
 	url := fmt.Sprintf("%s/answerCallbackQuery", b.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := newRequest(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.httpClient.Do(req)
+	resp, err := doRequest(b.httpClient, req)
 	if err != nil {
 		return err
 	}

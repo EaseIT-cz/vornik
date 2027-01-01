@@ -27,11 +27,13 @@ var errReplayRefused = errors.New(ClassReplaySideEffectRefused)
 // inside the execution; a replay may run them. Any other handler, including
 // one registered later, is refused in a replay.
 var replaySafeHandlers = map[string]bool{
-	"context.gather":        true,
-	"text.readability":      true,
-	"grooming.check_ledger": true, // GitHub #1113: reads the run's own artifacts
-	"forge.fetch_ci":        true,
-	"forge.fetch_diff":      true,
+	"context.gather":          true,
+	"text.readability":        true,
+	"grooming.check_ledger":   true, // GitHub #1113: reads the run's own artifacts
+	"grooming.publish_report": true, // GitHub #1336: reads and stores the run's own artifacts
+	"grooming.next_page":      true, // GitHub #1239: reads the run's own artifacts and audit rows
+	"forge.fetch_ci":          true,
+	"forge.fetch_diff":        true,
 }
 
 // isReplayTask reports whether the task is a counterfactual replay. It reads

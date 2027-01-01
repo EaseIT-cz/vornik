@@ -118,11 +118,12 @@ func TestResumeReminder_RecurringRowSucceeds(t *testing.T) {
 	}
 }
 
-// ResumeReminder refuses one-shot reminders (no cron_expr) — there's
-// no recurrence rule to re-derive fire_at from.
+// ResumeReminder refuses a one-shot reminder whose time has passed: there is
+// nothing to resume it to (reminders.ResumeAt, GitHub #1541).
 func TestResumeReminder_OneShotRefused(t *testing.T) {
 	row := testReminder("r-1", "", "telegram:42")
 	row.Status = persistence.ReminderStatusPaused
+	row.FireAt = time.Now().Add(-time.Minute)
 	repo := &reminderRepoSpy{rows: map[string]*persistence.Reminder{"r-1": row}}
 	s := NewServer(WithLogger(zerolog.Nop()), WithReminderRepository(repo))
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/reminders/r-1/resume", nil).

@@ -1,9 +1,9 @@
 ---
 sources:
     - path: internal/autonomy/manager.go
-      sha256: f4af087ad0e047e967e713ce26582c80876edfd42df2cda7ec8669c0aa1e8e24
+      sha256: 8ea5b18f8c12a132542f625a1b050ae3b83595e0e6bbfd7de3797797136e99d7
     - path: internal/registry/project.go
-      sha256: 4fd3038e970e12172e4786c6007d405a5b0f798dadb9d9f7425537412ef1f859
+      sha256: 8d3cf94d246bd86e3eca067ceafc606c56c5c589f5d1c21be03504fdaecb7fa6
 ---
 # Autonomy — self-running projects
 
@@ -125,6 +125,24 @@ Additional bounds worth knowing:
 - **Circuit breaker.** A daemon-level breaker
   (`autonomy.circuit_breaker.*`) automatically disables a project's autonomy if
   it sees sustained failures, and alerts you.
+- **Failure pause.** When most of a project's last 12 autonomous tasks failed
+  (at least 6, and more than twice as many as completed), no new one starts.
+  After 6 hours, or two poll intervals when that is longer, one trial task may
+  start. If it completes, autonomy goes on; if it fails, the next trial comes
+  after the same wait. A task that is still open, also one that waits for your
+  approval, holds the trial back. The project page and the outcome
+  `CIRCUIT_OPEN` in `vornikctl autonomy evaluations -p <project>` say when the
+  next trial may start. No message is sent. [Missions](missions.md) follow the
+  same rule.
+- **Outage alert.** `autonomy.preCheck` names a check that runs before each
+  tick and can skip it. When the check finds a service the project needs
+  unreachable on 2 ticks in a row, you get one alert, and one more message
+  when the service answers again. Ticks skipped for another reason, such as
+  the wrong time of day, do not count. Change the number with
+  `autonomy.preCheckAlertAfter`. The alert goes to the project's
+  operators through `steering_operator_alert`; without that setting the outage
+  is only recorded, as `DEPENDENCY_DOWN` in
+  `vornikctl autonomy evaluations -p <project>`.
 
 ### Observe first
 
@@ -159,8 +177,8 @@ page in the UI) — the loop is cancelled.
 `backlog` mode reads a plain checklist file — `BACKLOG.md` by default
 (`autonomy.backlogFilePath` to point at another workspace-relative path, never
 inside `.git/`) —
-and fires the first pending line as a task, ticking it off when the task is
-accepted. You can hand-author that file, but agents can feed it too: any role
+and fires the first pending line as a task, marking it in flight when the task
+is accepted. You can hand-author that file, but agents can feed it too: any role
 permitted to call the `backlog_deposit` tool can record an off-scope finding —
 a bug, an optimisation, an inefficiency, or a refactor candidate it noticed
 while working on something else — without derailing its current task. A
@@ -169,35 +187,40 @@ in scope for that PR's verdict.
 
 Before each tick reads the file, the workspace is refreshed to the tip of
 `origin/main` — so every iteration works against the latest code, picking up
-external contributions (merged PRs) since the last run. Your local `- [x]` /
-`- [!]` consumption marks are preserved across that refresh, so an item is
+external contributions (merged PRs) since the last run. Your local `- [~]`,
+`- [x]` and `- [!]` marks are preserved across that refresh, so an item is
 never re-run. The refresh is best-effort: if the fetch fails, the tick proceeds
 against the current workspace rather than stalling.
 
 ### The marker grammar
 
-One consumer owns every read/modify/write of the file, and it recognises four
+One consumer owns every read/modify/write of the file, and it recognises five
 markers:
 
 | Marker | Meaning | Written by | Picked up by the next tick? |
 |---|---|---|---|
 | `- [ ]` | Pending, ready to run | You (hand-authored), or you flipping a `- [?]` | Yes — first-in, first-out |
 | `- [?]` | Proposed, awaiting your review | `backlog_deposit` — always | No — inert by construction |
-| `- [x]` | Done — the task **completed** (raised its PR) | Marked at dispatch, then confirmed by the reconcile pass when the task completes | No |
+| `- [~]` | In flight: the line names its task | The tick, just before it creates the task | No |
+| `- [x]` | Done — the task **completed** (raised its PR) | The reconcile pass, when the task completes | No |
 | `- [!]` | Blocked — the task ended unsuccessfully | The reconcile pass (below) | No — flip to `- [ ]` by hand to retry once you've addressed the cause |
 
 An item is only truly *done* when its task **completed** (raised its PR). Each
 tick's reconcile pass checks the dispatched items: a task that ended
 **unsuccessfully** — failed, cancelled, or closed after giving up (e.g. an
-infinite-rework guard trip) — has its line flipped from `- [x]` to `- [!]`
+infinite-rework guard trip) — has its line flipped from `- [~]` to `- [!]`
 (blocked). This way the item is neither silently skipped as done nor
 auto-retried into a storm: you flip `- [!]` → `- [ ]` by hand to retry once
 you've addressed the cause (granted a permission, fixed a flaky test, split a
 too-big item), or delete the line if it's not worth retrying. (A task closed
 *after* a clean completion keeps its `- [x]` — only a failure indication flips
-it.) A task that can't **publish** its change — e.g. the forge rejected the
+it.) If the daemon is killed while it starts an item, before the task exists, the next
+tick sets the item to `- [!]` too: open it again by hand. An item whose line
+cannot be written (a full disk) is not started.
+
+A task that can't **publish** its change — e.g. the forge rejected the
 push — is a separate case: it parks in `AWAITING_INPUT` with a mail-in patch
-attached and keeps its `- [x]`, so it waits on you rather than looping.
+attached and keeps its `- [~]`, so it waits on you rather than looping.
 
 Agent-authored deposits always land as `- [?]`, never `- [ ]`, and there's no
 config knob to change that. A deposit's title and detail are agent-authored
@@ -211,11 +234,18 @@ prompt without a human decision.
 
 ### Granting the deposit tool
 
+Grant it to a role, in the project's swarm file:
+
 ```yaml
-permissions:
-  allowedTools:
-    - "backlog_deposit"   # plus the role's usual tools (file_read, run_shell, git_*, ...)
+roles:
+  - name: coder
+    permissions:
+      allowedTools:
+        - "backlog_deposit"   # plus the role's usual tools (file_read, run_shell, git_*, ...)
 ```
+
+If the project file has a `permissions.allowedTools` list too, add the tool
+there as well: a role can use a tool only when both lists allow it.
 
 The agent calls it with a `kind` (`bug` | `optimisation` | `inefficiency` |
 `refactor`), a short `title`, a `detail`, and an optional `evidence` string.
@@ -250,7 +280,9 @@ for what that PR looks like.
 That publish step needs an outbound repo to target — there's no inbound
 webhook naming one for backlog-originated work — so `backlog-item` also
 requires `github.repo` (and a working GitHub App installation; see
-[Forge](../features/forge.md)) on the project. Setting `autonomy.workflow_id`
+[Forge](../features/forge.md)) on the project. It works on GitHub only: on a
+GitLab project the step cannot name a repository, and `vornikctl doctor` says
+so. Setting `autonomy.workflow_id`
 to a workflow that doesn't exist is loud, not silent: it's flagged at config
 load/reload, and the tick itself skips (recorded, not a silent fallback to
 the default workflow) rather than guessing. The skip is recorded with outcome
@@ -278,10 +310,6 @@ autonomy:
   allowedTaskTypes:
     - "backlog"
 
-permissions:
-  allowedTools:
-    - "backlog_deposit"
-
 backlogDeposits:
   maxPerTask: 10
 ```
@@ -293,7 +321,7 @@ turn into draft pull requests.
 
 If a `backlog-item` run exhausts its retries or hard-fails a step, it
 terminates with no PR opened. The next tick's reconcile pass finds the
-terminal-failed item and flips its box from `- [x]` to `- [!]` in the backlog
+terminal-failed item and flips its box from `- [~]` to `- [!]` in the backlog
 file, so nothing is silently lost — investigate, then flip it back to
 `- [ ]` to retry, or delete the line if it's not worth retrying.
 

@@ -315,3 +315,11 @@ func TestSaveRequestReport_RequiresBothTheReportAndItsHash(t *testing.T) {
 		t.Error("an empty request id must be refused")
 	}
 }
+
+// GitHub #1187: the address a sign-in provider sent is personal data; a
+// subject's export carries it.
+func TestIdentityCollectorExportsTheAddress(t *testing.T) {
+	if cols := collectorSpecs[datasubject.TableUserIdentities].contentCols; !slices.Contains(cols, "email") {
+		t.Errorf("user_identities export reads %v, not email", cols)
+	}
+}

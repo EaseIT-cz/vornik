@@ -19,6 +19,9 @@
 #   4b. Runs the NEW binary's config-class preflight against the DEPLOYED tree
 #       and refuses the cutover on a dead step error class (2026-09-17: a
 #       stale class flapped a daemon on Restart=on-failure).
+#   4c. Holds queued tasks and waits up to 10 minutes for running work, then
+#       recreates the sidecars of rebuilt images (4d). A step still running at
+#       the limit is interrupted and continues after the restart (#1688).
 #   5. Stops the service, installs the new binaries, deploys config assets
 #      (scripts/config-deploy.sh: adds missing files, adds new shipped model
 #      rows to an edited pricing.yaml without changing a line, brings a canonical file
@@ -47,6 +50,7 @@
 #                                              # scraper/broker containers on
 #                                              # the old ones (see below)
 #   ./vornik-update.sh --no-db-image      # leave the database on its current image (see UPDATING.md)
+#   ./vornik-update.sh --drain-minutes 30 # wait longer for running work (default 10; 0: do not wait)
 #   ./vornik-update.sh --force            # rebuild+reinstall even if the checkout already matches
 #   ./vornik-update.sh --check            # only report current vs. available version, then exit
 #   ./vornik-update.sh --allow-downgrade  # explicitly permit an older ancestor of the installed build
@@ -97,7 +101,7 @@
 #   VORNIK_BIN_DIR       install dir                (default: $HOME/.local/bin)
 #   VORNIK_CONFIG        config file                (default: $HOME/.config/vornik/config.yaml)
 #   VORNIK_SERVICE       user unit                  (default: vornik.service)
-#   VORNIK_HTTP_PORT     UI/API port                (default: 8080)
+#   VORNIK_HTTP_PORT     UI/API port     (default: the one in vornik.env, else 8080)
 #   VORNIK_PG_CONTAINER  postgres container         (default: vornik-postgres)
 #   VORNIK_PG_DB/USER    database name / role       (default: vornik / vornik)
 #   VORNIK_GO_IMAGE      build image                (default: docker.io/library/golang:1.26.12)
@@ -148,7 +152,11 @@ REPO_DIR="${VORNIK_DIR:-$HOME/vornik}"
 BIN_DIR="${VORNIK_BIN_DIR:-$HOME/.local/bin}"
 CONFIG="${VORNIK_CONFIG:-$HOME/.config/vornik/config.yaml}"
 SERVICE="${VORNIK_SERVICE:-vornik.service}"           # rootless *user* unit
-HTTP_PORT="${VORNIK_HTTP_PORT:-8080}"
+# The port this install serves: VORNIK_HTTP_PORT, else the one in vornik.env,
+# else 8080 (#1690).
+served_port() { sed -nE 's/^(export +)?VORNIK_SERVER_ADDRESS=[^#]*:([0-9]+)["'"'"']?[[:space:]]*(#.*)?$/\2/p' "$1" 2>/dev/null | tail -n 1 || true; }
+HTTP_PORT="${VORNIK_HTTP_PORT:-$(served_port "$(dirname "$CONFIG")/vornik.env")}"
+HTTP_PORT="${HTTP_PORT:-8080}"
 READYZ_URL="${VORNIK_READYZ_URL:-http://localhost:${HTTP_PORT}/readyz}"
 GO_IMAGE="${VORNIK_GO_IMAGE:-docker.io/library/golang:1.26.12}"
 
@@ -179,6 +187,8 @@ RECREATE_SIDECARS=1
 # cutover, with the collation rebuild a glibc change needs (#1194,
 # pg-image-step.sh). --no-db-image leaves it on its current image.
 DB_IMAGE=1
+# How long step 4c waits for running work (#1688). 0 does not wait.
+DRAIN_MINUTES=10
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref)          TARGET_REF="${2:-}"; shift 2 ;;
@@ -195,6 +205,8 @@ while [[ $# -gt 0 ]]; do
     --no-rebuild-images) REBUILD_IMAGES=0; shift ;;
     --no-recreate-sidecars) RECREATE_SIDECARS=0; shift ;;
     --no-db-image) DB_IMAGE=0; shift ;;
+    --drain-minutes) DRAIN_MINUTES="${2:-}"; shift; [[ $# -eq 0 ]] || shift ;;
+    --drain-minutes=*) DRAIN_MINUTES="${1#*=}"; shift ;;
     # Retained so cron wrappers and timers carrying the old flag keep working.
     # It is now the default, so the flag is a no-op with a nudge.
     --rebuild-agent) REBUILD_AGENT_DEPRECATED=1; shift ;;
@@ -203,12 +215,40 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ "$DRAIN_MINUTES" =~ ^(0|[1-9][0-9]{0,2})$ ]] \
+  || { echo "--drain-minutes needs a whole number from 0 to 999" >&2; exit 2; }
+
 REBUILD_AGENT_DEPRECATED="${REBUILD_AGENT_DEPRECATED:-0}"
 
 c_blue=$'\033[1;36m'; c_yellow=$'\033[1;33m'; c_red=$'\033[1;31m'; c_off=$'\033[0m'
 log()  { printf '%s==>%s %s\n' "$c_blue"   "$c_off" "$*"; }
 warn() { printf '%s !!%s %s\n' "$c_yellow" "$c_off" "$*" >&2; }
 die()  { printf '%sERROR:%s %s\n' "$c_red" "$c_off" "$*" >&2; exit 1; }
+
+# vornikctl_here runs a command with the new vornikctl first on PATH and the
+# install's own URL and key; the key stays in the environment, off every argv.
+vornikctl_here() (
+  set +eu # shell-env.sh is written for an interactive shell
+  if [[ -z "${VORNIK_API_KEY:-}" && -r "$(dirname "$CONFIG")/shell-env.sh" ]]; then
+    # shellcheck disable=SC1091
+    . "$(dirname "$CONFIG")/shell-env.sh" >/dev/null 2>&1 || true
+  fi
+  export VORNIK_API_URL="${VORNIK_API_URL:-http://localhost:$HTTP_PORT}"
+  PATH="$REPO_DIR/.bin:$PATH" "$@"
+)
+# release_held_work ends what step 4c left set, when the update stops with the
+# old daemon still running. The EXIT trap calls it.
+WORK_HELD=0
+release_held_work() {
+  [[ "$WORK_HELD" == 1 ]] || return 0
+  WORK_HELD=0
+  local call failed=0
+  for call in "" --tasks; do
+    # shellcheck disable=SC2086 # no word when empty
+    vornikctl_here vornikctl daemon undrain $call >/dev/null 2>&1 || failed=1
+  done
+  [[ "$failed" == 0 ]] || warn "could not release the queued tasks and chat requests held for the update; both go on by themselves within 10 minutes"
+}
 
 pg() { podman exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "$1" 2>/dev/null | tr -d '[:space:]'; }
 
@@ -409,10 +449,14 @@ if [[ -n "$REQUIREMENTS" ]]; then
   log "Upgrade requirements acknowledged for $TARGET_LABEL"
 fi
 
-# Best-effort in-flight-task warning: a restart interrupts running agents.
+# Best-effort note on running tasks; step 4c waits for them.
 INFLIGHT="$(pg "SELECT count(*) FROM tasks WHERE status IN ('RUNNING','LEASED');" || true)"
 if [[ -n "${INFLIGHT:-}" && "$INFLIGHT" != "0" ]]; then
-  warn "$INFLIGHT task(s) are RUNNING/LEASED right now — the cutover restart will interrupt them."
+  if [[ "$DRAIN_MINUTES" == 0 ]]; then
+    warn "$INFLIGHT task(s) are running now; the restart will interrupt them (--drain-minutes 0)."
+  else
+    log "$INFLIGHT task(s) are running now; before the cutover the update waits up to $DRAIN_MINUTES minute(s) for them (--drain-minutes)"
+  fi
 fi
 if [[ "$ASSUME_YES" != 1 ]]; then
   read -r -p "Proceed with in-place upgrade to $TARGET_REF? [y/N] " ans
@@ -423,7 +467,12 @@ fi
 # 1. Backup (DB dump + binaries + config)
 # ---------------------------------------------------------------------------
 BK="$HOME/vornik-upgrade-backup-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$BK"
+# The dump holds every project's data, so only this user enters the folder. Not
+# a umask for the whole script: the checkout and the image builds need theirs.
+# The folders of earlier updates were open until 2027.1.0 (#1726).
+mkdir -m 0700 "$BK" || die "cannot create the backup folder $BK. NOTHING CHANGED."
+chmod 0700 "$HOME"/vornik-upgrade-backup-*/ 2>/dev/null \
+  || warn "could not close every $HOME/vornik-upgrade-backup-* folder to other users; look at them with ls -ld"
 log "Backing up to $BK"
 DUMP="vornik-${PG_DB}-$(date -u +%Y%m%d).dump"
 podman exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" --format=custom --file="/tmp/$DUMP"
@@ -440,7 +489,7 @@ pre_upgrade_db_version=$CURRENT_DBVER
 target_ref=$TARGET_REF
 target_commit=$TARGET_COMMIT
 EOF
-log "Backup complete ($(du -h "$BK/$DUMP" | cut -f1) DB dump + binaries + config)"
+log "Backup complete ($(du -h --apparent-size "$BK/$DUMP" | cut -f1) DB dump + binaries + config)"
 
 # ---------------------------------------------------------------------------
 # 2 & 3. Checkout target and rebuild in the golang container (mirrors the
@@ -533,11 +582,11 @@ rebuild_images() {
       || die "image build failed for $tag — nothing swapped, the running install is untouched"
     built=$((built + 1))
     # Remember the row: the containers created from this tag are recreated
-    # in step 3c, and only those.
+    # in step 4d, and only those.
     #
     # A PULLED image is deliberately NOT here. The only registry-pinned image is
     # the agent, whose containers are the warm pool — drained by the cutover
-    # restart (design §5). The sidecars that step 3c exists for are host-built,
+    # restart (design §5). The sidecars that step 4d exists for are host-built,
     # so they arrive through this loop as they always did.
     printf '%s\t%s\t%s\t%s\t%s\n' "$tag" "$containerfile" "$target" "$context" "$condition" >> "$REBUILT_ROWS"
   done <<< "$rows"
@@ -559,7 +608,7 @@ remove_new_working_containers() {
 # Re-states the private-copy cleanup: bash keeps ONE EXIT trap, so this
 # replaces the one set at the top rather than adding to it. INT and TERM exit
 # explicitly so an interrupt (the reported trigger) runs it.
-trap 'remove_new_working_containers; rm -f "$REBUILT_ROWS"; rm -rf "${VORNIK_UPDATE_COPY_DIR:-/nonexistent}"' EXIT
+trap 'release_held_work; remove_new_working_containers; rm -f "$REBUILT_ROWS"; rm -rf "${VORNIK_UPDATE_COPY_DIR:-/nonexistent}"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -577,31 +626,6 @@ else
   warn "  release than its daemon. While they are stale, 'vornikctl doctor'"
   warn "  reports a WARNING on every run — that confirms the pin is intentional,"
   warn "  it is not a fault to be silenced."
-fi
-
-# ---------------------------------------------------------------------------
-# 3c. Recreate the sidecar containers created from the images just rebuilt
-#     (design §12, C5/C6). A rebuilt tag alters no existing container; the
-#     scraper and broker sidecars would keep running the previous image with
-#     nothing to report it — the agent pool drains at the cutover, they do
-#     not. Before the cutover, because the daemon's MCP client to a recreated
-#     broker reconnects only when the daemon restarts, which step 5 does; and
-#     fatal, so a failure leaves old daemon + old containers + new images
-#     (which image_freshness reports) rather than new daemon + old sidecars
-#     (which nothing does). Recreating is not graceful — a tool call in
-#     flight against that sidecar fails — but the cutover interrupts every
-#     running task anyway and the in-flight warning above covers both.
-# ---------------------------------------------------------------------------
-if [[ "$REBUILD_IMAGES" == 1 && -s "$REBUILT_ROWS" ]]; then
-  if [[ "$RECREATE_SIDECARS" == 1 ]]; then
-    log "Recreating sidecar containers created from the rebuilt images"
-    "$REPO_DIR/deployments/podman/recreate-sidecars.sh" < "$REBUILT_ROWS" \
-      || die "sidecar recreate failed — nothing swapped; the daemon and its sidecars still run the previous release, and the rebuilt images wait (vornikctl doctor reports them)"
-  else
-    warn "--no-recreate-sidecars: containers created from the rebuilt images are NOT being recreated."
-    warn "  They keep running the previous image until you recreate them; this is what would run:"
-    "$REPO_DIR/deployments/podman/recreate-sidecars.sh" --dry-run < "$REBUILT_ROWS" || true
-  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -666,15 +690,10 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Cutover: stop, install, start (migrations apply on boot; under Type=notify
-#    the start waits for READY=1).
+# 4b2. Can the database image step run (#1689)? Asked before anything waits or
+#      stops: an install whose compose file does not render used to find out
+#      with the service down.
 # ---------------------------------------------------------------------------
-log "Stopping $SERVICE"
-systemctl --user stop "$SERVICE"
-
-# The database image (#1194; postgres image pin design §2.2), with the daemon
-# stopped so nothing is connected while Postgres restarts. On a failure the
-# old daemon starts again on the unchanged binaries, and the update stops.
 # A target older than the pin (a rollback, or an upgrade to an older tag) has
 # no step script: that release does not manage the database image, so the
 # container is left as it is (design §2.2, amended 2026-12-21).
@@ -682,6 +701,85 @@ if [[ "$DB_IMAGE" == 1 && ! -x "$REPO_DIR/deployments/podman/pg-image-step.sh" ]
   log "$TARGET_LABEL does not manage the database image (no pg-image-step.sh); the database container is left as it is"
   DB_IMAGE=0
 fi
+if [[ "$DB_IMAGE" == 1 ]] \
+   && ! VORNIK_PG_CONTAINER="$PG_CONTAINER" VORNIK_PG_USER="$PG_USER" \
+        "$REPO_DIR/deployments/podman/pg-image-step.sh" --check "$REPO_DIR/deployments/podman"; then
+  die "the database image step cannot run (its messages above say why) — nothing swapped, $SERVICE still runs. Fix it, or leave the database on its image with --no-db-image."
+fi
+
+# ---------------------------------------------------------------------------
+# 4b3. Start the new agent image once, while the old service still works. With
+#      keep-id, rootless podman copies the whole image with other file owners at
+#      its first start and holds its storage lock meanwhile: 8 minutes on a slow
+#      disk, in which no task started and this script hung (#1690, 2026-12-30).
+#      Best effort: what fails here fails later with a better message.
+# ---------------------------------------------------------------------------
+AGENT_REF=ghcr.io/easeit-cz/vornik-agent:latest
+if grep -Eiq '^[[:space:]]+userns_mode:[[:space:]]*"?keep-id' "$CONFIG" && podman image exists "$AGENT_REF" 2>/dev/null; then
+  log "Preparing the agent image; its first start copies it, which takes minutes on a slow disk"
+  bounded=()
+  if command -v timeout >/dev/null 2>&1; then bounded=(timeout 1800); fi
+  "${bounded[@]}" podman run --rm --pull=never --network=none --userns=keep-id --entrypoint=/bin/true "$AGENT_REF" >/dev/null 2>&1 \
+    || warn "could not start the agent image once; the first task after the update may wait for it"
+fi
+
+# ---------------------------------------------------------------------------
+# 4c. Let running work finish (#1688). The idle gate holds queued tasks and
+#     waits for running steps and chat requests, at most DRAIN_MINUTES. The
+#     update goes on in every case but an interrupt: a step still running then
+#     is interrupted and continues after the restart. The NEW vornikctl drives
+#     the gate, because the two ship together. On success the hold stays set
+#     until the stop; the EXIT trap releases it when the update ends before that.
+# ---------------------------------------------------------------------------
+GATE="$REPO_DIR/scripts/deploy-idle-gate.sh"
+if [[ "$DRAIN_MINUTES" != 0 && -x "$GATE" ]]; then
+  log "Waiting up to $DRAIN_MINUTES minute(s) for running work to finish; queued tasks start after the update"
+  gate_rc=0
+  vornikctl_here "$GATE" --drain --rounds $((DRAIN_MINUTES * 4)) --task-rounds $((DRAIN_MINUTES * 4)) \
+    --drain-rounds 20 --interval 15 --drain-ttl 600 || gate_rc=$?
+  case "$gate_rc" in
+    0) WORK_HELD=1 ;;
+    3) warn "work still runs after $DRAIN_MINUTES minute(s); going on. Interrupted steps continue after the restart." ;;
+    1|64) warn "could not wait for running work (the message above says why; a refused key must be an admin key); going on. Interrupted steps continue after the restart." ;;
+    *) die "interrupted while waiting for running work — nothing swapped" ;;
+  esac
+fi
+
+# ---------------------------------------------------------------------------
+# 4d. Recreate the sidecar containers created from the images just rebuilt
+#     (design §12, C5/C6). A rebuilt tag alters no existing container; the
+#     scraper and broker sidecars would keep running the previous image with
+#     nothing to report it — the agent pool drains at the cutover, they do
+#     not. Before the cutover, because the daemon's MCP client to a recreated
+#     broker reconnects only when the daemon restarts, which step 5 does; and
+#     fatal, so a failure leaves old daemon + old containers + new images
+#     (which image_freshness reports) rather than new daemon + old sidecars
+#     (which nothing does). Recreating is not graceful: a tool call in
+#     flight against that sidecar fails. So it comes after step 4c's wait.
+# ---------------------------------------------------------------------------
+if [[ "$REBUILD_IMAGES" == 1 && -s "$REBUILT_ROWS" ]]; then
+  if [[ "$RECREATE_SIDECARS" == 1 ]]; then
+    log "Recreating sidecar containers created from the rebuilt images"
+    "$REPO_DIR/deployments/podman/recreate-sidecars.sh" < "$REBUILT_ROWS" \
+      || die "sidecar recreate failed — nothing swapped; the daemon and its sidecars still run the previous release, and the rebuilt images wait (vornikctl doctor reports them)"
+  else
+    warn "--no-recreate-sidecars: containers created from the rebuilt images are NOT being recreated."
+    warn "  They keep running the previous image until you recreate them; this is what would run:"
+    "$REPO_DIR/deployments/podman/recreate-sidecars.sh" --dry-run < "$REBUILT_ROWS" || true
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Cutover: stop, install, start (migrations apply on boot; under Type=notify
+#    the start waits for READY=1).
+# ---------------------------------------------------------------------------
+log "Stopping $SERVICE"
+systemctl --user stop "$SERVICE"
+WORK_HELD=0 # the daemon that held it is gone; the next one starts without a hold
+
+# The database image (#1194; postgres image pin design §2.2), with the daemon
+# stopped so nothing is connected while Postgres restarts. On a failure the
+# old daemon starts again on the unchanged binaries, and the update stops.
 if [[ "$DB_IMAGE" == 1 ]]; then
   if ! VORNIK_PG_CONTAINER="$PG_CONTAINER" VORNIK_PG_USER="$PG_USER" \
        "$REPO_DIR/deployments/podman/pg-image-step.sh" "$REPO_DIR/deployments/podman" "$BK"; then
@@ -745,8 +843,11 @@ fail_cutover() {
 if [[ -f "$REPO_DIR/deployments/podman/scraper.compose.yaml" ]] \
    && "$BIN_DIR/vornikctl" config mcp-server-ensure --help >/dev/null 2>&1 \
    && curl -fsS -m 3 "http://127.0.0.1:${SCRAPER_PORT:-8787}/healthz" >/dev/null 2>&1; then
+  # The token this install set for it, if any (#1711). The updater makes none.
+  scraper_auth=()
+  if grep -Eqs '^SCRAPER_AUTH_TOKEN=.' "$(dirname "$CONFIG")/secrets/scraper.env"; then scraper_auth=(--bearer-secret SCRAPER_AUTH_TOKEN); fi
   "$BIN_DIR/vornikctl" config mcp-server-ensure --config "$CONFIG" --name scraper --transport sse \
-    --url "http://127.0.0.1:${SCRAPER_PORT:-8787}/sse" --timeout-seconds 90 \
+    --url "http://127.0.0.1:${SCRAPER_PORT:-8787}/sse" --timeout-seconds 90 ${scraper_auth[@]+"${scraper_auth[@]}"} \
     || warn "could not register the scraper in $CONFIG; vornikctl doctor names the entry to add"
 fi
 
@@ -789,9 +890,11 @@ NEW_DBVER="$(pg 'SELECT max(version) FROM migrations;')"
 
 # Scheduled backups (#1203): an install from before 2026.12.7 has no timer.
 # The script never replaces an existing vornik-backup unit and never fails.
-if [[ -x "$REPO_DIR/deployments/podman/install-backup-timer.sh" ]]; then
-  "$REPO_DIR/deployments/podman/install-backup-timer.sh" "$HOME/.config/systemd/user" \
-    "${VORNIK_CONFIG_DIR:-$HOME/.config/vornik}" "$BIN_DIR" || true
+# The dependency timer (#1365) is installed the same way and stays off.
+if [[ -x "$REPO_DIR/deployments/podman/install-timer.sh" ]]; then
+  user_units="$HOME/.config/systemd/user" user_config="${VORNIK_CONFIG_DIR:-$HOME/.config/vornik}"
+  "$REPO_DIR/deployments/podman/install-timer.sh" vornik-backup on "$user_units" "$user_config" "$BIN_DIR" || true
+  "$REPO_DIR/deployments/podman/install-timer.sh" vornik-deps off "$user_units" "$user_config" "$BIN_DIR" || true
 fi
 echo
 log "Upgrade complete."
@@ -825,7 +928,7 @@ doctor_cmd=("$BIN_DIR/vornikctl" doctor)
 if command -v timeout >/dev/null 2>&1; then
   doctor_cmd=(timeout 300 "${doctor_cmd[@]}")
 fi
-if "${doctor_cmd[@]}"; then
+if vornikctl_here "${doctor_cmd[@]}"; then
   log "doctor: no findings"
 else
   doctor_rc=$?

@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 	"testing"
+	"vornik.io/vornik/internal/agenttools"
 )
 
 // The grant policy, per registry design §10.1–§10.4.
@@ -14,7 +15,7 @@ import (
 func TestEvaluateToolGrant_AcceptsWithinCeiling(t *testing.T) {
 	out := EvaluateToolGrant(
 		[]string{"mcp__scraper__web_fetch"},
-		[]string{"mcp__scraper__web_fetch", "mcp__broker__quote"},
+		agenttools.Allowlist{Role: []string{"mcp__scraper__web_fetch", "mcp__broker__quote"}},
 	)
 	if len(out.RefusedNames) != 0 {
 		t.Fatalf("refused %v for a grant inside the ceiling", out.RefusedNames)
@@ -29,7 +30,7 @@ func TestEvaluateToolGrant_AcceptsWithinCeiling(t *testing.T) {
 func TestEvaluateToolGrant_RefusesOutsideCeiling(t *testing.T) {
 	out := EvaluateToolGrant(
 		[]string{"mcp__scraper__web_fetch", "mcp__broker__place_order"},
-		[]string{"mcp__scraper__web_fetch"},
+		agenttools.Allowlist{Role: []string{"mcp__scraper__web_fetch"}},
 	)
 	if len(out.Accepted) != 0 {
 		t.Errorf("accepted %v from a request that named a tool outside the ceiling; the "+
@@ -48,7 +49,7 @@ func TestEvaluateToolGrant_RefusesOutsideCeiling(t *testing.T) {
 func TestEvaluateToolGrant_MessageDoesNotLeakCeilingContents(t *testing.T) {
 	out := EvaluateToolGrant(
 		[]string{"mcp__broker__place_order", "mcp__homeassistant__ha_manage_backup"},
-		[]string{"mcp__scraper__web_fetch"},
+		agenttools.Allowlist{Role: []string{"mcp__scraper__web_fetch"}},
 	)
 	for _, secret := range []string{"place_order", "ha_manage_backup", "web_fetch", "scraper", "broker"} {
 		if strings.Contains(out.Message, secret) {
@@ -73,7 +74,7 @@ func TestGrantedTools_CannotWidenBeyondCeiling(t *testing.T) {
 		{"mcp__scraper__web_fetch", "mcp__*"}, // mixed
 	}
 	for _, grant := range hostile {
-		got := toolNames(GrantedTools(all, ceiling, grant))
+		got := toolNames(GrantedTools(all, agenttools.Allowlist{Role: ceiling}, grant))
 		for _, name := range got {
 			if name != "mcp__broker__quote" {
 				t.Errorf("grant %v advertised %q, outside the ceiling %v — the subtract-only "+
@@ -86,7 +87,7 @@ func TestGrantedTools_CannotWidenBeyondCeiling(t *testing.T) {
 
 func TestGrantedTools_NarrowsWithinCeiling(t *testing.T) {
 	all := tools("a", "b", "c")
-	got := toolNames(GrantedTools(all, []string{"a", "b"}, []string{"a"}))
+	got := toolNames(GrantedTools(all, agenttools.Allowlist{Role: []string{"a", "b"}}, []string{"a"}))
 	if len(got) != 1 || got[0] != "a" {
 		t.Errorf("advertised %v, want just the granted subset", got)
 	}
@@ -96,8 +97,8 @@ func TestGrantedTools_NarrowsWithinCeiling(t *testing.T) {
 // behaviour is exactly the pre-feature ceiling.
 func TestGrantedTools_NoGrantIsCeilingOnly(t *testing.T) {
 	all := tools("a", "b", "c")
-	withGrant := toolNames(GrantedTools(all, []string{"a", "b"}, nil))
-	ceilingOnly := toolNames(advertisedTools(all, []string{"a", "b"}))
+	withGrant := toolNames(GrantedTools(all, agenttools.Allowlist{Role: []string{"a", "b"}}, nil))
+	ceilingOnly := toolNames(advertisedTools(all, agenttools.Allowlist{Role: []string{"a", "b"}}))
 	if strings.Join(withGrant, ",") != strings.Join(ceilingOnly, ",") {
 		t.Errorf("no-grant path advertised %v but the ceiling alone gives %v; the feature "+
 			"must be inert until a grant exists", withGrant, ceilingOnly)
@@ -125,15 +126,15 @@ func TestMayEscalate_BoundedPerStep(t *testing.T) {
 // can tell "never in the ceiling" from "the ceiling was tightened after the grant".
 // A reordered allowlist is the same ceiling; a different membership is not.
 func TestCeilingHash_OrderIndependentAndDistinguishing(t *testing.T) {
-	a := CeilingHash([]string{"x", "y"})
-	if b := CeilingHash([]string{"y", "x"}); a != b {
+	a := CeilingHash(agenttools.Allowlist{Role: []string{"x", "y"}})
+	if b := CeilingHash(agenttools.Allowlist{Role: []string{"y", "x"}}); a != b {
 		t.Errorf("reordering changed the hash (%s vs %s); a reordered allowlist is the "+
 			"same ceiling and would read as drift", a, b)
 	}
-	if c := CeilingHash([]string{"x"}); a == c {
+	if c := CeilingHash(agenttools.Allowlist{Role: []string{"x"}}); a == c {
 		t.Error("a tightened ceiling hashed identically — drift becomes invisible in the audit")
 	}
-	if CeilingHash(nil) != "unrestricted" {
+	if CeilingHash(agenttools.Allowlist{}) != "unrestricted" {
 		t.Error("an empty ceiling should be recorded as unrestricted, not as a digest of nothing")
 	}
 }
@@ -144,7 +145,7 @@ func TestCeilingHash_OrderIndependentAndDistinguishing(t *testing.T) {
 // be behaviour-neutral rather than claimed (review-20260925 implementation F1).
 func TestEvaluateToolGrant_EmptyCeilingAcceptsAll(t *testing.T) {
 	for _, ceiling := range [][]string{nil, {}} {
-		out := EvaluateToolGrant([]string{"mcp__broker__place_order", "file_read"}, ceiling)
+		out := EvaluateToolGrant([]string{"mcp__broker__place_order", "file_read"}, agenttools.Allowlist{Role: ceiling})
 		if len(out.RefusedNames) != 0 || len(out.Accepted) != 2 {
 			t.Fatalf("ceiling %v: accepted %v refused %v, want both accepted", ceiling, out.Accepted, out.RefusedNames)
 		}

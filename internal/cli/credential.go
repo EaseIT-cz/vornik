@@ -109,11 +109,16 @@ is echoed, and it never appears in an argument.`,
 	},
 }
 
+var credentialRemoveYes bool
+
 var credentialRemoveCmd = &cobra.Command{
 	Use:   "remove NAME",
 	Short: "Remove an operator credential from the store",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := confirmOnTerminal(credentialRemoveYes, fmt.Sprintf("Remove credential %s? Its value cannot be shown or restored.", args[0])); err != nil {
+			return err
+		}
 		resp, err := ClientFromEnv().Do(http.MethodDelete, credentialAPIPath+"/"+args[0], nil)
 		if err != nil {
 			return err
@@ -155,6 +160,7 @@ func readCredentialValue(in io.Reader) ([]byte, error) {
 }
 
 func init() {
+	credentialRemoveCmd.Flags().BoolVar(&credentialRemoveYes, "yes", false, "Do not ask for confirmation at a terminal")
 	credentialCmd.AddCommand(credentialListCmd, credentialSetCmd, credentialRemoveCmd)
 	rootCmd.AddCommand(credentialCmd)
 }

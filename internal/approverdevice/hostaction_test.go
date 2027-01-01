@@ -160,8 +160,8 @@ func TestHostAction_ExpiryMarginAndCeiling(t *testing.T) {
 	}
 }
 
-// §4.1: the sentence is a template around Hermes's rule text; the command is
-// never in the sentence or the push. §3: Vornik's masking is applied on top
+// §4.1: the sentence is fixed; neither the command nor the description is in
+// it or in the push (GitHub #1737). §3: Vornik's masking is applied on top
 // of Hermes's, and the command and description are cut with a marker.
 func TestHostAction_RenderedSentenceAndPush(t *testing.T) {
 	f, _ := hostFixture(t)
@@ -196,7 +196,7 @@ func TestHostAction_RenderedSentenceAndPush(t *testing.T) {
 	if len([]rune(desc)) > MaxHostDescriptionRunes+len([]rune(cutMarker(1000000))) || !strings.Contains(desc, "cut by Vornik") {
 		t.Fatalf("description not cut at 512 characters: %d", len([]rune(desc)))
 	}
-	if !strings.HasPrefix(r.Sentence, "Hermes (hermes) wants to run a command its safety rules flagged: recursive delete") {
+	if r.Sentence != "Hermes (hermes) wants to run a command its safety rules flagged." {
 		t.Fatalf("sentence %q", r.Sentence)
 	}
 	for _, s := range []string{r.Sentence, f.pushes[0].subject, f.pushes[0].body} {

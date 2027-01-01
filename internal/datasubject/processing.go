@@ -29,6 +29,12 @@ const (
 	CategoryModelProvider = "model provider"
 	CategoryToolServer    = "tool server"
 	CategoryLogSink       = "log sink"
+	CategoryChatPlatform  = "chat platform"
+	CategoryMailServer    = "mail server"
+	CategoryCodeForge     = "code forge"
+	CategoryPushService   = "push service"
+	CategoryAssistant     = "connected assistant"
+	CategoryStorage       = "storage"
 )
 
 // Where a retention window's value came from.
@@ -57,8 +63,15 @@ var ROPAActivities = []ProcessingActivity{
 	{ID: "P4", Activity: "Inbound email processing", Purpose: "Task intake by mail"},
 	{ID: "P5", Activity: "Code-forge integration", Purpose: "Automated development work"},
 	{ID: "P6", Activity: "Operator identity + access control", Purpose: "Authentication, authorisation"},
-	{ID: "P7", Activity: "Media perception (image / audio / video analysis)", Purpose: "Answer an operator's question about a file they sent"},
+	{ID: "P7", Activity: "Media perception (image / audio / video analysis)", Purpose: "Answer an operator's question about a file they sent; when the operator switches it on, speak replies"},
 	{ID: "P8", Activity: "Data-subject rights handling", Purpose: "Record, verify and answer requests under Arts 15–21, track the Art 12(3) deadline, and keep evidence of the response"},
+	{ID: "P9", Activity: "Work attribution in shared projects", Purpose: "Let an administrator see who started a task, so they can offer help or ask about it"},
+	{ID: "P10", Activity: "Missions: work that goes on over many turns", Purpose: "Follow a goal an administrator set, ask them, report to them"},
+	{ID: "P11", Activity: "Reading public web pages again and again, and keeping lists from them", Purpose: "Find news, companies, events or grants the operator asked for"},
+	{ID: "P12", Activity: "Review of a write by a second model", Purpose: "Stop a write that outside text caused"},
+	{ID: "P13", Activity: "Reminders and scheduled messages", Purpose: "Tell a person what they asked to be told"},
+	{ID: "P14", Activity: "Usage and cost by credential", Purpose: "Control cost and see whether the product is used, not to judge staff"},
+	{ID: "P15", Activity: "Handing over a page's password in a private chat", Purpose: "Let the person open the page they asked for"},
 }
 
 // Recipient is one recipient, or category of recipient, of personal data.
@@ -75,19 +88,29 @@ type Recipient struct {
 	ConfigKey string `json:"config_key,omitempty"`
 }
 
-// StaticRecipients are the ROPA §5 categories configuration does not list:
-// each project configures its own MCP servers, and log shipping is outside
-// Vornik's configuration.
+// StaticRecipients are the ROPA §5 categories this report names without reading
+// which of them the installation uses. The person may learn who received their
+// data by name or by category (Art 15(1)(c)); the operator adds the names.
 func StaticRecipients() []Recipient {
+	static := func(name, category, receives string) Recipient {
+		return Recipient{Name: name, Category: category, Receives: receives,
+			Destination: Unknown + ": this report does not read whether the operator uses one, or which; ask the operator",
+			Location:    Unknown}
+	}
 	return []Recipient{
 		{Name: "MCP servers configured for a project", Category: CategoryToolServer,
 			Receives:    "tool-call arguments",
 			Destination: Unknown + ": each project configures its own tool servers; this report does not list them",
 			Location:    Unknown},
-		{Name: "the operator's log sinks", Category: CategoryLogSink,
-			Receives:    "application and audit logs",
-			Destination: Unknown + ": log shipping is configured outside Vornik",
-			Location:    Unknown},
+		static("the chat platforms the operator connected (Telegram, Slack)", CategoryChatPlatform,
+			"messages in both directions, files, spoken replies, questions and reminders, page passwords sent in a private chat"),
+		static("the mail servers the operator connected", CategoryMailServer, "mail in both directions"),
+		static("the code forges the operator connected (GitHub, GitLab)", CategoryCodeForge, "comments, reviews, branches and descriptions"),
+		static("the push service of a paired device's browser (Google, Mozilla, Apple, Microsoft)", CategoryPushService,
+			"the device's push address and an encrypted notice that something waits"),
+		static("the assistants connected to Vornik and the companies behind them", CategoryAssistant, "what they asked Vornik for"),
+		static("S3-compatible storage, if the operator configured it", CategoryStorage, "files"),
+		static("the operator's log sinks", CategoryLogSink, "application and audit logs"),
 	}
 }
 

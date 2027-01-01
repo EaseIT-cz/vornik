@@ -134,3 +134,27 @@ func TestForgeTaskPrompt_ReplyFencesTheNote_1134(t *testing.T) {
 		t.Fatalf("the note closed the fence early:\n%s", got)
 	}
 }
+
+// GitHub #1137, found by the review before the merge: a guest can set labels
+// while creating an issue, so with forge.gitlab.labels_on_open a stranger could
+// have started work with a text of their own.
+func TestClassifyWebhook_AnIssueOpenedWithALabelNeedsATrustedAuthor1137(t *testing.T) {
+	job := forge.ForgeJob{Provider: forge.ProviderGitLab, Repo: "g/p", Number: 1, Action: "labeled", AuthorID: 7, NeedsTrustedAuthor: true}
+	for name, c := range map[string]struct {
+		trusted bool
+		err     error
+		author  int64
+		want    bool
+	}{
+		"a developer":          {trusted: true, author: 7, want: true},
+		"a guest":              {author: 7},
+		"an unreadable role":   {trusted: true, err: errors.New("503"), author: 7},
+		"an author without id": {trusted: true},
+	} {
+		job.AuthorID = c.author
+		p := &checkingProvider{job: job, trusted: c.trusted, err: c.err}
+		if _, _, ok := classifierWith(t, p).ClassifyWebhook(context.Background(), "gl", []byte(`{}`)); ok != c.want {
+			t.Errorf("%s: started %v, want %v", name, ok, c.want)
+		}
+	}
+}

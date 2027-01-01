@@ -193,7 +193,7 @@
             "type": "string"
           },
           "path": {
-            "description": "Directory to search under. Default: workspace root.",
+            "description": "File or directory to search. Default: workspace root.",
             "type": "string"
           },
           "pattern": {
@@ -616,6 +616,10 @@
                   "all"
                 ],
                 "type": "string"
+              },
+              "unassigned": {
+                "description": "true lists only issues nobody is assigned to. An issue's assignees show who already has it.",
+                "type": "boolean"
               }
             },
             "type": "object"

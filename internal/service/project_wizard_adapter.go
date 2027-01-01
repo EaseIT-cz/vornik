@@ -116,7 +116,7 @@ func (w *fsProjectWriter) Write(_ context.Context, projectID string, body []byte
 	if w == nil || w.configsDir == "" {
 		return "", errors.New("project writer not configured")
 	}
-	if !safeProjectConfigID(projectID) {
+	if !projectwizard.IsSafeProjectID(projectID) {
 		return "", fmt.Errorf("invalid project id %q", projectID)
 	}
 	target := filepath.Join(w.configsDir, "projects", projectID+".yaml")
@@ -163,7 +163,7 @@ func (w *fsProjectWriter) WriteFiles(_ context.Context, projectID string, files 
 	if w == nil || w.configsDir == "" {
 		return "", errors.New("project writer not configured")
 	}
-	if !safeProjectConfigID(projectID) {
+	if !projectwizard.IsSafeProjectID(projectID) {
 		return "", fmt.Errorf("invalid project id %q", projectID)
 	}
 	if len(files) == 0 {
@@ -179,24 +179,6 @@ func (w *fsProjectWriter) WriteFiles(_ context.Context, projectID string, files 
 		_ = w.reload()
 	}
 	return "/ui/projects/" + projectID + "/setup", nil
-}
-
-func safeProjectConfigID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-		case c >= 'a' && c <= 'z':
-		case c >= '0' && c <= '9':
-		case c == '-' || c == '_':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // projectWizardAdapter satisfies api.ProjectWizard by wrapping a

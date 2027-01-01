@@ -142,7 +142,7 @@ func beginAccountState(ctx context.Context, x persistence.DBTX, scope, owner, op
 
 // Finish atomically publishes prepared rows and clears the validated busy owner.
 func (r *AccountTransitionRepository) Finish(ctx context.Context, t persistence.AccountTransitionTicket, p persistence.AccountPublication) error {
-	return r.transaction(ctx, func(x persistence.DBTX) error {
+	return flushed(ctx, r.db, r.transaction(ctx, func(x persistence.DBTX) error {
 		scopes := []string{t.Scope}
 		if p.ExpectedDaemon != nil {
 			if p.ExpectedDaemon.Scope != persistence.AccountDaemonScope {
@@ -177,7 +177,7 @@ func (r *AccountTransitionRepository) Finish(ctx context.Context, t persistence.
 			return recordCredentialEvent(ctx, x, p.Secret.Namespace, p.Secret.Name, "set")
 		}
 		return nil
-	})
+	}))
 }
 
 // Abort is valid only when the service has proved no publication/verified rollback.

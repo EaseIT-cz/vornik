@@ -37,7 +37,7 @@ func (r *CompanionOAuthRepository) ConsumeCallTicket(ctx context.Context, ticket
 	t.CreatedAt, t.ExpiresAt = oauthTime(created), oauthTime(expires)
 	used := now
 	t.UsedAt = &used
-	return &t, nil
+	return &t, flushCommits(ctx, r.db)
 }
 
 // CountLiveCallTickets implements persistence.CompanionCallTickets.

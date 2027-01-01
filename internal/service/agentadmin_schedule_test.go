@@ -51,7 +51,8 @@ func TestAgentSchedule_EndToEnd(t *testing.T) {
 
 	// A slot fires through the API server, twice (two ticks): one task.
 	loc, _ := time.LoadLocation("Europe/Prague")
-	slot := time.Date(2026, 11, 1, 8, 0, 0, 0, loc)
+	now := time.Now().In(loc) // a fixed slot left the three months read below in February 2027
+	slot := time.Date(now.Year(), now.Month()-1, 1, 8, 0, 0, 0, loc)
 	key := brokerschedule.SlotKey(wid, slot, loc)
 	first, err := scheduleFirer{c: f.c}.FireScheduledBroker(ctx, wid, key)
 	if err != nil {

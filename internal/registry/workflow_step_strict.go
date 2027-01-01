@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,42 +24,37 @@ import (
 // subsystems; rejecting everything unrecognised at document level would fail
 // files that are fine. Steps are where the demonstrated harm is.
 
-// stepFieldNames is the set of yaml keys WorkflowStep actually models, derived
-// from the struct tags so it cannot drift from the type it describes.
-var stepFieldNames = sync.OnceValue(func() map[string]bool {
-	out := map[string]bool{}
-	t := reflect.TypeOf(WorkflowStep{})
+// unknownKeys returns the keys of a mapping that the struct type t does not
+// model, read from its yaml tags so that they cannot drift from the type.
+func unknownKeys(value *yaml.Node, t reflect.Type) []string {
+	if value.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := map[string]bool{}
 	for i := 0; i < t.NumField(); i++ {
-		tag := t.Field(i).Tag.Get("yaml")
-		if tag == "" || tag == "-" {
-			continue
-		}
-		if name := strings.Split(tag, ",")[0]; name != "" {
-			out[name] = true
+		if name := strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]; name != "" && name != "-" {
+			known[name] = true
 		}
 	}
-	return out
-})
+	var unknown []string
+	// A mapping node's Content alternates key, value, key, value…
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if key := value.Content[i].Value; !known[key] {
+			unknown = append(unknown, key)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
+}
 
 // UnmarshalYAML decodes a step and rejects keys it does not model.
 //
 // The alias type is what stops this recursing: decoding into a type without
 // this method uses the default struct decoding.
 func (s *WorkflowStep) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.MappingNode {
-		known := stepFieldNames()
-		var unknown []string
-		// A mapping node's Content alternates key, value, key, value…
-		for i := 0; i+1 < len(value.Content); i += 2 {
-			if key := value.Content[i].Value; !known[key] {
-				unknown = append(unknown, key)
-			}
-		}
-		if len(unknown) > 0 {
-			sort.Strings(unknown)
-			return fmt.Errorf("line %d: unknown step field(s) %s%s",
-				value.Line, strings.Join(quoteAll(unknown), ", "), removedKeyHint(unknown))
-		}
+	if unknown := unknownKeys(value, reflect.TypeOf(*s)); len(unknown) > 0 {
+		return fmt.Errorf("line %d: unknown step field(s) %s%s",
+			value.Line, strings.Join(quoteAll(unknown), ", "), removedKeyHint(unknown))
 	}
 	type stepAlias WorkflowStep
 	var alias stepAlias
@@ -69,6 +63,25 @@ func (s *WorkflowStep) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*s = WorkflowStep(alias)
 	return nil
+}
+
+// UnmarshalYAML does the same for a require_csv rule: a misspelled
+// keep_lines_by would leave a person's list unprotected without a word.
+func (c *WorkflowCSV) UnmarshalYAML(value *yaml.Node) error {
+	if unknown := unknownKeys(value, reflect.TypeOf(*c)); len(unknown) > 0 {
+		return fmt.Errorf("line %d: unknown require_csv field(s) %s", value.Line, strings.Join(quoteAll(unknown), ", "))
+	}
+	type csvAlias WorkflowCSV
+	return value.Decode((*csvAlias)(c))
+}
+
+// UnmarshalYAML refuses a field that a quote does not have.
+func (q *WorkflowCSVQuote) UnmarshalYAML(value *yaml.Node) error {
+	if unknown := unknownKeys(value, reflect.TypeOf(*q)); len(unknown) > 0 {
+		return fmt.Errorf("line %d: unknown require_csv quote field(s) %s", value.Line, strings.Join(quoteAll(unknown), ", "))
+	}
+	type quoteAlias WorkflowCSVQuote
+	return value.Decode((*quoteAlias)(q))
 }
 
 func quoteAll(in []string) []string {

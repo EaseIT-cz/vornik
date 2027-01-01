@@ -21,17 +21,18 @@ import (
 	"vornik.io/vornik/internal/executor"
 	forgeapi "vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // TaintGate resolves the task-lineage taint rollup for an autonomous forge
 // write and reports whether it must PARK for operator review under the project's
 // enforce mode (taint-lineage-tracking §4.4/§4.5). A non-nil signal means park;
-// (nil, nil) means proceed. The implementation (executor.TaintReviewer) is
+// (nil, nil) means proceed, a *executor.WriteDeniedError fails the step. The implementation (executor.TaintReviewer) is
 // injected by the service container; nil disables the check (off-by-default for
 // callers that don't wire it). Kept as an interface here so the handler's test
 // doubles stay trivial.
 type TaintGate interface {
-	ReviewForgeWrite(ctx context.Context, projectID, taskID string) (*executor.TaintReviewSignal, error)
+	ReviewForgeWrite(ctx context.Context, w executor.ForgeWrite) (*executor.TaintReviewSignal, error)
 }
 
 // ProviderResolver resolves a project's configured forge provider. Wired by the
@@ -156,8 +157,12 @@ func isFeature(j forgeapi.ForgeJob) bool {
 }
 
 // titleForJob / bodyForJob template the CR title+body from the issue. Never
-// LLM-authored — deterministic so the same job always yields the same CR.
+// LLM-authored — deterministic so the same job always yields the same CR. A
+// mission's draft may replace both (draftText, GitHub #1300).
 func titleForJob(j forgeapi.ForgeJob) string {
+	if j.Kind == forgeapi.KindMission {
+		return strings.TrimSpace(fmt.Sprintf("Issue #%d: %s", j.Number, strings.TrimSpace(j.Title)))
+	}
 	if j.Kind == "backlog" {
 		// No issue number and no fix/feat verb — a backlog item is neither.
 		if t := strings.TrimSpace(j.Title); t != "" {
@@ -176,6 +181,9 @@ func titleForJob(j forgeapi.ForgeJob) string {
 }
 
 func bodyForJob(j forgeapi.ForgeJob) string {
+	if j.Kind == forgeapi.KindMission {
+		return missionBody(j)
+	}
 	if j.Kind == "backlog" {
 		// Backlog-origin: NO "Closes #N" line (there is no issue to close).
 		// Same request framing + 600-char cap + trailer as the issue path,
@@ -183,7 +191,7 @@ func bodyForJob(j forgeapi.ForgeJob) string {
 		b := ""
 		if s := strings.TrimSpace(j.Body); s != "" {
 			if len(s) > 600 {
-				s = s[:600] + "…"
+				s = textutil.TruncateBytes(s, 600) + "…"
 			}
 			b += "**Requested:** " + s + "\n\n"
 		}
@@ -193,7 +201,7 @@ func bodyForJob(j forgeapi.ForgeJob) string {
 	b := fmt.Sprintf("Closes #%d.\n\n", j.Number)
 	if s := strings.TrimSpace(j.Body); s != "" {
 		if len(s) > 600 {
-			s = s[:600] + "…"
+			s = textutil.TruncateBytes(s, 600) + "…"
 		}
 		b += "**Requested:** " + s + "\n\n"
 	}

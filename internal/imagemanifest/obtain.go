@@ -88,6 +88,9 @@ type Target struct {
 	// False is "unknowable", not "absent" — the distinction ActionLeave exists
 	// for.
 	RegistryReached bool
+	// ResolvedFrom is the tag the registry was asked for. Empty when the
+	// release record carried the digest and nothing was asked.
+	ResolvedFrom string
 	// Commit is the checkout's HEAD, used for host-built images.
 	Commit string
 	// LookupFailure says why the registry could not be consulted, when it
@@ -163,7 +166,7 @@ func Decide(tag string, local LocalImage, target Target) (ObtainAction, string) 
 
 	if target.Digest == "" {
 		return ActionBuild, "the release published no image this host can use " +
-			"(architecture not built, or this commit was never published); building locally"
+			"(architecture not built, or its image is not published); building locally"
 	}
 
 	if local.Present && local.hasDigest(target.Digest) {

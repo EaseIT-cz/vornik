@@ -86,26 +86,46 @@ func (r *TaskRepository) Create(ctx context.Context, task *persistence.Task) err
 	if err := persistence.ValidateStoredTaskBudget(task.BudgetUSD); err != nil {
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `
+	// GitHub #1230: a task of a mission passes the mission's rule in the
+	// creating transaction.
+	if err := persistence.InheritMission(ctx, r.db, task); err != nil {
+		return mapDBError(err)
+	}
+	if task.MissionID == nil {
+		return insertTask(ctx, r.db, task)
+	}
+	return persistence.RunInTx(ctx, r.db, func(x DBTX) error {
+		if err := persistence.AdmitMissionTask(ctx, x, task, time.Now().UTC().Truncate(24*time.Hour)); err != nil {
+			return err
+		}
+		if err := insertTask(ctx, x, task); err != nil {
+			return err
+		}
+		return persistence.CopyMissionSources(ctx, x, task)
+	})
+}
+
+func insertTask(ctx context.Context, x DBTX, task *persistence.Task) error {
+	_, err := x.ExecContext(ctx, `
 		INSERT INTO tasks (
 			id, project_id, workflow_id, idempotency_key, parent_task_id, creation_source,
 			delegation_mode, status, priority, payload, dependencies,
 			lease_id, leased_at, leased_by, lease_expires_at,
 			attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-			chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+			chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, $9, $10, $11,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19, $20, $21,
-			$22, $23, $24, $25, $26
+			$22, $23, $24, $25, $26, $27, $28
 		)`,
 		task.ID, task.ProjectID, task.WorkflowID, task.IdempotencyKey, task.ParentTaskID, task.CreationSource,
 		task.DelegationMode, task.Status, task.Priority, task.Payload, pq.Array(task.Dependencies),
 		task.LeaseID, task.LeasedAt, task.LeasedBy, task.LeaseExpiresAt,
 		task.Attempt, task.MaxAttempts, task.LastError, task.LastErrorClass, task.CreatedAt, task.UpdatedAt,
 		task.ChatTurnID, task.BudgetUSD, task.CreatedByAPIKeyID, task.CreatedByActor,
-		nullableGoalOrigin(task.GoalOrigin),
+		nullableGoalOrigin(task.GoalOrigin), task.MissionID, task.CrossProjectCallID,
 	)
 	if err != nil {
 		return mapDBError(err)
@@ -121,7 +141,7 @@ func (r *TaskRepository) Get(ctx context.Context, id string) (*persistence.Task,
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE id = $1
 	`, id)
@@ -136,7 +156,7 @@ func (r *TaskRepository) GetByIdempotencyKey(ctx context.Context, projectID, ide
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE project_id = $1 AND idempotency_key = $2
 	`, projectID, idempotencyKey)
@@ -352,9 +372,24 @@ func taskFilterWhere(filter persistence.TaskFilter, args []any, argPos int) (str
 		args = append(args, *filter.TaskType)
 		argPos++
 	}
+	if filter.MissionID != nil {
+		where += fmt.Sprintf(" AND mission_id = $%d", argPos)
+		args = append(args, *filter.MissionID)
+		argPos++
+	}
 	if filter.CreationSource != nil {
 		where += fmt.Sprintf(" AND creation_source::text = $%d", argPos)
 		args = append(args, string(*filter.CreationSource))
+		argPos++
+	}
+	if filter.DueBy != nil {
+		where += fmt.Sprintf(" AND expected_by <= $%d", argPos)
+		args = append(args, *filter.DueBy)
+		argPos++
+	}
+	if filter.HasMessageKind != nil {
+		where += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = tasks.id AND m.message_kind = $%d)", argPos)
+		args = append(args, *filter.HasMessageKind)
 		argPos++
 	}
 	return where, args, argPos
@@ -367,14 +402,18 @@ func (r *TaskRepository) List(ctx context.Context, filter persistence.TaskFilter
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE 1=1
 	`
 	where, args, argPos := taskFilterWhere(filter, make([]any, 0, 3), 1)
 	query += where
 
-	query += " ORDER BY created_at DESC, id DESC"
+	if filter.DueBy != nil {
+		query += " ORDER BY expected_by, id"
+	} else {
+		query += " ORDER BY created_at DESC, id DESC"
+	}
 	if filter.PageSize > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argPos)
 		args = append(args, filter.PageSize)
@@ -603,7 +642,7 @@ func (r *TaskRepository) ListRetryInFlight(ctx context.Context, projectIDs []str
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE status IN ('QUEUED','LEASED','RUNNING')
 		  AND retry_requested_at IS NOT NULL
@@ -648,7 +687,7 @@ func (r *TaskRepository) ListApprovalsClosedSince(ctx context.Context, projectID
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE status = 'CANCELLED'
 		  AND last_error LIKE $1
@@ -838,19 +877,20 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 	}
 	// Dependency gating (LLD §4.1): a task with a populated
 	// dependencies[] array becomes eligible only when EVERY listed
-	// dependency is in COMPLETED. A pending, failed, or cancelled
+	// dependency is COMPLETED, or CLOSED: a person called it done, as
+	// for a waiting parent (#1540). A pending, failed, or cancelled
 	// dependency disqualifies. Empty dependencies[] passes
 	// trivially — the NOT EXISTS clause never fires.
 	//
 	// Implementation walks the dependencies array via unnest() and
 	// joins back to tasks; the NOT EXISTS form is "no row exists
-	// where the dependency is non-COMPLETED", which is true iff all
-	// dependencies are COMPLETED OR the array is empty.
-	candidateWhere += `
+	// where the dependency is not done", which is true iff all
+	// dependencies are done OR the array is empty.
+	candidateWhere += persistence.MissionLeaseCapSQL + `
 				AND NOT EXISTS (
 					SELECT 1 FROM unnest(tasks.dependencies) AS dep_id
 					LEFT JOIN tasks d ON d.id = dep_id
-					WHERE d.id IS NULL OR d.status <> 'COMPLETED'
+					WHERE d.id IS NULL OR d.status NOT IN ('COMPLETED', 'CLOSED')
 				)`
 
 	// Lease IDs are generated in Go with crypto/rand instead of SQL's
@@ -910,7 +950,7 @@ func (r *TaskRepository) LeaseTask(ctx context.Context, opts persistence.LeaseOp
 		          delegation_mode, status, priority, payload, dependencies,
 		          lease_id, leased_at, leased_by, lease_expires_at,
 		          attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 	`
 
 	row := r.db.QueryRowContext(ctx, query, args...)
@@ -978,6 +1018,29 @@ func (r *TaskRepository) RenewLease(ctx context.Context, taskID, leaseID string,
 	return nil
 }
 
+// TakeLease implements persistence.TaskLeaseTaker.
+func (r *TaskRepository) TakeLease(ctx context.Context, taskID, fromLease, holder string, seconds int) (string, error) {
+	leaseID, err := newLeaseID()
+	if err != nil {
+		return "", err
+	}
+	took, err := rowsChanged(r.db.ExecContext(ctx, `
+		UPDATE tasks
+		SET lease_id = $3, leased_by = $4, leased_at = NOW(),
+		    lease_expires_at = NOW() + ($5 || ' seconds')::interval,
+		    updated_at = NOW()
+		WHERE id = $1 AND COALESCE(lease_id, '') = $2
+		  AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'CLOSED')`,
+		taskID, fromLease, leaseID, holder, seconds))
+	if err != nil {
+		return "", mapDBError(err)
+	}
+	if !took {
+		return "", persistence.ErrLeaseNotFound
+	}
+	return leaseID, nil
+}
+
 // ReleaseLease releases a task back to the queue or marks it terminal.
 // Both last_error (freeform detail) and last_error_class (typed tag)
 // are set in the same UPDATE so operators never see them diverge.
@@ -995,21 +1058,22 @@ func (r *TaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID strin
 	}
 	query := `
 		UPDATE tasks
-		SET status = $3,
+		SET status = CASE WHEN $9 AND status NOT IN ('LEASED', 'RUNNING') THEN status ELSE $3 END,
 		    lease_id = NULL,
 		    leased_at = NULL,
 		    leased_by = NULL,
 		    lease_expires_at = NULL,
 		    attempt = COALESCE(NULLIF($4, 0), attempt),
 		    max_attempts = COALESCE(NULLIF($5, 0), max_attempts),
-		    last_error = NULLIF($6, ''),
+		    last_error = CASE WHEN $9 THEN last_error ELSE NULLIF($6, '') END,
 		    last_error_class = CASE WHEN $8 THEN COALESCE(NULLIF($7, ''), last_error_class) ELSE NULLIF($7, '') END,
 		    updated_at = NOW()
 		WHERE id = $1
 		  AND lease_id = $2
 	`
 	changed, err := r.transitionTask(ctx, taskID, newStatus, func(x DBTX) (bool, error) {
-		return rowsChanged(x.ExecContext(ctx, query, taskID, leaseID, newStatus, opts.Attempt, opts.MaxAttempts, opts.Error, opts.ErrorClass, opts.KeepErrorClass))
+		return rowsChanged(x.ExecContext(ctx, query, taskID, leaseID, newStatus, opts.Attempt, opts.MaxAttempts, opts.Error, opts.ErrorClass,
+			opts.KeepErrorClass || opts.KeepStatus, opts.KeepStatus))
 	})
 	if err != nil {
 		return err
@@ -1030,7 +1094,7 @@ func (r *TaskRepository) FindExpiredLeases(ctx context.Context, limit int) ([]*p
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE status IN ('QUEUED', 'LEASED', 'RUNNING')
 		  AND lease_expires_at IS NOT NULL
@@ -1168,7 +1232,7 @@ func (r *TaskRepository) GetChildren(ctx context.Context, parentTaskID string) (
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE parent_task_id = $1
 		ORDER BY created_at ASC
@@ -1247,7 +1311,7 @@ func (r *TaskRepository) GetDependencies(ctx context.Context, taskID string) ([]
 		       dep.delegation_mode, dep.status, dep.priority, dep.payload, dep.dependencies,
 		       dep.lease_id, dep.leased_at, dep.leased_by, dep.lease_expires_at,
 		       dep.attempt, dep.max_attempts, dep.last_error, dep.last_error_class, dep.created_at, dep.updated_at,
-		       dep.brief_amended_at, dep.current_phase, dep.expected_by, dep.closed_at, dep.closed_by, dep.message_count, dep.open_checkpoint_id, dep.chat_turn_id, dep.budget_usd, dep.created_by_api_key_id, dep.created_by_actor, dep.goal_origin
+		       dep.brief_amended_at, dep.current_phase, dep.expected_by, dep.closed_at, dep.closed_by, dep.message_count, dep.open_checkpoint_id, dep.chat_turn_id, dep.budget_usd, dep.created_by_api_key_id, dep.created_by_actor, dep.goal_origin, dep.mission_id, dep.cross_project_call_id
 		FROM tasks task
 		JOIN tasks dep ON dep.id = ANY(task.dependencies)
 		WHERE task.id = $1
@@ -1276,7 +1340,7 @@ func (r *TaskRepository) GetDependents(ctx context.Context, taskID string) ([]*p
 		       delegation_mode, status, priority, payload, dependencies,
 		       lease_id, leased_at, leased_by, lease_expires_at,
 		       attempt, max_attempts, last_error, last_error_class, created_at, updated_at,
-		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin
+		       brief_amended_at, current_phase, expected_by, closed_at, closed_by, message_count, open_checkpoint_id, chat_turn_id, budget_usd, created_by_api_key_id, created_by_actor, goal_origin, mission_id, cross_project_call_id
 		FROM tasks
 		WHERE $1 = ANY(dependencies)
 		ORDER BY created_at ASC
@@ -1331,6 +1395,10 @@ func scanTask(scanner interface {
 		createdByActor  sql.NullString
 		// Migration 230 — the surface that wrote the goal (GitHub #347).
 		goalOrigin sql.NullString
+		// Migration 289: the mission the task works for (GitHub #1230).
+		missionID sql.NullString
+
+		crossProjectCallID sql.NullString
 	)
 
 	err := scanner.Scan(
@@ -1339,7 +1407,7 @@ func scanTask(scanner interface {
 		&leaseID, &leasedAt, &leasedBy, &leaseExpiresAt,
 		&task.Attempt, &task.MaxAttempts, &lastError, &lastErrorClass, &task.CreatedAt, &task.UpdatedAt,
 		&briefAmendedAt, &currentPhase, &expectedBy, &closedAt, &closedBy, &messageCount, &openCheckpointID,
-		&chatTurnID, &budgetUSD, &createdByAPIKey, &createdByActor, &goalOrigin,
+		&chatTurnID, &budgetUSD, &createdByAPIKey, &createdByActor, &goalOrigin, &missionID, &crossProjectCallID,
 	)
 	if err != nil {
 		return nil, mapDBError(err)
@@ -1414,6 +1482,12 @@ func scanTask(scanner interface {
 		task.CreatedByActor = &createdByActor.String
 	}
 	task.GoalOrigin = goalOrigin.String
+	if missionID.Valid {
+		task.MissionID = &missionID.String
+	}
+	if crossProjectCallID.Valid {
+		task.CrossProjectCallID = &crossProjectCallID.String
+	}
 
 	return &task, nil
 }

@@ -44,7 +44,7 @@
         display: none;
     }
     .vk-hint-layer {
-        @apply fixed z-50 rounded border border-surface-600 bg-surface-800 px-2.5 py-2 text-left text-[11px] font-normal normal-case leading-snug tracking-normal text-ink-200 shadow-lg;
+        @apply fixed z-50 rounded border border-surface-600 bg-surface-800 px-2.5 py-2 text-left text-xs font-normal normal-case leading-snug tracking-normal text-ink-200 shadow-lg;
         width: 18rem;
         max-width: calc(100vw - 1rem);
         max-height: 60vh;
@@ -128,7 +128,7 @@
         @apply px-0 py-1;
     }
     .vk-disc-row > .vk-disc-sum .vk-disc-title {
-        @apply text-[11px] font-medium normal-case tracking-normal text-ink-400;
+        @apply text-xs font-medium normal-case tracking-normal text-ink-400;
     }
     .vk-disc-row > .vk-disc-body {
         @apply space-y-2 px-0 pb-1 pt-1;
@@ -250,8 +250,14 @@
     .chat-composer textarea {
         @apply max-h-48 min-h-[1.5rem] flex-1 resize-none border-0 bg-transparent py-1.5 text-base leading-6 text-ink-100 outline-none placeholder:text-ink-500;
     }
-    .chat-send {
-        @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-full p-0 sm:h-9 sm:w-9;
+    /* Two classes: .v-btn comes later in the page (_partials.html) and would
+       win with its padding, its corners and its height. */
+    .v-btn.chat-send {
+        @apply flex shrink-0 items-center justify-center rounded-full p-0;
+        width: 36px; height: 36px; min-height: 36px;
+    }
+    @media (max-width: 767px) {
+        .v-btn.chat-send { width: 44px; height: 44px; min-height: 44px; }
     }
     /* Below md the phone bar is fixed over the bottom 64px plus the safe-area
        inset (_partials.html): keep the composer above it, size the shell to
@@ -446,7 +452,7 @@ html {
     table.vk-cards .vk-cell-label {
         flex: 0 0 auto;
         min-width: 7rem;
-        font-size: 0.75rem;
+        font-size: 13px;
         opacity: 0.7;
     }
     table.vk-cards .vk-card-title {
@@ -460,3 +466,249 @@ html {
         display: none;
     }
 }
+
+/* The mission page, (GitHub #1295, #1331; 2026-12-23-missions-design.md 10.18):
+   the jobs beside the conversation, in one screen; each side scrolls itself.
+   Tokens only; nothing under 13px; 44px targets on a phone, 32px with a mouse. */
+.ml-root { font: 400 15px/22px 'Manrope', system-ui, sans-serif; color: rgb(var(--ink-100)); }
+.ml-root h2, .ml-root h3 { font-family: 'Manrope', system-ui, sans-serif; letter-spacing: 0; overflow-wrap: anywhere; }
+.ml-root h2 { font-weight: 600; font-size: 18px; line-height: 26px; }
+.ml-root h2:focus { outline: none; }
+.ml-root h3 { font-weight: 600; font-size: 15px; line-height: 22px; }
+.ml-root :is(a, button, summary, input, select, textarea, [tabindex="0"]):focus-visible { outline: 2px solid rgb(var(--brand-400)); outline-offset: 2px; }
+.ml-quiet { font-size: 13px; line-height: 18px; color: rgb(var(--ink-400)); overflow-wrap: anywhere; }
+.ml-quiet a, .ml-fact a, .ml-pick a, .ml-links a { color: rgb(var(--brand-400)); }
+.ml-text { white-space: pre-line; overflow-wrap: anywhere; }
+.ml-warn { color: rgb(var(--warn-text)); }
+.ml-bad { color: rgb(var(--danger-text)); }
+.ml-ok { color: rgb(var(--ok-text)); }
+.ml-clip { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.ml-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.v-btn.ml-no { background: rgb(var(--surface-800)); color: rgb(var(--danger-text)); border-color: rgb(var(--danger-text)); }
+.v-btn.ml-no:hover { background: rgb(var(--danger-tint)); }
+
+body:has(> .ml-root) { height: 100dvh; overflow: hidden; }
+.ml-root { display: flex; flex-direction: column; min-height: 0; }
+.ml-head { flex: none; display: flex; align-items: center; gap: 8px 20px; padding: 8px 20px; background: rgb(var(--surface-800)); border-bottom: 1px solid rgb(var(--surface-600)); }
+.ml-head__name { flex: 1 1 0; min-width: 0; }
+.ml-head h1 { font: 700 19px/26px 'Space Grotesk', 'Manrope', sans-serif; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ml-fact { flex: 0 1 auto; min-width: 0; display: flex; flex-direction: column; max-width: 280px; }
+.ml-fact:empty { display: none; }
+.ml-fact strong { font-weight: 600; }
+.ml-fact > a { display: inline-flex; align-items: center; min-height: 32px; margin: -5px 0; font-weight: 600; text-decoration: underline; }
+.ml-seg { display: none; border: 1px solid rgb(var(--control-border)); border-radius: 8px; overflow: hidden; }
+.ml-root[data-js] .ml-seg { display: inline-flex; }
+.ml-seg button { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+.ml-seg button[aria-pressed="true"], .ml-chips button[aria-pressed="true"] { background: rgb(var(--brand-900)); color: rgb(var(--brand-200)); }
+.ml-acts { display: flex; gap: 8px; }
+.ml-root .v-btn { min-height: 36px; padding-block: 6px; }
+.ml-pick { position: relative; }
+.ml-pick summary { width: fit-content; max-width: 100%; min-height: 44px; cursor: pointer; list-style: none; padding-right: 28px; position: relative; }
+.ml-pick summary::-webkit-details-marker { display: none; }
+.ml-pick summary::after { content: ''; position: absolute; right: 8px; bottom: 12px; width: 8px; height: 8px; border: solid rgb(var(--ink-100)); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.ml-pick nav { position: absolute; z-index: 30; top: 100%; left: 0; width: min(560px, 90vw); max-height: 60vh; overflow: auto; padding: 8px; background: rgb(var(--surface-800)); border: 1px solid rgb(var(--control-border)); border-radius: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
+.ml-pick nav a { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: 8px; border-radius: 8px; }
+.ml-pick nav a:hover { background: rgb(var(--surface-700)); }
+.ml-pick__goal { font-weight: 600; color: rgb(var(--ink-100)); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+
+.ml-bar { flex: none; margin: 12px 20px 0; padding: 10px 14px; border: 1px solid rgb(var(--control-border)); border-radius: 8px; background: rgb(var(--surface-800)); }
+.ml-bar--bad { border-color: rgb(var(--danger-text)); color: rgb(var(--danger-text)); background: rgb(var(--danger-tint)); }
+.ml-tabs { display: none; }
+
+.ml-body { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ml-root:is([data-view="jobs"], [data-view="talk"]) .ml-body { grid-template-columns: minmax(0, 1fr); }
+.ml-jobs { min-width: 0; overflow-y: auto; padding: 16px 20px 28px; }
+.ml-listing { display: flex; flex-direction: column; gap: 14px; }
+.ml-jobs:has(> #ml-panel > *) .ml-listing { display: none; }
+.ml-cards { display: flex; flex-direction: column; gap: 10px; }
+.ml-cards:not(:has(> *)), #ml-next:not(:has(> *)) { display: none; }
+.ml-need { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 16px; background: rgb(var(--warn-tint)); border: 1px solid rgb(var(--warn-text)); border-radius: 10px; }
+.ml-need > :first-child { flex: 1 1 260px; min-width: 0; }
+.ml-root :is(.ml-need, .ml-run, .ml-reports, .ml-finished) h2 { font-size: 16px; line-height: 24px; }
+.ml-run { padding: 14px 16px 6px; background: rgb(var(--surface-800)); border: 1px solid rgb(var(--surface-600)); border-radius: 10px; }
+.ml-run__head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.ml-run__head h2 { min-width: 0; }
+.ml-run__head .ml-quiet { flex: none; }
+.ml-wait { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ml-reports { display: flex; flex-direction: column; gap: 8px; }
+.ml-report { padding: 8px 0 0; border-top: 1px solid rgb(var(--surface-600)); max-width: 80ch; }
+.ml-more .ml-report { margin-top: 8px; }
+.ml-finished { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.ml-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ml-root:not([data-js]) .ml-chips { display: none; }
+.ml-chips button { min-height: 32px; padding: 4px 12px; font-size: 13px; line-height: 18px; font-weight: 600; color: rgb(var(--ink-400)); border: 1px solid rgb(var(--control-border)); border-radius: 9999px; }
+.ml-result { border-top: 1px solid rgb(var(--surface-600)); }
+.ml-result summary { cursor: pointer; list-style: none; min-height: 42px; padding: 4px; display: grid; grid-template-columns: 168px minmax(0, 1fr) auto 56px; gap: 12px; align-items: center; }
+.ml-result summary::-webkit-details-marker { display: none; }
+.ml-result summary:hover { background: rgb(var(--surface-700)); }
+.ml-result summary h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ml-result summary > :last-child { text-align: right; }
+.ml-result[open] summary h3 { white-space: normal; }
+.ml-result__state { font-size: 13px; line-height: 18px; font-weight: 600; }
+.ml-result__body { padding: 0 4px 12px; max-width: 80ch; }
+#ml-results > .ml-quiet { margin-top: 10px; }
+.ml-needs { font-size: 13px; line-height: 18px; font-weight: 600; color: rgb(var(--warn-text)); }
+.ml-links { display: flex; flex-wrap: wrap; gap: 0 4px; margin: 4px -8px 0; }
+.ml-links a, .ml-link { display: inline-flex; align-items: center; min-height: 36px; min-width: 44px; padding: 0 8px; font-weight: 600; border-radius: 8px; background: none; color: rgb(var(--brand-400)); }
+.ml-link.ml-bad { color: rgb(var(--danger-text)); }
+.ml-links a:hover, .ml-link:hover { text-decoration: underline; }
+.ml-steps { display: flex; gap: 4px; margin: 12px 0 6px; }
+.ml-steps li { flex: 1 1 0; min-width: 0; padding-top: 6px; border-top: 4px solid rgb(var(--surface-600)); font-size: 13px; line-height: 18px; color: rgb(var(--ink-400)); overflow-wrap: anywhere; }
+.ml-steps li.is-done { color: rgb(var(--ink-100)); border-color: rgb(var(--ok-fill)); }
+.ml-steps li.is-now { color: rgb(var(--brand-400)); border-color: rgb(var(--brand-400)); font-weight: 600; }
+.ml-more summary, .ml-tool summary { display: flex; align-items: center; min-height: 36px; cursor: pointer; font-size: 13px; line-height: 18px; font-weight: 600; color: rgb(var(--brand-400)); }
+.ml-root :is(.ml-more, .ml-tool, .ml-file) summary::before { content: ''; flex: none; width: 7px; height: 7px; margin: 0 10px 0 2px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.ml-root :is(.ml-more, .ml-tool, .ml-file)[open] > summary::before { transform: rotate(45deg); }
+.ml-more li { margin-bottom: 10px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.ml-more pre { font-size: 13px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+
+.ml-settings { margin: 0 0 0 auto; width: min(480px, 100vw); height: 100dvh; max-height: none; padding: 0 calc(24px + env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) 24px; overflow-y: auto; color: rgb(var(--ink-100)); background: rgb(var(--surface-800)); border-left: 1px solid rgb(var(--surface-600)); }
+.ml-settings[open] { display: flex; flex-direction: column; gap: 14px; }
+.ml-settings > * { flex: none; }
+.ml-settings:not(:modal) { position: fixed; inset: 0 0 0 auto; z-index: 40; }
+.ml-settings::backdrop { background: rgb(0 0 0 / 0.4); }
+/* A modal does not get the page's inset, so Close was under an iPhone's clock
+   (GitHub #1403). It stays in reach while the settings scroll. */
+.ml-settings__head { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 1; padding: calc(16px + env(safe-area-inset-top)) 0 8px; background: rgb(var(--surface-800)); }
+.ml-settings > h3 { border-top: 1px solid rgb(var(--surface-600)); padding-top: 14px; font-size: 16px; }
+.ml-settings .ml-bar { margin: 0; }
+.ml-rule { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ml-set { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; }
+.ml-lab { font-weight: 600; }
+.ml-root :is(input[type=number], input[type=text], select, .ml-answer textarea) { min-height: 44px; padding: 10px 12px; font: 400 15px/22px 'Manrope', system-ui, sans-serif; color: rgb(var(--ink-100)); background: rgb(var(--surface-800)); border: 1px solid rgb(var(--control-border)); border-radius: 8px; width: 100%; min-width: 0; }
+.ml-root .ml-set input[type=number] { flex: 0 0 96px; width: 96px; text-align: right; padding: 10px 8px; }
+.ml-check { display: flex; gap: 10px; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.ml-check span { min-width: 0; }
+.ml-check input { width: 20px; height: 20px; flex: none; accent-color: rgb(var(--brand-400)); }
+.ml-tells { display: flex; flex-direction: column; gap: 6px; }
+.ml-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; }
+.ml-switch > div { min-width: 0; }
+.ml-switch form { flex: none; }
+.ml-root .ml-switch button { display: flex; align-items: center; gap: 8px; min-height: 44px; min-width: 76px; padding: 0 2px; font-size: 13px; font-weight: 600; border-radius: 8px; }
+.ml-switch button::after { content: ''; flex: none; width: 40px; height: 24px; margin-left: auto; border-radius: 9999px; border: 2px solid rgb(var(--control-border)); background: radial-gradient(circle at 10px 50%, rgb(var(--ink-400)) 6px, transparent 7px); }
+.ml-switch button[aria-checked="true"]::after { border-color: rgb(var(--brand-400)); background: radial-gradient(circle at 26px 50%, rgb(var(--surface-800)) 6px, transparent 7px) rgb(var(--brand-400)); }
+.ml-when { display: flex; flex-wrap: wrap; align-self: flex-start; padding: 2px; border-radius: 12px; }
+.ml-when button { min-height: 44px; padding: 4px 14px; font-size: 13px; line-height: 18px; font-weight: 600; color: rgb(var(--ink-400)); border-radius: 9px; }
+.ml-when button[aria-pressed="true"] { background: rgb(var(--brand-900)); color: rgb(var(--brand-200)); }
+.ml-judge { display: none; }
+form:has(option[value="judge"]:checked) > .ml-judge { display: flex; flex-direction: column; gap: 6px; }
+.ml-root[data-js] form:not([data-dirty]) > .ml-save { display: none; }
+
+/* The choice of a model (GitHub #1379): the text field for another name shows
+   when that is chosen. A browser without :has() always shows it. */
+.v-model { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.v-model select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.v-model__own { display: flex; flex-direction: column; gap: 6px; }
+@supports selector(:has(a)) {
+    .v-model:not(:has(option[value="?"]:checked)) .v-model__own { display: none; }
+}
+@media (max-width: 899px) {
+    [data-row-acts] .v-btn { min-height: 44px; }
+}
+
+.ml-panel { display: flex; flex-direction: column; background: rgb(var(--surface-800)); border: 1px solid rgb(var(--surface-600)); border-radius: 10px; }
+.ml-panel[hidden] { display: none; }
+.ml-panel--ask { border-color: rgb(var(--warn-text)); }
+.ml-panel__side, .ml-panel__main { min-width: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.ml-panel__main { border-top: 1px solid rgb(var(--surface-600)); }
+.ml-read { list-style: disc; padding-left: 20px; overflow-wrap: anywhere; }
+.ml-answer { display: flex; flex-direction: column; gap: 8px; }
+.ml-file { border-top: 1px solid rgb(var(--surface-600)); }
+.ml-file summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; cursor: pointer; }
+.ml-file summary { justify-content: flex-start; gap: 0; }
+.ml-file summary .ml-quiet { margin-left: auto; padding-left: 12px; white-space: nowrap; }
+.ml-file__name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.ml-diff, .ml-log pre { font: 400 13px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ml-diff { max-height: 480px; overflow: auto; color: rgb(var(--ink-100)); tab-size: 4; }
+.ml-diff span { display: block; min-width: max-content; min-height: 20px; white-space: pre; }
+.ml-diff .ml-add { color: rgb(var(--ok-text)); background: rgb(var(--ok-tint)); }
+.ml-diff .ml-del { color: rgb(var(--danger-text)); background: rgb(var(--danger-tint)); }
+.ml-diff .ml-at { color: rgb(var(--ink-400)); }
+.ml-log { display: flex; flex-direction: column-reverse; max-height: 420px; overflow: auto; }
+.ml-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ml-talk { min-width: 0; min-height: 0; border-left: 1px solid rgb(var(--surface-600)); }
+.ml-talk__in { height: 100%; display: flex; flex-direction: column; }
+.ml-scroll { flex: 1 1 0; min-height: 0; padding: 20px 28px; display: flex; flex-direction: column-reverse; overflow-y: auto; }
+.ml-thread { display: flex; flex-direction: column; gap: 16px; margin-bottom: auto; }
+#ml-says { display: flex; flex-direction: column; gap: 16px; }
+.ml-say { max-width: 72ch; }
+.ml-say > .ml-quiet { margin-bottom: 2px; }
+.ml-say--mine { align-self: flex-end; max-width: min(60ch, 85%); display: flex; flex-direction: column; align-items: flex-end; }
+.ml-say--mine > .chat-user { max-width: 100%; }
+.ml-mark { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 13px; line-height: 18px; color: rgb(var(--ink-400)); }
+.ml-mark__icon { width: 14px; height: 14px; flex: none; }
+.ml-mark[data-mark="read"] > .ml-mark__icon { color: rgb(var(--ok-text)); }
+.ml-write { flex: none; padding: 8px 28px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ml-talk__in > .ml-quiet { padding: 10px 28px 14px; }
+.ml-ask { padding: 12px 16px; background: rgb(var(--warn-tint)); border: 1px solid rgb(var(--warn-text)); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ml-ask > * { flex: none; }
+.ml-ask .v-btn { white-space: normal; text-align: left; }
+.ml-root .chat-send { width: 36px; padding: 0; }
+.ml-root #answer-text:focus-visible { outline: 0; } /* the box around it shows the focus, as on Ask */
+.ml-root .ml-box select { width: auto; max-width: 180px; min-height: 36px; padding: 4px 8px; font-size: 13px; }
+.ml-root .ml-box select[hidden] { display: none; }
+
+@media (min-width: 900px) {
+    .ml-root[data-view="jobs"] .ml-talk, .ml-root[data-view="talk"] .ml-jobs { display: none; }
+    .ml-root[data-view="talk"] .ml-talk { border-left: 0; }
+    .ml-root[data-view="talk"] :is(.ml-thread, .ml-write) { width: 100%; max-width: 860px; margin-inline: auto; }
+    .ml-root:not([data-view="jobs"]) .ml-need--talk { display: none; }
+}
+@media (max-width: 1279px) {
+    .ml-head { flex-wrap: wrap; }
+    .ml-head__name { flex-basis: 100%; }
+    .ml-seg { margin-left: auto; }
+    .ml-result summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 10px; padding: 8px 4px; }
+    .ml-result summary h3 { grid-column: 1 / -1; order: -1; }
+}
+/* A phone: one part at a time, and the page scrolls as a whole. */
+@media (max-width: 899px) {
+    body:has(> .ml-root) { height: auto; overflow: visible; }
+    /* The page grows with its content: shrunk to one screen, its end lay under
+       the bottom bar and the tabs did not stay (GitHub #1479). */
+    .ml-root { flex: 1 0 auto; }
+    .ml-root[data-js] .ml-seg { display: none; }
+    .ml-head { padding: 12px 16px; }
+    .ml-head h1 { white-space: normal; overflow-wrap: anywhere; }
+    .ml-fact { flex: 1 1 150px; }
+    .ml-fact > a { min-height: 44px; margin-bottom: 0; }
+    .ml-bar { margin: 12px 16px 0; }
+    .ml-tabs { display: flex; gap: 8px; position: sticky; top: env(safe-area-inset-top); z-index: 20; padding: 8px 12px; background: rgb(var(--surface-800)); border-bottom: 1px solid rgb(var(--surface-600)); }
+    .ml-tabs a { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; font-weight: 600; border-radius: 8px; color: rgb(var(--ink-100)); }
+    .ml-tabs a[aria-current] { background: rgb(var(--brand-900)); color: rgb(var(--brand-200)); }
+    /* The strip behind the clock and the battery, over what scrolls by. */
+    .ml-root::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top); z-index: 20; background: rgb(var(--surface-800)); }
+    .ml-body, .ml-root[data-tab="talk"] .ml-talk { display: flex; flex-direction: column; }
+    .ml-body, .ml-jobs, .ml-talk, .ml-talk__in { flex: 1 0 auto; }
+    .ml-root[data-tab="talk"] .ml-jobs, .ml-root:not([data-tab="talk"]) .ml-talk { display: none; }
+    .ml-jobs { padding: 16px; overflow: visible; }
+    .ml-talk { border-left: 0; }
+    .ml-talk__in { height: auto; }
+    .ml-scroll { flex: 1 0 auto; padding: 12px; overflow: visible; }
+    .ml-write { padding: 4px 12px 8px; }
+    #ml-write-hint:not([data-stays]) { display: none; }
+    .ml-box { flex-wrap: wrap; }
+    .ml-root .ml-box textarea { flex: 1 1 0; min-width: 0; }
+    .ml-root .ml-box select { order: -1; flex: 1 0 100%; max-width: none; padding-left: 0; border: 0; background: none; }
+    .ml-root .chat-send { width: 44px; }
+    .ml-root :is(.v-btn, .ml-link, .ml-links a, .ml-chips button, .ml-more summary, .ml-tool summary, .ml-result summary, .ml-box textarea, .ml-box select) { min-height: 44px; }
+    .ml-steps { display: block; }
+    .ml-steps li { padding: 2px 0 4px 10px; border-top: 0; border-left: 4px solid rgb(var(--surface-600)); }
+    .ml-steps li.is-done { border-color: rgb(var(--ok-fill)); }
+    .ml-steps li.is-now { border-color: rgb(var(--brand-400)); }
+}
+
+/* Dark status tints in the light theme (GitHub #1541). About 200 badges and error
+   boxes carry bg-rose-900/40 and the like without a dark: prefix. The status ramps
+   keep one order in both themes (design 12.2 C), so in the light theme that is dark
+   text on a mid-dark tint, about 3:1. The light theme paints the 50 step instead.
+   `dark:bg-…` and `hover:bg-…` do not match: a class starts the attribute or
+   follows a space. */
+html:not([data-theme="dark"]) :is([class^="bg-rose-9"], [class*=" bg-rose-9"], [class^="bg-red-9"], [class*=" bg-red-9"]) { background-color: rgb(var(--danger-50)); }
+html:not([data-theme="dark"]) :is([class^="bg-amber-9"], [class*=" bg-amber-9"], [class^="bg-yellow-9"], [class*=" bg-yellow-9"]) { background-color: rgb(var(--warn-50)); }
+html:not([data-theme="dark"]) :is([class^="bg-emerald-9"], [class*=" bg-emerald-9"], [class^="bg-green-9"], [class*=" bg-green-9"]) { background-color: rgb(var(--ok-50)); }
+html:not([data-theme="dark"]) :is([class^="bg-blue-9"], [class*=" bg-blue-9"]) { background-color: #eff6ff; }
+html:not([data-theme="dark"]) :is([class^="bg-sky-9"], [class*=" bg-sky-9"]) { background-color: #f0f9ff; }
+html:not([data-theme="dark"]) :is([class^="bg-violet-9"], [class*=" bg-violet-9"]) { background-color: #f5f3ff; }
+html:not([data-theme="dark"]) :is([class^="bg-purple-9"], [class*=" bg-purple-9"]) { background-color: #faf5ff; }

@@ -59,3 +59,4 @@ images/vornik-agent/test-entrypoint-repeat-nudge.sh  # sources an excluded file
 scripts/config-deploy.sh  # sources an excluded file
 scripts/config-drift-check.sh  # sources an excluded file
 images/vornik-agent/test-entrypoint-memory-search-policy.sh  # sources an excluded file
+images/vornik-agent/test-entrypoint-near-repeat.sh  # sources an excluded file

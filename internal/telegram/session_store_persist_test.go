@@ -98,6 +98,7 @@ func TestTelegramSessionStore_Append_WritesThroughToPersister(t *testing.T) {
 			SpeakerID: "42",
 		},
 		dispatcher.Result{
+			Began: dispatcher.TurnStart{Project: "proj-tg"},
 			Messages: []chat.Message{
 				{Role: "user", Content: "hi"},
 				{Role: "assistant", Content: "hello"},
@@ -324,6 +325,10 @@ func (f *fakeChannelSessionRepo) SaveIfVersion(ctx context.Context, kind, sessio
 		return 0, false, err
 	}
 	return f.fence.Bump(kind, sessionID), true, nil
+}
+
+func (*fakeChannelSessionRepo) Rename(context.Context, string, string, string, int64) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeChannelSessionRepo) Fenced() bool { return true }

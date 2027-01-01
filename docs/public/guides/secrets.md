@@ -1,9 +1,9 @@
 ---
 sources:
     - path: internal/config/config.go
-      sha256: 8c724f0d9b1e48e8e7edaabe452b90b10dd7d4841a07d302a5cd5baeb52e68e1
+      sha256: b20fc03eb51477c2ce8ea315888dd86ecb7c00a9e2d4828e97dbbde1c96b2134
     - path: internal/executor/executor.go
-      sha256: 563b636f5547796d8aeed727fbf5a58929dca7d05debc592689da9f358387fe0
+      sha256: 01078d65e991a216de16df094888633ae373aa68a71d166058eb732a8532b2cd
 ---
 # Named secrets
 
@@ -110,6 +110,10 @@ running)
 Scope every secret as narrowly as the work requires — a project that doesn't
 need a credential should never receive it.
 
+A [workflow preview](assistant-setup.md) receives no named secrets, also in an
+allowed project. A workflow that needs one can fail in its preview and still
+work once approved.
+
 ## How the agent sees it
 
 For an allowed project, the secret is injected into the agent container as an
@@ -135,10 +139,14 @@ password-shaped value like any other secret and replaces it with
 **deterministically from the trusted tool's own output** — no model decides
 what's a credential — stores it against the task, and surfaces it
 **code-formatted and one-tap-copyable** in the task's completion notification
-(Telegram) and on the task-detail page, instead of redacting it. The
-notification carries the credential to **private chats only**. A group chat
-watching the task gets a note and a link to the task page instead, so the
+(Telegram, and Slack direct messages) and on the task-detail page, instead of redacting it. The
+notification carries the credential to **private chats only**. A group chat or
+Slack channel gets a note and a link to the task page instead, so the
 group's members never see it.
+
+You can also ask later: "what was the password?" in your private Telegram chat.
+The assistant writes a placeholder, and Vornik puts the value in when it sends
+the answer, so the model never sees it. You need access to the task's project.
 
 ## Enabling it
 
@@ -167,7 +175,7 @@ secrets:
 
 | Key | Meaning |
 |---|---|
-| `tool` | Tool-name prefix whose output carries the credential. |
+| `tool` | Tool-name prefix whose output carries the credential. It ends at an underscore: `mcp__pages__publish` and `mcp__pages__publish_` both cover `mcp__pages__publish_page`, and neither covers `mcp__pages__publisher`. |
 | `credential_pattern` | Regexp (one capture group) extracting the credential from text output. Takes precedence over `credential_field`. |
 | `artifact_pattern` | Optional regexp (one capture group) for the URL the credential unlocks. |
 | `credential_field` | Dotted path into a JSON result to the credential (e.g. `data.password`). No array indexing. |
@@ -176,6 +184,11 @@ secrets:
 
 With no `tool_credentials` entries (the default) nothing is captured and
 behaviour is unchanged.
+
+An entry whose `tool` covers no tool is valid and does nothing. Run
+`vornikctl doctor` after you add one: `tool_credential_names` warns, names the
+entry and lists the tools that the server offers. It can compare only while the
+server is connected, and says which entries it could not compare.
 
 ## What it does and doesn't do
 
@@ -195,5 +208,9 @@ behaviour is unchanged.
   shows `[REDACTED:carried_credential]` in its place. Back the key file up
   beside the database: without it, stored credentials cannot be read (a
   re-publish issues a new one).
+- **The task's result does not keep it either.** The value is masked, by
+  exact match, in every step's result, so it is not in the task's conversation
+  or handed to a later step. Not covered: a value shorter than 4 characters,
+  and a file the agent writes it into.
 - **Capture needs secret scanning.** With no secrets detector, nothing is
   captured, since the strong-key check above could not run.

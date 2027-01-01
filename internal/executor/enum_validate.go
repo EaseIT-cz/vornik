@@ -2,6 +2,7 @@ package executor
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -197,6 +198,10 @@ func (e *Executor) redactEnumValue() func(string) string {
 	}
 }
 
+// listPosition is the index of a list item in a path. It is no part of the metric
+// label: a long list would make a series for each item (GitHub #1499).
+var listPosition = regexp.MustCompile(`\[\d+\]`)
+
 // recordEnumViolations counts every violation, fatal or not, and returns the
 // message for the ones that must fail the step (empty when none do).
 //
@@ -212,7 +217,7 @@ func (e *Executor) recordEnumViolations(role string, violations []enumViolation)
 	}
 	for _, v := range violations {
 		if e.metrics != nil && e.metrics.OutputEnumViolationTotal != nil {
-			e.metrics.OutputEnumViolationTotal.WithLabelValues(role, v.Path).Inc()
+			e.metrics.OutputEnumViolationTotal.WithLabelValues(role, listPosition.ReplaceAllString(v.Path, "[]")).Inc()
 		}
 		if v.Mode == registry.ViolationWarn {
 			e.logger.Warn().

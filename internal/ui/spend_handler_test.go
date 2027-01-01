@@ -84,7 +84,7 @@ func TestSpend_HappyPathWith7DayWindow(t *testing.T) {
 	srv := NewServer(WithLLMUsageRepository(repo))
 	req := httptest.NewRequest(http.MethodGet, "/spend?window=7d", nil)
 	rec := httptest.NewRecorder()
-	srv.Spend(rec, req)
+	srv.Spend(rec, withAdminUI(req)) // the rows per key are for administrators (#1407)
 	require.Equal(t, http.StatusOK, rec.Code)
 	body := rec.Body.String()
 	assert.Contains(t, body, "p1", "project id should render")

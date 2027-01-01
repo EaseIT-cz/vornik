@@ -24,6 +24,15 @@ func TestFSProjectWriterRejectsUnsafeProjectID(t *testing.T) {
 	}
 }
 
+func TestFSProjectWriterWriteFilesRejectsUnsafeProjectID(t *testing.T) {
+	root := t.TempDir()
+	w := &fsProjectWriter{configsDir: root}
+	_, err := w.WriteFiles(context.Background(), "../escape", map[string]string{"projects/../escape.yaml": "projectId: escape\n"})
+	if err == nil || !strings.Contains(err.Error(), "invalid project id") {
+		t.Fatalf("expected invalid project id error, got %v", err)
+	}
+}
+
 func TestFSProjectWriterRefusesExistingFile(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "projects", "demo.yaml")

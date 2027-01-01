@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The table replaced 33 hand-written blocks on 2026-09-03. This list is those
-// 33, pinned: an override that disappears from the table fails here, and one
+// The table replaced 33 hand-written blocks on 2026-09-03. This list began as
+// those 33, pinned: an override that disappears from the table fails here, and one
 // that appears must be added here deliberately.
 var pinnedEnvOverrides = []string{
 	"VORNIK_SERVER_ADDRESS", "VORNIK_SERVER_UNIX_SOCKET",

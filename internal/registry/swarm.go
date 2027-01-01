@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/rolelibrary"
 
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/imageref"
 	"vornik.io/vornik/internal/mediakind"
 	"vornik.io/vornik/internal/persistence"
@@ -245,15 +246,15 @@ type SwarmRole struct {
 	// Description is a one-line summary of this role's purpose; injected into
 	// the lead agent's planning prompt as a role catalog for adaptive workflows.
 	Description string `yaml:"description" doc:"One-line summary of the role's purpose, injected into the lead agent's planning prompt as part of the role catalog for adaptive workflows."`
-	// Count is the number of agents for this role (default: 1)
-	Count int `yaml:"count" doc:"Number of agents for this role. Default 1."`
+	// Count is read by nothing (#1472): a step starts one agent.
+	Count int `yaml:"count" doc:"Has no effect today: each step that names the role starts one agent."`
 	// SuppressedGuidanceBlocks names ADVISORY guidance blocks this role's
 	// agents should not receive, on top of the swarm's own list (GitHub #633;
 	// reviewable-output design §6.1). Same rules as the swarm field: names,
 	// never text; an invariant name fails the file; an unknown name warns.
 	SuppressedGuidanceBlocks []string `yaml:"suppressedGuidanceBlocks,omitempty" doc:"Names daemon-authored advisory guidance blocks that this role's agents should not receive, in addition to the swarm-level list. Entries must be block names, not prose; an invariant name fails the file and an unknown name produces a warning."`
-	// RuntimePolicy defines container lifecycle: "ephemeral" or "warm"
-	RuntimePolicy string `yaml:"runtimePolicy" doc:"Defines the container lifecycle for this role: ephemeral or warm."`
+	// RuntimePolicy is "ephemeral" once loaded; see the validation below.
+	RuntimePolicy string `yaml:"runtimePolicy" doc:"Container lifecycle for this role: ephemeral. Every step gets its own container. The older value warm is accepted and means the same."`
 	// Model overrides the daemon-level LLM model for this role.
 	// When empty, the daemon's configured model is used.
 	Model string `yaml:"model" doc:"Overrides the daemon-level LLM model for this role. Empty uses the daemon's configured model."`
@@ -309,11 +310,14 @@ type SwarmRole struct {
 	// ContextSize overrides the daemon-level context window for this role.
 	// 0 = use daemon default (or model_limits entry if the model is overridden).
 	ContextSize int `yaml:"contextSize" doc:"Overrides the daemon-level context window for this role. 0 uses the daemon default, or the model's model_limits entry when the role overrides the model."`
-	// Reasoning sets how much the role's model reasons: off, low, medium or
-	// high (GitHub #869, reasoning control design B1). Empty uses the model's
-	// model_limits entry, else sends nothing. Each provider maps the level to
-	// its own field.
-	Reasoning string `yaml:"reasoning" doc:"Sets how much the role's model reasons: off, low, medium or high. Empty uses the model's model_limits entry, or sends no reasoning setting if none exists; each provider maps the level to its own field."`
+	// Reasoning sets how much the role's model reasons: one of
+	// config.ReasoningLevels (GitHub #869, reasoning control design B1).
+	// Empty uses the model's model_limits entry, else sends nothing. Each
+	// provider maps the level to its own field.
+	Reasoning string `yaml:"reasoning" doc:"Sets how much the role's model reasons: off, low, medium, high, xhigh or max. A model may treat neighbouring levels as the same. Empty uses the model's model_limits entry, or sends no reasoning setting if none exists; each provider maps the level to its own field."`
+	// ReasoningBudgetTokens caps the thinking of the role's model, in tokens
+	// (GitHub #1259). 0 uses the model's model_limits entry, else no cap.
+	ReasoningBudgetTokens int `yaml:"reasoningBudgetTokens" doc:"Caps how many tokens the role's model may spend thinking, for providers that take such a cap. Set a reasoning level with it, and keep it below maxTokens. 0 uses the model's model_limits entry, or sends no cap if none exists." since:"2027.1.0"`
 	// SystemPrompt is the LLM system message for this role.
 	// When set, it overrides the agent's default role-based system prompt.
 	// The effective prompt the executor sends is built by
@@ -419,20 +423,17 @@ type SwarmRole struct {
 type SwarmRoleRuntime struct {
 	// Image is the container image to use for this role (required)
 	Image string `yaml:"image" doc:"Container image to use for this role; required."`
-	// CPU limit for the container (e.g., "2")
-	CPU string `yaml:"cpu" doc:"CPU limit for the role's container, for example \"2\"."`
-	// Memory limit for the container (e.g., "4Gi")
-	Memory string `yaml:"memory" doc:"Memory limit for the role's container, for example \"4Gi\"."`
+	// CPU is recorded and not applied (GitHub #1467).
+	CPU string `yaml:"cpu" doc:"CPU limit meant for the role's container, for example \"2\". Recorded, but not applied today: agent containers have no CPU limit."`
+	// Memory is recorded and not applied (GitHub #1467).
+	Memory string `yaml:"memory" doc:"Memory limit meant for the role's container, for example \"4Gi\". Recorded, but not applied today: runtime.agent_memory_limit in the daemon's configuration sets the limit, the same for every role."`
 	// EnvVars are environment variables to pass to the container
 	EnvVars map[string]string `yaml:"envVars" doc:"Map of environment variable names to values passed to the role's container."`
-	// Network selects the container's network policy. Empty preserves
-	// the historical permissive default (rootless podman slirp4netns
-	// egress). Valid values: "" | host | none | daemon-only. See
-	// runtime.NetworkMode and https://docs.vornik.io
-	// finding #1 / mitigation plan §7.1. Step A (this surface) is
-	// additive; the default stays permissive pending the Step B
-	// per-role rollout.
-	Network string `yaml:"network,omitempty" doc:"The container's network: empty (outbound access through rootless Podman, the default), none, daemon-only (only the daemon) or host. host is refused unless the daemon runs with VORNIK_ALLOW_NETWORK_HOST set."`
+	// Network selects the container's network policy. Empty takes
+	// runtime.default_network. Valid values: "" | daemon-only | egress |
+	// none | host. See runtime.NetworkMode and
+	// https://docs.vornik.io
+	Network string `yaml:"network,omitempty" doc:"The container's network: empty (the daemon's runtime.default_network), daemon-only (only the daemon), egress (internet access from the container's own network; the choice for a role that needs the internet), none, or host. host shares the host's network and is refused unless the daemon runs with VORNIK_ALLOW_NETWORK_HOST set."`
 }
 
 // PlausibilityRule expresses a conditional non-empty requirement on
@@ -491,13 +492,20 @@ type PlausibilityRule struct {
 // SwarmRolePermissions defines what a role can do
 type SwarmRolePermissions struct {
 	// AllowedTools restricts which tools this role can use
-	AllowedTools []string `yaml:"allowedTools" doc:"Lists the tools this role is allowed to use, restricting its tool set."`
-	// DelegationAllowed allows this role to delegate work to other roles
-	DelegationAllowed bool `yaml:"delegationAllowed" doc:"Allows this role to delegate work to other roles when true."`
-	// AutonomousTaskCreation allows this role to create tasks autonomously
-	AutonomousTaskCreation bool `yaml:"autonomousTaskCreation" doc:"Allows this role to create tasks autonomously when true."`
-	// MaxDelegations limits how many tasks this role can delegate
-	MaxDelegations int `yaml:"maxDelegations" doc:"Limits how many tasks this role can delegate."`
+	AllowedTools []string `yaml:"allowedTools" doc:"Lists the tools this role is allowed to use, restricting its tool set. Empty is not \"none\": the role gets file_read, file_write, run_shell, current_time and every MCP tool of its project."`
+	// DelegationAllowed: only an explicit false denies; see DelegationDenied.
+	// A *bool because "left out" must keep meaning allowed (GitHub #1428).
+	DelegationAllowed *bool `yaml:"delegationAllowed" doc:"Whether this role's model may create tasks through delegatedTasks in its result. Only an explicit false denies it: the answer is refused, the model is told why and answers once more, and no task is created. Left out means allowed; from 2027.2 it will mean not allowed. A step that names delegated_workflow may start that workflow whatever this says; parallel steps, call_project and the adaptive route step are not affected."`
+	// AutonomousTaskCreation is read by nothing.
+	AutonomousTaskCreation bool `yaml:"autonomousTaskCreation" doc:"Has no effect; accepted so that existing files load. What lets a role create tasks is its allowedTools list."`
+	// MaxDelegations is read by nothing.
+	MaxDelegations int `yaml:"maxDelegations" doc:"Has no effect; accepted so that existing files load. The daemon's runtime.delegation_fanout_limit (default 20) limits how many tasks one task may create."`
+}
+
+// DelegationDenied reports whether the role may not delegate: only when its
+// delegationAllowed is written as false.
+func (p SwarmRolePermissions) DelegationDenied() bool {
+	return p.DelegationAllowed != nil && !*p.DelegationAllowed
 }
 
 // MemorySearchPolicy is a role's pinned retrieval policy (SwarmRole.MemorySearch).
@@ -677,7 +685,14 @@ func (s *Swarm) Validate(filename string) error {
 			return SwarmValidationError{
 				File:    filename,
 				Field:   fmt.Sprintf("roles[%d].reasoning", i),
-				Message: fmt.Sprintf("reasoning %q is not one of off, low, medium, high", role.Reasoning),
+				Message: fmt.Sprintf("reasoning %q is not one of %s", role.Reasoning, config.ReasoningLevelList()),
+			}
+		}
+		if role.ReasoningBudgetTokens < 0 {
+			return SwarmValidationError{
+				File:    filename,
+				Field:   fmt.Sprintf("roles[%d].reasoningBudgetTokens", i),
+				Message: fmt.Sprintf("reasoningBudgetTokens %d is negative; leave it out for no cap", role.ReasoningBudgetTokens),
 			}
 		}
 		if err := validateSuppressedGuidance(filename, fmt.Sprintf("roles[%d].suppressedGuidanceBlocks", i), role.SuppressedGuidanceBlocks); err != nil {
@@ -700,7 +715,10 @@ func (s *Swarm) Validate(filename string) error {
 		if role.Count == 0 {
 			s.Roles[i].Count = 1
 		}
-		if role.RuntimePolicy == "" {
+		// "warm" kept a container for the role's next task until 2027.1.0. A
+		// container now serves one task (GitHub #1362, LLD 09 §11), so the
+		// word is accepted and means ephemeral.
+		if role.RuntimePolicy == "" || role.RuntimePolicy == "warm" {
 			s.Roles[i].RuntimePolicy = "ephemeral"
 		}
 
@@ -916,13 +934,6 @@ func validateRoleModalities(filename string, i int, role SwarmRole, declared map
 	return nil
 }
 
-// ValidReasoningLevel reports whether level is a reasoning level a role or a
-// model_limits entry may set: empty (unset), off, low, medium or high
-// (GitHub #869). The values are vornik's own; providers map them.
-func ValidReasoningLevel(level string) bool {
-	switch level {
-	case "", "off", "low", "medium", "high":
-		return true
-	}
-	return false
-}
+// ValidReasoningLevel is config.ValidReasoningLevel: the one list of levels a
+// role or a model_limits entry may set (GitHub #869, #1259).
+func ValidReasoningLevel(level string) bool { return config.ValidReasoningLevel(level) }

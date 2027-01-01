@@ -292,7 +292,7 @@ var graphReadReceivers = map[string]bool{
 }
 
 // graphReadScreened are functions whose every result reaches the caller only
-// through the restriction screen (probed above and in query_expander_test.go).
+// through the restriction screen (probed above).
 // findEntitiesUnscreened is listed because its ONLY caller, FindEntities,
 // screens what it returns.
 var graphReadScreened = map[string]bool{
@@ -300,7 +300,6 @@ var graphReadScreened = map[string]bool{
 	"internal/memory/graph/searcher.go:GetEntity":              true,
 	"internal/memory/graph/searcher.go:ChunksMentioning":       true,
 	"internal/memory/graph/searcher.go:Subgraph":               true,
-	"internal/memory/query_expander.go:Expand":                 true,
 	// GitHub #459: the re-embed round screens what it lists before embedding.
 	"internal/memory/graph/reembed_459.go:reembedMissing": true,
 }
@@ -446,8 +445,8 @@ func TestLaw_GraphReadsHonourTheRestriction_EveryCallSiteClassified(t *testing.T
 }
 
 const (
-	pinnedGraphReadSites = 29 // + the #459 re-embed round's list, screened
-	pinnedGraphReadFuncs = 14
+	pinnedGraphReadSites = 26 // the #1318 removal of the unused query expander took 3
+	pinnedGraphReadFuncs = 13
 )
 
 // The sweep's method list is closed, so a NEW read method on a graph repository

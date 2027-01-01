@@ -39,7 +39,10 @@ propose (draft) → operator approves → active → injected into roles → mat
    - a completed swarm task: a lightweight distiller reviews it and proposes
      a draft when it finds reusable know-how.
 
-   Every proposal lands as a **draft** and has no effect on its own.
+   Every proposal lands as a **draft** and has no effect on its own. A proposal
+   that holds a password, key or token is refused and not stored (since
+   2027.1.0); the answer names the field and the kind of secret. Write a
+   placeholder such as `<token>` or a variable such as `$TOKEN` instead.
 
 2. **Approve.** An operator approves or rejects each draft. Approving
    activates it; rejecting retires it. Nothing activates automatically,
@@ -57,9 +60,11 @@ propose (draft) → operator approves → active → injected into roles → mat
 
 Every surface applies the same decision:
 
-- **Telegram or Slack** (Community Edition). A periodic "N skills to review"
-  message carries **Approve** and **Reject** buttons. Any allowed operator
-  can tap them; no key is involved.
+- **Telegram** (Community Edition). A periodic "N skills to review" message
+  carries **Approve** and **Reject** buttons; no key is involved. It goes to
+  the administrators among the people in `telegram.allowed_users`: a person whose linked account is an administrator's,
+  or, without a linked account, whose entry in `telegram.allowed_users` is
+  `true` or `*`. A person admitted for some projects does not review skills.
 - **Companion command.** `/skill-list maturity=draft` lists pending drafts;
   `/skill-approve <id>` approves one. It needs a key with `skill_admin`.
 - **Web UI (Enterprise).** **Manage → Skills** (`/ui/admin/skills`) browses
@@ -147,7 +152,8 @@ Grant them in either place:
 
 - **CLI:** `vornikctl companion grant --project <p> --client claude-code
   --skill-all`, or `--skill-read`, `--skill-write` and `--skill-admin` one at
-  a time. `--skill-write` implies `--skill-read`.
+  a time. `--skill-write` implies `--skill-read`. `--skill-admin` and
+  `--skill-all` need an administrator: a key listed in `admin.allowed_keys`.
 - **Web UI (Enterprise):** **Manage → Keys & access** (`/ui/admin/keys`)
   toggles each key's memory and skill capabilities, with no new key needed.
 

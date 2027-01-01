@@ -29,7 +29,7 @@ var (
 	accountLinkCodeCmd = &cobra.Command{
 		Use:   "link-code <account-id>",
 		Short: "Issue a one-time code to link a chat channel to an account (operator)",
-		Long: "Issues an 8-character code, valid for 10 minutes. The holder sends\n" +
+		Long: "Issues an 8-character code, valid for 10 minutes unless identity.link_code_ttl says otherwise. The holder sends\n" +
 			"`/link <code>` from Telegram, or `<your Slack slash command> link <code>`\n" +
 			"from Slack, in the channel they want bound. The code is shown once here\n" +
 			"and stored only as a sha256 — it cannot be re-read.\n\n" +

@@ -316,7 +316,10 @@ func (c *Container) collectTableStats() {
 
 // sdNotifyReady sends READY=1 to the systemd notify socket.
 // Returns nil silently when NOTIFY_SOCKET is unset (not running under systemd).
-func sdNotifyReady() error {
+func sdNotifyReady() error { return sdNotify("READY=1") }
+
+// sdNotify sends one state to the systemd notify socket, as sdNotifyReady does.
+func sdNotify(state string) error {
 	socketPath := os.Getenv("NOTIFY_SOCKET")
 	if socketPath == "" {
 		return nil
@@ -328,7 +331,7 @@ func sdNotifyReady() error {
 	}
 	defer func() { _ = conn.Close() }()
 
-	if _, err := conn.Write([]byte("READY=1")); err != nil {
+	if _, err := conn.Write([]byte(state)); err != nil {
 		return fmt.Errorf("write notify socket: %w", err)
 	}
 	return nil

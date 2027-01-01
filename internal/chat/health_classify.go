@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 )
 
 // health_classify.go — the ONE shared "is this an upstream/provider infra
@@ -150,6 +151,65 @@ func IsUpstreamRateLimited(err error) bool {
 		return true
 	}
 	return containsAny(err.Error(), rateLimitMarkers)
+}
+
+// usageLimitMarkers are the text signatures of an allowance that is used up
+// for minutes to days, as opposed to too many calls in the last seconds.
+// "quota exceeded" is left out: Vertex says it of a per-minute limit too.
+var usageLimitMarkers = []string{
+	"usage limit", // Ollama Cloud, Codex, and the chat proxy's own message
+	"usage_limit_reached",
+	"insufficient credits",
+	"insufficient_quota",
+	"tokens per day", // Bedrock and OpenAI daily limits
+	"requests per day",
+}
+
+// IsUsageLimit reports whether err says a provider's allowance is used up.
+func IsUsageLimit(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ge *GatewayError
+	if errors.As(err, &ge) && containsAny(ge.Body, usageLimitMarkers) {
+		return true
+	}
+	return containsAny(err.Error(), usageLimitMarkers)
+}
+
+const (
+	// usageLimitHold is how long a circuit stays open after a usage limit
+	// with no reset time (model-health design, "usage limits", GitHub #1252).
+	usageLimitHold = 5 * time.Minute
+	// maxOpenHold bounds a hold the provider asked for, so that credits the
+	// operator buys meanwhile are noticed.
+	maxOpenHold = time.Hour
+)
+
+// openHold is how long a circuit that err opens should stay open: the time the
+// provider's 429 gave, else usageLimitHold for a usage limit, else 0 (the
+// breaker's own OpenCooldown, which is also the least).
+func openHold(err error) time.Duration {
+	if d := retryAfterOf(err); d > 0 {
+		return min(d, maxOpenHold)
+	}
+	if IsUsageLimit(err) {
+		return usageLimitHold
+	}
+	return 0
+}
+
+// retryAfterOf is the wait a provider's 429 asked for, 0 when it gave none.
+func retryAfterOf(err error) time.Duration {
+	var ge *GatewayError
+	if errors.As(err, &ge) && ge.Status == 429 {
+		return ge.RetryAfter
+	}
+	var rhe *retryableHTTPError
+	if errors.As(err, &rhe) && rhe.StatusCode == 429 {
+		return rhe.RetryAfter
+	}
+	return 0
 }
 
 func containsAny(s string, markers []string) bool {

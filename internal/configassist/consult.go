@@ -271,9 +271,42 @@ func (c *Consultant) firstUse(ctx context.Context) {
 	_ = c.audit(ctx, ConsultActionFirstUse, map[string]any{"project_id": c.Req.ProjectID, "peer": c.Cfg.PeerName})
 }
 
-// RecordConsultToggle writes the enable/disable event (called by the
-// config reload hook when config_assistant.consult.enabled changes; the
-// actor is "external/unknown" because a config-file edit has no principal).
+// consultToggleTarget is the audit target of the switch's own events.
+const consultToggleTarget = "config_assistant.consult"
+
+// ReconcileConsultToggle records the switch when it differs from what the
+// audit log last said of it: turned on, turned off, or on for another peer.
+// The daemon calls it at the start and after each reload, so an edit made
+// while the daemon was down is recorded too (review amendment R8; GitHub
+// #1486: until then nothing wrote these events).
+func ReconcileConsultToggle(ctx context.Context, audit ConsultAudit, enabled bool, peer string) error {
+	if audit == nil {
+		if enabled {
+			return errors.New("admin audit repository not wired")
+		}
+		return nil
+	}
+	rows, err := audit.List(ctx, persistence.AdminAuditFilter{TargetPrefix: consultToggleTarget, PageSize: 1})
+	if err != nil {
+		return err
+	}
+	var last struct {
+		Peer    string `json:"peer"`
+		Enabled bool   `json:"enabled"`
+	}
+	if len(rows) > 0 {
+		if err := json.Unmarshal([]byte(rows[0].After), &last); err != nil {
+			return fmt.Errorf("last recorded state: %w", err)
+		}
+	}
+	if last.Enabled == enabled && (!enabled || last.Peer == peer) {
+		return nil
+	}
+	return RecordConsultToggle(ctx, audit, enabled, peer, "")
+}
+
+// RecordConsultToggle writes the enable/disable event. The actor is
+// "external/unknown" because a config-file edit has no principal.
 func RecordConsultToggle(ctx context.Context, audit ConsultAudit, enabled bool, peer, actor string) error {
 	if audit == nil {
 		return errors.New("admin audit repository not wired")
@@ -286,13 +319,13 @@ func RecordConsultToggle(ctx context.Context, audit ConsultAudit, enabled bool, 
 		actor = "external/unknown"
 	}
 	b, _ := json.Marshal(map[string]any{"peer": peer, "enabled": enabled})
-	return audit.Insert(ctx, &persistence.AdminAuditEntry{Timestamp: time.Now().UTC(), Principal: actor, Source: "api", Action: action, Target: "config_assistant.consult", After: string(b)})
+	return audit.Insert(ctx, &persistence.AdminAuditEntry{Timestamp: time.Now().UTC(), Principal: actor, Source: "api", Action: action, Target: consultToggleTarget, After: string(b)})
 }
 
 // secretTokenRe matches secret-shaped tokens in free text: known vendor
 // prefixes, and any long unbroken alphanumeric run (conservative — a
 // question rarely needs a 40-character token).
-var secretTokenRe = regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_-]{16,}|ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|[A-Za-z0-9_\-]{40,})`)
+var secretTokenRe = regexp.MustCompile(`(?i)(sk-(?:vornik|swarmd)-[A-Za-z0-9_.-]{32,}|sk-[A-Za-z0-9_-]{16,}|ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|[0-9]{6,16}(?::|%3a)A[A-Za-z0-9_-]{34}|[A-Za-z0-9_\-]{40,})`)
 
 // questionCarriesSecret is the consult call's egress screen: the same
 // policy as the assistant and judge calls (design §7.3), applied to a

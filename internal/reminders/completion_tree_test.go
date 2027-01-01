@@ -164,7 +164,10 @@ func TestCollectTreeOutputs_TerminatesOnACycle(t *testing.T) {
 	}
 
 	done := make(chan int, 1)
-	go func() { done <- len(n.collectTreeOutputs(context.Background(), a)) }()
+	go func() {
+		files, _ := n.collectTreeOutputs(context.Background(), a)
+		done <- len(files)
+	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

@@ -35,6 +35,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"vornik.io/vornik/internal/persistence"
 )
 
 // Config holds SQLite connection configuration. Mirrors
@@ -55,9 +57,9 @@ type Config struct {
 	// caller's context deadline, or 5s when it has none (connectContext).
 	ConnectTimeout time.Duration
 
-	// NoSync opens with synchronous(OFF): a commit does not fsync. Test
+	// NoSync opens with synchronous(OFF): not even a checkpoint fsyncs. Test
 	// fixtures only (FixtureConfig); the daemon's config (storage.go,
-	// sqliteConfig) leaves it false and keeps synchronous(FULL). Why: GitHub
+	// sqliteConfig) leaves it false and gets synchronous(NORMAL). Why: GitHub
 	// #1098, storage-abstraction design, "SQLite test fixtures", amendment
 	// 2026-12-16.
 	NoSync bool
@@ -73,7 +75,7 @@ func DefaultConfig() Config {
 }
 
 // FixtureConnectTimeout bounds the open + ping of a test fixture's database.
-// The daemon's bound is defaultConnectTimeout (5 s) and is not this. Tests do
+// The daemon's bound is defaultConnectTimeout and is not this. Tests do
 // not measure connect latency; the bound exists so a wedged open fails the
 // test, not the package's go test timeout. Under parallel `make test` lanes on
 // a loaded disk the first open of a fresh file (WAL creation, fsync under
@@ -122,11 +124,20 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 	// fails with SQLITE_CANTOPEN (error 14) rather than creating
 	// missing parents — a common footgun for file-backed paths like
 	// ./.dev/vornik.db. Skip the in-memory DB (no filesystem path).
+	//
+	// What this creates is closed to the machine's other accounts (GitHub
+	// #1563); what exists keeps its mode. SQLite would make the file 0644; its
+	// log and shared-memory files take the mode of the database.
 	if cfg.Path != ":memory:" {
 		if dir := filepath.Dir(cfg.Path); dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
 				return nil, fmt.Errorf("sqlite: create db dir %q: %w", dir, err)
 			}
+		}
+		if !strings.HasPrefix(cfg.Path, "file:") { // a URI is not a path
+			if f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); err == nil {
+				_ = f.Close()
+			} // else it exists, or SQLite says why it cannot open it
 		}
 	}
 	if cfg.MaxOpenConns <= 0 {
@@ -145,12 +156,15 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 	// example) has no parent row in tasks yet. Once TaskRepository
 	// + others land, flip this back to ON and seed parent rows in
 	// the shared test setup.
-	// synchronous(FULL) is the durability half of the config-apply journal
-	// contract (2026-09-13 config-assistant review R6, plan §7g): the
-	// journal's PREPARED row must be on disk before the first file write,
-	// and under WAL the driver default (NORMAL) can lose the last committed
-	// transactions on power loss. Set explicitly so the contract does not
-	// depend on a driver default; storage.ProbeDurability reads it back.
+	// synchronous(NORMAL): a commit does not fsync. Until 2026-12-25 this was
+	// FULL, which fsyncs every commit while it holds the write lock: one
+	// fsync that the disk stalled for 10.8 s made every other writer wait out
+	// busy_timeout and fail with "database is locked" (GitHub #1349). Under
+	// WAL, NORMAL cannot corrupt the file, and a killed process loses
+	// nothing; a power loss may drop the last commits. The writes that must
+	// survive one, such as the config-apply journal, call flushCommits. Set
+	// explicitly so this does not depend on a driver default;
+	// storage.ProbeDurability reads it back.
 	//
 	// _txlock=immediate makes every read-write transaction BEGIN IMMEDIATE,
 	// which LeaseTask, IngestQueue.ClaimBatch and the corpus epoch swap rely
@@ -159,8 +173,8 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 	// LevelSerializable did nothing and they ran DEFERRED until 2026-10-02.
 	// ReadOnly transactions stay DEFERRED and do not take the writer lock.
 	//
-	// NoSync (test fixtures only) swaps FULL for OFF; see Config.NoSync.
-	synchronous := "FULL"
+	// NoSync (test fixtures only) swaps NORMAL for OFF; see Config.NoSync.
+	synchronous := "NORMAL"
 	if cfg.NoSync {
 		synchronous = "OFF"
 	}
@@ -183,15 +197,17 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 }
 
 // defaultConnectTimeout bounds an open whose caller set neither a
-// ConnectTimeout nor a context deadline — the daemon's case.
-const defaultConnectTimeout = 5 * time.Second
+// ConnectTimeout nor a context deadline — the daemon's case. It is what
+// PostgreSQL gets at a start; at 5 s a busy disk kept the daemon from starting
+// (GitHub #1441). The service unit's TimeoutStartSec=300 bounds the whole start.
+const defaultConnectTimeout = 60 * time.Second
 
 // connectContext derives the context that bounds Connect's open + ping, and
 // names the bound for the error message (storage-abstraction design, SQLite
 // connect deadline, 2026-09-24). In order: a configured timeout (still capped
 // by the caller, as any derived context is); else the caller's own deadline,
 // with no second, shorter one imposed — the caller owns the budget; else the
-// 5 s default. Before this, Connect always imposed 5 s, so `doctor --offline`'s
+// 60 s default. Before this, Connect always imposed 5 s, so `doctor --offline`'s
 // 30 s and a saturated host's 6 s first open collided.
 func connectContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc, string) {
 	if timeout > 0 {
@@ -212,8 +228,18 @@ func connectContext(ctx context.Context, timeout time.Duration) (context.Context
 	return c, cancel, fmt.Sprintf("%s default", defaultConnectTimeout)
 }
 
-// Migrate applies the consolidated schema. Idempotent.
+// Migrate applies the consolidated schema. Idempotent, and a run that was cut
+// off anywhere is completed by the next one: each step is one transaction or
+// can be repeated (GitHub #1492).
 func (d *DB) Migrate(ctx context.Context) error {
+	progress := persistence.StartUpgradeProgress(ctx)
+	err := d.migrate(ctx, progress)
+	progress.End(err)
+	return err
+}
+
+func (d *DB) migrate(ctx context.Context, progress *persistence.UpgradeProgress) error {
+	progress.Step("look for missing columns", false)
 	// Additive columns FIRST. schemaSQL is CREATE TABLE IF NOT EXISTS, which
 	// is a no-op on a table that already exists — so a column added to
 	// schemaSQL after a database was created never lands there. That is
@@ -222,19 +248,35 @@ func (d *DB) Migrate(ctx context.Context) error {
 	// so the daemon will not start at all against an existing database.
 	// Reconciling before schemaSQL means the index has its column by the time
 	// it is created.
-	if err := d.applyAdditiveColumns(ctx); err != nil {
+	if err := d.applyAdditiveColumns(ctx, progress); err != nil {
 		return err
 	}
-	if err := d.applyTableRebuilds(ctx); err != nil {
+	if err := d.applyTableRebuilds(ctx, progress); err != nil {
 		return err
 	}
+	if err := d.applyTaskEndNotices(ctx); err != nil { // migration 303 (#1520)
+		return err
+	}
+	progress.Step("add missing tables and indexes", false)
 	if _, err := d.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("sqlite: apply schema: %w", err)
 	}
+	progress.Step("bring older records up to date", false)
 	// Fill only absent legacy proposal dates; subsequent migrations preserve exact dates.
 	if _, err := d.ExecContext(ctx, `UPDATE project_skills SET proposed_at = updated_at, proposal_date_estimated = 1 WHERE proposed_at IS NULL;
  UPDATE project_skill_versions SET proposed_at = archived_at, proposal_date_estimated = 1 WHERE proposed_at IS NULL;`); err != nil {
 		return fmt.Errorf("sqlite: backfill skill proposal dates: %w", err)
+	}
+	// Migration 286 (GitHub #1232): typed model keys leave the setup session
+	// rows. New rows store them blank, so a later run only drops an empty field.
+	if _, err := d.ExecContext(ctx, `UPDATE installation_onboarding_sessions
+    SET proposed_config = json_remove(proposed_config, '$.api_key', '$.embedding_api_key')
+  WHERE json_valid(proposed_config)
+    AND (json_type(proposed_config, '$.api_key') IS NOT NULL OR json_type(proposed_config, '$.embedding_api_key') IS NOT NULL)`); err != nil {
+		return fmt.Errorf("sqlite: remove keys from setup sessions: %w", err)
+	}
+	if err := d.removeKeysFromRecords(ctx); err != nil { // migration 301 (#1431)
+		return err
 	}
 	// One-time data normalisation, after the schema so every column exists
 	// (SQLite timestamp ordering design, D4).
@@ -281,6 +323,9 @@ var sqliteAdditiveBackfills = map[string]string{
 		WHEN status = 'staged' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = broker_actions.task_id AND t.status = 'COMPLETED') THEN 'pending_approval'
 		WHEN status = 'staged' THEN NULL
 		ELSE status END`,
+	// Postgres migration 298: a mission's reports start switched off, for existing
+	// missions too. What waited is not sent: WaitingReports asks for the mode.
+	"missions.notify_needs": `UPDATE missions SET report_mode = 'none'`,
 }
 
 // sqliteAdditiveColumns is the registry. Keep it append-only and in the same
@@ -469,12 +514,33 @@ var sqliteAdditiveColumns = []additiveColumn{
 	{"task_llm_usage", "recipient", `TEXT NOT NULL DEFAULT ''`},             // Postgres migration 267 (#473)
 	{"chat_audit_log", "recipient", `TEXT NOT NULL DEFAULT ''`},             // Postgres migration 267 (#473)
 	{"companion_oauth_clients", "fetched_at", `TEXT`},                       // Postgres migration 273 (#1033, CIMD)
+	// Postgres migration 287 (GitHub #1187): the sign-in provider's address.
+	{"user_identities", "email", `TEXT`},
+	{"user_identities", "email_verified", `INTEGER NOT NULL DEFAULT 0`},
+	// Postgres migration 288 (GitHub #1240): how a row's cost was found.
+	{"task_llm_usage", "computed_cost_usd", `REAL`},
+	{"task_llm_usage", "provider_cost_usd", `REAL`},
+	{"task_llm_usage", "cost_source", `TEXT NOT NULL DEFAULT ''`},
+	// Postgres migration 289 (GitHub #1230): the mission a task works for.
+	{"tasks", "mission_id", `TEXT`},
+	{"tasks", "cross_project_call_id", `TEXT`}, // migration 52, GitHub #1314
+	{"missions", "summary", `TEXT NOT NULL DEFAULT ''`},
+	{"missions", "summary_seq", `INTEGER NOT NULL DEFAULT 0`},
+	{"missions", "summary_failures", `INTEGER NOT NULL DEFAULT 0`},
+	{"missions", "report_mode", `TEXT NOT NULL DEFAULT 'none'`}, // migration 295, GitHub #1348; its default 298
+	// Postgres migration 298 (GitHub #1377): the switches for a mission's messages.
+	{"missions", "notify_needs", `INTEGER NOT NULL DEFAULT 1`},
+	{"missions", "notify_jobs", `INTEGER NOT NULL DEFAULT 0`},
+	{"missions", "notify_status", `INTEGER NOT NULL DEFAULT 0`},
+	{"missions", "notice_type", `TEXT NOT NULL DEFAULT 'needs'`},
+	{"mission_events", "delivery", `TEXT NOT NULL DEFAULT 'off'`},
+	{"mcp_oauth_tokens", "token_endpoint", `TEXT NOT NULL DEFAULT ''`}, // Postgres migration 304 (#1709)
 }
 
 // applyAdditiveColumns adds any registered column missing from an existing
 // table. Tables that don't exist yet are skipped — schemaSQL creates them with
 // the column already present, so a fresh database needs nothing here.
-func (d *DB) applyAdditiveColumns(ctx context.Context) error {
+func (d *DB) applyAdditiveColumns(ctx context.Context, progress *persistence.UpgradeProgress) error {
 	for _, c := range sqliteAdditiveColumns {
 		exists, err := d.tableExists(ctx, c.table)
 		if err != nil {
@@ -490,18 +556,41 @@ func (d *DB) applyAdditiveColumns(ctx context.Context) error {
 		if has {
 			continue
 		}
-		// SQLite has no ADD COLUMN IF NOT EXISTS, hence the check above.
-		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", c.table, c.column, c.ddl)
-		if _, err := d.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("sqlite: add column %s.%s: %w", c.table, c.column, err)
-		}
-		if backfill := sqliteAdditiveBackfills[c.table+"."+c.column]; backfill != "" {
-			if _, err := d.ExecContext(ctx, backfill); err != nil {
-				return fmt.Errorf("sqlite: backfill %s.%s: %w", c.table, c.column, err)
-			}
+		progress.Step("add the column "+c.table+"."+c.column, true)
+		if err := d.addColumn(ctx, c); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// addColumn adds one column and runs its backfill in one transaction. As two
+// statements, a process killed between them left the column without its
+// backfill for good, because the next start found the column (GitHub #1492).
+// The transaction takes the write lock, so the second look also keeps two
+// processes from both adding it: SQLite has no ADD COLUMN IF NOT EXISTS.
+func (d *DB) addColumn(ctx context.Context, c additiveColumn) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: add column %s.%s: %w", c.table, c.column, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+		return fmt.Errorf("sqlite: probe column %s.%s: %w", c.table, c.column, err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", c.table, c.column, c.ddl)); err != nil {
+		return fmt.Errorf("sqlite: add column %s.%s: %w", c.table, c.column, err)
+	}
+	if backfill := sqliteAdditiveBackfills[c.table+"."+c.column]; backfill != "" {
+		if _, err := tx.ExecContext(ctx, backfill); err != nil {
+			return fmt.Errorf("sqlite: backfill %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // tableRebuild brings an EXISTING table's definition up to date where SQLite
@@ -571,11 +660,15 @@ var sqliteTableRebuilds = []tableRebuild{
 	// administered design part 24 §24.3, GitHub #920). NOT a leaf (every task
 	// child table references it); safe for the same reason as above: foreign
 	// keys are off on every connection, and schemaSQL recreates the indexes
-	// right after the rebuilds.
-	{"tasks", "'HANDOVER'", tasksTableSQL},
+	// right after the rebuilds. Migration 297 (PREVIEW, GitHub #992) moved the
+	// marker: a table without it is rebuilt with both.
+	{"tasks", "'PREVIEW'", tasksTableSQL},
+	// Postgres migration 296: agent_approval_requests learns broker_schedule
+	// (agent-administered design §17.8, GitHub #1155).
+	{"agent_approval_requests", "'broker_schedule'", agentApprovalRequestsTableSQL},
 }
 
-func (d *DB) applyTableRebuilds(ctx context.Context) error {
+func (d *DB) applyTableRebuilds(ctx context.Context, progress *persistence.UpgradeProgress) error {
 	for _, r := range sqliteTableRebuilds {
 		var def string
 		err := d.QueryRowContext(ctx,
@@ -589,6 +682,7 @@ func (d *DB) applyTableRebuilds(ctx context.Context) error {
 		if strings.Contains(def, r.marker) {
 			continue
 		}
+		progress.Step("rebuild the table "+r.table, true)
 		if err := d.rebuildTable(ctx, r); err != nil {
 			return fmt.Errorf("sqlite: rebuild %s: %w", r.table, err)
 		}

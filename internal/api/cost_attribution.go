@@ -41,6 +41,10 @@ const (
 	// have set this to any value; the billing dashboard should
 	// not treat these rows as canonical without operator review.
 	AttributionFromHeader AttributionSource = "header"
+	// AttributionFromScope — no header, and the caller holds exactly one
+	// project (a signed-in person, or a static key listed for one): that
+	// project pays (GitHub #1700).
+	AttributionFromScope AttributionSource = "scope"
 	// AttributionFromFallback — the daemon-wide
 	// external_api_billing_project_id pinned the project. No
 	// per-request signal; rows from different clients land
@@ -58,8 +62,9 @@ const (
 //
 //  1. DB-backed bearer token (cannot be overridden by header)
 //  2. Legacy X-Vornik-Project-ID header
-//  3. Daemon-wide ExternalAPIBillingProjectID fallback
-//  4. Literal "_external" sentinel
+//  3. The one project the caller holds
+//  4. Daemon-wide ExternalAPIBillingProjectID fallback
+//  5. Literal "_external" sentinel
 //
 // Returns the project ID + the source enum so callers can record
 // both. Callers should never mutate the project ID after this
@@ -85,11 +90,15 @@ func projectForCostAttribution(ctx context.Context, r *http.Request, fallback st
 			return pid, AttributionFromHeader
 		}
 	}
-	// 3. Daemon-wide fallback.
+	// 3. The caller's only project.
+	if pid := soleProject(r); pid != "" {
+		return pid, AttributionFromScope
+	}
+	// 4. Daemon-wide fallback.
 	if fallback != "" {
 		return fallback, AttributionFromFallback
 	}
-	// 4. Sentinel — the row never lands with an empty project
+	// 5. Sentinel — the row never lands with an empty project
 	// (which would fail the DB's NOT NULL constraint).
 	return "_external", AttributionAnonymous
 }

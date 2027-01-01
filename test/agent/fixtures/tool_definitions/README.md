@@ -38,3 +38,7 @@ are not in the fixtures' allowlists, so no cell advertises them.
 list 30 issues without their full bodies. The cells that offer
 `forge_list_issues` change by that one property; all other fields and cells
 are unchanged.
+
+2026-12-24 deliberate schema change (GitHub #1261): `forge_list_issues`'s
+`filter` declares `unassigned` (boolean). Only the cells that offer
+`forge_list_issues` change, by that one property.

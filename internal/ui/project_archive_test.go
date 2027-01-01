@@ -147,7 +147,7 @@ func TestProjectArchive_HappyPath(t *testing.T) {
 	)
 
 	form := strings.NewReader("grace=7d&reason=end+of+project")
-	req := httptest.NewRequest(http.MethodPost, "/projects/doomed/archive", form)
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/doomed/archive", form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	s.projectRouter(rec, req)
@@ -210,7 +210,7 @@ lifecycle:
 		WithAdminAuditRepository(audit),
 	)
 
-	req := httptest.NewRequest(http.MethodPost, "/projects/comeback/unarchive", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/comeback/unarchive", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	s.projectRouter(rec, req)
@@ -235,7 +235,7 @@ func TestProjectDeleteNow_RejectsActiveProject(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	s := NewServer(WithProjectRegistry(reg))
-	req := httptest.NewRequest(http.MethodPost, "/projects/active/delete-now", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/active/delete-now", strings.NewReader("")))
 	rec := httptest.NewRecorder()
 	s.projectRouter(rec, req)
 	if rec.Code != http.StatusConflict {
@@ -275,7 +275,7 @@ lifecycle:
 		WithConfigReloader(&reloadingReg{reg: reg, dir: dir}),
 		WithArchiveSweeper(sweeper),
 	)
-	req := httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/doomed/delete-now", strings.NewReader("")))
 	rec := httptest.NewRecorder()
 	s.projectRouter(rec, req)
 	if rec.Code != http.StatusSeeOther {

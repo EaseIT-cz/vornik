@@ -37,7 +37,10 @@ func (m *MockArtifactRepo) Get(ctx context.Context, id string) (*persistence.Art
 	if m.getErr != nil {
 		return nil, m.getErr
 	}
-	return m.artifacts[id], nil
+	if a, ok := m.artifacts[id]; ok {
+		return a, nil
+	}
+	return nil, persistence.ErrNotFound
 }
 
 func (m *MockArtifactRepo) GetByHash(ctx context.Context, hash string) (*persistence.Artifact, error) {

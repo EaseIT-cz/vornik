@@ -28,12 +28,16 @@ package api
 // that rewrites a customer config is its own hazard.
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"vornik.io/vornik/internal/atomicfile"
+	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -114,7 +118,16 @@ func (h *DoctorHandlers) repairSpelling(path, fname string, data []byte, diag re
 	if healErr != nil || len(changes) == 0 {
 		return "", registry.SkewDiagnosis{}, false
 	}
-	if writeErr := os.WriteFile(path, repaired, 0o600); writeErr != nil {
+	// data was read before the lock: refuse when an edit landed since.
+	unlock, lockErr := configlock.LockAsWriter(context.Background())
+	if lockErr != nil { // GitHub #1425: another daemon holds the lease
+		return fmt.Sprintf("%s: not repaired (%v)", fname, lockErr), registry.SkewDiagnosis{}, false
+	}
+	defer unlock()
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, data) { //nolint:gosec // the config tree's own file
+		return fname + ": changed while it was being repaired; run --fix again", registry.SkewDiagnosis{}, false
+	}
+	if writeErr := atomicfile.Write(path, repaired); writeErr != nil {
 		return fmt.Sprintf("%s: could not write the repair (%v)", fname, writeErr), registry.SkewDiagnosis{}, false
 	}
 	note = fmt.Sprintf("%s: %s", fname, joinRepairs(changes))

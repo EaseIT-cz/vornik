@@ -63,6 +63,21 @@ func TestLatestIntegrationProbe_ProjectScoped_KeyedSeparatelyFromDaemonScope(t *
 	assert.Equal(t, integrations.OutcomeOK, result.Outcome)
 }
 
+// GitHub #1440: an administrator's check stored under a project's key is not a
+// project chat's to read, and such a chat starts none.
+func TestFixItBridge1440_AProjectsChatHasNoPartInTheInstallationsIntegration(t *testing.T) {
+	prober := &fakeIntegrationProber{result: integrations.ProbeResult{Outcome: integrations.OutcomeOK, Summary: "the bot's name"}}
+	withFakeIntegrationsRegistry(t, fakeRegistryWithProber("telegram", prober))
+	s := NewServer()
+	s.storeIntegrationProbe("telegram", "proj-a", prober.result)
+	result, _, ok := s.LatestIntegrationProbe("telegram", "proj-a")
+	assert.False(t, ok)
+	assert.Empty(t, result.Summary)
+	_, err := s.ReprobeIntegrationLive(context.Background(), "telegram", "proj-a")
+	assert.ErrorContains(t, err, "belongs to the whole installation")
+	assert.Zero(t, prober.calls)
+}
+
 // --- ReprobeIntegrationLive ---------------------------------------------
 
 func TestReprobeIntegrationLive_RunsLiveProbeAndUpdatesCache(t *testing.T) {

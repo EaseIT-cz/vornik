@@ -44,7 +44,7 @@
                 {{if .StaleSearchedAt}}<p class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">Rows under a restriction were not searched on {{.StaleSearchedAt}}; the last of those restrictions was lifted on {{.StaleLiftedAt}}. Search again to include them. An erasure completed before then may be incomplete: requests do not reopen, so open a new one for this subject to finish it.</p>{{end}}
                 <section id="search" class="glass rounded-xl border border-dark-700 p-5 space-y-3">
                     <h2 class="text-base font-semibold text-gray-100">Search</h2>
-                    <p class="text-xs text-gray-500">The subject's recorded name is always searched. Add up to five other names (a nickname, a former name), 3–100 characters each. The free-text search is lexical: it finds the literal name, case-insensitively, in stored memory records (including ones recall would not return: refuted, superseded, expired), chat turns (voice calls included, as their transcripts), task messages, operator profiles, chat-session history and the extracted text of uploaded documents. Recall queries and autonomy decisions that contain a name are listed, not linked; they are purged after the audit window. It does not find pronouns, relationships ("my sister") or misspellings. Rows under an active Art 18 restriction are not searched.{{if .IsRestriction}} For this restriction request: a record that mentions this subject but is already restricted through ANOTHER subject is not proposed, so this restriction cannot be widened to it here.{{end}}</p>
+                    <p class="text-xs text-gray-500">The subject's recorded name is always searched. Add up to five other names (a nickname, a former name), 3–100 characters each. The free-text search is lexical: it finds the literal name, case-insensitively, in stored memory records (including ones recall would not return: refuted, superseded, expired), chat turns with their tool calls (voice calls included, as their transcripts), task messages, operator profiles, chat-session history and the extracted text of uploaded documents. Recall queries and autonomy decisions that contain a name are listed, not linked; they are purged after the audit window. It does not find pronouns, relationships ("my sister") or misspellings. Rows under an active Art 18 restriction are not searched.{{if .IsRestriction}} For this restriction request: a record that mentions this subject but is already restricted through ANOTHER subject is not proposed, so this restriction cannot be widened to it here.{{end}}</p>
                     <div class="grid gap-2 sm:grid-cols-2">
                         {{range $i, $n := .Names}}
                         <label class="text-xs text-gray-300">Other name
@@ -64,7 +64,7 @@
                 {{if .Searched}}
                 <section id="kg" class="glass rounded-xl border border-dark-700 p-5 space-y-3">
                     <h2 class="text-base font-semibold text-gray-100">Knowledge-graph candidates</h2>
-                    <p class="text-xs text-gray-500">PERSON entities whose name or alias contains a searched name. A name cannot tell one person from another of the same name, and an entity carrying a name may not be a person at all: confirm only the ones that really are this subject. Confirming links the entity and every record that mentions it at “possible” confidence, as shared records.</p>
+                    <p class="text-xs text-gray-500">PERSON entities whose name or alias contains a searched name, in every stored state: a quarantined entity is not used in answers, but it is still stored. A name cannot tell one person from another of the same name, and an entity carrying a name may not be a person at all: confirm only the ones that really are this subject. Confirming links the entity and every record that mentions it at “possible” confidence, as shared records.</p>
                     {{if .KGWithheld}}<p class="text-sm text-red-800 dark:text-red-200" role="alert">{{.KGWithheld}}</p>
                     {{else if not .KG}}<p class="text-sm text-gray-400">No entity matches. That is an answer, not an error: try another name.</p>
                     {{else}}
@@ -74,7 +74,7 @@
                             {{if .Withheld}}
                             <span class="font-mono">{{.EntityID}}</span> — held under an active restriction — details withheld. No action is available.
                             {{else}}
-                            <div><span class="font-semibold">{{.Name}}</span>{{if .Aliases}} <span class="text-gray-400">(also: {{.Aliases}})</span>{{end}} — <span class="font-mono text-xs">{{.EntityID}}</span>, project {{.ProjectID}}, {{.Mentions}} record(s), matched on “{{.MatchedOn}}”. State: {{.State}}.</div>
+                            <div><span class="font-semibold">{{.Name}}</span>{{if .Aliases}} <span class="text-gray-400">(also: {{.Aliases}})</span>{{end}} — <span class="font-mono text-xs">{{.EntityID}}</span>, project {{.ProjectID}}, {{.Mentions}} record(s), matched on “{{.MatchedOn}}”. Stored as {{.StoredState}}. State: {{.State}}.</div>
                             {{if .CanConfirm}}
                             <fieldset class="mt-1 flex flex-wrap gap-3 text-xs text-gray-300">
                                 <legend class="sr-only">Decision for entity {{.EntityID}}</legend>
@@ -101,6 +101,7 @@
                     <ul class="space-y-2">{{range .Text}}
                         <li class="text-candidate border-t border-dark-700 pt-2 text-sm">
                             <div class="text-xs text-gray-400">{{.Source}} <span class="font-mono">{{.RowID}}</span>{{if .SectionID}} (section {{.SectionID}}){{end}}, project {{.ProjectID}}{{if .Created}}, {{.Created}}{{end}}{{if .OtherSubjects}}, also linked to {{.OtherSubjects}} other subject(s){{end}}{{if .LinkedSource}} — already linked to this subject ({{.LinkedSource}}){{end}}</div>
+                            {{if .Owner}}<p class="text-xs text-amber-700 dark:text-amber-300">{{.Owner}}</p>{{end}}
                             {{if .SnippetWithheld}}<p class="text-gray-400">Snippet withheld: the match could not be located in the text.</p>
                             {{else}}<p class="text-gray-200">{{.Pre}}<mark class="bg-amber-200 text-gray-900 px-0.5">{{.Match}}</mark>{{.Post}}</p>{{end}}
                             {{if or .CanConfirm .CanUnlink}}

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,6 +25,9 @@ func resetChannelSessionFixture(t *testing.T, db *DB) {
 		`DELETE FROM data_subject_links WHERE subject_id LIKE 'ds_w42_%'`,
 		`DELETE FROM data_subjects WHERE id LIKE 'ds_w42_%'`,
 		`DELETE FROM channel_sessions WHERE session_id LIKE 'w42-%'`,
+		`DELETE FROM tasks WHERE id LIKE 'w42-%'`,
+		`DELETE FROM chat_audit_log WHERE id LIKE 'w42-%'`,
+		`DELETE FROM users WHERE id LIKE 'w42-%'`,
 	} {
 		if _, err := db.DB.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("reset: %s: %v", stmt, err)
@@ -65,6 +69,10 @@ func sessionLink(rowID string) datasubject.Link {
 func TestIntegrationChannelSession_ExportReadsTheLinkedKindsHistory(t *testing.T) {
 	db, repo := channelSessionRepo(t)
 	seedSession(t, db, "webchat", "w42-same", `[{"role":"user","content":"jane webchat turn"}]`)
+	if err := repo.AddIdentifier(context.Background(), "ds_w42_a", datasubject.Identifier{Kind: datasubject.KindWebChat, Value: "w42-same",
+		Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceCertain}); err != nil {
+		t.Fatal(err)
+	}
 	seedSession(t, db, "slack", "w42-same", `[{"role":"user","content":"someone else's slack turn"}]`)
 
 	items, err := repo.CollectItems(context.Background(), "ds_w42_a",
@@ -87,6 +95,80 @@ func TestIntegrationChannelSession_ExportReadsTheLinkedKindsHistory(t *testing.T
 	}
 	if !items[0].ProvidedBySubject {
 		t.Error("a session history holds the subject's own messages; it is in Art 20 scope")
+	}
+}
+
+// GitHub #1398: whose web chat a session is comes from what was stored with its
+// turns. Only the subject's own is exported in full and erased.
+func TestIntegrationChannelSession_WebChatOwner(t *testing.T) {
+	db, repo := channelSessionRepo(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.DB.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for id, name := range map[string]string{"w42-jane": "Jane Doe", "w42-bob": "Bob Example"} {
+		exec(`INSERT INTO users (id, display_name) VALUES ($1, $2)`, id, name)
+		exec(`INSERT INTO user_identities (id, user_id, channel, external_id) VALUES ($1, $2, 'api_key', $3)`, id+"-idn", id, id+"-key")
+	}
+	links := []datasubject.Link{{Table: datasubject.TableUserIdentities, RowID: "w42-jane-idn", Source: datasubject.SourceOperatorAsserted,
+		Confidence: datasubject.ConfidenceCertain, Exclusivity: datasubject.ExclusiveRow}}
+	const own, other, unknown = datasubject.ChatOwnedBySubject, datasubject.ChatOwnedByOther, datasubject.ChatOwnerUnknown
+	cases := []struct {
+		id          string
+		users       []string // chat_audit_log.user_id of each turn
+		actor, key  string   // of a task the chat started
+		want        datasubject.ChatOwnership
+		wantAccount string
+	}{
+		{"account", []string{"web-chat:c", "user:w42-jane"}, "", "", own, ""},
+		{"key", []string{"api_key:w42-jane-key"}, "", "", own, ""},
+		{"bob", []string{"user:w42-bob"}, "", "", other, "w42-bob"},
+		{"bobs key", []string{"api_key:w42-bob-key"}, "", "", other, "w42-bob"},
+		{"two people", []string{"user:w42-jane", "user:w42-bob"}, "", "", other, "w42-bob"},
+		{"old, with a task", []string{"web-chat:c"}, "user:w42-bob", "", other, "w42-bob"},
+		{"old, with a key's task", []string{"web-chat:c"}, "", "w42-jane-key", own, ""},
+		{"old", []string{"web-chat:c"}, "", "", unknown, ""},
+		{"a key of nobody", []string{"user:w42-jane", "api_key:w42-none"}, "", "", unknown, ""},
+		{"no turns", nil, "", "", unknown, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.id, func(t *testing.T) {
+			sid := "w42-" + c.id
+			seedSession(t, db, "webchat", sid, `[{"role":"user","content":"hello"}]`)
+			for i, u := range c.users {
+				exec(`INSERT INTO chat_audit_log (id, chat_id, user_id) VALUES ($1, $2, $3)`, fmt.Sprintf("%s-%d", sid, i), "web-chat:"+sid, u)
+			}
+			if c.actor != "" || c.key != "" {
+				exec(`INSERT INTO tasks (id, project_id, status, chat_turn_id, created_by_actor, created_by_api_key_id)
+					VALUES ($1, 'w42-p', 'COMPLETED', $2, NULLIF($3, ''), NULLIF($4, ''))`, sid, sid+"-0", c.actor, c.key)
+			}
+			check := func(sid string) {
+				t.Helper()
+				items, err := repo.CollectItems(ctx, "ds_w42_a", append([]datasubject.Link{sessionLink("webchat/" + sid)}, links...))
+				if err != nil || len(items) == 0 {
+					t.Fatalf("items %+v, %v", items, err)
+				}
+				it := items[0]
+				if it.ChatOwner.Ownership != c.want || it.ChatOwner.AccountID != c.wantAccount ||
+					it.Exclusivity.TreatAsShared() != (c.want != own) || c.wantAccount != "" && it.ChatOwner.Name != "Bob Example" {
+					t.Errorf("%+v, %s", it.ChatOwner, it.Exclusivity)
+				}
+			}
+			check(sid)
+			// #1416 gives an old chat its person's key; the answer stays.
+			sessions := NewChannelSessionRepository(db.DB)
+			_, version, err := sessions.Version(ctx, "webchat", sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := sessions.Rename(ctx, "webchat", sid, sid+"-moved", version); err != nil || !ok {
+				t.Fatalf("rename: %v, %v", ok, err)
+			}
+			check(sid + "-moved")
+		})
 	}
 }
 
@@ -143,5 +225,73 @@ func TestIntegrationChannelSession_LegacyBareIDResolvesOnlyWhenUnambiguous(t *te
 	if _, err := repo.CollectItems(ctx, "ds_w42_a", legacy("w42-dup")); err == nil ||
 		!strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("an ambiguous legacy id must be refused, got %v", err)
+	}
+}
+
+// GitHub #1398, second part: a Telegram or Slack chat is another person's only
+// when its address or its turns prove it. Everything else has no owner, and is
+// deleted (#346 Q5).
+func TestIntegrationChannelSession_PrivateChatOfOther(t *testing.T) {
+	db, repo := channelSessionRepo(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.DB.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	const sessions = `DELETE FROM channel_sessions WHERE session_id LIKE '%4242%'`
+	exec(sessions)
+	t.Cleanup(func() { _, _ = db.DB.Exec(sessions) })
+	for id, name := range map[string]string{"w42-jane": "Jane Doe", "w42-bob": "Bob Example"} {
+		exec(`INSERT INTO users (id, display_name) VALUES ($1, $2)`, id, name)
+	}
+	for ext, user := range map[string]string{"telegram:42421": "w42-jane", "telegram:42422": "w42-jane", "telegram:42423": "w42-bob", "slack:U4242J": "w42-jane", "slack:U4242B": "w42-bob"} {
+		channel, id, _ := strings.Cut(ext, ":")
+		exec(`INSERT INTO user_identities (id, user_id, channel, external_id) VALUES ($1, $2, $3, $4)`, "w42-"+ext, user, channel, id)
+	}
+	links := []datasubject.Link{{Table: datasubject.TableUserIdentities, RowID: "w42-telegram:42421", Source: datasubject.SourceOperatorAsserted,
+		Confidence: datasubject.ConfidenceCertain, Exclusivity: datasubject.ExclusiveRow}}
+	if err := repo.AddIdentifier(ctx, "ds_w42_a", datasubject.Identifier{Kind: datasubject.KindChannel, Value: "telegram:42428",
+		Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceCertain}); err != nil {
+		t.Fatal(err)
+	}
+	const none, other = datasubject.ChatOwnership(""), datasubject.ChatOwnedByOther
+	for i, c := range []struct {
+		name, kind, id string
+		users          []string
+		want           datasubject.ChatOwnership
+		wantName       string
+	}{
+		{"her private chat", "telegram", "42421", nil, none, ""},
+		{"the private chat of her other sign-in", "telegram", "42422", nil, none, ""},
+		{"his private chat", "telegram", "42423", nil, other, "Bob Example"},
+		{"a number of nobody, and hers is recorded", "telegram", "42429", nil, other, ""},
+		{"a number of nobody that was recorded for her", "telegram", "42428", nil, none, ""},
+		{"a group", "telegram", "-42423", []string{"telegram:42423"}, none, ""},
+		{"her direct message", "slack", "T/D4242#1.1", []string{"slack:U4242J"}, none, ""},
+		{"his direct message", "slack", "T/D4243#4242", []string{"slack:U4242B"}, other, "Bob Example"},
+		{"a direct message of nobody known, and she has no recorded Slack id", "slack", "T/D4246#4242", []string{"slack:U4242X"}, none, ""},
+		{"a direct message without a turn left", "slack", "T/D4244#4242", nil, none, ""},
+		{"a direct message with two speakers", "slack", "T/D4245#4242", []string{"slack:U4242B", "slack:U4242J"}, none, ""},
+		{"her slash command", "slack", "T/C4242#slash:U4242J", nil, none, ""},
+		{"his slash command", "slack", "T/C4242#slash:U4242B", nil, other, "Bob Example"},
+		{"a channel thread where only he spoke", "slack", "T/C4242#1.1", []string{"slack:U4242B"}, none, ""},
+		{"an issue where only he spoke", "github", "acme/shop#issues/42425", []string{"github:bob"}, none, ""},
+		{"e-mail", "email", "4242@example.com", nil, none, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seedSession(t, db, c.kind, c.id, `[{"role":"user","content":"hello"}]`)
+			for j, u := range c.users {
+				exec(`INSERT INTO chat_audit_log (id, chat_id, user_id) VALUES ($1, $2, $3)`, fmt.Sprintf("w42-o%d-%d", i, j), c.kind+":"+c.id, u)
+			}
+			items, err := repo.CollectItems(ctx, "ds_w42_a", append([]datasubject.Link{sessionLink(c.kind + "/" + c.id)}, links...))
+			if err != nil || len(items) == 0 {
+				t.Fatalf("items %+v, %v", items, err)
+			}
+			if it := items[0]; it.ChatOwner.Ownership != c.want || it.ChatOwner.Name != c.wantName || !it.Exclusivity.TreatAsShared() {
+				t.Errorf("%+v, %s", it.ChatOwner, it.Exclusivity)
+			}
+		})
 	}
 }

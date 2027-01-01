@@ -13,4 +13,7 @@ var (
 	// ErrSetupIncomplete: an integration the workflow reaches has no
 	// credential set (agent-administered Vornik design §19.8 F4).
 	ErrSetupIncomplete = errors.New("the workflow's setup is incomplete: a credential it needs is not set")
+	// ErrBlocked: the key that proposed the schedule may not run it now
+	// (§17.8, GitHub #1155).
+	ErrBlocked = errors.New("the schedule's key may not run it")
 )

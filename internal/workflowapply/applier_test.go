@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // stubProposalRepo is an in-memory implementation of
@@ -131,7 +132,7 @@ func (w *stubWriter) ReadDeployed(_ context.Context, workflowID string) ([]byte,
 	if body, ok := w.files[workflowID]; ok {
 		return []byte(body), nil
 	}
-	return []byte("old body"), nil
+	return []byte(genome(workflowID, "prior")), nil
 }
 
 type stubReloader struct {
@@ -144,11 +145,25 @@ func (r *stubReloader) Reload() error {
 	return r.err
 }
 
+// genome is a valid workflow file; note tells versions apart.
+func genome(workflowID, note string) string {
+	return "---\nworkflowId: " + workflowID + "\ndescription: " + note + "\nentrypoint: a\nsteps:\n  a:\n    type: agent\n    role: coder\n    prompt: do it\n    on_success: done\n    on_fail: done\nterminals:\n  done:\n    status: COMPLETED\n---\n"
+}
+
+func genomeHash(body string) string {
+	wf, err := registry.ParseWorkflowMarkdown([]byte(body), "test.md")
+	if err != nil {
+		panic(err)
+	}
+	return wf.Hash()
+}
+
 func approvedFixture(id, workflowID string) *persistence.WorkflowProposal {
 	return &persistence.WorkflowProposal{
 		ID: id, WorkflowID: workflowID,
 		Status:         persistence.WorkflowProposalStatusApproved,
-		ProposalYAML:   "---\nworkflowId: " + workflowID + "\n---\nbody\n",
+		ProposalYAML:   genome(workflowID, "proposed"),
+		BaseHash:       genomeHash(genome(workflowID, "prior")),
 		Motivation:     "tighten the gate on step3 — saw 32% failure",
 		EvidenceRunIDs: []string{"r-1", "r-2", "r-3"},
 		Confidence:     0.81,
@@ -165,7 +180,7 @@ func approvedFixture(id, workflowID string) *persistence.WorkflowProposal {
 func TestApplier_HappyPath(t *testing.T) {
 	repo := newStubProposalRepo()
 	_ = repo.Insert(context.Background(), approvedFixture("wpr-1", "research"))
-	writer := &stubWriter{files: map[string]string{"research": "prior genome"}}
+	writer := &stubWriter{files: map[string]string{"research": genome("research", "prior")}}
 	reloader := &stubReloader{}
 	a := NewApplier(repo, writer, reloader, ApplierConfig{})
 
@@ -182,7 +197,7 @@ func TestApplier_HappyPath(t *testing.T) {
 	if got.AppliedCommit != NoGitCommit {
 		t.Errorf("applied_commit = %q, want %q: the daemon commits nothing", got.AppliedCommit, NoGitCommit)
 	}
-	if string(repo.markPre) != "prior genome" {
+	if string(repo.markPre) != genome("research", "prior") {
 		t.Errorf("pre-apply snapshot = %q, want the prior file", repo.markPre)
 	}
 	if reloader.called != 1 {

@@ -34,6 +34,7 @@
             {{end}}
 
             <form method="POST" action="/ui/projects/{{.ProjectID}}/config/form" class="space-y-6">
+                <input type="hidden" name="base_version" value="{{.BaseVersion}}">
                 <nav aria-label="Settings sections" class="flex flex-wrap gap-x-3 gap-y-1 text-xs">
                     <a href="#identity" class="text-brand-300 hover:text-brand-200 hover:underline">Identity</a>
                     <a href="#routing" class="text-brand-300 hover:text-brand-200 hover:underline">Routing</a>
@@ -250,7 +251,7 @@
 
                 <!-- Permissions -->
                 {{template "discOpen" (dict "ID" "permissions" "Title" "Permissions" "Summary" .PermissionsSummary "Open" .OpenAll)}}
-                    <p class="text-xs text-gray-500">Tool allowlists and secret references. One item per line.</p>
+                    <p class="text-xs text-gray-500">The tool list and secret references. One item per line.</p>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
@@ -260,7 +261,7 @@
                             <p class="text-xs text-gray-500 mt-1">Environment variable names the daemon injects into agent containers (one per line). Values come from the daemon-level secrets store; the agent only sees them at runtime.</p>
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-gray-300 mb-1.5">Allowed tools</label>
+                            <label class="block text-xs font-medium text-gray-300 mb-1.5">Tools the agents of this project may use</label>
                             {{if .BuiltinTools}}
                             <fieldset class="rounded-lg border border-dark-700 bg-dark-800/40 p-3 mb-2">
                                 <legend class="px-1.5 text-xs font-medium text-gray-400">Agent runtime tools</legend>
@@ -270,7 +271,7 @@
                                         <input type="checkbox" name="permissions_allowedTools_builtin" value="{{.Name}}"
                                                {{if .Allowed}}checked{{end}}
                                                class="rounded bg-dark-900 border-control text-brand-500 focus:ring-brand-500 focus:ring-offset-0 h-3.5 w-3.5">
-                                        <span class="font-mono">{{.Name}}</span>
+                                        <span class="font-mono min-w-0 break-all">{{.Name}}</span>
                                     </label>
                                     {{end}}
                                 </div>
@@ -280,7 +281,7 @@
                             <textarea name="permissions_allowedTools_custom" id="permissions_allowedTools_custom" rows="3"
                                       placeholder="my_custom_tool&#10;mcp_broker_place_order"
                                       class="w-full px-3 py-2 text-sm rounded-lg bg-dark-800 border border-control focus:border-brand-500 focus:outline-none text-gray-200 font-mono">{{.CustomAllowedTools}}</textarea>
-                            <p class="text-xs text-gray-500 mt-1">Tick common agent runtime tools above; add any other names (MCP tools, project-specific helpers) here, one per line. Empty (with no checks ticked) = inherit daemon-wide defaults. Per-role allowlists in the swarm editor narrow this further.</p>
+                            <p class="text-xs text-gray-500 mt-1">Tick common agent runtime tools above; add any other names (MCP tools, project-specific helpers) here, one per line. A role can use a tool only when this list and the role's own list in the swarm editor both allow it. An empty list adds no restriction. The list gives no role a tool, and does not restrict the chat assistant or missions.</p>
                         </div>
                     </div>
                 {{template "discClose"}}
@@ -361,6 +362,12 @@
                             <input type="number" min="0" name="retention_toolAuditDays" id="retention_toolAuditDays" value="{{if .RetentionToolAuditDays}}{{.RetentionToolAuditDays}}{{end}}" placeholder="30"
                                    class="w-full px-3 py-2 text-sm rounded-lg bg-dark-800 border border-control focus:border-brand-500 focus:outline-none text-gray-200 font-mono">
                             <p class="text-xs text-gray-500 mt-1">Days before per-tool-call audit rows are pruned.</p>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-300 mb-1.5" for="retention_chatAuditDays">Chat audit</label>
+                            <input type="number" min="0" name="retention_chatAuditDays" id="retention_chatAuditDays" value="{{if .RetentionChatAuditDays}}{{.RetentionChatAuditDays}}{{end}}" placeholder="90"
+                                   class="w-full px-3 py-2 text-sm rounded-lg bg-dark-800 border border-control focus:border-brand-500 focus:outline-none text-gray-200 font-mono">
+                            <p class="text-xs text-gray-500 mt-1">Days before chat turns are pruned.</p>
                         </div>
                         <div>
                             <label class="block text-xs font-medium text-gray-300 mb-1.5" for="retention_tasksDays">Tasks</label>
@@ -614,7 +621,7 @@
 
                     {{if .MCPCustomRows}}
                     <div class="space-y-3 pt-2">
-                        <div class="text-xs uppercase tracking-wide text-gray-500">Custom servers (project-only)</div>
+                        <h3 class="text-xs font-semibold text-gray-500">Custom servers (project-only)</h3>
                         {{range $row := .MCPCustomRows}}
                         <div class="rounded-md border border-dashed border-dark-700 bg-dark-900/30 px-3 py-2 space-y-1">
                             <div>
@@ -628,9 +635,14 @@
                                         <label class="block text-xs text-gray-400 mb-1">Transport</label>
                                         <select name="mcpCustom_{{$row.Index}}_transport"
                                                 class="w-full px-2 py-1.5 text-xs rounded-md bg-dark-800 border border-control focus:border-brand-500 focus:outline-none text-gray-200 font-mono">
+                                            {{/* A value without an option here would become the first one on
+                                                 save (GitHub #1497). Empty: the installation's own entry
+                                                 for this server gives the connection. */}}
+                                            {{if eq $row.Transport ""}}<option value="" selected>(as the installation has it)</option>
+                                            {{else if not (or (eq $row.Transport "sse") (eq $row.Transport "stdio") (eq $row.Transport "streamable-http"))}}<option value="{{$row.Transport}}" selected>{{$row.Transport}}</option>{{end}}
                                             <option value="sse" {{if eq $row.Transport "sse"}}selected{{end}}>sse</option>
                                             <option value="stdio" {{if eq $row.Transport "stdio"}}selected{{end}}>stdio</option>
-                                            <option value="http" {{if eq $row.Transport "http"}}selected{{end}}>http</option>
+                                            <option value="streamable-http" {{if eq $row.Transport "streamable-http"}}selected{{end}}>streamable-http</option>
                                         </select>
                                     </div>
                                     <div>
@@ -688,7 +700,7 @@
                             class="w-full px-2 py-1.5 text-xs rounded-md bg-dark-800 border border-control focus:border-brand-500 focus:outline-none text-gray-200 font-mono">
                         <option value="sse" selected>sse</option>
                         <option value="stdio">stdio</option>
-                        <option value="http">http</option>
+                        <option value="streamable-http">streamable-http</option>
                     </select>
                 </div>
                 <div>

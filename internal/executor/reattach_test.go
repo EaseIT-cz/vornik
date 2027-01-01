@@ -3,8 +3,8 @@ package executor
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/runtime"
@@ -28,36 +28,37 @@ func TestReattachInFlightContainer(t *testing.T) {
 	ctx := context.Background()
 
 	// No in-flight record → run fresh.
-	if _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, executionState{}), "stepA"); ok {
+	if _, _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, executionState{}), "stepA"); ok {
 		t.Fatal("no record must not re-attach")
 	}
 
 	// Record for a DIFFERENT step → run fresh.
 	diff := executionState{InFlightStepID: "stepB", InFlightContainerID: "c1", InFlightTempRoot: "/tmp/r"}
-	if _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, diff), "stepA"); ok {
+	if _, _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, diff), "stepA"); ok {
 		t.Fatal("different-step record must not re-attach")
 	}
 
-	match := executionState{InFlightStepID: "stepA", InFlightContainerID: "c1", InFlightTempRoot: "/tmp/r"}
+	tempRoot := execTempRoot(t)
+	match := executionState{InFlightStepID: "stepA", InFlightContainerID: "c1", InFlightTempRoot: tempRoot, InFlightBaseline: &stepBaseline{StartedAt: time.Now()}}
 
 	// Matching record but the container is gone (InspectContainer → nil) →
 	// run fresh (the temp root is gone too, e.g. host reboot).
 	rt.inspectByID = nil
-	if _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, match), "stepA"); ok {
+	if _, _, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, match), "stepA"); ok {
 		t.Fatal("missing container must not re-attach")
 	}
 
 	// Matching record + container still exists → ADOPT it.
 	rt.inspectByID = map[string]*runtime.Container{"c1": {Status: runtime.StatusRunning}}
-	cid, outDir, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, match), "stepA")
+	cid, root, _, ok := e.reattachInFlightContainer(ctx, mkExecWithState(t, match), "stepA")
 	if !ok {
 		t.Fatal("matching record + live container must re-attach")
 	}
 	if cid != "c1" {
 		t.Errorf("containerID = %q, want c1", cid)
 	}
-	if outDir != filepath.Join("/tmp/r", "output") {
-		t.Errorf("outputDir = %q, want /tmp/r/output", outDir)
+	if root != tempRoot {
+		t.Errorf("temp root = %q, want %q", root, tempRoot)
 	}
 }
 
@@ -68,7 +69,7 @@ func TestMarkStepInFlight(t *testing.T) {
 	exec := &persistence.Execution{ID: "e1"}
 	_ = er.Create(context.Background(), exec)
 
-	e.markStepInFlight(context.Background(), exec, "stepA", "c1", "/tmp/r")
+	e.markStepInFlight(context.Background(), exec, "stepA", "c1", "/tmp/r", stepBaseline{})
 
 	st := loadExecutionState(exec)
 	if st.InFlightStepID != "stepA" || st.InFlightContainerID != "c1" || st.InFlightTempRoot != "/tmp/r" {
@@ -78,7 +79,7 @@ func TestMarkStepInFlight(t *testing.T) {
 	// Empty container ID is a no-op (nothing to re-attach to).
 	exec2 := &persistence.Execution{ID: "e2"}
 	_ = er.Create(context.Background(), exec2)
-	e.markStepInFlight(context.Background(), exec2, "stepA", "", "/tmp/r")
+	e.markStepInFlight(context.Background(), exec2, "stepA", "", "/tmp/r", stepBaseline{})
 	if len(exec2.StateSnapshot) != 0 {
 		if st2 := loadExecutionState(exec2); st2.InFlightContainerID != "" {
 			t.Errorf("empty container id must not record: %+v", st2)

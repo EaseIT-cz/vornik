@@ -337,7 +337,7 @@ func (r *InstinctRepository) List(ctx context.Context, filter persistence.Instin
 		args = append(args, *filter.MinConfidence)
 		argPos++
 	}
-	query += " ORDER BY confidence DESC, last_seen_at DESC"
+	query += " ORDER BY confidence DESC, last_seen_at DESC, id DESC"
 	if filter.PageSize > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argPos)
 		args = append(args, filter.PageSize)

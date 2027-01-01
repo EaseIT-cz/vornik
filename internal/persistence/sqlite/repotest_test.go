@@ -6,11 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
+	"vornik.io/vornik/internal/scheduler"
 	"vornik.io/vornik/internal/secrets"
 )
 
@@ -194,6 +197,7 @@ func TestAPIKeyAttributable_Contract(t *testing.T) {
 	repotest.RunAPIKeyDeleteRetiredSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyRepoScopeSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyBudgetCapSuite(t, sqlite.NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyAllowedWorkflowsSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_Contract(t *testing.T) {
@@ -669,7 +673,7 @@ func TestChatAudit_Contract(t *testing.T) {
 
 func TestChunkGraphExtraction_Contract(t *testing.T) {
 	db := newTestDB(t)
-	repotest.RunChunkGraphExtractionSuite(t, sqlite.NewChunkGraphExtractionRepository(db.DB), seedChunkForSuite(db))
+	repotest.RunChunkGraphExtractionSuite(t, sqlite.NewChunkGraphExtractionRepository(db.DB), seedChunkForSuite(db), db.DB)
 }
 
 // Knowledge-graph LLD §3.3b (after #284): targeted re-flag of quarantined chunks.
@@ -689,8 +693,8 @@ func TestClusterNode_Contract(t *testing.T) {
 }
 
 func TestLeaderLock_Contract(t *testing.T) {
-	repotest.RunLeaderLockSuite(t, sqlite.NewLeaderLockRepository(newTestDB(t).DB))
-	repotest.RunLeaderLockBoundarySuite(t, sqlite.NewLeaderLockRepository(newTestDB(t).DB), time.Microsecond)
+	repotest.RunLeaderLockSuite(t, sqlite.NewLeaderLockRepository(newTestDB(t).DB), nil)
+	repotest.RunLeaderLockBoundarySuite(t, sqlite.NewLeaderLockRepository(newTestDB(t).DB), time.Microsecond, nil)
 }
 
 func TestEntityMention_Contract(t *testing.T) {
@@ -1052,4 +1056,109 @@ func TestApprovalEventSites_Contract(t *testing.T) {
 		Approvals: sqlite.NewApproverDeviceRepository(db.DB), Secrets: sqlite.NewAgentSecretRepository(db.DB),
 		Transitions: sqlite.NewAccountTransitionRepository(db.DB), Tokens: sqlite.NewMCPOAuthTokenRepository(db.DB),
 	})
+}
+
+// TestExternalWaitScan_1248_Contract — GitHub #1248: the external-wait monitor
+// and the closure-grace sweep find their task behind a full page of others.
+// The Postgres half runs the same suite.
+func TestExternalWaitScan_1248_Contract(t *testing.T) {
+	db := newTestDB(t)
+	msgs := sqlite.NewTaskMessageRepository(db.DB)
+	repotest.RunExternalWaitScanSuite(t, sqlite.NewTaskRepository(db.DB),
+		func(tasks persistence.TaskRepository) func() {
+			m := scheduler.NewExternalWaitMonitor(tasks, tasks, msgs, nil, 50*time.Millisecond, zerolog.Nop())
+			m.Start(context.Background())
+			return m.Stop
+		},
+		func(q string) error { _, err := db.Exec(q); return err })
+}
+
+// TestMissions_Contract runs the missions suite (GitHub #1230) on SQLite. A
+// file database: the stop race needs a second connection.
+func TestMissions_Contract(t *testing.T) {
+	db := sqlitetest.File(t, "missions.db")
+	repotest.RunMissionSuite(t, sqlite.NewMissionRepository(db.DB), repotest.MissionHarness{DB: db.DB, On: sqlite.NewMissionRepository,
+		Usage: sqlite.NewTaskLLMUsageRepository(db.DB), Steps: sqlite.NewExecutionStepOutcomeRepository(db.DB),
+		Tasks: func(x persistence.DBTX) persistence.TaskRepository { return sqlite.NewTaskRepository(x) }})
+}
+
+// TestTaskChatMessages_1382_Contract: the messages about tasks (GitHub #1382),
+// on SQLite.
+func TestTaskChatMessages_1382_Contract(t *testing.T) {
+	db := newTestDB(t)
+	tasks := sqlite.NewTaskRepository(db.DB)
+	ids := [2]string{"task_1382_a", "task_1382_b"}
+	for _, id := range ids {
+		if err := tasks.Create(context.Background(), &persistence.Task{ID: id, ProjectID: "p-1382", Status: persistence.TaskStatusQueued}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repotest.RunTaskChatMessageSuite(t, persistence.NewTaskChatMessages(db.DB), ids[0], ids[1], func() {
+		if err := tasks.Delete(context.Background(), ids[0]); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestTaskEndNotices_1520_Contract: which ends were told (GitHub #1520), on
+// SQLite.
+func TestTaskEndNotices_1520_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunTaskEndNoticeSuite(t, persistence.NewTaskEndNotices(db.DB), sqlite.NewTaskRepository(db.DB), sqlite.NewA2APushConfigRepository(db.DB))
+}
+
+// An update tells no end a second time: what ended before the table existed
+// counts as told. A second start changes nothing.
+func TestTaskEndNotices_1520_AnUpdateRepeatsNone(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	turn := "turn-1"
+	tasks, notices := sqlite.NewTaskRepository(db.DB), persistence.NewTaskEndNotices(db.DB)
+	for id, status := range map[string]persistence.TaskStatus{"old": persistence.TaskStatusCompleted, "running": persistence.TaskStatusRunning} {
+		if err := tasks.Create(ctx, &persistence.Task{ID: id, ProjectID: "p", Status: status, ChatTurnID: &turn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE task_end_notices`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tasks.UpdateStatus(ctx, "running", persistence.TaskStatusFailed); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := notices.Untold(ctx)
+		if err != nil || len(ids) != 1 || ids[0] != "running" {
+			t.Fatalf("untold = %v, %v; want only the task that ended after the update", ids, err)
+		}
+	}
+}
+
+// TestBrokerKeySchedule_Contract: the schedules broker keys propose (GitHub
+// #1155), on SQLite.
+func TestBrokerKeySchedule_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunBrokerKeyScheduleSuite(t, sqlite.NewBrokerKeyScheduleRepository(db.DB), sqlite.NewAPIKeyRepository(db.DB))
+}
+
+// TestQuality1349_SQLite: the quality aggregates of GitHub #1349.
+func TestQuality1349_SQLite(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunQualitySuite(t, repotest.QualityHarness{Quality: sqlite.NewQualityRepository(db.DB), Tasks: sqlite.NewTaskRepository(db.DB),
+		Outcomes: sqlite.NewExecutionStepOutcomeRepository(db.DB), Usage: sqlite.NewTaskLLMUsageRepository(db.DB)})
+}
+
+// TestWorkflowPreview_Contract: the previews' record (GitHub #992).
+func TestWorkflowPreview_Contract(t *testing.T) {
+	repotest.RunWorkflowPreviewSuite(t, sqlite.NewWorkflowPreviewRepository(newTestDB(t).DB))
+}
+
+// TestUntestedReads_Contract (GitHub #1665): the same figures on both drivers.
+func TestUntestedReads_Contract(t *testing.T) {
+	db := newTestDB(t)
+	tasks := sqlite.NewTaskRepository(db.DB)
+	repotest.RunProjectHealthSuite(t, sqlite.NewExecutionRepository(db.DB), tasks)
+	repotest.RunTaskBudgetSuite(t, sqlite.NewTaskLLMUsageRepository(db.DB), tasks)
 }

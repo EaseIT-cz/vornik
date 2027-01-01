@@ -87,7 +87,7 @@ func (s *stubUIFixItDoctor) SessionScope(_ context.Context, _, _ string) (string
 	return s.scopeProject, s.scopeKind, s.scopeOK, nil
 }
 
-func (s *stubUIFixItDoctor) Apply(_ context.Context, sessionID, operatorID string, actionIndex int, secretValue string) (*api.FixItApplyResult, error) {
+func (s *stubUIFixItDoctor) Apply(_ context.Context, sessionID, operatorID string, actionIndex int, secretValue string, _ api.FixItAuthority) (*api.FixItApplyResult, error) {
 	s.applyArgs = []string{sessionID, operatorID, secretValue}
 	s.applyIndex = actionIndex
 	if s.applyErr != nil {
@@ -99,7 +99,9 @@ func (s *stubUIFixItDoctor) Apply(_ context.Context, sessionID, operatorID strin
 	return &api.FixItApplyResult{Kind: "retry_task", Result: "applied", Detail: "ok"}, nil
 }
 
-func (s *stubUIFixItDoctor) Rollback(_ context.Context, sessionID, operatorID, proposalID string) (*api.FixItApplyResult, error) {
+func (s *stubUIFixItDoctor) ActionRefusal(string, api.FixItAuthority) string { return "" }
+
+func (s *stubUIFixItDoctor) Rollback(_ context.Context, sessionID, operatorID, proposalID string, _ api.FixItAuthority) (*api.FixItApplyResult, error) {
 	s.rollbackArgs = []string{sessionID, operatorID, proposalID}
 	if s.rollbackErr != nil {
 		return nil, s.rollbackErr

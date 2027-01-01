@@ -4,7 +4,7 @@ package main
 // runtime error, such as `vornikctl config reload` against a daemon that
 // answers 500, printed "Error: ..." and then the command's whole usage text,
 // which reads as if the user mistyped the command. A runtime error now prints
-// only "Error: <message>"; a usage error (an unknown flag) still prints the
+// only "error: <message>"; a usage error (an unknown flag) still prints the
 // usage text. Design: 2026-08-26-doctor-skipped-vs-ok-design.md, amendment
 // 2026-12-02.
 
@@ -36,8 +36,9 @@ func TestCLI969_ARuntimeErrorPrintsNoUsage(t *testing.T) {
 	}))
 	defer srv.Close()
 	out := runVornikctl969(t, srv.URL, "config;reload")
-	if !strings.Contains(out, "Error:") {
-		t.Fatalf("a failed reload printed no error:\n%s", out)
+	// Once: cobra printed "Error: ..." and main the same again (#1541).
+	if n := strings.Count(strings.ToLower(out), "error: "); n != 1 {
+		t.Fatalf("a failed reload printed its error %d times, want once:\n%s", n, out)
 	}
 	if strings.Contains(out, "Usage:") {
 		t.Fatalf("a runtime error printed the usage text, as if the command were mistyped:\n%s", out)

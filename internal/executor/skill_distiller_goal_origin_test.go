@@ -28,7 +28,7 @@ func TestDistiller_ThirdPartyGoalOriginIsNotDistilled(t *testing.T) {
 	for _, origin := range []string{
 		persistence.TaskGoalOriginWebhook, persistence.TaskGoalOriginGitHub,
 		persistence.TaskGoalOriginGitHubCI, persistence.TaskGoalOriginChat,
-		persistence.TaskGoalOriginA2A, persistence.TaskGoalOriginBroker,
+		persistence.TaskGoalOriginA2A, persistence.TaskGoalOriginMission, persistence.TaskGoalOriginBroker,
 		persistence.TaskGoalOriginReminder,
 		// Derived origins, judged when the row is a root (OrphanChildren).
 		persistence.TaskGoalOriginCheckpoint, persistence.TaskGoalOriginRoute,

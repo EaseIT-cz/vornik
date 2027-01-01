@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -88,6 +89,15 @@ func (a mcpServerApplier) Apply(cp *composedProject, args json.RawMessage) error
 		Name:         in.Name,
 		AllowedTools: in.AllowedTools,
 	})
+	// A project with a tool list needs the server's tools on it, or no role
+	// could call them (GitHub #1275).
+	tools := []string{"*"}
+	if len(in.AllowedTools) > 0 {
+		tools = in.AllowedTools
+	}
+	for _, t := range tools {
+		allowInProject(cp.Project, "mcp__"+in.Name+"__"+t)
+	}
 	return nil
 }
 
@@ -212,18 +222,22 @@ func (a chatToolsApplier) Apply(cp *composedProject, args json.RawMessage) error
 	if len(in.AllowedTools) == 0 {
 		return &ComposeError{AddonType: "chat_tools", Field: "allowed_tools", Message: "at least one tool required"}
 	}
-	have := map[string]bool{}
-	for _, t := range cp.Project.Permissions.AllowedTools {
-		have[t] = true
-	}
 	for _, t := range in.AllowedTools {
-		if t == "" || have[t] {
-			continue
+		if t != "" {
+			allowInProject(cp.Project, t)
 		}
-		have[t] = true
-		cp.Project.Permissions.AllowedTools = append(cp.Project.Permissions.AllowedTools, t)
 	}
 	return nil
+}
+
+// allowInProject adds a tool to the project's tool list. A project without the
+// list restricts nothing, and starting one here would take every other tool
+// from its roles (GitHub #1275), so then there is nothing to add.
+func allowInProject(p *registry.Project, tool string) {
+	perms := &p.Permissions
+	if len(perms.AllowedTools) > 0 && !agenttools.AllowlistAdmits(perms.AllowedTools, tool) {
+		perms.AllowedTools = append(perms.AllowedTools, tool)
+	}
 }
 
 type rolePromptAppendApplier struct{}

@@ -229,7 +229,7 @@ func TestMemoryRollback_MissingTarget(t *testing.T) {
 func TestMemoryRollback_TargetNotFound(t *testing.T) {
 	srv := &Server{corpusEpochs: &stubCorpusEpochRepo{
 		getEpochFn: func(ctx context.Context, id string) (*persistence.CorpusEpoch, error) {
-			return nil, errors.New("no such epoch")
+			return nil, sql.ErrNoRows
 		},
 	}}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/memory/rollback",
@@ -241,21 +241,55 @@ func TestMemoryRollback_TargetNotFound(t *testing.T) {
 	}
 }
 
-func TestMemoryRollback_ProjectMismatch(t *testing.T) {
+// TestMemoryActions_1400_ForeignIDIsNotFound: rolling back to an epoch of
+// another project named that project, and both actions told that the id
+// exists. The journey TestTwoPeople found it (GitHub #1400).
+func TestMemoryActions_1400_ForeignIDIsNotFound(t *testing.T) {
+	answer := func(exists bool, rollback bool) string {
+		srv := &Server{
+			corpusEpochs: &stubCorpusEpochRepo{getEpochFn: func(_ context.Context, id string) (*persistence.CorpusEpoch, error) {
+				if !exists {
+					return nil, sql.ErrNoRows
+				}
+				return &persistence.CorpusEpoch{ID: id, ProjectID: "other-project"}, nil
+			}},
+			memoryQuarantine: &stubMemoryQuarantineRepo{getFn: func(_ context.Context, id string) (*persistence.MemoryQuarantineItem, error) {
+				if !exists {
+					return nil, sql.ErrNoRows
+				}
+				return &persistence.MemoryQuarantineItem{ID: id, ProjectID: "other-project"}, nil
+			}},
+		}
+		rec := httptest.NewRecorder()
+		if rollback {
+			srv.MemoryRollback(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"target_epoch_id":"e1"}`)), "p1")
+		} else {
+			srv.MemoryQuarantineAction(rec, httptest.NewRequest(http.MethodPost, "/", nil), "p1", "q1/drop")
+		}
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("rollback %v, exists %v: HTTP %d, want 404", rollback, exists, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	for _, rollback := range []bool{true, false} {
+		if foreign, missing := answer(true, rollback), answer(false, rollback); foreign != missing || strings.Contains(foreign, "other-project") {
+			t.Errorf("rollback %v: a foreign id answers %s, a missing one %s", rollback, foreign, missing)
+		}
+	}
+}
+
+// #1400 (2026-12-26): a target that could not be read was reported as not
+// found, so an outage looked like a missing id.
+func TestMemoryRollback_1400_StoreFailureIsNotAMissingID(t *testing.T) {
 	srv := &Server{corpusEpochs: &stubCorpusEpochRepo{
-		getEpochFn: func(ctx context.Context, id string) (*persistence.CorpusEpoch, error) {
-			return &persistence.CorpusEpoch{ID: id, ProjectID: "other-project"}, nil
+		getEpochFn: func(context.Context, string) (*persistence.CorpusEpoch, error) {
+			return nil, errors.New("connection lost at db.internal")
 		},
 	}}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/memory/rollback",
-		strings.NewReader(`{"target_epoch_id":"e1"}`))
 	rec := httptest.NewRecorder()
-	srv.MemoryRollback(rec, req, "p1")
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status: got %d, want 400; body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "EPOCH_PROJECT_MISMATCH") {
-		t.Errorf("missing mismatch code: %s", rec.Body.String())
+	srv.MemoryRollback(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"target_epoch_id":"e1"}`)), "p1")
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "db.internal") {
+		t.Fatalf("HTTP %d %s, want 500 without the store's text", rec.Code, rec.Body.String())
 	}
 }
 
@@ -562,20 +596,6 @@ func TestMemoryQuarantineAction_GetError(t *testing.T) {
 	}
 }
 
-func TestMemoryQuarantineAction_ProjectMismatch(t *testing.T) {
-	srv := &Server{memoryQuarantine: &stubMemoryQuarantineRepo{
-		getFn: func(ctx context.Context, id string) (*persistence.MemoryQuarantineItem, error) {
-			return &persistence.MemoryQuarantineItem{ID: id, ProjectID: "different"}, nil
-		},
-	}}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/memory/quarantine/q1/drop", nil)
-	rec := httptest.NewRecorder()
-	srv.MemoryQuarantineAction(rec, req, "p1", "q1/drop")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status: got %d, want 403", rec.Code)
-	}
-}
-
 func TestMemoryQuarantineAction_DropSuccess(t *testing.T) {
 	gotID := ""
 	srv := &Server{memoryQuarantine: &stubMemoryQuarantineRepo{
@@ -728,5 +748,28 @@ func TestMemoryHealth_ReposReturnErrors(t *testing.T) {
 	srv.MemoryHealth(rec, req, "p1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status: got %d", rec.Code)
+	}
+}
+
+// GitHub #1542: the record of a memory rollback named whoever the request's
+// body named. It now names the key, and the body's name after it.
+func TestMemoryRollback_RecordsTheAuthenticatedCaller(t *testing.T) {
+	gotBy := ""
+	srv := &Server{corpusEpochs: &stubCorpusEpochRepo{
+		getEpochFn: func(context.Context, string) (*persistence.CorpusEpoch, error) {
+			return &persistence.CorpusEpoch{ID: "e1", ProjectID: "p1"}, nil
+		},
+		rollbackToFn: func(_ context.Context, _, _, by, _ string) (int, int, int, error) {
+			gotBy = by
+			return 0, 0, 0, nil
+		},
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/memory/rollback",
+		strings.NewReader(`{"target_epoch_id":"e1","apply":true,"triggered_by":"operator:somebody-else"}`))
+	req = req.WithContext(context.WithValue(req.Context(), apiKeyIDKey, "key-7"))
+	rec := httptest.NewRecorder()
+	srv.MemoryRollback(rec, req, "p1")
+	if rec.Code != http.StatusOK || gotBy != "api_key_id:key-7 as operator:somebody-else" {
+		t.Fatalf("status %d, by = %q", rec.Code, gotBy)
 	}
 }

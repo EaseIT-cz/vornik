@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/listener"
 	"vornik.io/vornik/internal/registry"
 )
@@ -33,6 +34,7 @@ func (b sessionBackend1212) Authenticate(context.Context, auth.Credential) (*aut
 func sessionRequest1212(method, target, role string, projects ...string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
 	req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "session"})
+	req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("session"))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	var captured *http.Request
 	api.AuthMiddleware(api.AuthConfig{Enabled: true, SessionBackend: sessionBackend1212{role: role, projects: projects}})(
@@ -155,7 +157,7 @@ func TestManage1212_ConnectAnAssistantForEveryone(t *testing.T) {
 	s := companionServer1212(false, "companion-ana")
 	for _, role := range []string{auth.RoleAdmin, auth.RoleUser, auth.RoleTenantAdmin} {
 		found := false
-		for _, c := range s.manageCards(sessionRequest1212(http.MethodGet, "/manage", role, "*"), func() bool { return false }) {
+		for _, c := range s.manageCards(sessionRequest1212(http.MethodGet, "/manage", role, "*"), func(string) bool { return false }) {
 			if c.Key == "companion" && c.Href == "/ui/companion" && c.Purpose != "" {
 				found = true
 			}

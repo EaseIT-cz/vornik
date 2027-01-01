@@ -14,6 +14,8 @@ import (
 	"os"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/rs/zerolog"
+	"vornik.io/vornik/internal/secretstore"
 )
 
 // logshipMetricsAttacher is the optional interface an EE LogForwarder may
@@ -24,6 +26,13 @@ import (
 // type assertion. A Community build has no forwarder, so this is never hit.
 type logshipMetricsAttacher interface {
 	AttachMetrics(reg *prometheus.Registry)
+}
+
+// logshipLoggerSetter is the optional interface an EE LogForwarder may
+// implement to warn about events it dropped. Like logshipMetricsAttacher it
+// is not part of contracts.LogForwarder.
+type logshipLoggerSetter interface {
+	SetLogger(l zerolog.Logger)
 }
 
 // initLogship builds and starts the log-forwarding stack when the edition
@@ -51,13 +60,18 @@ func (c *Container) initLogship() error {
 		// as Community: no forwarding, no error.
 		return nil
 	}
-	fwd, err := c.providers.LogForwarderFactory(c.Config.Logging.Forward, os.Getenv)
+	fwd, err := c.providers.LogForwarderFactory(c.Config.Logging.Forward, secretstore.Value)
 	if err != nil {
 		return err
 	}
 	if fwd == nil {
 		// Forwarding disabled in config — nothing built (zero overhead).
 		return nil
+	}
+	// Before Start and before the tap below: a warning about a full queue must
+	// not be offered to that queue.
+	if s, ok := fwd.(logshipLoggerSetter); ok {
+		s.SetLogger(c.Logger.With().Str("component", "logship").Logger())
 	}
 	fwd.Start()
 	c.logshipForwarder = fwd

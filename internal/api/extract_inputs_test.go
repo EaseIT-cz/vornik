@@ -363,6 +363,28 @@ func TestMergeInputsIntoContext_EmptyContextStillWorks(t *testing.T) {
 	}
 }
 
+func TestMergeInputsIntoContext_NullContextWithFile(t *testing.T) {
+	// GitHub #1651: "context": null unmarshals to a nil map, so the
+	// first write panicked. Null must be treated as an empty context.
+	results := []inputArtifactResult{
+		{StoragePath: "/x/y", ArtifactID: "id1"},
+	}
+	merged, err := mergeInputsIntoContext(json.RawMessage("null"), results)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	var ctx map[string]any
+	if err := json.Unmarshal(merged, &ctx); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if files, _ := ctx["inputFiles"].([]any); len(files) != 1 || files[0] != "/x/y" {
+		t.Errorf("inputFiles missing in null-context merge: %v", ctx["inputFiles"])
+	}
+	if ids, _ := ctx["inputArtifactIDs"].([]any); len(ids) != 1 || ids[0] != "id1" {
+		t.Errorf("inputArtifactIDs missing in null-context merge: %v", ctx["inputArtifactIDs"])
+	}
+}
+
 func TestDecodeArtifactContent_AcceptsMultipleEncodings(t *testing.T) {
 	original := []byte("hello, document pipeline")
 	for name, encoded := range map[string]string{

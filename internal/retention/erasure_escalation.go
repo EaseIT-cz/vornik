@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/datasubject"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // The Art 12(3) escalation pass (GitHub #344 slice 5d-1c; art17 redact design
@@ -103,7 +104,13 @@ func (p *ErasureEscalation) Run(ctx context.Context, now time.Time) (Escalations
 
 func (p *ErasureEscalation) runRequest(ctx context.Context, req datasubject.Request, deadline, now time.Time, out *Escalations) error {
 	blob, _, err := p.src.GetRequestReport(ctx, req.ID)
-	if err != nil || strings.TrimSpace(blob) == "" {
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return nil // no erasure has run yet: nothing was deferred
+		}
+		return fmt.Errorf("retention: read the erasure report of %s: %w", req.ID, err)
+	}
+	if strings.TrimSpace(blob) == "" {
 		return nil // no erasure has run yet: nothing was deferred
 	}
 	var report struct {

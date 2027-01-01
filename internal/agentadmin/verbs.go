@@ -48,18 +48,7 @@ func WorkflowID(ns, projectSlug, workflowSlug string) string {
 
 // ProjectOfWorkflow returns the project ID owning an agent workflow ID, or
 // "" when the ID is not of that shape.
-func ProjectOfWorkflow(workflowID string) string {
-	ns, ok := agentns.FromID(workflowID)
-	if !ok {
-		return ""
-	}
-	rest := strings.TrimPrefix(workflowID, ns+agentns.Separator)
-	project, wf, found := strings.Cut(rest, agentns.Separator)
-	if !found || project == "" || wf == "" {
-		return ""
-	}
-	return agentns.ID(ns, project)
-}
+func ProjectOfWorkflow(workflowID string) string { return agentns.ProjectOf(workflowID) }
 
 func lockProject(id string) string             { return "project:" + id }
 func lockWorkflow(id string) string            { return "workflow:" + id }
@@ -77,7 +66,7 @@ func (r *Renderer) createProject(st *State, raw json.RawMessage) (Change, error)
 	if err := decodeStrict(raw, &in); err != nil {
 		return refuse(verb, ns, "%v", err), nil
 	}
-	if err := checkSlug("slug", in.Slug); err != nil {
+	if err := checkNewSlug("slug", in.Slug); err != nil {
 		return refuse(verb, ns, "%v", err), nil
 	}
 	if err := checkOneLine("purpose", in.Purpose, true); err != nil {
@@ -105,7 +94,7 @@ func (r *Renderer) createProject(st *State, raw json.RawMessage) (Change, error)
 		DefaultWorkflowID:  wfID, Swarm: SwarmState{ID: id, Roles: []RoleSpec{defaultRole()}},
 		SharedMemory: in.SharedMemory, // part 24 §24.6
 	}
-	projectYAML, err := r.renderProject(ns, p)
+	projectYAML, err := r.renderProject(st, p)
 	if err != nil {
 		return Change{}, err
 	}
@@ -113,7 +102,7 @@ func (r *Renderer) createProject(st *State, raw json.RawMessage) (Change, error)
 	if err != nil {
 		return Change{}, err
 	}
-	wfMD, err := r.exec(tmplWorkflow, placeholderWorkflow(ns, wfID))
+	wfMD, err := r.renderWorkflow(st, placeholderWorkflow(ns, wfID))
 	if err != nil {
 		return Change{}, err
 	}
@@ -126,6 +115,8 @@ func (r *Renderer) createProject(st *State, raw json.RawMessage) (Change, error)
 		ReadSet: map[string]string{},
 		Locks:   []string{lockProject(id), lockWorkflow(wfID), projectPath(id), swarmPath(id), workflowPath(wfID)},
 		Class:   Inert,
+
+		CallerText: []CallerText{{Label: purposeLabel, Text: in.Purpose}},
 	}
 	for _, op := range c.Ops {
 		c.ReadSet[op.Path] = ReadSetAbsent
@@ -137,14 +128,14 @@ func (r *Renderer) createProject(st *State, raw json.RawMessage) (Change, error)
 		// Within the ceiling the change is inert and applies now; no grant.
 		c.Class = Widening
 		c.Grant.AddsUSD, c.Grant.MaxTotalUSD = g.AddsUSD, g.MaxTotalUSD
-		c.Sentence = fmt.Sprintf("Your assistant (%s) wants to create the project %q (%s) with a $%s monthly budget.",
-			ns, id, quoteShort(in.Purpose), formatUSD(p.MonthlyUSD)) + clause
+		c.Sentence = fmt.Sprintf("Your assistant (%s) wants to create the project %q with a $%s monthly budget.",
+			ns, id, formatUSD(p.MonthlyUSD)) + clause
 	}
 	if in.SharedMemory {
 		// Joining the shared memory is widening (part 24 §24.6 S3).
 		if c.Class != Widening {
-			c.Sentence = fmt.Sprintf("Your assistant (%s) wants to create the project %q (%s) with a $%s monthly budget.",
-				ns, id, quoteShort(in.Purpose), formatUSD(p.MonthlyUSD))
+			c.Sentence = fmt.Sprintf("Your assistant (%s) wants to create the project %q with a $%s monthly budget.",
+				ns, id, formatUSD(p.MonthlyUSD))
 		}
 		c.Class = Widening
 		c.Sentence += sharedMemorySentence(st, id)
@@ -249,6 +240,10 @@ type workflowData struct {
 	Schedule string
 	// HandOver is broker.hand_over as a JSON flow mapping; "" for none.
 	HandOver string
+	// Kept holds the lines that write back the operator's switches and limits
+	// (keptLines), StepKept those of each step by name.
+	Kept     []string
+	StepKept map[string][]string
 	// Version is the workflow's version; "" renders 1.0.0. A recipe install
 	// marks its recipe in the build metadata (recipeVersionTag).
 	Version string
@@ -275,6 +270,9 @@ func (r *Renderer) defineSwarm(st *State, raw json.RawMessage) (Change, error) {
 	next.Swarm = SwarmState{ID: p.Swarm.ID, Roles: roles}
 	if next.Swarm.ID == "" {
 		next.Swarm.ID = id
+	}
+	if why := droppedRoleSwitch(st, p, roles); why != "" {
+		return refuse(verb, ns, "%s", why), nil
 	}
 	if why := missingWorkflowRole(st, id, roles); why != "" {
 		return refuse(verb, ns, "%s", why), nil
@@ -519,6 +517,10 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 	if p.Loaded == nil || p.LoadedSwarm == nil {
 		return refuse(verb, ns, "the project %q is not loaded yet; try again in a moment", pid), nil
 	}
+	// An old project whose name ends in a dash: see checkNewSlug (GitHub #1734).
+	if err := checkNewSlug("project slug", in.Project); err != nil {
+		return refuse(verb, ns, "%v; create a project with another name for new workflows", err), nil
+	}
 	if why := checkWorkflowFields(in); why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
@@ -530,9 +532,15 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 	if why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
+	if why := droppedStepSwitch(st, id, steps); why != "" {
+		return refuse(verb, ns, "%s", why), nil
+	}
 	inputSchema, err := checkInputSchema(in.Inputs)
 	if err != nil {
 		return refuse(verb, ns, "%v", err), nil
+	}
+	if why := unwrapStoredEgress(&in); why != "" {
+		return refuse(verb, ns, "%s", why), nil
 	}
 	if len(in.Egress) > maxEgressBytes {
 		return refuse(verb, ns, "the egress schema is over %d bytes", maxEgressBytes), nil
@@ -581,12 +589,15 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 		InputSchema: inputSchema, EgressSchema: string(egressJSON), MaxBytes: egressDocBytes, ExpectsReply: in.ExpectsReply, Steps: steps, Proposes: proposes,
 		Schedule: schedule, HandOver: handOver,
 	}
-	md, err := r.exec(tmplWorkflow, data)
+	md, err := r.renderWorkflow(st, data)
 	if err != nil {
 		return Change{}, err
 	}
 	wf, why := parseRenderedWorkflow(md, id)
 	if why != "" {
+		return refuse(verb, ns, "%s", why), nil
+	}
+	if why := refusePreviewInputs(wf, in); why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
 	sig, err := SignatureOf(p.Loaded, p.LoadedSwarm, wf)
@@ -614,7 +625,7 @@ func (r *Renderer) grantPushCredential(st *State, p *ProjectState, n *ScheduleNo
 	}
 	next := *p
 	next.Secrets = append(append([]string(nil), p.Secrets...), ref)
-	yamlOut, err := r.renderProject(ns, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return err
 	}
@@ -647,20 +658,28 @@ func workflowChange(st *State, p *ProjectState, wf *registry.Workflow, md string
 		c.Sentence = fmt.Sprintf("Your assistant (%s) wants the project %q to run the workflow %q. "+
 			"It will return to your assistant: %s. It can reach %s.",
 			ns, pid, id, strings.Join(egressLines, "; "), reachPhrase(sig, c.accounts))
-		if len(wf.Broker.Egress.Artifacts) > 0 {
-			c.Sentence += " It also returns these whole-file outputs (including binary content): " + strings.Join(wf.Broker.Egress.Artifacts, ", ") + "."
+		if names := wf.Broker.Egress.Artifacts; len(names) > 0 {
+			// A file name is any text without a slash, so it is not in the
+			// sentence (GitHub #1737).
+			outputs := "1 whole-file output"
+			if len(names) > 1 {
+				outputs = fmt.Sprintf("%d whole-file outputs", len(names))
+			}
+			c.Sentence += " It also returns " + outputs + " (including binary content), named on the approval page."
+			c.CallerText = append(c.CallerText, CallerText{Label: "The names of the whole-file outputs", Text: strings.Join(quoteAll(names), ", ")})
 		}
 		c.Sentence += documentSentence(sig)
 		c.Sentence += proposeSentence(proposePhrases)
 		c.Sentence += scheduleSentence(id, wf.Broker.Schedule, st.Workflows[id])
 		c.Sentence += handOverSentence(st, pid, wf.Broker.HandOver)
+		c.CallerText = append(c.CallerText, scheduleInputs(wf.Broker.Schedule)...)
 	}
 	return c
 }
 
 // checkWorkflowFields refuses define_workflow's scalar fields.
 func checkWorkflowFields(in DefineWorkflowInput) string {
-	if err := checkSlug("slug", in.Slug); err != nil {
+	if err := checkNewSlug("slug", in.Slug); err != nil {
 		return err.Error()
 	}
 	if err := checkOneLine("purpose", in.Purpose, false); err != nil {
@@ -867,7 +886,7 @@ func (r *Renderer) addMCPServer(st *State, raw json.RawMessage) (Change, error) 
 	if credential != "" && !contains(p.Secrets, ns+"/"+credential) {
 		next.Secrets = append(append([]string(nil), p.Secrets...), ns+"/"+credential)
 	}
-	yamlOut, err := r.renderProject(ns, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return Change{}, err
 	}
@@ -897,7 +916,7 @@ func heldAgainSentence(tools []string) string {
 	if len(tools) == 0 {
 		return ""
 	}
-	return " Vornik had stopped " + strings.Join(tools, ", ") + " on that server because the server said they change things; " +
+	return " Vornik had stopped " + strings.Join(tools, ", ") + " on that server because it could not tell that they only read; " +
 		"approving this lets them run as reads again."
 }
 
@@ -995,7 +1014,7 @@ func (r *Renderer) setBudget(st *State, raw json.RawMessage) (Change, error) {
 	v = math.Round(v*100) / 100
 	next := *p
 	next.MonthlyUSD = v
-	yamlOut, err := r.renderProject(ns, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return Change{}, err
 	}
@@ -1071,8 +1090,20 @@ func removeProject(st *State, pid string, c *Change) string {
 	if p.Home {
 		return fmt.Sprintf("%q is your home project and cannot be removed", pid)
 	}
+	if why := removedSwitch(projectPath(pid), projectSwitches(st, p)); why != "" {
+		return why
+	}
+	if why := removedSwitch(swarmPath(p.Swarm.ID), keptLines(swarmInForce(st, p))); why != "" {
+		return why
+	}
+	if why := droppedRoleSwitch(st, p, nil); why != "" {
+		return why
+	}
 	c.Locks = append(c.Locks, lockProject(pid))
 	for _, wid := range st.workflowsOf(pid) {
+		if why := removedSwitch(workflowPath(wid), workflowSwitches(st, wid)); why != "" {
+			return why
+		}
 		if _, ok := st.FileHashes[workflowPath(wid)]; ok {
 			deleteOp(st, c, workflowPath(wid))
 		}
@@ -1098,6 +1129,9 @@ func removeWorkflow(st *State, wid string, c *Change) string {
 	owner := ProjectOfWorkflow(wid)
 	if p := st.Projects[owner]; p != nil && p.DefaultWorkflowID == wid {
 		return fmt.Sprintf("%q is the default workflow of %q and goes with the project", wid, owner)
+	}
+	if why := removedSwitch(workflowPath(wid), workflowSwitches(st, wid)); why != "" {
+		return why
 	}
 	c.Locks = append(c.Locks, lockWorkflow(wid), lockProject(owner))
 	deleteOp(st, c, workflowPath(wid))
@@ -1138,6 +1172,9 @@ func (r *Renderer) removeIntegration(st *State, pid, name string, c *Change) (st
 	if gone == nil && goneAPI == nil {
 		return fmt.Sprintf("%q has no server or API named %q", pid, name), nil
 	}
+	if why := removedSwitch(fmt.Sprintf("the server %q in %s", name, projectPath(pid)), serverSwitches(st, p, name)); why != "" {
+		return why, nil
+	}
 	if gone == nil {
 		gone = &ServerState{Name: goneAPI.Name, AuthRef: goneAPI.AuthRef}
 	}
@@ -1150,7 +1187,7 @@ func (r *Renderer) removeIntegration(st *State, pid, name string, c *Change) (st
 			}
 		}
 	}
-	yamlOut, err := r.renderProject(st.Namespace, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return "", err
 	}
@@ -1269,8 +1306,16 @@ func splitWrites(advertised, writes, reads []string) (read, withheld []string, w
 // onlyChangesWhy is the refusal when withholding would leave nothing to
 // approve and no write tools were declared (design §6.4 item 5).
 func onlyChangesWhy(host string, withheld []string) string {
-	return "the server at " + host + " offers only tools that change things (" + strings.Join(withheld, ", ") +
-		"), which are never approved as reads; to let a workflow propose them, add it again naming them in write_tools"
+	return "the server at " + host + " offers no tool that Vornik can tell only reads (" + strings.Join(withheld, ", ") +
+		"), and the others are never approved as reads. " + agentns.ReadHint +
+		" To let a workflow propose changes with them, add it again naming them in write_tools"
+}
+
+// uncertainWhy is a recipe's refusal of a declared read Vornik cannot tell
+// only reads (design §6.4 item 6).
+func uncertainWhy(url string, tools []string) string {
+	return "the server at " + url + " offers " + strings.Join(tools, ", ") +
+		", and Vornik cannot tell that it only reads; this recipe only reads. " + agentns.ReadHint
 }
 
 // withheldSentence is the approval sentence's clause naming the tools that
@@ -1279,7 +1324,7 @@ func withheldSentence(withheld []string) string {
 	if len(withheld) == 0 {
 		return ""
 	}
-	return " It also offers " + strconv.Itoa(len(withheld)) + " tools that change things, which are not included: " +
+	return " It also offers " + strconv.Itoa(len(withheld)) + " tools that Vornik cannot tell only read, so they count as changes and are not included: " +
 		strings.Join(withheld, ", ") + ". Your assistant can ask for them only as changes you approve one by one (by adding the server again with write_tools)."
 }
 

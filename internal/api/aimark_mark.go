@@ -34,6 +34,11 @@ func executorAgentKey(r *http.Request) bool {
 		return false
 	}
 	row, _ := id.Extra[auth.ExtraDBKeyRow].(*persistence.APIKey)
+	return isExecutorKeyRow(row)
+}
+
+// isExecutorKeyRow is executorAgentKey's test on the key row itself.
+func isExecutorKeyRow(row *persistence.APIKey) bool {
 	if row == nil || row.ClientKind != "" {
 		return false
 	}
@@ -46,8 +51,8 @@ func executorAgentKey(r *http.Request) bool {
 	return false
 }
 
-// executorWarmKeyCreator is the created_by of a warm-pool agent key
-// (taskkeys.MintProjectScopedKey).
+// executorWarmKeyCreator is the created_by of a warm-pool agent key, which
+// daemons before 2027.1.0 minted (taskkeys.WarmAgentKeyNamePrefix).
 const executorWarmKeyCreator = "executor-warm"
 
 // markOutput signs and records text sent on surface and returns the compact

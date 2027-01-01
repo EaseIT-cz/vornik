@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -120,6 +121,18 @@ func TestSystemStepOnFail_NoStaleWChain(t *testing.T) {
 	var me *markerError
 	assert.False(t, errors.As(err, &me),
 		"handler error must NOT be %w-wrapped into the terminal chain (message-only)")
+}
+
+// A rate limit is the one handler error whose type passes: without it the
+// retry does not know until when to wait (GitHub #1381).
+func TestSystemStepOnFail_ARateLimitKeepsItsType(t *testing.T) {
+	reg := NewSystemHandlerRegistry()
+	reg.Register(&failingSystemHandler{name: "rag.extract",
+		retErr: forge.NewStatusError("open PR", 429, nil, "slow down")})
+	err := runSystemStepFail(t, reg)
+	_, limited := forge.AsRateLimited(err)
+	assert.True(t, limited, "the terminal's error is %v", err)
+	assert.Equal(t, persistence.TaskFailureClassRateLimited, ClassifyExecutionFailure(err, ""))
 }
 
 // TestSystemStepOnFail_NoClassificationDrift is the §6/§7 gate: surfacing the

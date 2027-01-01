@@ -64,3 +64,20 @@ func TestChatAudit414_UserIDAndChatIDAreScanned(t *testing.T) {
 	require.True(t, strings.HasPrefix(userID, "email:"), "the channel prefix survives: %q", userID)
 	require.True(t, strings.HasPrefix(chatID, "email:thread-"), "the channel prefix survives: %q", chatID)
 }
+
+// GitHub #1398: a web chat's speaker is a browser cookie, so the audit row of a
+// signed-in person named nobody and an erasure could not tell whose chat it was.
+func TestChatAudit1398_AWebChatTurnNamesTheAccount(t *testing.T) {
+	repo, inner := chatAuditDB395(t)
+	a := &Agent{chatAuditRepo: repo, logger: zerolog.Nop()}
+	for want, req := range map[string]Request{
+		"user:u_1":        {Project: "p1", OperatorID: "web-chat:cookie", AuditUser: "user:u_1"},
+		"web-chat:cookie": {Project: "p1", OperatorID: "web-chat:cookie"},
+	} {
+		turn := newChatAuditTurn(a)
+		turn.finish(context.Background(), req, Result{Text: "ok"})
+		var got string
+		require.NoError(t, inner.QueryRow(`SELECT user_id FROM chat_audit_log WHERE id = ?`, turn.id).Scan(&got))
+		require.Equal(t, want, got)
+	}
+}

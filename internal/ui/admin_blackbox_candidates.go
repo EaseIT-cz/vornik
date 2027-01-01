@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // HealingTrialRunnerUI is the narrow seam the run-trial button drives.
@@ -185,6 +186,9 @@ type BlackBoxCandidateDetailData struct {
 	CanRunTrial bool
 	CanPromote  bool
 	CanReject   bool
+	// ProposalLeftOpen: the candidate is rejected, its proposal can still be
+	// approved or applied (GitHub #1519, #1538).
+	ProposalLeftOpen bool
 	// HasRunner / HasPromoter hide the buttons entirely when the wiring
 	// isn't present on this deployment (vs offering an action that 503s).
 	HasRunner   bool
@@ -198,14 +202,14 @@ type BlackBoxCandidateDetailData struct {
 func statusBadgeClass(status string) string {
 	switch status {
 	case string(persistence.HealingCandidateTrialPassed):
-		return "ring-emerald-700/50 bg-emerald-900/30 text-emerald-200"
+		return "ring-emerald-700/50 bg-emerald-900/30 text-emerald-700 dark:text-emerald-200"
 	case string(persistence.HealingCandidatePromoted):
 		return "ring-brand-700/50 bg-brand-900/30 text-brand-200"
 	case string(persistence.HealingCandidateTrialFailed),
 		string(persistence.HealingCandidateRejected):
-		return "ring-rose-700/50 bg-rose-900/30 text-rose-200"
+		return "ring-rose-700/50 bg-rose-900/30 text-rose-700 dark:text-rose-200"
 	case string(persistence.HealingCandidateTrialRunning):
-		return "ring-amber-700/50 bg-amber-900/30 text-amber-200"
+		return "ring-amber-700/50 bg-amber-900/30 text-amber-700 dark:text-amber-200"
 	default:
 		return "ring-dark-600 bg-dark-700/40 text-gray-300"
 	}
@@ -216,11 +220,11 @@ func statusBadgeClass(status string) string {
 func riskBadgeClass(risk string) string {
 	switch risk {
 	case string(persistence.HealingRiskHigh):
-		return "ring-rose-700/60 bg-rose-900/40 text-rose-100"
+		return "ring-rose-700/60 bg-rose-900/40 text-rose-700 dark:text-rose-100"
 	case string(persistence.HealingRiskMedium):
-		return "ring-amber-700/50 bg-amber-900/30 text-amber-200"
+		return "ring-amber-700/50 bg-amber-900/30 text-amber-700 dark:text-amber-200"
 	default:
-		return "ring-emerald-700/40 bg-emerald-900/20 text-emerald-200"
+		return "ring-emerald-700/40 bg-emerald-900/20 text-emerald-700 dark:text-emerald-200"
 	}
 }
 
@@ -228,12 +232,12 @@ func riskBadgeClass(risk string) string {
 func verdictBadgeClass(verdict string) string {
 	switch verdict {
 	case string(persistence.HealingTrialPassed):
-		return "ring-emerald-700/50 bg-emerald-900/30 text-emerald-200"
+		return "ring-emerald-700/50 bg-emerald-900/30 text-emerald-700 dark:text-emerald-200"
 	case string(persistence.HealingTrialFailed),
 		string(persistence.HealingTrialErrored):
-		return "ring-rose-700/50 bg-rose-900/30 text-rose-200"
+		return "ring-rose-700/50 bg-rose-900/30 text-rose-700 dark:text-rose-200"
 	case string(persistence.HealingTrialInconclusive):
-		return "ring-amber-700/50 bg-amber-900/30 text-amber-200"
+		return "ring-amber-700/50 bg-amber-900/30 text-amber-700 dark:text-amber-200"
 	default:
 		return "ring-dark-600 bg-dark-700/40 text-gray-300"
 	}
@@ -248,7 +252,7 @@ func firstLine(s string, max int) string {
 		s = strings.TrimSpace(s[:i])
 	}
 	if max > 0 && len(s) > max {
-		s = s[:max] + "…"
+		s = textutil.TruncateBytes(s, max) + "…"
 	}
 	return s
 }
@@ -488,25 +492,22 @@ func (s *Server) AdminBlackBoxCandidateDetail(w http.ResponseWriter, r *http.Req
 	data.CanRunTrial = data.HasRunner && !c.Status.IsTerminal()
 	data.CanPromote = data.HasPromoter && c.Status == persistence.HealingCandidateTrialPassed
 	data.CanReject = data.HasPromoter && !c.Status.IsTerminal()
-	if msg := strings.TrimSpace(r.URL.Query().Get("action_error")); msg != "" {
-		data.ActionError = msg
+	if c.Status == persistence.HealingCandidateRejected && s.workflowProposalsRepo != nil && c.ProposalID != "" {
+		p, perr := s.workflowProposalsRepo.Get(ctx, c.ProposalID)
+		data.ProposalLeftOpen = perr == nil && p != nil && p.Status.Closable()
 	}
+	data.ActionError = s.signedNoticeKind(r, "action_error")
 	s.render(w, "admin_blackbox_candidate.html", data)
 }
 
-// candidateDetailURL composes the detail URL with an optional
-// action_error banner.
-func candidateDetailURL(id, actionErr string) string {
-	base := "/ui/admin/blackbox/candidates/" + url.PathEscape(id)
-	if actionErr == "" {
-		return base
-	}
+// candidateDetailURL composes the detail URL with an optional signed
+// action_error notice. A plain (unsigned) action_error is not shown, so a
+// link cannot plant its own text.
+func (s *Server) candidateDetailURL(id, actionErr string) string {
 	if len(actionErr) > 200 {
 		actionErr = actionErr[:200]
 	}
-	q := url.Values{}
-	q.Set("action_error", actionErr)
-	return base + "?" + q.Encode()
+	return s.signedNoticeURL("/ui/admin/blackbox/candidates/"+url.PathEscape(id), "action_error", actionErr)
 }
 
 // AdminBlackBoxCandidateRunTrial handles
@@ -554,22 +555,22 @@ func (s *Server) AdminBlackBoxCandidateRunTrial(w http.ResponseWriter, r *http.R
 			http.NotFound(w, r)
 			return
 		case errors.Is(err, ErrUICandidateTerminal):
-			cpAwareCandidateRedirect(w, r, id, "", "candidate is terminal; cannot run a trial")
+			s.cpAwareCandidateRedirect(w, r, id, "", "candidate is terminal; cannot run a trial")
 			return
 		case errors.Is(err, ErrUITrialRunning):
-			cpAwareCandidateRedirect(w, r, id, "", "a trial is already running; wait for its verdict before starting another")
+			s.cpAwareCandidateRedirect(w, r, id, "", "a trial is already running; wait for its verdict before starting another")
 			return
 		case errors.Is(err, ErrUITrialMode):
-			cpAwareCandidateRedirect(w, r, id, "", "unsupported trial mode "+strconv.Quote(mode))
+			s.cpAwareCandidateRedirect(w, r, id, "", "unsupported trial mode "+strconv.Quote(mode))
 			return
 		default:
 			s.logger.Warn().Err(err).Str("candidate_id", id).Msg("candidate run-trial failed")
-			cpAwareCandidateRedirect(w, r, id, "", "trial run failed: "+err.Error())
+			s.cpAwareCandidateRedirect(w, r, id, "", "trial run failed: "+err.Error())
 			return
 		}
 	}
 	s.auditCandidate(ctx, r, "blackbox-candidate.trial-run", id, "mode="+mode)
-	cpAwareCandidateRedirect(w, r, id, done, "")
+	s.cpAwareCandidateRedirect(w, r, id, done, "")
 }
 
 // staticTrialFlash maps a finished static trial's verdict onto its flash
@@ -601,7 +602,7 @@ func (s *Server) AdminBlackBoxCandidatePromote(w http.ResponseWriter, r *http.Re
 		http.Error(w, "promoter not wired", http.StatusServiceUnavailable)
 		return
 	}
-	// Promotion writes WORKFLOW.md, git-commits, and hot-reloads — give
+	// Promotion writes WORKFLOW.md and hot-reloads — give
 	// it room.
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -613,30 +614,30 @@ func (s *Server) AdminBlackBoxCandidatePromote(w http.ResponseWriter, r *http.Re
 			http.NotFound(w, r)
 			return
 		case errors.Is(err, ErrUICandidateStale):
-			cpAwareCandidateRedirect(w, r, id, "", "promotion refused — "+err.Error()+
+			s.cpAwareCandidateRedirect(w, r, id, "", "promotion refused — "+err.Error()+
 				" Regenerate the candidate against the current workflow.")
 			return
 		case errors.Is(err, ErrUICandidateNotPromotable):
 			if cpHubReturnRequested(r) {
 				// Hub-facing phrasing (§5.2 review #10); the native detail
 				// banner below keeps its original wording unchanged.
-				http.Redirect(w, r, cpHubProposalsURL("", "promote refused: candidate not trial_passed"), http.StatusSeeOther)
+				http.Redirect(w, r, s.cpHubProposalsURLSigned("", "promote refused: candidate not trial_passed"), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, candidateDetailURL(id, "candidate has not cleared a trial; promotion requires status trial_passed"), http.StatusSeeOther)
+			http.Redirect(w, r, s.candidateDetailURL(id, "candidate has not cleared a trial; promotion requires status trial_passed"), http.StatusSeeOther)
 			return
 		case errors.Is(err, ErrUICandidateTerminal):
-			cpAwareCandidateRedirect(w, r, id, "", "candidate is already promoted or rejected")
+			s.cpAwareCandidateRedirect(w, r, id, "", "candidate is already promoted or rejected")
 			return
 		default:
 			s.logger.Warn().Err(err).Str("candidate_id", id).Msg("candidate promote failed")
-			cpAwareCandidateRedirect(w, r, id, "", "promotion failed: "+err.Error())
+			s.cpAwareCandidateRedirect(w, r, id, "", "promotion failed: "+err.Error())
 			return
 		}
 	}
 	detail := "workflow=" + cand.WorkflowID + " proposal=" + cand.ProposalID
 	s.auditCandidate(ctx, r, "blackbox-candidate.promoted", id, detail)
-	cpAwareCandidateRedirect(w, r, id, "candidate-promoted", "")
+	s.cpAwareCandidateRedirect(w, r, id, "candidate-promoted", "")
 }
 
 // AdminBlackBoxCandidateReject handles
@@ -660,16 +661,16 @@ func (s *Server) AdminBlackBoxCandidateReject(w http.ResponseWriter, r *http.Req
 			http.NotFound(w, r)
 			return
 		case errors.Is(err, ErrUICandidateTerminal):
-			cpAwareCandidateRedirect(w, r, id, "", "candidate is already promoted or rejected")
+			s.cpAwareCandidateRedirect(w, r, id, "", "candidate is already promoted or rejected")
 			return
 		default:
 			s.logger.Warn().Err(err).Str("candidate_id", id).Msg("candidate reject failed")
-			cpAwareCandidateRedirect(w, r, id, "", "reject failed: "+err.Error())
+			s.cpAwareCandidateRedirect(w, r, id, "", "reject failed: "+err.Error())
 			return
 		}
 	}
 	s.auditCandidate(ctx, r, "blackbox-candidate.rejected", id, "workflow="+cand.WorkflowID)
-	cpAwareCandidateRedirect(w, r, id, "candidate-rejected", "")
+	s.cpAwareCandidateRedirect(w, r, id, "candidate-rejected", "")
 }
 
 // auditCandidate writes an admin-audit row for a candidate action. Nil

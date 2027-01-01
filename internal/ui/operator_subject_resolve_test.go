@@ -62,6 +62,8 @@ type fakeResolveLinks struct {
 	links    []datasubject.Link
 	added    []datasubject.Link
 	unlinked []string
+	owner    datasubject.ChatOwner
+	ownerErr error
 }
 
 func (f *fakeResolveLinks) GetSubject(context.Context, string) (datasubject.Subject, error) {
@@ -83,6 +85,10 @@ func (f *fakeResolveLinks) AddLinkIfAbsent(_ context.Context, _ string, l datasu
 func (f *fakeResolveLinks) DeleteOperatorLink(_ context.Context, _, _, row string) (bool, error) {
 	f.unlinked = append(f.unlinked, row)
 	return true, nil
+}
+
+func (f *fakeResolveLinks) SessionOwner(context.Context, string, string) (datasubject.ChatOwner, error) {
+	return f.owner, f.ownerErr
 }
 
 type fakeTextSearch struct {
@@ -175,7 +181,7 @@ func newResolveFixture() *resolveFixture {
 	return &resolveFixture{
 		reqs: &fakeRegRequests{all: []datasubject.Request{verified, open, closed}},
 		kg: &fakeResolveKG{cands: []datasubject.KGCandidate{
-			{Entity: datasubject.KGEntity{ID: "ent_free", ProjectID: "p1", CanonicalName: "Jane Doe"}, MatchedOn: "Jane Doe", MentionCount: 4, State: datasubject.KGUnbound},
+			{Entity: datasubject.KGEntity{ID: "ent_free", ProjectID: "p1", CanonicalName: "Jane Doe", StoredState: "quarantined"}, MatchedOn: "Jane Doe", MentionCount: 4, State: datasubject.KGUnbound},
 			{Entity: datasubject.KGEntity{ID: "ent_held", ProjectID: "p1", CanonicalName: "Jane D. Other"}, MatchedOn: "Jane", State: datasubject.KGConflict, BoundSubjectID: "ds_other"},
 			{Entity: datasubject.KGEntity{ID: "ent_restricted", ProjectID: "p1", CanonicalName: "Restricted Person Name"}, MatchedOn: "Jane", State: datasubject.KGConflict, BoundSubjectID: "ds_r"},
 		}},
@@ -358,7 +364,7 @@ func TestSubjectResolve_DecisionRefusedWhenAuditFails(t *testing.T) {
 func TestSubjectResolve_RendersBoundedCandidates(t *testing.T) {
 	f := newResolveFixture()
 	body := resolveDo(f.server(), http.MethodPost, resolvePath(resolveReq), searchForm(resolveNickname), withAuthOff).Body.String()
-	for _, want := range []string{"chunk_new", "chunk_nick", "Jane Doe", "ent_free", "held under an active restriction", "kg_extraction", "No knowledge-graph entity is bound"} {
+	for _, want := range []string{"chunk_new", "chunk_nick", "Jane Doe", "ent_free", "held under an active restriction", "kg_extraction", "No knowledge-graph entity is bound", "Stored as quarantined"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page must show %q", want)
 		}

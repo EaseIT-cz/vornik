@@ -65,6 +65,16 @@ var retryAcknowledgementPhrases = map[string]bool{
 	"potvrzuji opakovani": true,
 }
 
+// profileAcknowledgementPhrases acknowledge a pending profile change (GitHub
+// #1704).
+var profileAcknowledgementPhrases = map[string]bool{
+	"save it":          true,
+	"confirm profile":  true,
+	"ulož to":          true,
+	"uloz to":          true,
+	"potvrzuji profil": true,
+}
+
 // acknowledgementPhraseSets maps a confirmation Scope to its closed phrase set. A scope not
 // listed acknowledges NOTHING — a future scope fails closed until it is given a set.
 var acknowledgementPhraseSets = map[string]map[string]bool{
@@ -72,6 +82,7 @@ var acknowledgementPhraseSets = map[string]map[string]bool{
 	scopeCancelTask:           cancelAcknowledgementPhrases,
 	scopeRetryTask:            retryAcknowledgementPhrases,
 	scopeCancelReminder:       cancelAcknowledgementPhrases,
+	scopeUpdateProfile:        profileAcknowledgementPhrases,
 }
 
 // normaliseAcknowledgement is limited to what cannot change meaning: case, surrounding
@@ -156,9 +167,9 @@ const voiceChannelSpecificPrefix = "voice."
 // TWO REFUSALS, both load-bearing:
 //
 //  1. NO SPEAKER — SpeakerID is empty. This is how the codebase already marks a synthetic turn
-//     (channel_receiver.go:237-240 leaves operatorID empty for exactly these), and two paths
-//     put MODEL-AUTHORED text in the user position: email/followup.go:157 and
-//     telegram/bot.go:1344. Without this check a model could forge an acknowledgement by
+//     (channel_receiver.go:237-240 leaves operatorID empty for exactly these), and one path
+//     puts MODEL-AUTHORED text in the user position: telegram/bot.go:1344 (e-mail had
+//     a second one until #1354). Without this check a model could forge an acknowledgement by
 //     arranging for its own text to arrive as a follow-up. See TestSyntheticTurnCannotAcknowledge.
 //
 //  2. VOICE — the Text is an ASR transcript. The human's own words, but through a probabilistic

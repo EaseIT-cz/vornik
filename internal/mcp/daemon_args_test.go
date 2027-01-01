@@ -131,3 +131,36 @@ func TestManager_ProjectIDIsHiddenFromTheModelAndSuppliedToTheServer(t *testing.
 	require.JSONEq(t, `{"url":"https://github.com/x","project_id":"easeit-companion"}`, seen,
 		"the server must receive the identity the daemon knows")
 }
+
+// GitHub #1645: adding project_id decoded the other arguments, and each number
+// became a floating-point one. A person had approved ...993; the server got
+// ...992. Both ways to a server, the approved write's too.
+func TestManager1645_TheServerGetsTheNumbersAsTheyWereWritten(t *testing.T) {
+	const args = `{"id":9007199254740993,"amount":1234.50,"nested":{"ids":[1234567890123456789]},"note":"a < b"}`
+	var seen string
+	srv := managerCovSSEClient(t, "shop", func(args string) map[string]any {
+		seen = args
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}
+	})
+	srv.tools = []Tool{{Name: "pay"}}
+	mgr := NewManager(zerolog.Nop())
+	mgr.clients["p1"] = map[string]*Client{"shop": srv}
+	for name, call := range map[string]func() error{
+		"Execute": func() error {
+			_, err := mgr.Execute(context.Background(), "p1", "mcp__shop__pay", args)
+			return err
+		},
+		"CallToolOnce": func() error {
+			_, _, err := mgr.CallToolOnce(context.Background(), "p1", "mcp__shop__pay", args)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seen = ""
+			require.NoError(t, call())
+			for _, want := range []string{`"id":9007199254740993`, `"amount":1234.50`, `"nested":{"ids":[1234567890123456789]}`, `"project_id":"p1"`} {
+				require.Contains(t, seen, want)
+			}
+		})
+	}
+}

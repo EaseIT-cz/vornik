@@ -42,12 +42,6 @@ const (
 	// SourceAuthenticated — the subject proved control of the identity
 	// (an authenticated session, or a channel round-trip). No inference.
 	SourceAuthenticated Source = "authenticated"
-	// SourceOperatorLink — operator_identity_link maps a channel speaker to
-	// an operator profile. Deterministic, but asserted by the operator.
-	SourceOperatorLink Source = "operator_link"
-	// SourceEmailEnvelope — an inbound message's From: address. Certain for
-	// the address; that it denotes a particular human is a further step.
-	SourceEmailEnvelope Source = "email_envelope"
 	// SourceKGExtraction — a knowledge-graph PERSON entity mention. An LLM
 	// extraction over free text: false positives (a company named after a
 	// person) and, more importantly, FALSE NEGATIVES (a person referred to by
@@ -56,6 +50,11 @@ const (
 	// SourceOperatorAsserted — a human said so. Trusted, but recorded as an
 	// assertion rather than a derivation so it can be revisited.
 	SourceOperatorAsserted Source = "operator_asserted"
+	// SourceMessageAuthor — the writer the server recorded for a task message or a
+	// chat turn is an account, key or chat identity of the subject. The conversations
+	// and notes found through them have it too. A link like this is stored while a
+	// restriction is in force and before an erasure runs; otherwise a report makes it when it runs.
+	SourceMessageAuthor Source = "message_author"
 )
 
 // Confidence is how much weight a link bears in a report. It exists so that a
@@ -74,10 +73,8 @@ const (
 // downgrades it. Centralised so a new binder cannot quietly claim certainty.
 func DefaultConfidence(s Source) (Confidence, error) {
 	switch s {
-	case SourceAuthenticated, SourceOperatorLink, SourceOperatorAsserted:
+	case SourceAuthenticated, SourceOperatorAsserted, SourceMessageAuthor:
 		return ConfidenceCertain, nil
-	case SourceEmailEnvelope:
-		return ConfidenceProbable, nil
 	case SourceKGExtraction:
 		return ConfidencePossible, nil
 	default:
@@ -129,6 +126,7 @@ const (
 	TableKnowledgeEntities   LinkableTable = "knowledge_entities"
 	TableOperatorProfile     LinkableTable = "operator_profile"
 	TableUserIdentities      LinkableTable = "user_identities"
+	TableUsers               LinkableTable = "users"
 )
 
 // linkableTables is the closed set, with the reason each is in it.
@@ -142,6 +140,7 @@ var linkableTables = map[LinkableTable]string{
 	TableKnowledgeEntities:   "a PERSON entity IS data about that person",
 	TableOperatorProfile:     "structured profile the assistant keeps on a person",
 	TableUserIdentities:      "the identity mapping itself",
+	TableUsers:               "the name on the person's account; an erasure replaces it and keeps the row",
 }
 
 // UncoveredTable is a personal-data-bearing table the subject axis does NOT
@@ -161,25 +160,29 @@ var linkableTables = map[LinkableTable]string{
 //     linkable parent already erases it in satisfaction of Art 17(1). Not
 //     linkable because a link to a row that cannot outlive its parent would
 //     index nothing.
-//  3. OWED but NOT YET DISCHARGED — erasure is required and the mechanism is
-//     not wired up. `embedding_cache` is the live example. Recorded here rather
-//     than omitted, precisely so it cannot be mistaken for category 1.
+//  3. ERASED BY ANOTHER KEY — `embedding_cache` has no subject or project
+//     column, so an erasure and a project deletion evict it by content hash,
+//     and a cached recall query is bounded by its window alone.
+//
+// EVERY REASON IS READ BY THE PERSON who asked: retainedCategories copies it
+// into the access and the erasure report, so it is in plain words (Art 12(1),
+// GitHub #1407). Mechanisms belong in a comment.
 //
 // The 2026-07-29 additions came from extending the ROPA inventory: the coverage
 // test reads that document, so tables it never named were tables nothing checked.
 var UncoveredTable = map[string]string{
-	"tool_audit_log": "Art 17(3)(b) — security/accountability record. Personal data appears only incidentally in tool arguments; retained under Art 32(1)(c) and reported as a retained category rather than erased.",
-	"admin_audit":    "Art 17(3)(b) — administrative accountability. Same reasoning as tool_audit_log.",
-	"security_incidents": "Art 17(3)(b) — the record that a personal-data breach was assessed and handled (Art 33(5)). " +
-		"Erasing it on request would destroy the controller's own accountability evidence.",
-	"data_subject_requests": "Art 5(2) accountability — the record that rights WERE honoured, including this subject's own requests. " +
-		"Erasing it on request would destroy the evidence that the erasure happened, so it is retained under Art 17(3)(b) " +
-		"and reported as a retained category.",
-	"channel_disclosure_log": "AI Act Art 50/99 conformity evidence. Protected by the retention denylist " +
-		"(internal/retention evidenceTables) and NOT erasable on request; reported as a retained category with its ground.",
-	"ai_output_marks": "AI Act Art 50(2) conformity evidence: content hashes and signed marks, not the content. Protected by the " +
-		"retention denylist and NOT erasable on request; reported as a retained category with its ground.",
-	"ai_mark_keys": "AI Act Art 50(2) conformity evidence: the public keys that signed marks. Holds no personal data.",
+	"tool_audit_log": "Kept under Art 17(3)(b): the record of what the tools did, for security and accountability (Art " +
+		"32(1)(c)). Personal data appears in it only by the way, inside the values a tool was given.",
+	"admin_audit": "Kept under Art 17(3)(b): the record of what administrators did, for security and accountability.",
+	"security_incidents": "Kept under Art 17(3)(b): the record that a personal-data breach was assessed and handled (Art 33(5)). " +
+		"Erasing it on request would destroy the controller's own evidence.",
+	"data_subject_requests": "Kept under Art 17(3)(b) and Art 5(2): the record that requests like yours were answered, your own " +
+		"included. Erasing it would destroy the evidence that the erasure happened.",
+	"channel_disclosure_log": "Kept: the evidence that people were told they talk to an AI (AI Act Art 50 and 99). No cleanup and no " +
+		"request removes it.",
+	"ai_output_marks": "Kept: the evidence that AI output was marked (AI Act Art 50(2)). It holds a fingerprint of each text and " +
+		"its signed mark, not the text. No cleanup and no request removes it.",
+	"ai_mark_keys": "Kept: the public keys that signed the marks on AI output (AI Act Art 50(2)). It holds no personal data.",
 
 	// --- added 2026-07-29 when the ROPA inventory was extended ---
 	//
@@ -187,64 +190,117 @@ var UncoveredTable = map[string]string{
 	// coverage test could not see them. Classifying them is the point of that
 	// test; each needed a decision, not a default.
 
-	"entity_mentions": "Erased in satisfaction of Art 17(1) TRANSITIVELY, not retained under an exemption: " +
-		"ON DELETE CASCADE from both project_memory_chunks and knowledge_entities, so it goes when either " +
-		"parent is erased. Not linkable because a link to a row that cannot outlive its parents would index nothing.",
+	"entity_mentions": "Erased under Art 17(1) together with the memory record or the person entry it belongs to. No legal ground " +
+		"to keep it is claimed.",
 
-	"memory_embed_queue": "Erased in satisfaction of Art 17(1) transitively — transient work queue, " +
-		"ON DELETE CASCADE from project_memory_chunks. Holds a chunk id and a timestamp, no content.",
+	"memory_embed_queue": "Erased under Art 17(1) together with the memory record it belongs to. A short-lived work list that holds " +
+		"the number of the record and a time, no content.",
 
-	"memory_embed_dlq": "Erased in satisfaction of Art 17(1) transitively — dead-letter queue for failed " +
-		"embeds, ON DELETE CASCADE from project_memory_chunks. Holds the chunk id and the last error, no content.",
+	"memory_embed_dlq": "Erased under Art 17(1) together with the memory record it belongs to. A list of records that could not be " +
+		"processed: the number of the record and the last error, no content.",
 
-	"embedding_cache": "Owed erasure under Art 17(1) but NOT via a link: keyed by (content_hash, model) with " +
-		"no subject or project column, so it is erased by content hash rather than by row identity. " +
-		"NOT AN EXEMPTION. Discharged on the erasure paths as of 2026-08-21: DeleteByArtifact, " +
-		"DeleteByExtractedDocument, the slice-5c redaction transaction and Repository.HardEvict all collect " +
-		"the chunk's cache keys before the delete and evict them in the same transaction. One gap REMAINS and " +
-		"is filed rather than implied here — deleting a whole PROJECT does not reach it, because " +
-		"ProjectDataTables is project-scoped and this table has no project column.",
+	"embedding_cache": "Stored search vectors have no link to a person. An erasure under Art 17(1) and the deletion of a project " +
+		"remove those of the deleted text. Cached search queries stay until the period the operator set; with no " +
+		"period set, they stay.",
 
-	"memory_retrieval_audit": "Art 17(3)(b) accountability + Art 32(1) security record of what was retrieved " +
-		"and by whom. The `query` column holds search text that routinely names a person, so this is retained " +
-		"personal data, reported as a retained category rather than erased — the same treatment as tool_audit_log.",
+	"memory_retrieval_audit": "Kept under Art 17(3)(b) and Art 32(1): the security record of what was searched and by whom. The search " +
+		"text can name a person.",
 
-	"autonomy_evaluations": "Art 17(3)(b) accountability record of what autonomy decided on each tick and why. " +
-		"Observe mode's proposed_prompt is model text that can name a person; it passes the secrets checkpoint on " +
-		"write and is swept on tool_audit_log's window (retention design §5b, GitHub #870), so it is retained " +
-		"personal data reported as a retained category rather than erased — the same treatment as tool_audit_log.",
+	"autonomy_evaluations": "Kept under Art 17(3)(b): the record of what the system decided to do by itself and why. A proposal it " +
+		"wrote can name a person; passwords and keys are removed first. It is kept as long as the record of tool " +
+		"use.",
 
-	"memory_ingest_audit": "Art 17(3)(b) accountability record of what was admitted to memory and on whose " +
-		"authority. Holds a content hash and gate decisions, not content.",
+	"memory_policy_evaluations": "Kept under Art 17(3)(b) and Art 32(1): the security record of each decision to show or withhold a memory " +
+		"record. It holds the API key or paired device that asked, not the query or the content. When the " +
+		"retention sweeper is on, it deletes them after 30 days (allowed) and 365 days (blocked) by default.",
 
-	"memory_eviction_audit": "Art 17(3)(b) accountability record that a chunk WAS removed, including by an " +
-		"erasure. Erasing it on request would destroy the evidence that the erasure happened. Holds a content " +
-		"hash, not content.",
+	"tasks": "The row is not erased, and no Art 17(3) exemption is claimed: a task keeps the account id or API key id that started it, never a " +
+		"name. Once the account's name is replaced (users), the id leads to an account without a name; it can still " +
+		"identify the person to someone who holds other records of the account, an audit record included, and the " +
+		"controller assesses that. " +
+		"The id goes with the task: 60 days after the task ends by default when the retention sweeper is on. With the " +
+		"sweeper off, the default, tasks are kept until their project is deleted. " +
+		"In the instructions and results of the tasks the person started, the person is masked. The tasks of other people " +
+		"are not searched for the person.",
 
-	"memory_eviction_runs": "Art 17(3)(b) accountability record, same ground as memory_eviction_audit and " +
-		"added with it (2026-08-21): the per-operation header recording what an eviction removed BEYOND the " +
-		"chunks — knowledge-graph entities and edges, quarantined pre-ingest copies, cached embeddings. " +
-		"Erasing it would destroy the only evidence that the derived data was covered. Holds counts, an " +
-		"operator identifier and the operator's free-text reason; no content.",
+	"missions": "The row is not erased, and no Art 17(3) exemption is claimed: a mission is shared work. The person is masked in the " +
+		"charter, messages, events and reports of the missions they started or wrote to; the id of the account that " +
+		"started it stays. The missions of other people are not searched for the person.",
 
-	"data_subjects": "The subject axis itself. Pinned by data_subject_requests.subject_id ON DELETE RESTRICT, " +
-		"so it cannot be deleted while any request references it — deliberately: the request ledger is the " +
-		"Art 5(2) evidence that rights were honoured, and it must keep resolving to a subject. Retained under " +
-		"Art 17(3)(b) and reported as a retained category.",
+	"task_llm_usage": "Not erased, and no Art 17(3) exemption is claimed: what each model call cost, with the API key id or the chat's " +
+		"id, and no text. The ledger's sums would be wrong without the rows. The ids go with the row: 90 days " +
+		"after the call by default when the retention sweeper is on.",
 
-	"data_subject_identifiers": "Retained under Art 17(3)(b) on the same ground as data_subjects: " +
-		"ON DELETE CASCADE from it, and it is RESTRICT-pinned by the request ledger. An identifier is what " +
-		"makes a ledger entry resolvable to a person, so erasing it would blind the accountability record.",
+	"api_keys": "The row stays, and no Art 17(3) exemption is claimed, because records of past work refer to its id; its label is replaced. An erasure does not revoke the " +
+		"key: the administrator revokes it.",
 
-	"data_subject_restrictions": "Art 5(2) accountability — the record that an Art 18 restriction was imposed, " +
-		"on which ground, and when and why it was lifted, including the operator's Art 18(3) affirmation. Lifted " +
-		"rows are retained on the same ground: they are the evidence of how long the right was honoured. Retained " +
-		"under Art 17(3)(b) like data_subject_requests, and RESTRICT-pinned to it (added 2026-10-12, increment 6).",
+	"broker_actions": "Kept under Art 17(3)(b): the record of an action that somebody approved and Vornik carried out, with what was " +
+		"sent. Its fingerprint ties the approval to the content, so a masked record would prove nothing.",
 
-	"data_subject_links": "The working index, not the record. Links to an erased row are DELETED with that row " +
-		"(DataSubjectRepository.DeleteRow), because a link asserting 'this person appears in this row' is stale " +
-		"personal data once the row is gone. What was erased is preserved instead in " +
-		"data_subject_requests.report_json, which is retained under Art 17(3)(b).",
+	"web_write_actions": "Kept under Art 17(3)(b): the record of a web form that was sent after somebody approved it, with what was sent. " +
+		"A masked record would not prove what was approved.",
+
+	"write_decisions": "Kept under Art 17(3)(b) and Art 32(1): the security record of why a write to an outside service was allowed or " +
+		"refused. It goes with its task.",
+
+	"task_credentials": "Not erased, and no Art 17(3) exemption is claimed: the password of a page that a task published, stored " +
+		"encrypted, with the page's address. It goes with its task.",
+
+	"task_chat_messages": "The rows of the person's own Telegram chat are erased. For Slack a row holds the ids of the chat and of a " +
+		"message, no text, and stays; no Art 17(3) exemption is claimed. It goes with its task.",
+
+	"mission_chat_messages": "The rows of the person's own Telegram chat are erased, and the person is masked in the question that a row " +
+		"holds in the missions they started or wrote to. For Slack the ids of the chat and of a message stay; no " +
+		"Art 17(3) exemption is claimed. The row goes with its mission.",
+
+	"chat_memory_write_audit": "Kept under Art 17(3)(b): the record that you allowed a note to be saved for everyone in a project. It holds " +
+		"your chat id and a fingerprint of the note, not the note. When the retention sweeper is on, it is deleted 97 days " +
+		"after you allowed it.",
+
+	"knowledge_edges": "Erased under Art 17(1) together with the person entry or the last memory record it belongs to. No legal " +
+		"ground to keep it is claimed.",
+
+	"project_gists": "Not erased, and no Art 17(3) exemption is claimed: a summary and a list of frequent words that the system makes " +
+		"from the memory of a project. It is made again from what is left, or deleted 7 days after the last time by default when " +
+		"the retention sweeper is on.",
+
+	"execution_ratings": "Not erased, and no Art 17(3) exemption is claimed: who rated the result of a task. In the reasons written about " +
+		"the tasks the person started, the person is masked. The id of the person who gave a rating stays: 400 days by default " +
+		"when the retention sweeper is on.",
+
+	"memory_ingest_audit": "Kept under Art 17(3)(b): the record of what was taken into memory and on whose authority. It holds a " +
+		"fingerprint of the content and the decisions, not the content. A file or source name in it can name a " +
+		"person.",
+
+	"memory_eviction_audit": "Kept under Art 17(3)(b): the record that a memory record was removed, also by an erasure. Erasing it " +
+		"would destroy the evidence that the erasure happened. It holds a fingerprint of the content, not the " +
+		"content.",
+
+	"memory_eviction_runs": "Kept under Art 17(3)(b): for each removal, the record of what else went with the memory records (people " +
+		"and links in the knowledge graph, copies set aside, stored search vectors). It holds counts, who carried " +
+		"it out and the reason they typed, no content.",
+
+	"data_subjects": "Kept under Art 17(3)(b) and Art 5(2): the entry that says who a request was about. The record of your " +
+		"requests refers to it, so it stays as long as they do.",
+
+	"data_subject_identifiers": "Kept under Art 17(3)(b): the identifiers that tie a request to you. Without them the record of your " +
+		"requests would point to nobody.",
+
+	"data_subject_restrictions": "Kept under Art 17(3)(b) and Art 5(2): the record that a restriction under Art 18 was imposed, on which " +
+		"ground, and when and why it was lifted.",
+
+	"data_subject_links": "The working list of the records that concern you. An entry goes when the record it points to is erased " +
+		"(Art 17(1)). What was erased stays in the report of your request, kept under Art 17(3)(b).",
+}
+
+// UncoveredPlaces are the places outside the database that an erasure does not
+// change, with the reason. Both reports name them beside UncoveredTable.
+var UncoveredPlaces = map[string]string{
+	"the daemon's log": "Not erased: the running log of the service holds account, key and chat ids, and can hold a name in an error. It is " +
+		"written to the host's journal or the container's log, outside the database, and goes when the host rotates it. " +
+		"The administrator can shorten that time or delete the log.",
+	"the configuration": "Not erased: a chat id in the list of allowed users (telegram.allowed_users) is a setting that the administrator " +
+		"made. The administrator removes it from the configuration file; until then the person can still write to the bot.",
 }
 
 // ValidateTable reports whether a table may appear in a link.

@@ -220,6 +220,22 @@ func listScenario(t *testing.T, f Factory) {
 			t.Fatalf("List p1: got %v", got)
 		}
 	})
+	// A project is listed as "<id>/" and then deleted, so a name that begins the
+	// same must stay out, also when the folder itself holds nothing (#1559).
+	t.Run("a-folder-is-not-its-namesake", func(t *testing.T) {
+		if _, err := b.Put(ctx, "p1-2/x", bytes.NewReader([]byte("x"))); err != nil {
+			t.Fatal(err)
+		}
+		for prefix, want := range map[string]int{"p1/": 3, "/p1/": 3, "p1-/": 0} {
+			var got []string
+			if err := b.List(ctx, prefix, func(o artifacts.ObjectInfo) error {
+				got = append(got, o.Key)
+				return nil
+			}); err != nil || len(got) != want {
+				t.Errorf("List %q: got %v, %v; want %d", prefix, got, err, want)
+			}
+		}
+	})
 	t.Run("walker-eof-stops", func(t *testing.T) {
 		count := 0
 		err := b.List(ctx, "", func(o artifacts.ObjectInfo) error {

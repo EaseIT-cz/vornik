@@ -13,6 +13,7 @@ import (
 
 	"vornik.io/vornik/internal/admin"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // stubOperatorProfiles implements persistence.OperatorProfileRepository
@@ -22,6 +23,7 @@ type stubOperatorProfiles struct {
 	getRow  *persistence.OperatorProfile
 	listErr error
 	getErr  error
+	setKeys []string // GitHub #1670: "operatorID|key|value" per SetKey call.
 }
 
 func withAdminUI(req *http.Request) *http.Request {
@@ -43,6 +45,10 @@ func (s *stubOperatorProfiles) Get(_ context.Context, id string) (*persistence.O
 	return nil, persistence.ErrNotFound
 }
 
+func (s *stubOperatorProfiles) SetKey(ctx context.Context, id, key, value string) error {
+	s.setKeys = append(s.setKeys, id+"|"+key+"|"+value)
+	return repotest.SetProfileKey(ctx, s, id, key, value)
+}
 func (s *stubOperatorProfiles) Upsert(_ context.Context, _ *persistence.OperatorProfile) error {
 	return nil
 }

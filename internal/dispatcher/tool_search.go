@@ -34,6 +34,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/outputguard"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // DefaultDeferredToolThreshold is the total-tool count above
@@ -78,8 +79,8 @@ var mcpToolNameRe = regexp.MustCompile(`\bmcp__[A-Za-z0-9-]+__[A-Za-z0-9_-]+`)
 // documented MCP tool names. Tools the operator names in the prompt are
 // treated as pinned: deferred loading never hides them.
 //
-// Regression guard for the 2026-07-15 pagedrop incident: the assistant
-// project's system prompt documented mcp__pagedrop__pagedrop_protect by
+// Regression guard for the 2026-07-15 incident: the assistant
+// project's system prompt documented mcp__pages__pages_protect by
 // name, but the catalog had crossed the deferral threshold so the tool
 // was absent from the advertised function list — and the model refused
 // ("I don't have access to the MCP") without calling tool_search. A
@@ -238,7 +239,7 @@ func applyDeferredLoading(builtin, mcp []chat.Tool, store *expandedToolStore, se
 	// Above threshold: hide MCP tools by default, surface the
 	// search helper, expand whatever the session has uncovered —
 	// plus any tool the operator pinned by naming it in the system
-	// prompt (see extractPinnedMCPTools; 2026-07-15 pagedrop
+	// prompt (see extractPinnedMCPTools; 2026-07-15
 	// incident). Pinned visibility must not depend on the store:
 	// it applies even when no expansion tracking is wired.
 	out := make([]chat.Tool, 0, len(builtin)+1+len(mcp))
@@ -415,7 +416,7 @@ func firstSentence(desc string) string {
 		return desc[:i+1]
 	}
 	if len(desc) > 160 {
-		return desc[:157] + "..."
+		return textutil.TruncateBytes(desc, 157) + "..."
 	}
 	return desc
 }

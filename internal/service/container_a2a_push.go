@@ -22,9 +22,11 @@ func (c *Container) a2aPushNotifier() *a2a.PushNotifier {
 }
 
 // steeringMux fans a steering notification out to every wired sink (the
-// chat/DM notifier, the operator alert, the A2A push notifier, the companion
-// push loop). Sinks run inline on the executor's goroutine; each must return
-// at once (the companion pusher only kicks).
+// chat/DM notifier, the operator alert, the A2A push notifier, the Telegram
+// forum topic, the companion push loop). Sinks run inline on the executor's
+// goroutine, so none may wait long: the companion pusher only kicks, and the
+// topic sends its text within 30 seconds and leaves the files to the
+// background.
 type steeringMux struct {
 	sinks []executor.SteeringNotifier
 }
@@ -52,6 +54,9 @@ func (c *Container) combinedSteeringNotifier() executor.SteeringNotifier {
 	if p := c.a2aPushNotifier(); p != nil {
 		sinks = append(sinks, p)
 	}
+	if c.Config != nil && c.Config.Telegram.ForumChatID != 0 {
+		sinks = append(sinks, telegramTopicSteeringSink{c: c})
+	}
 	// Always: the pusher and its repositories are final only in startWork,
 	// after this runs, so the sink decides at call time (#1114).
 	sinks = append(sinks, companionPushSteeringSink{c: c})
@@ -63,6 +68,16 @@ func (c *Container) combinedSteeringNotifier() executor.SteeringNotifier {
 	default:
 		return &steeringMux{sinks: sinks}
 	}
+}
+
+// telegramTopicSteeringSink posts a question to the task's Telegram forum
+// topic (GitHub #1250). The bot is built after the executor takes its
+// steering notifier, so the sink reads c.TelegramBot at call time; a nil bot
+// is a no-op.
+type telegramTopicSteeringSink struct{ c *Container }
+
+func (s telegramTopicSteeringSink) NotifySteeringRequired(ctx context.Context, task *persistence.Task, state string) {
+	s.c.TelegramBot.NotifySteeringRequired(ctx, task, state)
 }
 
 // companionPushSteeringSink kicks the companion push loop when a task starts

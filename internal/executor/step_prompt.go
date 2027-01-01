@@ -9,12 +9,18 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/safepath"
 )
 
 // stepPromptFileName is the second output file the container writes beside
 // result.json: the step's first model request in three parts, each with the
 // container's own sha256 (step-prompt persistence design §3).
 const stepPromptFileName = "step_prompt.json"
+
+// maxStepOutputFile bounds each of the two files. A result carries its whole
+// tool audit, so the bound is far above any seen; it is there for the daemon's
+// memory.
+const maxStepOutputFile = 64 << 20
 
 // stepPromptPart is one part as the container wrote it.
 type stepPromptPart struct {
@@ -33,8 +39,8 @@ type stepPromptFile struct {
 // silently: that is every image built before the contract. Unparseable → nil
 // with a log line: the prompt is not recorded, the step's outcome is
 // unaffected. Never an error to the caller.
-func readStepPromptFile(path string, logger *zerolog.Logger, executionID, stepID string) *stepPromptFile {
-	raw, err := os.ReadFile(path)
+func readStepPromptFile(outputDir string, logger *zerolog.Logger, executionID, stepID string) *stepPromptFile {
+	raw, err := safepath.ReadFileIn(outputDir, stepPromptFileName, maxStepOutputFile, false)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) && logger != nil {
 			logger.Warn().Err(err).Str("execution_id", executionID).Str("step", stepID).

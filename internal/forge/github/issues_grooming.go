@@ -6,14 +6,12 @@ package github
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"vornik.io/vornik/internal/forge"
 )
@@ -42,8 +40,8 @@ func (p *Provider) AddComment(ctx context.Context, repo string, number int, body
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(body) == "" || len(body) > forge.MaxIssueTextBytes || !utf8.ValidString(body) {
-		return fmt.Errorf("forge: invalid comment body")
+	if err := forge.ValidateCommentBody(body); err != nil {
+		return err
 	}
 	_, err = p.issueREST(ctx, http.MethodPost, path+"/comments", map[string]string{"body": p.withMark(ctx, body)}, nil)
 	return err
@@ -75,6 +73,38 @@ func (p *Provider) MoveLabel(ctx context.Context, repo string, number int, from,
 	return nil
 }
 
+var _ forge.BranchReader = (*Provider)(nil)
+
+// RepoHost implements forge.BranchReader: github.com, or the host of a GitHub
+// Enterprise installation.
+func (p *Provider) RepoHost() string {
+	u, err := url.Parse(p.apiBaseURL)
+	if err != nil {
+		return ""
+	}
+	if strings.Trim(u.Path, "/") != "" { // a GitHub Enterprise Server: https://host/api/v3
+		return u.Host
+	}
+	return strings.TrimPrefix(u.Host, "api.")
+}
+
+// DefaultBranch implements forge.BranchReader.
+func (p *Provider) DefaultBranch(ctx context.Context, repo string) (string, error) {
+	if err := forge.ValidateIssueRepo(repo); err != nil {
+		return "", err
+	}
+	var r struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if _, err := p.issueREST(ctx, http.MethodGet, "/repos/"+repo, nil, &r); err != nil {
+		return "", err
+	}
+	if r.DefaultBranch == "" {
+		return "", fmt.Errorf("forge: repository reports no default branch")
+	}
+	return r.DefaultBranch, nil
+}
+
 // CompareCommit reads the default branch, the compare of sha against it, and
 // sha's message: three reads through the App, no process start.
 func (p *Provider) CompareCommit(ctx context.Context, repo, sha string) (forge.CommitEvidence, error) {
@@ -84,20 +114,15 @@ func (p *Provider) CompareCommit(ctx context.Context, repo, sha string) (forge.C
 	if !shaRe.MatchString(sha) {
 		return forge.CommitEvidence{}, fmt.Errorf("forge: invalid commit sha")
 	}
-	var r struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if _, err := p.issueREST(ctx, http.MethodGet, "/repos/"+repo, nil, &r); err != nil {
+	branch, err := p.DefaultBranch(ctx, repo)
+	if err != nil {
 		return forge.CommitEvidence{}, err
 	}
-	if r.DefaultBranch == "" {
-		return forge.CommitEvidence{}, fmt.Errorf("forge: repository reports no default branch")
-	}
-	ev := forge.CommitEvidence{DefaultBranch: r.DefaultBranch}
+	ev := forge.CommitEvidence{DefaultBranch: branch}
 	var cmp struct {
 		Status string `json:"status"`
 	}
-	if _, err := p.issueREST(ctx, http.MethodGet, "/repos/"+repo+"/compare/"+url.PathEscape(r.DefaultBranch)+"..."+sha, nil, &cmp); err != nil {
+	if _, err := p.issueREST(ctx, http.MethodGet, "/repos/"+repo+"/compare/"+url.PathEscape(branch)+"..."+sha, nil, &cmp); err != nil {
 		return forge.CommitEvidence{}, err
 	}
 	ev.Status = cmp.Status
@@ -121,11 +146,9 @@ func (p *Provider) CloseIssueWithEvidence(ctx context.Context, repo string, numb
 	if _, err := issuePath(repo, number); err != nil {
 		return err
 	}
-	if s.Reason != forge.CloseCompleted && s.Reason != forge.CloseNotPlanned {
-		return fmt.Errorf("forge: invalid close reason %q", s.Reason)
-	}
-	if strings.TrimSpace(s.Comment) == "" || len(s.Comment) > forge.MaxIssueTextBytes || !utf8.ValidString(s.Comment) || strings.TrimSpace(s.Key) == "" {
-		return fmt.Errorf("forge: invalid evidence close")
+	marker, body, err := forge.EvidenceComment(repo, number, s)
+	if err != nil {
+		return err
 	}
 	p.issueMu.Lock()
 	defer p.issueMu.Unlock()
@@ -133,6 +156,5 @@ func (p *Provider) CloseIssueWithEvidence(ctx context.Context, repo string, numb
 	if err != nil {
 		return err
 	}
-	marker := fmt.Sprintf("<!-- vornik-grooming-close:%x -->", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", strings.ToLower(repo), number, s.Key))))
-	return p.commentOnceAndClose(ctx, repo, number, issue, marker, marker+"\n"+s.Comment, s.Reason, "grooming close", "grooming close")
+	return p.commentOnceAndClose(ctx, repo, number, issue, marker, body, s.Reason, "grooming close", "grooming close")
 }

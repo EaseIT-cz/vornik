@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/conversation/a2a"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -67,6 +68,18 @@ func a2aScopeGuard(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
+		next(w, r)
+	}
+}
+
+// a2aCallerKey tells the A2A handler which database key the caller holds, so
+// that it shows a key only the tasks that key created (GitHub #1745). An
+// operator (admin-class, sign-in off included) is not narrowed.
+func (s *Server) a2aCallerKey(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if id := APIKeyIDFromContext(r.Context()); id != "" && !s.isAdminClassRequest(r) {
+			r = r.WithContext(a2a.ContextWithCallerKey(r.Context(), id))
+		}
 		next(w, r)
 	}
 }

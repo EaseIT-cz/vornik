@@ -104,7 +104,7 @@ type Tool struct {
 	// "accidentally ungated" are never the same observation.
 	ExemptReason string
 	// AlwaysGranted — the daemon folds the tool onto every role's effective
-	// allowlist (executor/plan.go withAlwaysGrantedTools). Operator ruling
+	// allowlist (Allowlist.Container). Operator ruling
 	// 2026-08-14: only tools that read what the project already knows.
 	AlwaysGranted bool
 	// Acts — writes, executes, deposits, or leaves the deployment. An Acts tool

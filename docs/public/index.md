@@ -28,7 +28,7 @@ you walk away.
 | Block | What it does |
 |---|---|
 | **Model gateway** | Every model call goes through the daemon: local or cloud models, a [tier for each role](guides/model-tiers.md), [hard spending caps](guides/cost-and-caching.md) per project, and dynamic tool budgets per role. |
-| **Sandbox** | Each step runs in its own container with [no network by default](features/zero-egress.md). The daemon makes the outbound calls. |
+| **Sandbox** | Each step runs in its own container, [without a network](features/zero-egress.md) when you set `daemon-only`. The daemon makes the outbound calls. |
 | **Workflows** | Multi-step tasks on a durable queue. A step that fails is [recovered](guides/recovery.md), and a restart loses no work. |
 | **Credential boundary** | Model keys and service passwords stay in the daemon. Agents get the results of a call, [never the credential](security-model.md#where-each-credential-lives). |
 | **Memory** | [Project memory](features/memory-rag.md) and [knowledge skills](features/knowledge-skills.md) carry what one task learned into the next, behind a [memory firewall](features/memory-rag.md) that applies your policy. |
@@ -47,9 +47,10 @@ How each check works: [Security model](security-model.md).
 
 Work arrives from chat ([Telegram, Slack, email](guides/conversation-channels.md)), the web console, the CLI,
 [your coding agent](features/companion.md), a schedule, a webhook or
-[GitHub](features/forge.md) or [GitLab](features/gitlab.md). A project can also pursue a standing goal on a
+[GitHub](features/github.md) or [GitLab](features/gitlab.md). A project can also pursue a standing goal on a
 schedule, within budgets, rate limits and approval gates:
-[autonomy](guides/autonomy.md).
+[autonomy](guides/autonomy.md). For a goal of days or weeks whose next step depends on
+the last one, start a [mission](guides/missions.md).
 
 After the task, three things help the next one:
 
@@ -112,4 +113,4 @@ support: [editions](editions.md).
 - **[Troubleshooting](troubleshooting/index.md)**: when something will not
   start or a task gets stuck.
 
-<!-- summary-reviewed-through: 2026.12.7 -->
+<!-- summary-reviewed-through: 2027.1.0 -->

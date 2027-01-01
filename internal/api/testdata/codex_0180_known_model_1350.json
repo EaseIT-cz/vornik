@@ -1,0 +1,254 @@
+{
+ "model": "gpt-6-luna",
+ "stream": true,
+ "input": [
+  {
+   "type": "additional_tools",
+   "id": "at_1",
+   "role": "developer",
+   "tools": [
+    {
+     "type": "namespace",
+     "name": "functions",
+     "description": "",
+     "tools": [
+      {
+       "type": "custom",
+       "name": "exec",
+       "description": "Run JavaScript code to orchestrate/compose tool calls",
+       "format": {
+        "type": "grammar",
+        "syntax": "lark",
+        "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"
+       }
+      },
+      {
+       "type": "function",
+       "name": "wait",
+       "description": "Waits on a yielded `exec` cell and returns new output or completion.",
+       "strict": false,
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "cell_id": {
+          "type": "string",
+          "description": "Identifier of the running exec cell."
+         },
+         "max_tokens": {
+          "type": "number",
+          "description": "Output token budget for this wait call. Defaults to 10000 tokens."
+         },
+         "terminate": {
+          "type": "boolean",
+          "description": "True stops the running exec cell; false or omitted waits for output."
+         },
+         "yield_time_ms": {
+          "type": "number",
+          "description": "Wait before yielding more output. Defaults to 10000 ms."
+         }
+        },
+        "required": [
+         "cell_id"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ]
+    },
+    {
+     "type": "namespace",
+     "name": "clock",
+     "description": "Tools for reading and waiting on time.",
+     "tools": [
+      {
+       "type": "function",
+       "name": "sleep",
+       "description": "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn. Returns the e",
+       "strict": false,
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "duration_ms": {
+          "type": "number",
+          "description": "How long to sleep in milliseconds. Must be between 1 and 43200000."
+         }
+        },
+        "required": [
+         "duration_ms"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ]
+    },
+    {
+     "type": "namespace",
+     "name": "collaboration",
+     "description": "Tools for spawning and managing sub-agents.",
+     "tools": [
+      {
+       "type": "function",
+       "name": "spawn_agent",
+       "description": "Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name ",
+       "strict": false,
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "fork_turns": {
+          "type": "string",
+          "description": "Parent history to inherit. Defaults to `all`; use `none` to start without parent history. Only `all` and `none` are supported."
+         },
+         "message": {
+          "type": "string",
+          "description": "Initial plain-text task for the new agent.",
+          "encrypted": true
+         },
+         "model": {
+          "type": "string",
+          "description": "Model override for the new agent. Omit unless an explicit override is needed."
+         },
+         "reasoning_effort": {
+          "type": "string",
+          "description": "Reasoning effort override for the new agent. Omit to inherit the parent effort."
+         },
+         "task_name": {
+          "type": "string",
+          "description": "Task name for the new agent. Use lowercase letters, digits, and underscores."
+         }
+        },
+        "required": [
+         "task_name",
+         "message"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "type": "function",
+       "name": "wait_agent",
+       "description": "Wait for a mailbox update from any live agent, including queued messages and final-status notifications. The wait also e",
+       "strict": false,
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "timeout_ms": {
+          "type": "number",
+          "description": "Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000."
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_2",
+   "role": "developer",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "You are Codex."
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_3",
+   "role": "developer",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "<skills_instructions>none</skills_instructions>"
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_4",
+   "role": "developer",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "<multi_agent_role>You are `/root`.</multi_agent_role>"
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_5",
+   "role": "developer",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "<multi_agent_mode>Do not spawn sub-agents.</multi_agent_mode>"
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_6",
+   "role": "user",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "<environment_context><cwd>/work</cwd></environment_context>"
+    }
+   ]
+  },
+  {
+   "type": "message",
+   "id": "msg_7",
+   "role": "user",
+   "content": [
+    {
+     "type": "input_text",
+     "text": "Run echo hello-from-codex"
+    }
+   ]
+  },
+  {
+   "type": "custom_tool_call",
+   "id": "ctc_8",
+   "status": "completed",
+   "call_id": "c1",
+   "name": "exec",
+   "namespace": "functions",
+   "input": "const r = await tools.exec_command({cmd:\"echo hello-from-codex\"}); text(r.output);"
+  },
+  {
+   "type": "custom_tool_call_output",
+   "id": "ctco_9",
+   "call_id": "c1",
+   "output": [
+    {
+     "type": "input_text",
+     "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"
+    },
+    {
+     "type": "input_text",
+     "text": "hello-from-codex\n"
+    }
+   ]
+  }
+ ],
+ "tool_choice": "auto",
+ "parallel_tool_calls": false,
+ "reasoning": {
+  "effort": "medium",
+  "context": "all_turns"
+ },
+ "store": false,
+ "include": [
+  "reasoning.encrypted_content"
+ ],
+ "prompt_cache_key": "thread-1",
+ "text": {
+  "verbosity": "low"
+ },
+ "client_metadata": {
+  "originator": "codex_exec"
+ }
+}

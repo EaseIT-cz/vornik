@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -98,8 +99,28 @@ const placeholderPrefix = "VORNIK_SECRET_PLACEHOLDER_"
 var placeholderRe = regexp.MustCompile(placeholderPrefix + `[0-9a-f]{24}`)
 
 // secretLineRe finds `key: value` lines whose value gets a placeholder when
-// the key is secret-bearing (or is named_secrets' `value`).
-var secretLineRe = regexp.MustCompile(`^(\s*-?\s*)([A-Za-z0-9_.-]+)(\s*:\s*)(.+?)\s*$`)
+// the key is secret-bearing (or is named_secrets' `value`). The key may be
+// quoted (`"api_token":` or `'api_token':`) as well as bare: YAML keys can
+// be quoted, and a quoted secret key in an unparseable file must not slip
+// past the line pass (GitHub #1649). Callers must unquote group 2 before
+// any secret-bearing check — it is the raw key text.
+var secretLineRe = regexp.MustCompile(`^(\s*-?\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)(\s*:\s*)(.+?)\s*$`)
+
+// unquoteLineKey returns the key named by a secretLineRe group-2 match:
+// a double-quoted key is unescaped, a single-quoted key doubles its
+// quote, a bare key is returned unchanged.
+func unquoteLineKey(raw string) string {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		if uq, err := strconv.Unquote(raw); err == nil {
+			return uq
+		}
+		return raw[1 : len(raw)-1]
+	}
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		return strings.ReplaceAll(raw[1:len(raw)-1], "''", "'")
+	}
+	return raw
+}
 
 // Build copies the authorized subset of deployedRoot into a fresh private
 // directory, sanitizing secrets. The caller must Close it.
@@ -334,7 +355,7 @@ func (s *Snapshot) sanitize(rel string, data []byte) ([]byte, string) {
 		}
 		return out, ""
 	}
-	return s.sanitizeLines(rel, data), ""
+	return s.sanitizeLines(rel, data)
 }
 
 // redactSpans replaces each located value with one placeholder, editing TEXT
@@ -388,9 +409,10 @@ func (s *Snapshot) redactSpans(rel string, data []byte, spans []secretSpan) []by
 }
 
 //nolint:gocognit // One pass over the document: the block-scalar branch has to see the same line state as the scalar branch.
-func (s *Snapshot) sanitizeLines(rel string, data []byte) []byte {
+func (s *Snapshot) sanitizeLines(rel string, data []byte) ([]byte, string) {
 	lines := bytes.Split(data, []byte("\n"))
 	inNamedSecrets := false
+	leftover := ""
 	for i := 0; i < len(lines); i++ {
 		text := string(lines[i])
 		trimmed := strings.TrimSpace(text)
@@ -401,13 +423,25 @@ func (s *Snapshot) sanitizeLines(rel string, data []byte) []byte {
 		if inNamedSecrets && trimmed != "" && !strings.HasPrefix(text, " ") && !strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "\t") {
 			inNamedSecrets = false
 		}
+		if keyOnlyRe.MatchString(text) { // `key: # comment` too
+			if key := s.secretBelow(inNamedSecrets, lines, i); key != "" && leftover == "" {
+				leftover = key
+			}
+			continue
+		}
+		if inner := s.secretInFlow(inNamedSecrets, lines, i); inner != "" && leftover == "" {
+			leftover = inner
+		}
 		m := secretLineRe.FindStringSubmatch(text)
 		if m == nil {
 			continue
 		}
-		key, val := m[2], m[4]
+		key, val := unquoteLineKey(m[2]), m[4]
 		unquoted := strings.Trim(val, `"'`)
-		if unquoted == "" || strings.HasPrefix(unquoted, "${") || strings.HasPrefix(unquoted, "$") {
+		if !isBlockScalarIndicator(unquoted) && valueGoesOn(lines, i, val) && s.secretBearing(inNamedSecrets, key, unquoted) && leftover == "" {
+			leftover = key
+		}
+		if unquoted == "" || isWholeEnvReference(unquoted) {
 			continue // env reference: a NAME, editable, never a value
 		}
 		// A BLOCK SCALAR carries its value on the following indented lines,
@@ -422,13 +456,20 @@ func (s *Snapshot) sanitizeLines(rel string, data []byte) []byte {
 			}
 			body, end := blockScalarBody(lines, i)
 			if end == i {
-				continue // an indicator with no body: nothing to redact
+				// A secret-named block indicator with no body: nothing was
+				// redacted, and the line pass cannot prove the value is
+				// safe, so refuse the file rather than ship it (GitHub
+				// #1649). Only the first such key is reported.
+				if leftover == "" {
+					leftover = key
+				}
+				continue
 			}
 			// The placeholder stands in for the VALUE — the indicator plus
 			// its body — so re-materialisation rebuilds the header line from
 			// the same prefix/key/separator it was written with.
 			tok := s.newPlaceholder(rel, key, val+"\n"+body)
-			lines[i] = []byte(m[1] + key + m[3] + tok)
+			lines[i] = []byte(m[1] + m[2] + m[3] + tok)
 			lines = append(lines[:i+1], lines[end+1:]...)
 			continue
 		}
@@ -436,9 +477,86 @@ func (s *Snapshot) sanitizeLines(rel string, data []byte) []byte {
 			continue
 		}
 		tok := s.newPlaceholder(rel, key, unquoted)
-		lines[i] = []byte(m[1] + key + m[3] + strings.Replace(val, unquoted, tok, 1))
+		lines[i] = []byte(m[1] + m[2] + m[3] + strings.Replace(val, unquoted, tok, 1))
 	}
-	return bytes.Join(lines, []byte("\n"))
+	return bytes.Join(lines, []byte("\n")), leftover
+}
+
+// keyOnlyRe is a key whose value starts on a later line; flowStartRe is a line
+// whose value, or which itself, starts with a bracket; flowPairRe is a pair inside.
+var (
+	flowStartRe = regexp.MustCompile(`^\s*(?:-\s+)*(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*:\s*)?([{\[].*)$`)
+	keyOnlyRe   = regexp.MustCompile(`^\s*-?\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*:\s*(?:#.*)?$`)
+	flowPairRe  = regexp.MustCompile(`("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*:\s*("[^"]*"?|'[^']*'?|[^\s,}\]]+)`)
+)
+
+// secretBelow names the secret key on line i when the next line is text or a
+// list item, or "". The indent does not count: the file is broken. A nested
+// mapping is not one: its own lines are looked at (GitHub #1649).
+func (s *Snapshot) secretBelow(inNamedSecrets bool, lines [][]byte, i int) string {
+	m := keyOnlyRe.FindStringSubmatch(string(lines[i]))
+	if m == nil {
+		return ""
+	}
+	key := unquoteLineKey(m[1])
+	if !s.secretBearing(inNamedSecrets, key, "") {
+		return ""
+	}
+	for _, l := range lines[i+1:] {
+		text := string(l)
+		next := strings.TrimSpace(text)
+		if next == "" || strings.HasPrefix(next, "#") {
+			continue
+		}
+		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(next, "-")), `"'`)
+		if next == "---" || secretLineRe.MatchString(text) || keyOnlyRe.MatchString(text) || isWholeEnvReference(value) {
+			return ""
+		}
+		return key
+	}
+	return ""
+}
+
+// valueGoesOn reports whether the value on line i continues on the next line:
+// its quote is still open, or text follows that is not a key of its own. The
+// indent does not count: the file is broken (GitHub #1649). Only the first part
+// would be redacted.
+func valueGoesOn(lines [][]byte, i int, val string) bool {
+	if val != "" && (val[0] == '"' || val[0] == '\'') && strings.Count(val, val[:1]) == 1 {
+		return true
+	}
+	for _, l := range lines[i+1:] {
+		next := strings.TrimSpace(string(l))
+		if next == "" || strings.HasPrefix(next, "#") {
+			continue
+		}
+		return !secretLineRe.Match(l) && !keyOnlyRe.Match(l)
+	}
+	return false
+}
+
+// secretInFlow names a secret key with a literal value inside a `{...}` or
+// `[...]` that starts on line i, or "" (GitHub #1649). It reads on to the line
+// that closes the first bracket, or to the end of the file when none does.
+func (s *Snapshot) secretInFlow(inNamedSecrets bool, lines [][]byte, i int) string {
+	m := flowStartRe.FindStringSubmatch(string(lines[i]))
+	if m == nil {
+		return ""
+	}
+	val := m[1]
+	for _, l := range lines[i+1:] {
+		if strings.Count(val, "{")+strings.Count(val, "[") <= strings.Count(val, "}")+strings.Count(val, "]") {
+			break
+		}
+		val += "\n" + string(l)
+	}
+	for _, m := range flowPairRe.FindAllStringSubmatch(val, -1) {
+		key, v := unquoteLineKey(m[1]), strings.Trim(m[2], `"'`)
+		if v != "" && !isWholeEnvReference(v) && s.secretBearing(inNamedSecrets, key, v) {
+			return key
+		}
+	}
+	return ""
 }
 
 // secretBearing is the single rule for "this field holds a secret". Passing
@@ -689,7 +807,10 @@ func placeholderOnKey(text, tok, key string) bool {
 			continue
 		}
 		m := secretLineRe.FindStringSubmatch(line)
-		return m != nil && m[2] == key
+		if m == nil {
+			return false
+		}
+		return unquoteLineKey(m[2]) == key
 	}
 	return false
 }

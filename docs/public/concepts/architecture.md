@@ -1,7 +1,7 @@
 ---
 sources:
     - path: https://docs.vornik.io
-      sha256: 9603fa672e72b7513b62606c33288fe53f65607acf233b02711ac0e51e7e1c82
+      sha256: 1473a89eb882f130281f2880d464d9995966530513ff7c538ae425a0a398e26a
 ---
 # Architecture
 
@@ -33,7 +33,7 @@ graph TD
 - A project references **exactly one swarm** — its team of agent **roles** — and
   **one or more workflows**. (One swarm, many workflows: that's the cardinality
   to remember.)
-- A **role** is one specialist agent: its runtime policy (ephemeral or warm),
+- A **role** is one specialist agent: its
   container image and limits, model, and permissions.
 - A **workflow** is a versioned graph of steps; each agent step is assigned a
   role.

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -915,6 +916,37 @@ func RunCrossProjectCallSuite(t *testing.T, repo persistence.CrossProjectCallRep
 		}
 	})
 
+	t.Run("AdminCancel_rejects_an_open_call_only_1665", func(t *testing.T) {
+		open, bare, done := newCPC(), newCPC(), newCPC()
+		for _, c := range []*persistence.CrossProjectCall{open, bare, done} {
+			must(t, repo.Create(ctx, c))
+		}
+		must(t, repo.MarkCompleted(ctx, done.ID, []byte(`{"ok":true}`)))
+		must(t, repo.AdminCancel(ctx, open.ID, "stuck"))
+		must(t, repo.AdminCancel(ctx, open.ID, "again"))
+		must(t, repo.AdminCancel(ctx, bare.ID, ""))
+		must(t, repo.AdminCancel(ctx, done.ID, "too late"))
+		for _, want := range []struct {
+			id     string
+			status persistence.CrossProjectCallStatus
+			reason string
+		}{
+			{open.ID, persistence.CPCStatusRejected, "stuck"},
+			{bare.ID, persistence.CPCStatusRejected, "operator-cancelled via admin API"},
+			{done.ID, persistence.CPCStatusCompleted, ""},
+		} {
+			got, err := repo.Get(ctx, want.id)
+			must(t, err)
+			reason := ""
+			if got.ErrorMessage != nil {
+				reason = *got.ErrorMessage
+			}
+			if got.Status != want.status || reason != want.reason || got.ResolvedAt == nil {
+				t.Errorf("status %s, reason %q, resolved %v; want %s, %q", got.Status, reason, got.ResolvedAt, want.status, want.reason)
+			}
+		}
+	})
+
 	t.Run("SetCalleeTaskID_then_GetByCalleeTaskID", func(t *testing.T) {
 		c := newCPC()
 		if err := repo.Create(ctx, c); err != nil {
@@ -1143,6 +1175,57 @@ func RunReminderSuite(t *testing.T, repo persistence.ReminderRepository) {
 		}
 		if len(listed) != 3 {
 			t.Fatalf("expected 3 listed, got %d", len(listed))
+		}
+	})
+
+	// GitHub #1499: the reminders page needs the latest ones, not the oldest.
+	// #1613: reminders of one time have a fixed order, and an offset goes on
+	// where the page before it ended.
+	t.Run("List_pages_through_equal_times_in_id_order", func(t *testing.T) {
+		op := uniqueID("op")
+		var ids []string
+		for range 5 {
+			rem := newReminder(op, now.Add(time.Hour))
+			if err := repo.Insert(ctx, rem); err != nil {
+				t.Fatalf("Insert: %v", err)
+			}
+			ids = append(ids, rem.ID)
+		}
+		slices.Sort(ids)
+		for _, newest := range []bool{false, true} {
+			var got []string
+			for offset := 0; offset < 6; offset += 2 {
+				rows, err := repo.List(ctx, persistence.ReminderListFilter{OperatorID: op, NewestFirst: newest, PageSize: 2, Offset: offset})
+				if err != nil {
+					t.Fatalf("List: %v", err)
+				}
+				for _, rem := range rows {
+					got = append(got, rem.ID)
+				}
+			}
+			if newest {
+				slices.Reverse(got)
+			}
+			if !slices.Equal(got, ids) {
+				t.Errorf("NewestFirst=%v: pages give %v, want %v", newest, got, ids)
+			}
+		}
+	})
+	t.Run("List_NewestFirst_starts_at_the_latest", func(t *testing.T) {
+		op := uniqueID("op")
+		for i := 1; i <= 3; i++ {
+			if err := repo.Insert(ctx, newReminder(op, now.Add(time.Duration(i)*time.Hour))); err != nil {
+				t.Fatalf("Insert: %v", err)
+			}
+		}
+		for newest, want := range map[bool]int{false: 1, true: 3} {
+			listed, err := repo.List(ctx, persistence.ReminderListFilter{OperatorID: op, NewestFirst: newest, PageSize: 1})
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("List: %d rows, %v", len(listed), err)
+			}
+			if d := listed[0].FireAt.Sub(now.Add(time.Duration(want) * time.Hour)).Abs(); d > time.Second {
+				t.Errorf("NewestFirst=%v starts at %v, want hour %d", newest, listed[0].FireAt, want)
+			}
 		}
 	})
 

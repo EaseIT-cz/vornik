@@ -90,7 +90,7 @@ func TestReasoningTable_SliceTwoRoutes_869(t *testing.T) {
 		kind, level string
 		want        ReasoningSupport
 	}{
-		{"claude-subscription", ReasoningEffortOff, ReasoningSent},
+		{"claude-subscription", ReasoningEffortOff, ReasoningApproximated}, // "low" on Claude 4.7 and later (#1259)
 		{"claude-subscription", ReasoningEffortHigh, ReasoningSent},
 		{"codex-subscription", ReasoningEffortOff, ReasoningApproximated},
 		{"codex-subscription", ReasoningEffortMedium, ReasoningSent},

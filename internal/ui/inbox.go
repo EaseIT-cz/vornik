@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/chatorigin"
+	"vornik.io/vornik/internal/missions"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/playbook"
 )
@@ -43,9 +45,13 @@ type inboxItem struct {
 	Checkpoint   *CheckpointView
 
 	// FixItURL is the Phase-3 "Help me fix this" deep link for a
-	// "Failed" row — /ui/fixit/failed_task/<id>, same URL
+	// "Failed" row — /ui/fixit/failed_task/<id>?project=<project>, same URL
 	// recovery_actions.go already offers on the task detail page.
 	FixItURL string
+
+	// Mission says what the mission of a failed job does about it, and
+	// MissionHref is its page for those who may open it (GitHub #1421).
+	Mission, MissionHref string
 
 	rank      int       // category rank for sorting (lower = more urgent)
 	createdAt time.Time // within-category tiebreak (oldest first)
@@ -57,6 +63,7 @@ type InboxData struct {
 	CurrentPage string // "inbox" → the Needs you door (#755)
 	Items       []inboxItem
 	Count       int
+	Notice      taskNotice // what the last decision did (inboxNotices)
 
 	// Requests are the "Your requests" cards (task 4.2, Outcome Inbox
 	// design §5.3/§5.5): the attention queue's tasks folded to one card
@@ -102,6 +109,11 @@ type InboxData struct {
 	// /ui/inbox/web-write/{id}/{approve|reject}; approve mints the capability
 	// token. Empty when the web-write repo is unwired or no row is pending.
 	WebWrites []webWriteCard
+
+	// Missions are the questions of missions that wait for the operator
+	// (GitHub #1295); MissionsFailed means they could not be read.
+	Missions       []missionAsk
+	MissionsFailed bool
 
 	// BrokerActions are pending broker write actions (broker write-actions
 	// design §5.3): each card shows the complete arguments, and approve binds
@@ -290,7 +302,7 @@ func newAttentionItem(t *persistence.Task, c inboxCategory, failedCutoff time.Ti
 		// Phase-3 fix-it deep link (recovery_actions.go's "Help me fix
 		// this" URL convention) — surfaced inline on the attention row
 		// too, not just the task detail's recovery card.
-		item.FixItURL = "/ui/fixit/failed_task/" + t.ID
+		item.FixItURL = fixItHref("failed_task", t.ID, t.ProjectID)
 	}
 	return item, true
 }
@@ -306,7 +318,8 @@ func newAttentionItem(t *persistence.Task, c inboxCategory, failedCutoff time.Ti
 // re-render) and each needs "now" evaluated at its own call time.
 const failedRecencyWindow = 24 * time.Hour
 
-// inboxAttentionPageSize bounds the single scoped attention query. Set to
+// inboxAttentionPageSize bounds each of the two scoped attention queries (what
+// waits; what failed in the last 24 h). Set to
 // 4x the old per-category cap (200) so the combined single-query result
 // preserves the same total item budget the four-query loop it replaced
 // used to fetch, even though the cap is no longer per-category.
@@ -348,6 +361,7 @@ func (s *Server) inboxData(r *http.Request, withRequests bool) InboxData {
 	data := InboxData{
 		Title:                  "Needs you",
 		CurrentPage:            "inbox",
+		Notice:                 inboxNotice(r.URL.Query()),
 		AttentionPageSize:      inboxAttentionPageSize,
 		RecentRequestsPageSize: inboxRecentRequestsPageSize,
 	}
@@ -374,10 +388,8 @@ func (s *Server) inboxData(r *http.Request, withRequests bool) InboxData {
 	// task-queue block above (a web-write is its own actionable row, keyed by
 	// submission_id, not a task status) — loaded whenever the web-write repo
 	// is wired regardless of taskRepo.
-	data.WebWrites = s.loadPendingWebWrites(r)
-	data.BrokerActions = s.loadPendingBrokerActions(r)
+	s.inboxDecisions(r, &data)
 	data.StandingGrants = s.loadStandingGrants(r)
-	data.AgentApprovals, data.AgentApprovalsFailed = s.loadAgentApprovals(r)
 	data.AgentApplyFailed, data.AgentApplyFailedMore, data.AgentApplyFailedFailed = s.loadAgentApplyFailed(r)
 	data.ApproverNotices = s.loadApproverNotices(r)
 	data.CanClearApproverCards = s.approverNotices != nil &&
@@ -397,11 +409,26 @@ func (s *Server) inboxData(r *http.Request, withRequests bool) InboxData {
 	// pending web-write approvals (both are things a human is blocked on).
 	// The informational rows (Retrying, Approval closed, Blocked on children)
 	// render in the queue but are excluded: nothing is blocked on them.
-	data.Count = countActionableItems(data.Items) + len(data.WebWrites) + len(data.BrokerActions) + len(data.AgentApprovals)
+	data.Count = data.needsYou()
 	return data
 }
 
-// inboxAttention runs the one scoped attention query and returns the
+// inboxDecisions loads what waits for a person and is no task row. Each part
+// is counted by needsYou.
+func (s *Server) inboxDecisions(r *http.Request, data *InboxData) {
+	data.WebWrites = s.loadPendingWebWrites(r)
+	data.Missions, data.MissionsFailed = s.loadMissionAsks(r)
+	data.BrokerActions = s.loadPendingBrokerActions(r)
+	data.AgentApprovals, data.AgentApprovalsFailed = s.loadAgentApprovals(r)
+}
+
+// needsYou is how many things wait for the viewer: the inbox's Count and the
+// number at the bar's "Needs you" on every page.
+func (d *InboxData) needsYou() int {
+	return countActionableItems(d.Items) + len(d.WebWrites) + len(d.BrokerActions) + len(d.AgentApprovals) + len(d.Missions)
+}
+
+// inboxAttention runs the scoped attention queries and returns the
 // in-scope, recency-windowed tasks the rows were built from (reused, not
 // re-queried, by the request cards).
 func (s *Server) inboxAttention(ctx context.Context, r *http.Request, queryIDs []string, failedCutoff time.Time, data *InboxData) []*persistence.Task {
@@ -409,14 +436,20 @@ func (s *Server) inboxAttention(ctx context.Context, r *http.Request, queryIDs [
 	statuses := make([]persistence.TaskStatus, 0, len(inboxCategories))
 	for _, c := range inboxCategories {
 		byStatus[c.status] = c
-		statuses = append(statuses, c.status)
+		if c.status != persistence.TaskStatusFailed {
+			statuses = append(statuses, c.status)
+		}
 	}
 
-	tasks := s.listTasksForScope(ctx, queryIDs, persistence.TaskFilter{
-		Statuses: statuses,
-		PageSize: inboxAttentionPageSize,
-	})
-	if len(tasks) >= inboxAttentionPageSize {
+	// Failures are read apart, from the cutoff on: this runs on every page
+	// (GitHub #1421), and old failures would be read for nothing and could
+	// push a waiting task past the cap.
+	failed := persistence.TaskStatusFailed
+	tasks := s.listTasksForScope(ctx, queryIDs, persistence.TaskFilter{Statuses: statuses, PageSize: inboxAttentionPageSize})
+	failures := s.listTasksForScope(ctx, queryIDs, persistence.TaskFilter{Status: &failed, UpdatedSince: &failedCutoff, PageSize: inboxAttentionPageSize})
+	full := len(tasks) >= inboxAttentionPageSize || len(failures) >= inboxAttentionPageSize
+	tasks = append(tasks, failures...)
+	if full {
 		// The query returned a full page: more actionable rows may
 		// exist beyond the cap. Never drop this silently (review-2627)
 		// — log it and let the page say so.
@@ -430,6 +463,7 @@ func (s *Server) inboxAttention(ctx context.Context, r *http.Request, queryIDs [
 	// filtered is the same in-scope, recency-windowed set Items
 	// renders from — reused (not re-queried) to fold into request
 	// cards so both sections agree on exactly which tasks count.
+	ofMissions := s.failedMissionJobs(ctx, tasks)
 	filtered := make([]*persistence.Task, 0, len(tasks))
 	for _, t := range tasks {
 		if t == nil || !api.RequestAllowsProject(r, t.ProjectID) {
@@ -447,11 +481,36 @@ func (s *Server) inboxAttention(ctx context.Context, r *http.Request, queryIDs [
 			// FAILED older than the 24h recency window.
 			continue
 		}
+		if job, ok := ofMissions[t.ID]; ok {
+			if job.Again {
+				continue // the same work goes on in a later job
+			}
+			item.ofMission(job, s.mayUseMissions(r))
+		}
 		filtered = append(filtered, t)
 		data.Items = append(data.Items, item)
 	}
 
 	return filtered
+}
+
+// failedMissionJobs is what missions do about those of the tasks that failed
+// for them recently enough to be shown.
+func (s *Server) failedMissionJobs(ctx context.Context, tasks []*persistence.Task) map[string]missions.FailedJob {
+	if s.missions == nil {
+		return nil
+	}
+	cutoff := time.Now().Add(-failedRecencyWindow)
+	return s.missions.FailedJobs(ctx, slices.DeleteFunc(slices.Clone(tasks), func(t *persistence.Task) bool {
+		return t == nil || t.UpdatedAt.Before(cutoff)
+	}))
+}
+
+func (i *inboxItem) ofMission(job missions.FailedJob, mayOpen bool) {
+	i.Mission = job.Words
+	if mayOpen {
+		i.MissionHref = missionHref(job.Mission.ProjectID, job.Mission.ID)
+	}
 }
 
 // inboxAttachCheckpoints resolves each "Needs input" row's open checkpoint.

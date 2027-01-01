@@ -88,6 +88,9 @@ func (s *Server) companionToolsFor(key *persistence.APIKey) []mcpToolDef {
 		if companionSubscriptionTools[d.Name] && s.companionSubscriber == nil {
 			continue // GitHub #1115: offered only where a subscription is delivered
 		}
+		if companionScheduleTools[d.Name] && !s.keySchedules.on() {
+			continue // GitHub #1155: offered only where schedules run
+		}
 		if s.gateCompanionTool(key, d.Name) == nil {
 			defs = append(defs, d)
 		}
@@ -270,10 +273,12 @@ func companionAdminToolDefs() []mcpToolDef {
 				"name", "instructions", "tools")}}, "slug", "roles")},
 		{Name: agentadmin.VerbDefineWorkflow, Description: "Define a workflow you can delegate: steps run in order; what it returns is exactly the egress schema, which the user approves." + effect,
 			InputSchema: obj(map[string]any{"project": str(agentadmin.ProjectRefRule), "slug": str("The workflow's slug."), "purpose": str("One line."),
-				"steps":         map[string]any{"type": "array", "maxItems": 10, "description": "Run in order. " + agentadmin.HandoffRule, "items": obj(map[string]any{"name": str("Step name."), "role": str("A role of the project."), "instructions": str("What the step does.")}, "name", "role", "instructions")},
-				"inputs":        map[string]any{"type": "object", "description": inputsDescription()},
+				"steps":  map[string]any{"type": "array", "maxItems": 10, "description": "Run in order. " + agentadmin.HandoffRule, "items": obj(map[string]any{"name": str("Step name."), "role": str("A role of the project."), "instructions": str("What the step does.")}, "name", "role", "instructions")},
+				"inputs": map[string]any{"type": "object", "description": inputsDescription()},
+				"preview_inputs": map[string]any{"type": "object", "description": "Optional, recommended when the workflow has required inputs and no schedule: realistic example inputs, at most 8 KB, that match the inputs schema. " +
+					"Before approving, the user can run the workflow once on them on their phone (Preview). You cannot start a preview and do not see its result."},
 				"artifacts":     map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string"}, "description": "Optional additional bare output filenames. The user approves returning their entire bytes, including binary files. Empty exposes no additional files."},
-				"egress":        map[string]any{"type": "object", "description": "JSON Schema of what you get back: objects with additionalProperties false, strings with maxLength <= 2000, arrays with maxItems <= 50, numbers, booleans, enums."},
+				"egress":        map[string]any{"type": "object", "description": "JSON Schema of what you get back (or show_workflow's egress object as it was returned): objects with additionalProperties false, strings with maxLength <= 2000, arrays with maxItems <= 50, numbers, booleans, enums."},
 				"expects_reply": map[string]any{"type": "boolean", "description": "Optional (GitHub #1126): true when the answer asks the person something, so a voice client listens for a reply instead of announcing. Per workflow; the user approves it on the phone."},
 				"proposes": map[string]any{"type": "array", "maxItems": 8, "description": "Optional writes the workflow may PROPOSE; the user approves each one on their phone before it is made. " +
 					"Each: {action (a-z, 0-9, _), tool (mcp__<server>-write__<tool> of an approved write tool, or api:<name>:<METHOD>:<path> of an approved API write), " +

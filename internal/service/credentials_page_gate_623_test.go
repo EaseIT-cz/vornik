@@ -21,6 +21,7 @@ import (
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/ui"
@@ -90,6 +91,7 @@ func TestCredentialsPage623_CrossSitePostRefused(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/ui/credentials", strings.NewReader("action=save&name=X&value=v"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "c"})
+		req.Header.Set(authsession.CSRFHeaderName, authsession.CSRFToken("c"))
 		if site != "" {
 			req.Header.Set("Sec-Fetch-Site", site)
 		} else {

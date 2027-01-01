@@ -92,7 +92,7 @@ func TestAgentAdmin_MutatingToolIsNotApprovedAsARead_AtAdd(t *testing.T) {
 	if !strings.Contains(res.Sentence, "1 read tools: search_messages.") {
 		t.Fatalf("the read tools are not exactly the read: %s", res.Sentence)
 	}
-	if !strings.Contains(res.Sentence, "change things, which are not included: gmail_create_draft") {
+	if !strings.Contains(res.Sentence, "count as changes and are not included: gmail_create_draft") {
 		t.Fatalf("the sentence does not say the draft tool changes things: %s", res.Sentence)
 	}
 	id := res.ApprovalURL[strings.LastIndex(res.ApprovalURL, "/")+1:]
@@ -100,7 +100,7 @@ func TestAgentAdmin_MutatingToolIsNotApprovedAsARead_AtAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(req.Rendered), "tools that change things") {
+	if !strings.Contains(string(req.Rendered), "tools that may change things") {
 		t.Fatalf("the plain summary the person reads first does not say so: %s", req.Rendered)
 	}
 	f.approve(res)
@@ -168,7 +168,7 @@ func TestAgentAdmin_MutatingToolIsNotApprovedAsARead_AfterCredential(t *testing.
 		URL: bank.URL, Auth: agentadmin.MCPAuthInput{Mode: "static", Credential: "FIO"}}))
 	res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "balances", Kind: "secret"})
 	slot, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
-	if err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	req := pendingToolsRequest(t, f)

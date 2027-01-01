@@ -33,6 +33,7 @@ func withKey(r *http.Request, row *persistence.APIKey) *http.Request {
 	if row == nil {
 		return r
 	}
+	r = r.WithContext(context.WithValue(r.Context(), apiKeyIDKey, row.ID)) // as the middleware does
 	return r.WithContext(context.WithValue(r.Context(), identityKey, &auth.Identity{Extra: map[string]any{auth.ExtraDBKeyRow: row}}))
 }
 

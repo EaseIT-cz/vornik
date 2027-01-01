@@ -2,7 +2,7 @@
 workflowId: "github-router"
 displayName: "GitHub Router"
 description: "Deterministic issue→change-request router. The forge_job is classified at webhook time; the entrypoint auto-delegates dev-pipeline (single candidate, no LLM), then on resume the forge.open_change_request system step pushes the branch and opens the PR/MR daemon-side. No agent runs git or gh."
-version: "1.0.0"
+version: "1.0.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 resume_after_children: true
@@ -31,7 +31,7 @@ steps:
 terminals:
   complete:
     status: "COMPLETED"
-    message: "Change request opened for the issue."
+    message: "The issue was handled. The publish result says whether a draft change request was opened."
   failed:
     status: "FAILED"
     message: "GitHub issue handling failed."

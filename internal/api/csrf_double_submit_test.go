@@ -19,6 +19,8 @@ func csrfRequest(method, cookie, header string) *http.Request {
 	return r
 }
 
+// Without a session cookie, as on the companion OAuth pages, the token is the
+// vornik_csrf cookie. With one it is the session's (csrf_session_bound_1707_test.go).
 func TestCSRFDoubleSubmit(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -52,15 +54,13 @@ func TestCSRFDoubleSubmit(t *testing.T) {
 			cookie: "token-value", header: "token", want: false,
 		},
 		{
-			// A session minted before this mechanism existed. Not a hole
-			// an attacker can open: they do not choose which cookies the
-			// victim's browser sends, and such sessions age out.
-			name: "absent cookie skips", method: http.MethodPost,
-			cookie: "", header: "", want: true,
+			// No session and no cookie: nothing can match (GitHub #1707).
+			name: "no cookie fails", method: http.MethodPost,
+			cookie: "", header: "", want: false,
 		},
 		{
-			name: "empty cookie skips", method: http.MethodPost,
-			cookie: "", header: "anything", want: true,
+			name: "no cookie fails with a header", method: http.MethodPost,
+			cookie: "", header: "anything", want: false,
 		},
 	}
 

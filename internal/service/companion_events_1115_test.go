@@ -43,7 +43,7 @@ func TestCompanionEvents_1115_RequestIDAndCredentialSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(context.Background(), f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

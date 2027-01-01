@@ -58,7 +58,7 @@ func (f fakeKeyRepo) RevokeByName(_ context.Context, _ string) error {
 // credentials are supplied.
 func TestGitHTTPAuth_AuthDisabled(t *testing.T) {
 	repo := fakeKeyRepo{} // no key; LookupActiveByHash must never be called
-	mw := gitHTTPAuth(repo, func(string) bool { return false }, false /* authEnabled=false */)
+	mw := gitHTTPAuth(AuthConfig{APIKeyLookup: repo}, func(string) bool { return false })
 
 	var (
 		gotKey        *persistence.APIKey
@@ -104,7 +104,7 @@ func TestGitHTTPAuth_AdminBypass(t *testing.T) {
 	adminKey := &persistence.APIKey{ID: "akey_admin", ProjectID: "proj_admin_home", Name: "admin"}
 	repo := fakeKeyRepo{key: adminKey}
 	// adminCheck returns true for our raw key.
-	mw := gitHTTPAuth(repo, func(k string) bool { return k == rawKey }, true)
+	mw := gitHTTPAuth(AuthConfig{Enabled: true, APIKeyLookup: repo}, func(k string) bool { return k == rawKey })
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	h := mw(gitServiceUpload, next)
@@ -209,7 +209,7 @@ func TestGitHTTPAuth_PushCapability(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := fakeKeyRepo{key: tc.repoKey}
 			adminCheck := func(k string) bool { return tc.isAdmin && k == "admin_raw" }
-			mw := gitHTTPAuth(repo, adminCheck, true)
+			mw := gitHTTPAuth(AuthConfig{Enabled: true, APIKeyLookup: repo}, adminCheck)
 			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 			h := mw(gitServiceReceive, next)
 
@@ -249,7 +249,7 @@ func TestGitHTTPAuth_Read(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := fakeKeyRepo{key: tc.repoKey}
-			mw := gitHTTPAuth(repo, func(string) bool { return false }, true)
+			mw := gitHTTPAuth(AuthConfig{Enabled: true, APIKeyLookup: repo}, func(string) bool { return false })
 			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 			h := mw(gitServiceUpload, next)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/git/"+tc.pathProj+".git/info/refs?service=git-upload-pack", nil)

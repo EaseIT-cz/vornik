@@ -10,8 +10,9 @@ package workflowapply
 // request from making the daemon run a program, so the restore is a plain
 // file write of what the row recorded.
 //
-// State machine: only applied → rolled_back is valid. The repository layer's
-// MarkRolledBack enforces this at SQL; the rollbacker short-circuits earlier so
+// State machine: applied → rolled_back, and regressed → rolled_back, because a
+// regressed row is an applied change flagged as worse and not yet undone
+// (#1491). The repository layer's MarkRolledBack enforces this at SQL; the rollbacker short-circuits earlier so
 // the error message is clearer.
 
 import (
@@ -30,6 +31,11 @@ import (
 // can return a clearer message ("not applied" vs the generic
 // state-machine guard).
 var ErrProposalNotApplied = errors.New("memetic: proposal must be applied before rollback")
+
+// ErrChangedSinceApply refuses a rollback of a workflow file that no longer
+// holds what the proposal wrote: restoring the recorded file would drop the
+// later change (#1491; the control-plane engine's ErrRollbackTargetDrifted).
+var ErrChangedSinceApply = errors.New("memetic: the workflow file was changed after this proposal was applied; nothing was written")
 
 // RollbackerConfig tunes the rollbacker.
 type RollbackerConfig struct {
@@ -88,7 +94,7 @@ func (r *Rollbacker) Rollback(ctx context.Context, proposalID, revertedBy string
 	if err != nil {
 		return nil, err
 	}
-	if got.Status != persistence.WorkflowProposalStatusApplied {
+	if got.Status != persistence.WorkflowProposalStatusApplied && got.Status != persistence.WorkflowProposalStatusRegressed {
 		return nil, fmt.Errorf("%w: current status=%s",
 			ErrProposalNotApplied, got.Status)
 	}
@@ -98,6 +104,9 @@ func (r *Rollbacker) Rollback(ctx context.Context, proposalID, revertedBy string
 			"applied_commit %q, then reload the config", got.ID, got.WorkflowID, got.AppliedCommit)
 	}
 
+	if err := r.unchangedSinceApply(ctx, got); err != nil {
+		return nil, err
+	}
 	if err := writerFence(ctx, r.cfg.LeaderGate); err != nil {
 		return nil, err
 	}
@@ -126,4 +135,21 @@ func (r *Rollbacker) Rollback(ctx context.Context, proposalID, revertedBy string
 		}, nil
 	}
 	return updated, nil
+}
+
+// unchangedSinceApply refuses when the deployed file holds neither what the
+// proposal wrote nor the file it replaced (a retry, or restored by hand).
+func (r *Rollbacker) unchangedSinceApply(ctx context.Context, p *persistence.WorkflowProposal) error {
+	reader, ok := r.writer.(DeployedReader)
+	if !ok {
+		return fmt.Errorf("memetic.Rollback: the workflow writer cannot read the deployed file")
+	}
+	body, err := reader.ReadDeployed(ctx, p.WorkflowID)
+	if err != nil {
+		return fmt.Errorf("memetic.Rollback: read %q: %w", p.WorkflowID, err)
+	}
+	if cur := string(body); cur != p.ProposalYAML && cur != p.PreApplyYAML {
+		return ErrChangedSinceApply
+	}
+	return nil
 }

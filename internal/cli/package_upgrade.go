@@ -281,6 +281,9 @@ func writeUpgradeFile(path string, b []byte, exclusive bool) error {
 		}
 		return f.Close()
 	}
+	// CreateTemp makes it 0600, the mode it keeps. It is not set again by name:
+	// root can run this in a folder of the service user, who could put a link
+	// in the file's place (GitHub #1753).
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".vornik-upgrade-*")
 	if err != nil {
 		return err
@@ -291,10 +294,6 @@ func writeUpgradeFile(path string, b []byte, exclusive bool) error {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}

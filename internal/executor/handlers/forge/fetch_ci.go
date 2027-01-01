@@ -119,6 +119,11 @@ func ciResult(head string, rows []*persistence.ForgeCIOutcome, note string) exec
 // from its own database, and wrapping them would dilute the untrusted marker
 // that has to mean "expect hostile text".
 //
+// The WORKFLOW and JOB NAMES do not. They are written by whoever writes the
+// workflow file — a pull request's author included — so they render only as
+// quoted labels via quotedLabel: one line, no control characters, at most 100
+// characters, so an embedded instruction stays inside its quotes.
+//
 // The ARTIFACT EXCERPT is wrapped, always. Anyone who can push a branch can
 // make CI print anything, so it is data rather than instructions and it says so.
 func renderCIOutcomes(rows []*persistence.ForgeCIOutcome, note string) string {
@@ -132,11 +137,11 @@ func renderCIOutcomes(rows []*persistence.ForgeCIOutcome, note string) string {
 
 	fmt.Fprintf(&b, "CI outcomes for this commit (%d run(s)):\n", len(rows))
 	for _, r := range rows {
-		fmt.Fprintf(&b, "\n- %s — %s", displayWorkflow(r), r.Conclusion)
+		fmt.Fprintf(&b, "\n- %s — %s", quotedLabel(displayWorkflow(r)), r.Conclusion)
 		if len(r.Jobs) > 0 {
 			b.WriteString("\n  jobs:")
 			for _, j := range r.Jobs {
-				fmt.Fprintf(&b, " %s=%s", j.Name, j.Conclusion)
+				fmt.Fprintf(&b, " %s=%s", quotedLabel(j.Name), j.Conclusion)
 			}
 		}
 		if r.ArtifactExcerpt == "" {
@@ -167,6 +172,34 @@ func displayWorkflow(r *persistence.ForgeCIOutcome) string {
 		return r.WorkflowName
 	}
 	return fmt.Sprintf("run %d", r.RunID)
+}
+
+// quotedLabel renders an author-supplied name (a workflow path, a workflow
+// name, a job name) as a one-line quoted label for the prompt: control
+// characters become a space, the name is cut at 100 characters (99 plus a `…`),
+// and then quotes and backslashes are escaped so the label cannot break out of
+// its quotes. The `run <id>` fallback from displayWorkflow is Forge's
+// own record and passes through unchanged apart from the quotes.
+func quotedLabel(s string) string {
+	runes := []rune(s)
+	if len(runes) > 100 { // cut first: a cut behind a \ would escape the closing quote
+		runes = append(runes[:99:99], '…')
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range runes {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029:
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // shownExcerpt is the excerpt a prompt may carry. A row stored before the

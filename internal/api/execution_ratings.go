@@ -91,23 +91,7 @@ func (s *Server) ratingPreflight(w http.ResponseWriter, r *http.Request, executi
 			"Execution repository not available")
 		return "", false
 	}
-	exec, err := s.executionRepo.Get(r.Context(), executionID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-			return "", false
-		}
-		s.logger.Error().Err(err).Str("executionId", executionID).
-			Msg("rating: failed to load execution")
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load execution")
-		return "", false
-	}
-	if exec == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-		return "", false
-	}
-	if !requestAllowsProject(r, exec.ProjectID) {
-		respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+	if _, ok := s.executionForCaller(w, r, executionID); !ok {
 		return "", false
 	}
 	return rater, true

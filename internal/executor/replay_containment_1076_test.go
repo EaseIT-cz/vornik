@@ -105,7 +105,7 @@ func TestReplay_RefusesCrossProjectAndApprovalSteps_1076(t *testing.T) {
 	e.metrics = NewMetrics(prometheus.NewRegistry())
 	task := replayTask("r2")
 	step := &registry.WorkflowStep{Type: "call_project", TargetProject: "p2", TargetWorkflow: "w"}
-	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "x"}, "call", step, nil)
+	_, err := e.handleCallProjectStep(context.Background(), task, &persistence.Execution{ID: "x"}, "call", step, nil, nil)
 	assert.True(t, errors.Is(err, errReplayRefused), "call_project: %v", err)
 	_, err = e.handleSpawnProjectStep(context.Background(), task, &persistence.Execution{ID: "x"}, "spawn", &registry.WorkflowStep{Type: "spawn_project"}, nil)
 	assert.True(t, errors.Is(err, errReplayRefused), "spawn_project: %v", err)

@@ -146,7 +146,7 @@ func TestHandleDelegatedTasks_Empty(t *testing.T) {
 	e, _, _, _, _ := setup()
 	fired, err := e.handleDelegatedTasks(context.Background(),
 		&persistence.Task{ID: "p1"}, &persistence.Execution{ID: "e1"},
-		"step1", registry.WorkflowStep{}, &agentStepResult{}, &executionState{}, []string{"step1"})
+		"step1", registry.WorkflowStep{}, nil, &agentStepResult{}, &executionState{}, []string{"step1"})
 	if fired {
 		t.Fatal("empty delegatedTasks must report fired=false")
 	}
@@ -176,7 +176,7 @@ func TestHandleDelegatedTasks_CreatesAndPauses(t *testing.T) {
 	state := &executionState{}
 	step := registry.WorkflowStep{DelegatedWorkflow: "issue-subtask"}
 
-	fired, err := e.handleDelegatedTasks(context.Background(), parent, exec, "decompose", step, result, state, []string{"decompose"})
+	fired, err := e.handleDelegatedTasks(context.Background(), parent, exec, "decompose", step, nil, result, state, []string{"decompose"})
 	if !fired {
 		t.Fatal("non-empty delegatedTasks must report fired=true")
 	}

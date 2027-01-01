@@ -203,8 +203,7 @@ func newUIChain466With(t *testing.T, scrub bool, explainer PostMortemExplainer) 
 		outID: {ID: outID, CallerTaskID: "t466", CallerProject: "alpha", CalleeProject: "beta", Status: persistence.CPCStatusRejected, ErrorMessage: &cpcErr, CreatedAt: now},
 	}}
 
-	// The SQLite task repository does not persist cross_project_call_id
-	// (the feature is Postgres-only), so the fixture overlays it.
+	// The tasks were created without a call, so the fixture overlays it.
 	taskView := cpcTasks466{TaskRepository: tasks, cpcByTask: map[string]string{"t466": inID, "t466child": outID}}
 
 	opts := []ServerOption{

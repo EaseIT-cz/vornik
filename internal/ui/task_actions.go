@@ -125,7 +125,7 @@ func (s *Server) TaskBulkCancel(w http.ResponseWriter, r *http.Request) {
 			cancelled++
 		}
 	}
-	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-cancelled&count=%d", cancelled), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-cancelled&count=%d&skipped=%d", cancelled, len(ids)-cancelled), http.StatusSeeOther)
 }
 
 // TaskStatusPartial renders just the status badge for HTMX polling.
@@ -207,7 +207,10 @@ func (s *Server) retryOne(ctx context.Context, r *http.Request, taskID string) b
 	if maxAttempts <= attempt {
 		maxAttempts = attempt + 2 // give room for retries
 	}
-	transitioned, err := s.taskRepo.RequeueTerminalTask(ctx, taskID, attempt, maxAttempts)
+	transitioned, detachErr, err := taskcancel.Retry(ctx, s.taskRepo, s.cancelTeardown(), taskID, attempt, maxAttempts)
+	if detachErr != nil {
+		s.logger.Warn().Err(detachErr).Str("task_id", taskID).Msg("retry: the last attempt's children could not be detached")
+	}
 	if err != nil {
 		s.logger.Warn().Err(err).Str("task_id", taskID).Msg("task retry via UI failed")
 		return false
@@ -268,14 +271,15 @@ func (s *Server) TaskRetry(w http.ResponseWriter, r *http.Request, taskID string
 
 	task, err := s.taskRepo.Get(ctx, taskID)
 	if err != nil || task == nil {
-		http.Error(w, "Task not found", http.StatusNotFound)
+		http.NotFound(w, r) // as uiRequireProjectScope answers (GitHub #1400)
 		return
 	}
 	if !s.uiRequireProjectScope(w, r, task.ProjectID) {
 		return
 	}
 
-	if err := r.ParseForm(); err == nil && r.FormValue("fallback_model") == "1" {
+	if err := r.ParseForm(); err == nil && r.FormValue("fallback_model") == "1" &&
+		slices.Contains(uiRequeueableTaskStatuses(), task.Status) { // else a refused retry would change a running task
 		s.applyFallbackModelOverride(ctx, task)
 	}
 
@@ -299,8 +303,10 @@ func (s *Server) TaskRetry(w http.ResponseWriter, r *http.Request, taskID string
 				}
 				return
 			}
+		} else {
+			tellHTMX(w, taskNotices["task-not-retriable"])
 		}
-		s.renderInboxItemFragment(ctx, w, taskID)
+		s.renderInboxItemFragment(w, r.WithContext(ctx), taskID)
 		return
 	}
 
@@ -338,7 +344,7 @@ func (s *Server) TaskBulkRetry(w http.ResponseWriter, r *http.Request) {
 			retried++
 		}
 	}
-	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-retried&count=%d", retried), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-retried&count=%d&skipped=%d", retried, len(ids)-retried), http.StatusSeeOther)
 }
 
 // closeOne closes a single task, mirroring cancelOne's shape (load →
@@ -392,7 +398,7 @@ func (s *Server) TaskBulkClose(w http.ResponseWriter, r *http.Request) {
 			closed++
 		}
 	}
-	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-closed&count=%d", closed), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/ui/tasks?notice=bulk-closed&count=%d&skipped=%d", closed, len(ids)-closed), http.StatusSeeOther)
 }
 
 // --- Execution actions ---

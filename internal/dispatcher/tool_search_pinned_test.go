@@ -11,10 +11,10 @@ import (
 )
 
 // Regression tests for the 2026-07-15 "dispatcher says it has no access
-// to the pagedrop MCP" incident: the assistant project's MCP catalog
+// to the publishing MCP" incident: the assistant project's MCP catalog
 // (27 tools) crossed DefaultDeferredToolThreshold when homeassistant was
 // attached, so deferred loading hid every MCP tool behind tool_search —
-// including mcp__pagedrop__pagedrop_protect, which the operator's chat
+// including mcp__pages__pages_protect, which the operator's chat
 // system prompt documents BY NAME. The model trusted its function list
 // over the prompt and refused in prose without ever calling tool_search.
 // Tools the operator names in the system prompt are now pinned
@@ -44,11 +44,11 @@ func TestExtractPinnedMCPTools(t *testing.T) {
 		assert.Empty(t, extractPinnedMCPTools("plain prose, no tools here"))
 	})
 	t.Run("qualified names extracted from prose", func(t *testing.T) {
-		prompt := "Use mcp__pagedrop__pagedrop_protect to change or clear a page's " +
-			"password, and `mcp__pagedrop__pagedrop_list` to find earlier pages."
+		prompt := "Use mcp__pages__pages_protect to change or clear a page's " +
+			"password, and `mcp__pages__pages_list` to find earlier pages."
 		got := extractPinnedMCPTools(prompt)
-		assert.Contains(t, got, "mcp__pagedrop__pagedrop_protect")
-		assert.Contains(t, got, "mcp__pagedrop__pagedrop_list")
+		assert.Contains(t, got, "mcp__pages__pages_protect")
+		assert.Contains(t, got, "mcp__pages__pages_list")
 		assert.Len(t, got, 2)
 	})
 	t.Run("wildcard mentions are not pinned", func(t *testing.T) {

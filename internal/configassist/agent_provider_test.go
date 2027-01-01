@@ -24,7 +24,7 @@ func (r *recordingAudit) Log(_ context.Context, e *persistence.ToolAuditEntry) e
 // task-scoped key does not carry, and the class ceiling does not cover them
 // because they are not classes. An agent proposes; a human applies.
 func TestAgentProvider_ExposesProposeOnly(t *testing.T) {
-	p := NewAgentProvider(&Engine{}, nil)
+	p := NewAgentProvider(&Engine{Config: func() config.AssistantConfig { return config.AssistantConfig{AgentEntrypoint: true} }}, nil)
 	tools := p.Tools("any")
 	if len(tools) != 1 {
 		t.Fatalf("the agent entrypoint advertises %d tools, want exactly 1", len(tools))

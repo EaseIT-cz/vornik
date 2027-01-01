@@ -45,7 +45,7 @@ func TestAgentAccount_StaticSuspendsHiddenNamespace(t *testing.T) {
 		}
 	}
 	f.c.Registry = nil
-	if err := f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("rotated")); err != nil {
+	if _, err := f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("rotated")); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range gs {
@@ -79,7 +79,7 @@ func TestAgentAccount_StaticEnumerationFailuresKeepBusy(t *testing.T) {
 				r.fail = errors.New("list unavailable")
 			}
 			f.c.repos.BrokerGrants = r
-			err = f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("blocked"))
+			_, err = f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "MAIL_TOKEN"}}, f.device.ID, []byte("blocked"))
 			if err == nil {
 				t.Fatal("incomplete enumeration published credential")
 			}
@@ -118,7 +118,7 @@ func TestAgentAccount_StaticNewEntryAlsoSuspends(t *testing.T) {
 	f, gs := staticTransitionFixture(t)
 	ctx := context.Background()
 	f.c.Registry = nil
-	if err := f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "NEW_KEY"}}, f.device.ID, []byte("new-value")); err != nil {
+	if _, err := f.svc.storeCredential(ctx, approvalPayload{Slot: &agentadmin.CredentialSlot{Namespace: "hermes", Name: "NEW_KEY"}}, f.device.ID, []byte("new-value")); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range gs {

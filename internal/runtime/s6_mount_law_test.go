@@ -3,26 +3,17 @@ package runtime
 // Process-spawn law, S6 (https://docs.vornik.io,
 // "S6 — git state an agent can write").
 //
-// Two mount rules the S6 git hardening relies on:
-//   - S6-D5: a warm container outlives any one task, so it cannot carry a
-//     task's worktree; it gets NO /app/workspace/project mount at all. Before S6
-//     it always mounted the project directory read-write, .git included: way 4
-//     of the design's inventory, an agent-writable .git/hooks and .git/config
-//     that the daemon's next git command in the project would run.
-//   - The read-only .git mount is a CONTROL: in worktree mode the project's
-//     .git is mounted at its host path so the agent's own git resolves the
-//     worktree, and it must be read-only, because S6-D2 (the daemon names the
-//     admin dir itself) is sound only while an agent cannot write the admin
-//     dir, config or hooks.
+// A mount rule the S6 git hardening relies on: the read-only .git mount is a
+// CONTROL. In worktree mode the project's .git is mounted at its host path so
+// the agent's own git resolves the worktree, and it must be read-only, because
+// S6-D2 (the daemon names the admin dir itself) is sound only while an agent
+// cannot write the admin dir, config or hooks. (S6-D5, no project mount in a
+// warm container, ended with the warm pool, GitHub #1362.)
 
 import (
-	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/rs/zerolog"
 )
 
 // volumeSpecs returns every --volume/-v value in argv.
@@ -106,45 +97,4 @@ func TestS6Law_GitDirMountIsReadOnly(t *testing.T) {
 		t.Fatalf("the project's .git must be mounted read-only; read-write mounts: %q", bad)
 	}
 	t.Logf("examined %d volume(s), %d naming the .git dir", len(volumeSpecs(args)), examined)
-}
-
-// S6-D5: a warm container's argv carries no project mount, however the pool is
-// configured.
-func TestS6_WarmContainerMountsNoProjectDirectory(t *testing.T) {
-	logFile := filepath.Join(t.TempDir(), "argv")
-	mgr := &Manager{
-		podmanPath: writeFakePodman(t, `#!/usr/bin/env bash
-case "$1" in
-  run)     printf '%s\n' "$@" >> "`+logFile+`"; echo "warm-s6"; exit 0 ;;
-  inspect) echo '[{"Id":"warm-s6","Name":"/w","Image":"img","State":{"Status":"running","ExitCode":0},"Config":{"Labels":{}}}]'; exit 0 ;;
-  *)       exit 0 ;;
-esac
-`),
-		logger: zerolog.Nop(),
-	}
-	ws := t.TempDir()
-	pool := newS6WarmPool(mgr, ws)
-	key := PoolKey{ProjectID: "p1", Role: "coder", Image: "localhost/vornik-agent:test"}
-
-	entry, err := pool.StartWarm(context.Background(), key, nil)
-	if err != nil {
-		t.Fatalf("StartWarm: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(entry.InputDir)) })
-
-	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatalf("fake podman recorded nothing: %v", err)
-	}
-	argv := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(argv) == 0 || argv[0] != "run" {
-		t.Fatalf("expected a podman run, got %q", argv)
-	}
-	for _, spec := range volumeSpecs(argv) {
-		if strings.Contains(spec, ":/app/workspace/project") || strings.HasPrefix(spec, filepath.Join(ws, "p1")) {
-			t.Errorf("a warm container must mount no project directory, got volume %q", spec)
-		}
-	}
-	// (Before S6 the entry also carried the project directory; PoolEntry no
-	// longer has the field.)
 }

@@ -157,8 +157,9 @@ func TestCompanionClientContract_AgentBenchmarkRunner(t *testing.T) {
 	srv, keyRepo, taskRepo := newCompanionMCPServer(t)
 	raw, _ := seedCompanionKey(t, keyRepo, "alpha", []string{"wf-alpha"})
 	srv.inputArtifactStore = &fakeInputArtifactStore{}
+	wf := "wf-alpha"
 	taskRepo.GetFunc = func(_ context.Context, id string) (*persistence.Task, error) {
-		return &persistence.Task{ID: id, ProjectID: "alpha", Status: persistence.TaskStatusCompleted,
+		return &persistence.Task{ID: id, ProjectID: "alpha", WorkflowID: &wf, Status: persistence.TaskStatusCompleted,
 			CreationSource: persistence.TaskCreationSourceCompanion}, nil
 	}
 

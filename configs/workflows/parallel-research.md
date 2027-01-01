@@ -2,7 +2,7 @@
 workflowId: "parallel-research"
 displayName: "Parallel Research → Synthesize"
 description: "Declarative parallel fan-out example: a `parallel` step launches three fixed research legs concurrently (as PARALLEL delegated child tasks via the existing delegation engine), then a `synthesize` join step consolidates whichever legs succeeded. join_policy quorum:2 lets the workflow proceed with 2-of-3 legs, calling out any missing leg via inputArtifactsSummary rather than failing the whole run. Unlike deep-research (LLM-decided leg count via delegatedTasks), the legs here are declared statically and validated at load. See https://docs.vornik.io"
-version: "1.2.0"
+version: "1.4.0"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 # 2026-07-23 (LLD 2026-07-23-workflow-parallel-fanout): first consumer of the
@@ -15,6 +15,9 @@ maxStepVisits: 4
 maxIterations: 40
 entrypoint: "research_fanout"
 maxWallClock: "12h"
+# The files that reach the person; the others stay with the task (#401).
+deliverables:
+  - "deliverable.*"
 steps:
   research_fanout:
     type: "parallel"
@@ -51,7 +54,7 @@ steps:
     on_fail: "failed"
     timeout: "30m"
     # Stage the succeeded legs' output artifacts into artifacts/in/ and inject
-    # inputArtifactsSummary (expected/staged/missing/empty). A leg that did not
+    # inputArtifactsSummary (expected/staged/missing/empty/unread). A leg that did not
     # succeed appears under `missing` — call it out, do not invent its content.
     stage_child_artifacts: true
     # Output contract (added 2026-07-28, T-1089): the deliverable must exist,
@@ -68,13 +71,15 @@ steps:
       `inputArtifactsSummary` in your task context.
 
       1. Read `inputArtifactsSummary`: it lists `expected` / `staged` legs plus
-         `missing` (a leg that never succeeded) and `empty` (succeeded but
-         produced nothing). You MUST explicitly call out every `missing` and
-         `empty` leg as a gap — do NOT paper over them or invent their content.
+         `missing` (a leg that never succeeded), `empty` (succeeded but
+         produced nothing) and `unread` (has findings, but at least one of its
+         files could not be read). You MUST explicitly call out every `missing`,
+         `empty` and `unread` leg as a gap — do NOT paper over them or invent their
+         content.
       2. Read every `.md` file in `artifacts/in/`.
       3. Write one consolidated brief to `artifacts/out/deliverable.md`: an
          executive summary, a section per available leg, a `## Gaps` section
-         naming any missing/empty leg, and a merged `## Sources` section.
+         naming any missing/empty/unread leg, and a merged `## Sources` section.
 
       Respond with:
       `{"write":{"report_file":"artifacts/out/deliverable.md"}}`

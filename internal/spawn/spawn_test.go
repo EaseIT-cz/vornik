@@ -139,6 +139,9 @@ func TestPodmanControl_AcceptsTheDaemonsVerbs(t *testing.T) {
 		{"pull", "--quiet", pinned},
 		{"pull", "-q", pinned},
 		{"pull", pinned},
+		// GitHub #1291: the daemon puts its release's agent image in place.
+		{"tag", "ghcr.io/easeit-cz/vornik-agent@sha256:ab", "ghcr.io/easeit-cz/vornik-agent:latest"},
+		{"tag", "ab6521557efcecc05d6abced2b31a08ba48a403b1a64ae4eb97d919279c32e95", "ghcr.io/easeit-cz/vornik-agent:previous"},
 	} {
 		c, err := PodmanControl(ctx, "", argv)
 		accepted(t, c, err, strings.Join(argv, " "))
@@ -151,6 +154,17 @@ func TestPodmanControl_RefusesEverythingElse(t *testing.T) {
 		{"run", pinned},       // run is PodmanAgent's
 		{"exec", "abc", "sh"}, // not a daemon verb
 		{"pull", "alpine"},    // pull only of the pinned image
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:latest", "ghcr.io/easeit-cz/vornik-agent:previous"}, // latest may have moved
+		{"tag", "ab6521557efcecc05d6abced2b31a08ba48a403b1a64ae4eb97d919279c32e95", "ghcr.io/easeit-cz/vornik-agent:latest"},
+		{"tag", "ab6521557efc", "ghcr.io/easeit-cz/vornik-agent:previous"},
+		{"tag", "alpine", "ghcr.io/easeit-cz/vornik-agent:latest"}, // would make any image the agent
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:latest", "alpine"},
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:previous", "ghcr.io/easeit-cz/vornik-agent:latest"}, // back to an old agent
+		{"tag", "ghcr.io/easeit-cz/vornik-agent@sha256:ab", "ghcr.io/easeit-cz/vornik-agent:previous"},
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:latest", "ghcr.io/easeit-cz/vornik-agent:other"},
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:latest", "localhost/vornik-agent:latest"},
+		{"tag", "ghcr.io/easeit-cz/vornik-agent:latest"},
+		{"tag", "--force", "ghcr.io/easeit-cz/vornik-agent:latest", "ghcr.io/easeit-cz/vornik-agent:previous"},
 		{"pull", "docker.io/x/vornik-agent:latest"},
 		// review-20261012-a61a F2: the right repository name on a registry
 		// the daemon does not pull from is new reach, so it is refused.
@@ -284,7 +298,7 @@ func TestGitWorkspace_HTTPAuthHeaderTravelsInEnvNotArgv(t *testing.T) {
 		}
 	}
 	env := strings.Join(c.Env(), "\n")
-	if !strings.Contains(env, "GIT_CONFIG_VALUE_0=Authorization: Basic s3cret") || !strings.Contains(env, "GIT_TERMINAL_PROMPT=0") {
+	if !strings.Contains(env, "GIT_CONFIG_VALUE_3=Authorization: Basic s3cret") || !strings.Contains(env, "GIT_TERMINAL_PROMPT=0") {
 		t.Fatalf("env missing the header: %s", env)
 	}
 	st := must(t, "status")(GitWorkspace(ctx, root, "status"))

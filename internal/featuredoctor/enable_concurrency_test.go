@@ -78,7 +78,7 @@ func TestApplyEnable_SerializesConcurrentApplies(t *testing.T) {
 		}
 	}
 	deps := Deps{Config: stubConfig{vals: map[string]any{"instinct.a": false, "instinct.b": false}}}
-	reloader := &fakeReloader{}
+	reloader := &fakeReloader{live: deps.Config.(stubConfig)}
 
 	var wg sync.WaitGroup
 	wg.Add(2)

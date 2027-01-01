@@ -153,6 +153,11 @@ const (
 	// started when that job completed (agent-administered design part 24
 	// §24.3 B2, GitHub #920).
 	TaskCreationSourceHandover TaskCreationSource = "HANDOVER"
+	// TaskCreationSourcePreview marks the one run of a workflow that is still
+	// waiting for approval (agent-administered design part 09, correction
+	// 2026-12-25, GitHub #992). It exists only in the preview's own temporary
+	// database, and only a preview executor runs it.
+	TaskCreationSourcePreview TaskCreationSource = "PREVIEW"
 )
 
 // DelegationMode specifies how a parent task waits for child tasks.
@@ -267,6 +272,22 @@ type Task struct {
 	// TaskGoalOrigin* constants (goal_origin.go). Empty is stored as NULL and
 	// read as unknown. Written only by Create; no update path touches it.
 	GoalOrigin string `json:"goal_origin,omitempty"`
+
+	// MissionID is the mission this task works for, at any depth (GitHub
+	// #1230). Create copies it from the parent; no update path touches it.
+	MissionID *string `json:"mission_id,omitempty"`
+	// MissionTurn is set by the mission's own turn when it creates a task:
+	// Create then also requires that the turn still holds the mission. It is
+	// not stored.
+	MissionTurn int64 `json:"-"`
+	// MissionOpenLimit is the project's own limit on the mission's open tasks,
+	// 0 for MissionMaxOpenTasks (GitHub #1262). It is not stored.
+	MissionOpenLimit int `json:"-"`
+	// OutsideSources and OutsideTexts are what the daemon itself gave the task
+	// from outside, such as an issue (GitHub #1260). A mission's task stores
+	// them in the transaction that creates it; they are not read back.
+	OutsideSources []MissionSource `json:"-"`
+	OutsideTexts   []OutsideText   `json:"-"`
 
 	// CreatedByActor is WHO caused this task to exist, as `<kind>:<id>` with
 	// kinds fixed at api_key / user / system / anonymous (internal/actor).
@@ -454,6 +475,12 @@ const (
 	// #641). Terminal: a re-run sees the same candidates. Decided by the
 	// executor's typed routeNoFitError.
 	TaskFailureClassRouteNoFit = "ROUTE_NO_FIT"
+	// TaskFailureClassDependenciesMissing: a step was refused before its
+	// container started, because the project's declared dependencies are not
+	// installed on this host, or were installed for other images (dependency
+	// provisioning design §8.15, GitHub #1365). Not terminal: an install makes
+	// the same task succeed.
+	TaskFailureClassDependenciesMissing = "DEPENDENCIES_MISSING"
 	// TaskFailureClassCrossProjectCallFailed: a call_project caller whose
 	// call was rejected, failed or timed out, with no on_fail on the call
 	// step; or whose call could not be read on resume (GitHub #664). The
@@ -698,6 +725,12 @@ type TaskMessageFilter struct {
 	// model, an agent or an export; operator views leave it unset.
 	WithholdRestricted bool
 }
+
+// EndedTaskStatusesSQL is the one list of the statuses in which a task's work
+// has ended, for a SQL IN (...). COMPLETED is in it: a follow-up may still
+// come, but nothing runs. A sweep with its own copy left CLOSED out and kept
+// closed tasks forever (GitHub #1287).
+const EndedTaskStatusesSQL = `'COMPLETED','FAILED','CANCELLED','CLOSED'`
 
 // TaskStatusHoldsNoLease reports whether a row in status s must hold no
 // lease: CANCELLED and CLOSED. Both drivers clear the four lease columns on
@@ -1219,7 +1252,7 @@ type SecretRedactionEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// TaskCredential is an operator-facing access credential (e.g. a PageDrop
+// TaskCredential is an operator-facing access credential (e.g. a page's
 // viewing password) captured deterministically — no LLM — from a trusted
 // tool's structured output, so it can be surfaced code-formatted + copyable
 // in the completion notification and task detail instead of being redacted as
@@ -1239,13 +1272,14 @@ type TaskCredential struct {
 	// latest-execution surfacing filter).
 	ExecutionID string `json:"execution_id"`
 	// Tool is the trusted tool that minted the value (provenance), e.g.
-	// "mcp__pagedrop__pagedrop_publish".
+	// "mcp__pages__pages_publish".
 	Tool string `json:"tool"`
 	// Label is the operator-facing name ("viewing password").
 	Label string `json:"label"`
-	// Value is the credential. Stored plaintext, consistent with the
-	// tool_audit row that already holds it post-exemption (no new at-rest
-	// exposure). Never a strong-pattern secret — those are refused at capture.
+	// Value is the credential. The executor's store seals it before it is
+	// written and opens it on read (SealedTaskCredentials); doctor counts rows
+	// that are not sealed. Never a strong-pattern secret: those are refused at
+	// capture.
 	Value string `json:"value"`
 	// ArtifactURL is the resource the credential unlocks, when the mapping's
 	// artifact_field resolved. Empty otherwise.
@@ -1679,6 +1713,18 @@ func (k *APIKey) RotatedCopy(id, keyHash, keyPrefix, createdBy string, now time.
 // reject the prefix to close the confused-deputy hole (FIX 3).
 const TaskKeyNamePrefix = "agent:task_"
 
+// PreviewTaskIDPrefix marks the task of a workflow preview (GitHub #992), so its
+// agent key is recognised by name alone. Every other task ID starts with
+// "task_".
+const PreviewTaskIDPrefix = "preview_"
+
+// PreviewTaskOfKeyName returns the preview's task ID when name is the key of a
+// preview's agent container.
+func PreviewTaskOfKeyName(name string) (string, bool) {
+	id, ok := TaskIDFromKeyName(name)
+	return id, ok && strings.HasPrefix(id, PreviewTaskIDPrefix)
+}
+
 // TaskIDFromKeyName returns the task ID bound to a task-scoped API
 // key name, and true when name carries the reserved
 // TaskKeyNamePrefix. Returns ("", false) for any other name. A
@@ -1753,6 +1799,18 @@ const (
 	// e.g. "trading-rth" rejected the tick because market is
 	// closed or insufficient time remains for a workflow.
 	AutonomyOutcomePreCheckSkipped = "PRECHECK_SKIPPED"
+	// AutonomyOutcomeDependencyDown: the pre-check refused the tick because
+	// a service the work needs did not answer, inside the window where the
+	// work would have run. Split from PRECHECK_SKIPPED because an outage
+	// looked the same as a normal off-hours skip (GitHub #1166).
+	AutonomyOutcomeDependencyDown = "DEPENDENCY_DOWN"
+	// AutonomyOutcomeDependencyDownAlerted is a DEPENDENCY_DOWN tick on
+	// which the operator was told. It opens an outage.
+	AutonomyOutcomeDependencyDownAlerted = "DEPENDENCY_DOWN_ALERTED"
+	// AutonomyOutcomeDependencyRecovered: the operator was told that the
+	// outage is over. It closes the outage, and is written in addition to
+	// the tick's own row.
+	AutonomyOutcomeDependencyRecovered = "DEPENDENCY_RECOVERED"
 	// AutonomyOutcomeAborted is benign teardown — the eval's LLM call
 	// was cancelled because the autonomy loop was torn down mid-eval
 	// (config reload / loop restart / daemon shutdown). NOT an error:
@@ -2103,6 +2161,16 @@ type TaskLLMUsage struct {
 	// row recorded before the column.
 	Recipient string `json:"recipient,omitempty"`
 
+	// How CostUSD was found (GitHub #1240, migration 288). CostUSD is what
+	// spend and budgets count: ProviderCostUSD where the provider sent a cost,
+	// the calculated cost elsewhere. ComputedCostUSD is tokens × price for the
+	// whole row; nil on a row from before the column. ProviderCostUSD is nil
+	// when the provider sent none, which is not 0. CostSource is one of the
+	// CostSource* values, or "" on a row from before it and on a cache hit.
+	ComputedCostUSD *float64 `json:"computed_cost_usd,omitempty"`
+	ProviderCostUSD *float64 `json:"provider_cost_usd,omitempty"`
+	CostSource      string   `json:"cost_source,omitempty"`
+
 	// APIKeyID is the api_keys.id attributed to this usage row, when known.
 	// For task-bound sources (workflow_step, judge, post_mortem) it's copied
 	// from the recording task's CreatedByAPIKeyID; for the task-less
@@ -2114,10 +2182,24 @@ type TaskLLMUsage struct {
 	APIKeyID *string `json:"api_key_id,omitempty"`
 }
 
+// TaskLLMUsage.CostSource values (ledger-completeness design, amendment
+// 2026-12-23).
+const (
+	// CostSourceProvider: every call that returned carried the provider's cost.
+	CostSourceProvider = "provider"
+	// CostSourceComputed: at least one call was priced from pricing.yaml.
+	CostSourceComputed = "computed"
+	// CostSourceNotional: as computed, for a self-hosted model nobody bills for.
+	CostSourceNotional = "notional"
+)
+
 // TaskLLMUsage.Source values.
 const (
 	TaskLLMUsageSourceWorkflowStep = "workflow_step"
-	TaskLLMUsageSourceDispatcher   = "dispatcher"
+	// TaskLLMUsageSourceWorkflowPreview is a model call of a workflow preview
+	// (GitHub #992). The row names the project and the model, no task.
+	TaskLLMUsageSourceWorkflowPreview = "workflow_preview"
+	TaskLLMUsageSourceDispatcher      = "dispatcher"
 	// TaskLLMUsageSourceExternalAPI — calls made by third-party
 	// clients to the OpenAI- and Ollama-compatible proxy
 	// surfaces (/v1/chat/completions, /api/chat, /api/generate).
@@ -2138,6 +2220,9 @@ const (
 	// model with a judge attached should see its own
 	// effective-cost figure unaffected by the judge's spend).
 	TaskLLMUsageSourceJudge = "judge"
+	// TaskLLMUsageSourceWriteJudge — one row per held write that mode judge
+	// put to its model (GitHub #1288).
+	TaskLLMUsageSourceWriteJudge = "write_judge"
 	// TaskLLMUsageSourceConfigAssist — the configuration assistant's
 	// model calls (assistant loop + its judge), attributed to the project
 	// the request was about (2026-09-13 design §10: an operator-invoked
@@ -2909,6 +2994,8 @@ type TaskFilter struct {
 	// task's creation_source.
 	TaskType       *string
 	CreationSource *TaskCreationSource
+	// MissionID matches the tasks of one mission, at any depth (GitHub #1230).
+	MissionID *string
 	// UpdatedSince is the lower bound on tasks.updated_at. Nil = no bound.
 	//
 	// Added 2026-08-14 for the dashboard's "N failed in last 24h" card, which
@@ -2918,8 +3005,19 @@ type TaskFilter struct {
 	// it was counting was 32 rows down and months old. A card must be able to
 	// hand the operator the same set it counted.
 	UpdatedSince *time.Time
-	PageSize     int
-	Offset       int
+	// DueBy selects tasks whose expected_by is at or before this time; a task
+	// without one never matches. The list is then ordered by expected_by,
+	// longest overdue first, so a page limit cannot hide a due task behind
+	// waiting ones (GitHub #1248: the external-wait monitor). Nil = no bound,
+	// and the list keeps its newest-created-first order.
+	DueBy *time.Time
+	// HasMessageKind selects tasks with at least one task_messages row of
+	// this kind (GitHub #1248: the closure-grace sweep, whose page of old
+	// COMPLETED tasks hid the ones that propose to close). Nil = no
+	// constraint.
+	HasMessageKind *string
+	PageSize       int
+	Offset         int
 }
 
 // ExecutionFilter defines filtering options for execution queries.
@@ -2986,6 +3084,12 @@ type RoleQuality struct {
 // repository methods (not a DB CHECK constraint — future status
 // additions don't need a migration).
 type WorkflowProposalStatus string
+
+// Closable reports whether a proposal can still be rejected: it waits for a
+// decision, or it is approved and was never applied (GitHub #1538).
+func (s WorkflowProposalStatus) Closable() bool {
+	return s == WorkflowProposalStatusPending || s == WorkflowProposalStatusApproved
+}
 
 const (
 	WorkflowProposalStatusPending    WorkflowProposalStatus = "pending"
@@ -3058,10 +3162,14 @@ type WorkflowProposal struct {
 	Status     WorkflowProposalStatus `json:"status"`
 	// Kind is the structural-edit class (migration 83). Defaults to
 	// WorkflowProposalKindUnspecified for untagged / pre-column rows.
-	Kind           WorkflowProposalKind `json:"kind"`
-	ProposalYAML   string               `json:"proposal_yaml"`
-	Motivation     string               `json:"motivation"`
-	EvidenceRunIDs []string             `json:"evidence_run_ids"`
+	Kind         WorkflowProposalKind `json:"kind"`
+	ProposalYAML string               `json:"proposal_yaml"`
+	// BaseHash is registry.Workflow.Hash of the workflow the proposal was
+	// written against (migration 302). The apply refuses when the deployed
+	// workflow has another one, or when it is empty (GitHub #1538).
+	BaseHash       string   `json:"base_hash,omitempty"`
+	Motivation     string   `json:"motivation"`
+	EvidenceRunIDs []string `json:"evidence_run_ids"`
 	// InstinctIDs lists the instinct-layer priors that supported this
 	// proposal (migration 92). Before it existed only the priors'
 	// action TEXT survived (folded into Motivation) — the 2026-06-07

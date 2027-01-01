@@ -50,7 +50,7 @@ func TestSwarmDelete_OrphanSucceeds(t *testing.T) {
 	server.SwarmDelete(rec, req, "orphan-swarm")
 
 	require.Equal(t, http.StatusSeeOther, rec.Code, "expected redirect on success")
-	assert.Contains(t, rec.Header().Get("Location"), "/ui/swarms?deleted=orphan-swarm")
+	assert.Contains(t, rec.Header().Get("Location"), "/ui/swarms?notice=swarm-deleted")
 	assert.NoFileExists(t, swarmPath, "swarm file must be removed from disk")
 	// The registry reload counter advances exactly once.
 	assert.Equal(t, 1, reloader.calls)

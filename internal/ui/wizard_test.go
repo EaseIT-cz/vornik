@@ -162,7 +162,7 @@ func TestWizardGenerate_HappyPath(t *testing.T) {
 	server, reloader := wizardServer(t, root, llm)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	server.WizardGenerate(rec, req, "wizdemo")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
@@ -207,7 +207,7 @@ func TestWizardGenerate_RefusesWithoutBrief(t *testing.T) {
 	server, _ := wizardServer(t, root, llm)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	server.WizardGenerate(rec, req, "wizdemo")
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -231,7 +231,7 @@ func TestWizardGenerate_GatedByAutonomy(t *testing.T) {
 	server, _ := wizardServer(t, root, llm)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	server.WizardGenerate(rec, req, "wizdemo")
 	assert.Equal(t, http.StatusForbidden, rec.Code)
@@ -251,7 +251,7 @@ func TestWizardGenerate_InvalidSwarmJSON(t *testing.T) {
 	server, reloader := wizardServer(t, root, llm)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	server.WizardGenerate(rec, req, "wizdemo")
 	assert.Equal(t, http.StatusBadGateway, rec.Code)
@@ -285,7 +285,7 @@ func TestWizardGenerate_UnknownProject(t *testing.T) {
 	server, _ := wizardServer(t, root, llm)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/projects/no-such/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/no-such/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	server.WizardGenerate(rec, req, "no-such")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -355,7 +355,7 @@ func TestWizardGenerate_FormValueOverridesIDs(t *testing.T) {
 	form := url.Values{}
 	form.Set("swarmId", swarmID)
 	form.Set("workflowId", wfID)
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(form.Encode()))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(form.Encode())))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	rec := httptest.NewRecorder()
@@ -379,7 +379,7 @@ func TestWizardGenerate_RejectsUnsafeArtifactIDs(t *testing.T) {
 	form := url.Values{}
 	form.Set("swarmId", "../projects/pwned")
 	form.Set("workflowId", "safe-wf")
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(form.Encode()))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(form.Encode())))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	rec := httptest.NewRecorder()
@@ -410,7 +410,7 @@ roles:
 	}}
 	server, _ := wizardServer(t, root, llm)
 
-	req := httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader(""))
+	req := withAuthOff(httptest.NewRequest(http.MethodPost, "/projects/wizdemo/wizard", strings.NewReader("")))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	rec := httptest.NewRecorder()

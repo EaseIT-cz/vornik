@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -104,7 +105,7 @@ func (s *Server) AdminBlackBoxOverrides(w http.ResponseWriter, r *http.Request) 
 		PrefilledProject:  strings.TrimSpace(q.Get("project")),
 		PrefilledWorkflow: strings.TrimSpace(q.Get("workflow")),
 		PrefilledClass:    strings.TrimSpace(q.Get("class")),
-		ActionError:       strings.TrimSpace(q.Get("action_error")),
+		ActionError:       s.signedNoticeKind(r, "action_error"),
 		ClassOptions:      classOptions(),
 	}
 	if !data.Available {
@@ -157,12 +158,12 @@ func (s *Server) AdminBlackBoxOverrideSave(w http.ResponseWriter, r *http.Reques
 	workflow := strings.TrimSpace(r.FormValue("workflow"))
 	class := strings.TrimSpace(r.FormValue("class"))
 	if project == "" || workflow == "" || class == "" {
-		redirectOverrides(w, r, "project, workflow, and class are all required",
+		s.redirectOverrides(w, r, "project, workflow, and class are all required",
 			project, workflow, class)
 		return
 	}
 	if !isValidClass(class) {
-		redirectOverrides(w, r, "unknown trigger class: "+class, project, workflow, class)
+		s.redirectOverrides(w, r, "unknown trigger class: "+class, project, workflow, class)
 		return
 	}
 
@@ -176,12 +177,12 @@ func (s *Server) AdminBlackBoxOverrideSave(w http.ResponseWriter, r *http.Reques
 	if raw := strings.TrimSpace(r.FormValue("threshold_pct")); raw != "" {
 		v, perr := strconv.ParseFloat(raw, 64)
 		if perr != nil {
-			redirectOverrides(w, r, "threshold must be numeric (got "+raw+")",
+			s.redirectOverrides(w, r, "threshold must be numeric (got "+raw+")",
 				project, workflow, class)
 			return
 		}
 		if v <= 0 {
-			redirectOverrides(w, r, "threshold must be > 0",
+			s.redirectOverrides(w, r, "threshold must be > 0",
 				project, workflow, class)
 			return
 		}
@@ -193,7 +194,7 @@ func (s *Server) AdminBlackBoxOverrideSave(w http.ResponseWriter, r *http.Reques
 	if raw := strings.TrimSpace(r.FormValue("mute_hours")); raw != "" && !clearMute {
 		h, perr := strconv.Atoi(raw)
 		if perr != nil || h <= 0 {
-			redirectOverrides(w, r, "mute_hours must be a positive integer",
+			s.redirectOverrides(w, r, "mute_hours must be a positive integer",
 				project, workflow, class)
 			return
 		}
@@ -201,7 +202,7 @@ func (s *Server) AdminBlackBoxOverrideSave(w http.ResponseWriter, r *http.Reques
 		o.MutedUntil = &until
 	}
 	if o.ThresholdOverride == nil && o.MutedUntil == nil && !clearMute {
-		redirectOverrides(w, r, "nothing to save: set a threshold, a mute window, or clear_mute",
+		s.redirectOverrides(w, r, "nothing to save: set a threshold, a mute window, or clear_mute",
 			project, workflow, class)
 		return
 	}
@@ -212,7 +213,7 @@ func (s *Server) AdminBlackBoxOverrideSave(w http.ResponseWriter, r *http.Reques
 		s.logger.Warn().Err(err).
 			Str("project", project).Str("workflow", workflow).Str("class", class).
 			Msg("override save failed")
-		redirectOverrides(w, r, err.Error(), project, workflow, class)
+		s.redirectOverrides(w, r, err.Error(), project, workflow, class)
 		return
 	}
 	if s.adminAuditRepo != nil {
@@ -250,7 +251,7 @@ func (s *Server) AdminBlackBoxOverrideDelete(w http.ResponseWriter, r *http.Requ
 	workflow := strings.TrimSpace(r.FormValue("workflow"))
 	class := strings.TrimSpace(r.FormValue("class"))
 	if project == "" || workflow == "" || class == "" {
-		redirectOverrides(w, r, "project, workflow, and class are all required",
+		s.redirectOverrides(w, r, "project, workflow, and class are all required",
 			project, workflow, class)
 		return
 	}
@@ -259,7 +260,7 @@ func (s *Server) AdminBlackBoxOverrideDelete(w http.ResponseWriter, r *http.Requ
 	if err := s.healingOverrideRepo.Delete(ctx, project, workflow, persistence.HealingTriggerClass(class)); err != nil {
 		if !errors.Is(err, persistence.ErrNotFound) {
 			s.logger.Warn().Err(err).Msg("override delete failed")
-			redirectOverrides(w, r, err.Error(), project, workflow, class)
+			s.redirectOverrides(w, r, err.Error(), project, workflow, class)
 			return
 		}
 	}
@@ -280,21 +281,27 @@ func (s *Server) AdminBlackBoxOverrideDelete(w http.ResponseWriter, r *http.Requ
 // redirectOverrides sends the operator back to the list page with
 // the form values preserved and an action_error banner. Keeps the
 // form-error UX consistent across save + delete.
-func redirectOverrides(w http.ResponseWriter, r *http.Request, msg, project, workflow, class string) {
+func (s *Server) redirectOverrides(w http.ResponseWriter, r *http.Request, msg, project, workflow, class string) {
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
-	q := "/ui/admin/blackbox/overrides?action_error=" + strings.ReplaceAll(msg, " ", "+")
-	if project != "" {
-		q += "&project=" + project
+	// Form values travel as plain params (they only pre-fill fields);
+	// the banner is signed, so a link cannot plant its own text.
+	page := "/ui/admin/blackbox/overrides"
+	if project != "" || workflow != "" || class != "" {
+		vals := url.Values{}
+		if project != "" {
+			vals.Set("project", project)
+		}
+		if workflow != "" {
+			vals.Set("workflow", workflow)
+		}
+		if class != "" {
+			vals.Set("class", class)
+		}
+		page += "?" + vals.Encode()
 	}
-	if workflow != "" {
-		q += "&workflow=" + workflow
-	}
-	if class != "" {
-		q += "&class=" + class
-	}
-	http.Redirect(w, r, q, http.StatusSeeOther)
+	http.Redirect(w, r, s.signedNoticeURL(page, "action_error", msg), http.StatusSeeOther)
 }
 
 // isValidClass mirrors the persistence enum check without forcing

@@ -52,6 +52,14 @@ type ArtifactWiper interface {
 	DeleteProjectArtifacts(ctx context.Context, projectID string) (int, error)
 }
 
+// AttachmentWiper removes the project's files that lie outside the store's own
+// folder: the attachments under the project's email.attachment_store_dir. Only
+// the rows name them, so the sweeper calls it before it deletes the rows
+// (GitHub #1423). *artifacts.Store implements it.
+type AttachmentWiper interface {
+	DeleteAttachmentFiles(ctx context.Context, projectID string) (int, error)
+}
+
 // Config wires the sweeper. Registry + DataDeleter are required;
 // everything else is optional and degrades to "skip that step"
 // when nil.
@@ -63,6 +71,7 @@ type Config struct {
 	ArtifactWiper    ArtifactWiper // backend-aware blob deletion (preferred; works against both filesystem AND S3)
 	AuditRepo        persistence.AdminAuditRepository
 	Reload           ReloadFunc
+	ForgetChats      func(projectID string) // drops the project's web chats from memory; optional
 	TickInterval     time.Duration
 	Logger           zerolog.Logger
 	Clock            func() time.Time // injectable for tests; nil → time.Now
@@ -106,6 +115,10 @@ type Sweeper struct {
 	outSeq   uint64
 	outcomes map[string]DeleteOutcome
 	outCh    chan struct{}
+
+	// deletedAt is when this process deleted a project, until deleteLateRows
+	// has run for it. Only the sweep, which mu serialises, uses it.
+	deletedAt map[string]time.Time
 }
 
 // DeleteOutcome is the result of one attempt to delete a project: Err is nil
@@ -122,13 +135,17 @@ type DeleteOutcome struct {
 	// design section H, 2026-10-14). The project no longer exists for the
 	// operator; nothing retries the blobs.
 	Residue error
+	// Unused names the shared swarm and workflows the project used that no
+	// project uses any more, as "swarm <id>" / "workflow <id>". They were
+	// kept (GitHub #1156).
+	Unused []string
 }
 
 // recordOutcome stores projectID's outcome and wakes every waiter. It is
 // called once per attempted project, after deleteProject returns — so after
 // the DB wipe, the artifact and YAML removal, the reload and the audit row:
 // "deleted" is never reported for a partly-done sequence.
-func (s *Sweeper) recordOutcome(projectID string, err, residue error) {
+func (s *Sweeper) recordOutcome(projectID string, err, residue error, unused ...string) {
 	clock := s.cfg.Clock
 	if clock == nil {
 		clock = time.Now
@@ -139,7 +156,7 @@ func (s *Sweeper) recordOutcome(projectID string, err, residue error) {
 	s.outSeq++
 	o := DeleteOutcome{Seq: s.outSeq, At: clock(), Err: err}
 	if err == nil {
-		o.Residue = residue
+		o.Residue, o.Unused = residue, unused
 	}
 	s.outcomes[projectID] = o
 	close(s.outCh)
@@ -246,6 +263,52 @@ func (s *Sweeper) SweepNow(ctx context.Context) {
 	}
 }
 
+// lateRowsAfter is longer than an answer in a chat takes.
+const lateRowsAfter = 30 * time.Minute
+
+// deleteLateRows deletes the rows of a deleted project a second time. A chat
+// message that was being answered during the deletion stores its chat and its audit
+// row afterwards, and no retention sweep looks at a project that is not configured
+// (GitHub #1494). A project created again under the same name is left alone.
+//
+// see LLD § https://docs.vornik.io "R. The file must be the project's, and rows that come late"
+func (s *Sweeper) deleteLateRows(ctx context.Context, now time.Time) {
+	for id, at := range s.deletedAt {
+		if now.Sub(at) < lateRowsAfter {
+			continue
+		}
+		if s.cfg.DataDeleter == nil || s.cfg.Registry.GetProject(id) != nil || s.hasProjectFile(id) {
+			delete(s.deletedAt, id)
+			continue
+		}
+		stats, err := s.cfg.DataDeleter.DeleteProjectData(ctx, id, time.Time{})
+		if err != nil {
+			s.cfg.Logger.Error().Err(err).Str("project_id", id).
+				Msg("archive-sweeper: rows stored after this project's deletion could not be deleted; the next pass tries again")
+			continue
+		}
+		delete(s.deletedAt, id)
+		if s.cfg.ForgetChats != nil {
+			s.cfg.ForgetChats(id)
+		}
+		if stats.RowsDeleted > 0 {
+			s.audit(ctx, "project.late-rows-deleted", id, map[string]any{"rows_deleted": stats.RowsDeleted})
+		}
+	}
+}
+
+// hasProjectFile reports whether a file of that name exists, or cannot be ruled out.
+func (s *Sweeper) hasProjectFile(id string) bool {
+	if s.cfg.ConfigDir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.ConfigDir, "projects", id+".yaml")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	// Or in a file of another name, that is not loaded yet (GitHub #1594).
+	return registry.CheckProjectFile(s.cfg.ConfigDir, id) != nil
+}
+
 // sweepOnce runs one pass over the registry's archived
 // projects. Each due project is deleted; non-due ones are left
 // alone. Errors are logged + audited but don't stop the pass
@@ -278,6 +341,7 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	}()
 
 	now := s.cfg.Clock()
+	s.deleteLateRows(ctx, now)
 	archived := s.cfg.Registry.ListArchivedProjects()
 	if len(archived) == 0 {
 		return
@@ -288,17 +352,30 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 			continue
 		}
 		if !p.DeletionDue(now) {
+			if _, ok := p.ScheduledDeletion(); !ok && p.Lifecycle.ScheduledDeleteAt != "" {
+				s.cfg.Logger.Error().Str("project_id", p.ID).Str("scheduledDeleteAt", p.Lifecycle.ScheduledDeleteAt).
+					Msg("archive-sweeper: this archived project is never deleted, because the date in its file is not in the form 2027-01-31T00:00:00Z")
+			}
 			continue
 		}
 		due++
-		residue, err := s.deleteProject(ctx, p)
-		if err != nil {
+		unused, residue, err := s.deleteProject(ctx, p)
+		if held := Restricted(err); held != nil {
+			// It waits, each tick anew, for the lift or for a person (GitHub #1474).
+			s.cfg.Logger.Warn().Str("project_id", p.ID).Int("people", held.People).Int("records", held.Records).
+				Msg("archive-sweeper: this project is due for deletion, but records in it are under a restriction (GDPR Art 18): nothing is deleted until the restriction is lifted or an administrator confirms with delete-now")
+		} else if err != nil {
 			s.cfg.Logger.Error().Err(err).Str("project_id", p.ID).Msg("archive-sweeper: delete failed")
 			s.audit(ctx, "project.delete.failed", p.ID, map[string]any{
 				"error": err.Error(),
 			})
+		} else {
+			if s.deletedAt == nil {
+				s.deletedAt = map[string]time.Time{}
+			}
+			s.deletedAt[p.ID] = now
 		}
-		s.recordOutcome(p.ID, err, residue)
+		s.recordOutcome(p.ID, err, residue, unused...)
 	}
 	if due > 0 {
 		s.cfg.Logger.Info().Int("due", due).Msg("archive-sweeper: pass complete")
@@ -307,10 +384,16 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 
 // deleteProject executes the full wipe for one project:
 //
-//  1. DB rows via the ProjectDataDeleter.
-//  2. Artifact blobs under <ArtifactBasePath>/<projectID>/.
+//  0. Nothing, when the project's file is not its own (registry.CheckProjectFile), or
+//     when records are under a restriction and nobody confirmed
+//     (checkRestricted).
+//  1. The e-mail attachments in the project's own folder, which only the
+//     rows name; then the DB rows via the ProjectDataDeleter.
+//  2. Artifact blobs under <ArtifactBasePath>/<projectID>/, and the
+//     project's local folders.
 //  3. Project YAML + companion PROJECT.md under
-//     <ConfigDir>/projects/.
+//     <ConfigDir>/projects/, then the swarm and workflow files that
+//     belong to this project alone (removeDefinitions).
 //  4. Registry reload so the deleted project disappears from
 //     in-memory state.
 //  5. Audit row recording the scope of the wipe.
@@ -325,53 +408,45 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 // reload — answered as deleted_with_errors and audited as
 // project.delete.partial, never as project.delete.failed (archival design
 // section H, 2026-10-14).
-func (s *Sweeper) deleteProject(ctx context.Context, p *registry.Project) (residue, err error) {
+//
+// unused names the shared definitions no project uses any more.
+func (s *Sweeper) deleteProject(ctx context.Context, p *registry.Project) (unused []string, residue, err error) {
 	stats := persistence.ProjectDataStats{}
-	var artifactErr, reloadErr error
-	artifactBase := ""
+	var reloadErr error
 
+	if s.cfg.ConfigDir != "" {
+		if err := registry.CheckProjectFile(s.cfg.ConfigDir, p.ID); err != nil {
+			return nil, nil, err
+		}
+	}
+	held, confirmed, err := s.checkRestricted(ctx, p)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	attachments, attachmentErr := s.deleteAttachments(ctx, p.ID)
 	if s.cfg.DataDeleter != nil {
-		st, err := s.cfg.DataDeleter.DeleteProjectData(ctx, p.ID)
+		st, err := s.cfg.DataDeleter.DeleteProjectData(ctx, p.ID, confirmed)
 		if err != nil {
-			return nil, fmt.Errorf("db wipe: %w", err)
+			return nil, nil, fmt.Errorf("db wipe: %w", err)
 		}
 		stats = st
 	}
-
-	artifactsRemoved := false
-	artifactsCount := 0
-	switch {
-	case s.cfg.ArtifactWiper != nil:
-		// Preferred path: works against both filesystem and S3
-		// backends. Walks the backend's project-key prefix and
-		// deletes each blob.
-		n, err := s.cfg.ArtifactWiper.DeleteProjectArtifacts(ctx, p.ID)
-		if err != nil {
-			artifactErr = &ResidueError{Step: ResidueArtifacts, Err: fmt.Errorf("artifact wipe: %w", err)}
-		}
-		artifactsCount = n
-		artifactsRemoved = n > 0
-	case s.cfg.ArtifactBasePath != "":
-		// Legacy direct-disk fallback. Used by deployments that
-		// wire the sweeper without going through artifacts.Store
-		// (mostly test fixtures these days). Local filesystem
-		// only; S3 deployments need ArtifactWiper.
-		artifactBase = s.cfg.ArtifactBasePath
-		artDir := filepath.Join(s.cfg.ArtifactBasePath, p.ID)
-		if err := safeRemoveAll(artDir, s.cfg.ArtifactBasePath); err != nil {
-			artifactErr = &ResidueError{Step: ResidueArtifacts, Err: fmt.Errorf("artifact wipe: %w", err)}
-		} else {
-			artifactsRemoved = true
-		}
+	if s.cfg.ForgetChats != nil {
+		s.cfg.ForgetChats(p.ID)
 	}
+
+	artifactBase, artifactsRemoved, artifactsCount, artifactErr := s.wipeArtifacts(ctx, p.ID, attachments, attachmentErr)
 
 	yamlRemoved, mdRemoved, err := s.removeProjectFiles(p.ID)
 	if err != nil {
 		if artifactErr != nil {
-			return nil, fmt.Errorf("yaml remove: %w (db_rows=%d; also %v)", err, stats.RowsDeleted, artifactErr)
+			return nil, nil, fmt.Errorf("yaml remove: %w (db_rows=%d; also %v)", err, stats.RowsDeleted, artifactErr)
 		}
-		return nil, fmt.Errorf("yaml remove: %w (db_rows=%d artifact_dir_removed=%v)", err, stats.RowsDeleted, artifactsRemoved)
+		return nil, nil, fmt.Errorf("yaml remove: %w (db_rows=%d artifact_dir_removed=%v)", err, stats.RowsDeleted, artifactsRemoved)
 	}
+
+	defs := s.removeDefinitions(p)
 
 	if s.cfg.Reload != nil {
 		if err := s.cfg.Reload(ctx); err != nil {
@@ -391,7 +466,7 @@ func (s *Sweeper) deleteProject(ctx context.Context, p *registry.Project) (resid
 				"vectors derived from the deleted content remain")
 	}
 
-	s.audit(ctx, "project.deleted", p.ID, map[string]any{
+	extras := map[string]any{
 		"tables_cleared":                stats.TablesCleared,
 		"rows_deleted":                  stats.RowsDeleted,
 		"cache_eviction_ran":            stats.CacheEvictionRan,
@@ -401,14 +476,103 @@ func (s *Sweeper) deleteProject(ctx context.Context, p *registry.Project) (resid
 		"artifacts_count":               artifactsCount,
 		"yaml_removed":                  yamlRemoved,
 		"projectmd_removed":             mdRemoved,
+		"definitions_removed":           defs.removed,
+		"definitions_not_removed":       defs.failed,
+		"definitions_unused":            defs.unused,
 		"scheduled_delete_at":           yamlScheduledDeleteAtOf(p),
-	})
+	}
+	if held.Records > 0 {
+		extras["restricted_people"], extras["restricted_records"] = held.People, held.Records
+		extras["restricted_confirmed_by"] = p.Lifecycle.RestrictedDeletionConfirmedBy
+	}
+	s.audit(ctx, "project.deleted", p.ID, extras)
 
 	residue = errors.Join(artifactErr, reloadErr)
 	if residue != nil {
 		s.recordResidue(ctx, p.ID, artifactBase, artifactsCount, artifactErr, reloadErr)
 	}
-	return residue, nil
+	return defs.unused, residue, nil
+}
+
+// wipeArtifacts deletes the project's stored files. attachments and attachmentErr
+// are what deleteAttachments did before; the count and the error include them.
+// base is set when the files were removed from a folder without the store.
+func (s *Sweeper) wipeArtifacts(ctx context.Context, projectID string, attachments int, attachmentErr error) (base string, removed bool, count int, err error) {
+	switch {
+	case s.cfg.ArtifactWiper != nil:
+		// Preferred path: works against both filesystem and S3
+		// backends. Walks the backend's project-key prefix and
+		// deletes each blob.
+		n, wipeErr := s.cfg.ArtifactWiper.DeleteProjectArtifacts(ctx, projectID)
+		if wipeErr != nil {
+			err = &ResidueError{Step: ResidueArtifacts, Err: fmt.Errorf("artifact wipe: %w", wipeErr)}
+		}
+		err = errors.Join(attachmentErr, err)
+		count = attachments + n
+		removed = count > 0
+	case s.cfg.ArtifactBasePath != "":
+		// Legacy direct-disk fallback. Used by deployments that
+		// wire the sweeper without going through artifacts.Store
+		// (mostly test fixtures these days). Local filesystem
+		// only; S3 deployments need ArtifactWiper.
+		base = s.cfg.ArtifactBasePath
+		artDir := filepath.Join(s.cfg.ArtifactBasePath, projectID)
+		if wipeErr := safeRemoveAll(artDir, s.cfg.ArtifactBasePath); wipeErr != nil {
+			err = &ResidueError{Step: ResidueArtifacts, Err: fmt.Errorf("artifact wipe: %w", wipeErr)}
+		} else {
+			removed = true
+		}
+	}
+	return base, removed, count, err
+}
+
+// deleteAttachments removes the project's files that only its rows name. A
+// failure is residue: the project goes all the same (section L).
+func (s *Sweeper) deleteAttachments(ctx context.Context, projectID string) (int, error) {
+	w, ok := s.cfg.ArtifactWiper.(AttachmentWiper)
+	if !ok {
+		return 0, nil
+	}
+	n, err := w.DeleteAttachmentFiles(ctx, projectID)
+	if err != nil {
+		return n, &ResidueError{Step: ResidueArtifacts, Err: fmt.Errorf("e-mail attachments: %w", err)}
+	}
+	return n, nil
+}
+
+// definitionsResult is what removeDefinitions did, each entry as
+// "swarm <id>" or "workflow <id>".
+type definitionsResult struct{ removed, failed, unused []string }
+
+// removeDefinitions unlinks the swarm and workflow files that belong to the
+// deleted project alone, and names the shared ones no project uses any more
+// (GitHub #1156; archival design section K). It runs after the project file is
+// gone, so a crash in between leaves a file nothing names, never a project
+// whose swarm is missing. A file that cannot be unlinked is logged and
+// audited; it grants nothing without its project.
+func (s *Sweeper) removeDefinitions(p *registry.Project) definitionsResult {
+	res := definitionsResult{removed: []string{}, failed: []string{}, unused: []string{}}
+	if s.cfg.ConfigDir == "" || s.cfg.Registry == nil {
+		return res
+	}
+	owned, unused := s.cfg.Registry.DefinitionsLeftBy(p)
+	for _, d := range owned {
+		err := fmt.Errorf("refusing to delete a definition with path-separator in id %q", d.ID)
+		if !strings.ContainsAny(d.ID, `/\`) {
+			err = safeRemove(filepath.Join(s.cfg.ConfigDir, d.Path()), s.cfg.ConfigDir)
+		}
+		if err != nil {
+			res.failed = append(res.failed, d.String())
+			s.cfg.Logger.Error().Err(err).Str("project_id", p.ID).Str("definition", d.String()).
+				Msg("archive-sweeper: project deleted but its own definition file remains; delete it by hand")
+			continue
+		}
+		res.removed = append(res.removed, d.String())
+	}
+	for _, d := range unused {
+		res.unused = append(res.unused, d.String())
+	}
+	return res
 }
 
 // ResidueStep names a deletion step left undone after the project was

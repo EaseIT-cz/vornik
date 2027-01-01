@@ -106,12 +106,15 @@ func TestInbox_NeedsInputRow_ShowsQuestionAndExpectation(t *testing.T) {
 		"Which environment should I deploy to?", // the ask itself
 		"Deploying the reporting stack",         // task-for-human context
 		"today 18:00",                           // when the answer is expected
-		"deploy to staging only",                // what happens without one
 		"Production", "Staging",                 // the decision buttons still render
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("needs-input row must render %q", want)
 		}
+	}
+	// GitHub #1409: nothing answers for the person, so nothing may say so.
+	if strings.Contains(body, "deploy to staging only") || strings.Contains(body, "If you don") {
+		t.Error("the row promises an answer that nobody gives")
 	}
 }
 

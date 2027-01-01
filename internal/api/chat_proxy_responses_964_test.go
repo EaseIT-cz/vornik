@@ -21,7 +21,7 @@ func postResponses(ctx context.Context, t *testing.T, s *Server, body string) *h
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
-	s.OpenAIResponses(rr, req)
+	s.OpenAIResponses(rr, asModelCaller(req))
 	return rr
 }
 
@@ -46,7 +46,7 @@ func TestResponses964_TheRequestTranslatesToAChatRequest(t *testing.T) {
 	    {"type":"function_call_output","call_id":"call_2","output":[{"type":"input_text","text":"b"}]},
 	    {"role":"user","content":"thanks"}
 	  ]}`
-	req, err := responsesChatRequest([]byte(body))
+	req, _, err := responsesChatRequest([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestResponses964_TheRequestTranslatesToAChatRequest(t *testing.T) {
 }
 
 func TestResponses964_AStringInputIsOneUserMessage(t *testing.T) {
-	req, err := responsesChatRequest([]byte(`{"input":"hello"}`))
+	req, _, err := responsesChatRequest([]byte(`{"input":"hello"}`))
 	if err != nil || len(req.Messages) != 1 || req.Messages[0].Role != "user" || req.Messages[0].Content != "hello" {
 		t.Errorf("req %+v err %v", req, err)
 	}
@@ -122,7 +122,14 @@ func TestResponses964_TheBufferedReplyIsAResponse(t *testing.T) {
 			CallID                                  string `json:"call_id"`
 			Content                                 []struct{ Type, Text string }
 		}
-		Usage map[string]int
+		Usage struct {
+			InputTokens        int `json:"input_tokens"`
+			OutputTokens       int `json:"output_tokens"`
+			TotalTokens        int `json:"total_tokens"`
+			InputTokensDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+		}
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &r); err != nil {
 		t.Fatal(err)
@@ -135,8 +142,8 @@ func TestResponses964_TheBufferedReplyIsAResponse(t *testing.T) {
 		r.Output[1].Name != "shell" || r.Output[1].Arguments != `{"cmd":["ls"]}` {
 		t.Errorf("output %+v", r.Output)
 	}
-	if r.Usage["input_tokens"] != 7 || r.Usage["output_tokens"] != 3 || r.Usage["total_tokens"] != 10 {
-		t.Errorf("usage %v", r.Usage)
+	if r.Usage.InputTokens != 7 || r.Usage.OutputTokens != 3 || r.Usage.TotalTokens != 10 {
+		t.Errorf("usage %+v", r.Usage)
 	}
 }
 
@@ -256,7 +263,7 @@ func TestResponses964_ADisconnectWritesNoFailedEvent(t *testing.T) {
 // daemon was refused UNSUPPORTED_TOOL for its default "namespace" tool
 // multi_agent_v1 and its hosted web_search tool, so it could not run at all).
 // A tool Vornik cannot serve is dropped, never a reason to refuse the
-// request; the function tools are kept. The tools below are the shapes the
+// request; the function tools are kept, a namespace's too since #1350. The tools below are the shapes the
 // captured Codex request carried.
 func TestResponses964_CodexsDefaultToolsAreServedOrDropped(t *testing.T) {
 	body := `{"model":"m","stream":true,"input":"hi","tools":[
@@ -264,14 +271,14 @@ func TestResponses964_CodexsDefaultToolsAreServedOrDropped(t *testing.T) {
 	  {"type":"namespace","name":"multi_agent_v1","description":"sub-agents","tools":[
 	    {"type":"function","name":"spawn_agent","description":"x","parameters":{"type":"object"},"strict":false}]},
 	  {"type":"web_search","external_web_access":true}]}`
-	req, err := responsesChatRequest([]byte(body))
+	req, tools, err := responsesChatRequest([]byte(body))
 	if err != nil {
 		t.Fatalf("Codex's default tools were refused: %v", err)
 	}
-	if len(req.Tools) != 1 || req.Tools[0].Function.Name != "exec_command" {
-		t.Errorf("tools %+v, want only exec_command", req.Tools)
+	if len(req.Tools) != 2 || req.Tools[0].Function.Name != "exec_command" || req.Tools[1].Function.Name != "multi_agent_v1__spawn_agent" {
+		t.Errorf("tools %+v, want exec_command and multi_agent_v1__spawn_agent", req.Tools)
 	}
-	if got := droppedToolTypes([]byte(body), responsesServesTool); strings.Join(got, ",") != "namespace,web_search" {
-		t.Errorf("dropped %v", got)
+	if strings.Join(tools.dropped, ",") != "web_search" {
+		t.Errorf("dropped %v", tools.dropped)
 	}
 }

@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -124,9 +123,9 @@ func (s *Server) operatorAccountsData(ctx context.Context, r *http.Request) Oper
 	data := OperatorAccountsData{
 		adminCommonData:    adminCommonData{Title: "Accounts", CurrentPage: "operator", IsAdmin: true},
 		Available:          s.accounts != nil,
-		Notice:             r.URL.Query().Get("notice"),
+		Notice:             s.signedNotice(r),
 		SlackLinkCommands:  s.slackLinkCommands,
-		LinkCodeTTLMinutes: int(authz.LinkCodeTTL / time.Minute),
+		LinkCodeTTLMinutes: int(s.accounts.LinkCodeTTL() / time.Minute),
 	}
 	if !data.Available {
 		return data
@@ -206,8 +205,8 @@ func (s *Server) operatorAccountsRouter(w http.ResponseWriter, r *http.Request) 
 	s.operatorAccountAction(w, r, id, action)
 }
 
-func accountsRedirect(w http.ResponseWriter, r *http.Request, notice string) {
-	http.Redirect(w, r, "/ui/operator/accounts?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+func (s *Server) goToAccounts(w http.ResponseWriter, r *http.Request, notice string) {
+	s.redirectNotice(w, r, "/ui/operator/accounts", notice)
 }
 
 // operatorPostPreamble enforces method + wiring + capability for a
@@ -241,15 +240,15 @@ func (s *Server) operatorAccountCreate(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	req := authz.CreateRequest{DisplayName: r.FormValue("display_name"), Role: r.FormValue("role"), Projects: r.Form["projects"]}
 	if req.Role == "user" && len(req.Projects) == 0 {
-		accountsRedirect(w, r, "pick at least one project, or grant the admin role")
+		s.goToAccounts(w, r, "pick at least one project, or grant the admin role")
 		return
 	}
 	u, err := s.accounts.Create(ctx, req, actor)
 	if u == nil && err != nil {
-		accountsRedirect(w, r, "create failed: "+err.Error())
+		s.goToAccounts(w, r, "create failed: "+err.Error())
 		return
 	}
-	accountsRedirect(w, r, accountOutcome("account created", err))
+	s.goToAccounts(w, r, accountOutcome("account created", err))
 }
 
 func (s *Server) operatorAccountAction(w http.ResponseWriter, r *http.Request, id, action string) {
@@ -266,7 +265,7 @@ func (s *Server) operatorAccountAction(w http.ResponseWriter, r *http.Request, i
 		role := r.FormValue("role")
 		projects := r.Form["projects"]
 		if role == "user" && len(projects) == 0 {
-			accountsRedirect(w, r, "pick at least one project, or grant the admin role")
+			s.goToAccounts(w, r, "pick at least one project, or grant the admin role")
 			return
 		}
 		err = s.accounts.Grant(ctx, id, role, projects, actor)
@@ -303,10 +302,10 @@ func (s *Server) operatorAccountAction(w http.ResponseWriter, r *http.Request, i
 	}
 	if err != nil && !strings.Contains(err.Error(), "AUDIT WRITE FAILED") {
 		s.logger.Warn().Err(err).Str("user_id", id).Str("action", action).Msg("operator accounts: action failed")
-		accountsRedirect(w, r, accountFailure(action, err))
+		s.goToAccounts(w, r, accountFailure(action, err))
 		return
 	}
-	accountsRedirect(w, r, accountOutcome(done, err))
+	s.goToAccounts(w, r, accountOutcome(done, err))
 }
 
 func accountOutcome(done string, auditErr error) string {

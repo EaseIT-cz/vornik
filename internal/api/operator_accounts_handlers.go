@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -35,21 +34,12 @@ func WithAccountsService(acc *authz.Accounts) ServerOption {
 // refused with the same named 403 on every operator route.
 
 // operatorActor names the caller for the audit row: a stable id, never a
-// bearer secret. A session caller is "session:<user id>"; a key caller is
-// the key's id (or fingerprint for a legacy static key).
+// bearer secret (RequestPrincipal). A session was "session:<user id>" until
+// 2026-12-26 (#1463).
 func operatorActor(r *http.Request) authz.Actor {
 	a := authz.Actor{Source: "api", IP: clientIPFromRequest(r), UserAgent: r.UserAgent()}
-	if id := IdentityFromContext(r.Context()); id != nil && id.Extra != nil {
-		if uid, _ := id.Extra[auth.ExtraSessionUserID].(string); uid != "" {
-			a.Principal = "session:" + uid
-			return a
-		}
-	}
-	if p := apiKeyPrincipalFromContext(r.Context()); p != "" {
-		a.Principal = p
-		return a
-	}
-	if !IsAuthEnabledFromContext(r.Context()) {
+	a.Principal = RequestPrincipal(r.Context())
+	if a.Principal == "" && !IsAuthEnabledFromContext(r.Context()) {
 		a.Principal = "auth-disabled"
 	}
 	return a
@@ -70,6 +60,10 @@ type accountIdentityJSON struct {
 	Channel    string `json:"channel"`
 	ExternalID string `json:"externalId"`
 	Display    string `json:"display,omitempty"`
+	// Email is what the sign-in provider sent; EmailVerified false means the
+	// provider did not vouch for it (GitHub #1187).
+	Email         string `json:"email,omitempty"`
+	EmailVerified bool   `json:"emailVerified"`
 }
 
 func toAccountJSON(v persistence.UserAdminView) accountJSON {
@@ -80,10 +74,15 @@ func toAccountJSON(v persistence.UserAdminView) accountJSON {
 	}
 	out.Identities = make([]accountIdentityJSON, 0, len(v.Identities))
 	for _, i := range v.Identities {
-		out.Identities = append(out.Identities, accountIdentityJSON{Channel: i.Channel, ExternalID: i.ExternalID, Display: i.Display})
+		out.Identities = append(out.Identities, accountIdentityJSON{Channel: i.Channel, ExternalID: i.ExternalID, Display: i.Display,
+			Email: i.Email, EmailVerified: i.EmailVerified})
 	}
 	return out
 }
+
+// accountChangeTimeout bounds a request that reads or changes accounts. A
+// variable for tests.
+var accountChangeTimeout = 10 * time.Second
 
 // OperatorAccounts handles GET (list) and POST (create) on
 // /api/v1/operator/accounts.
@@ -95,7 +94,7 @@ func (s *Server) OperatorAccounts(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", "identity core not wired on this daemon")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), accountChangeTimeout)
 	defer cancel()
 	switch r.Method {
 	case http.MethodGet:
@@ -125,7 +124,7 @@ func (s *Server) OperatorAccounts(w http.ResponseWriter, r *http.Request) {
 			s.respondAccountError(w, err)
 			return
 		}
-		v, gerr := s.accounts.Get(ctx, u.ID)
+		v, gerr := s.changedAccount(r, u.ID)
 		if gerr != nil {
 			respondError(w, http.StatusInternalServerError, "INTERNAL", gerr.Error())
 			return
@@ -138,6 +137,14 @@ func (s *Server) OperatorAccounts(w http.ResponseWriter, r *http.Request) {
 	default:
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET or POST")
 	}
+}
+
+// changedAccount reads an account after a committed change. The change may have
+// used up its deadline waiting for the disk, so the read has its own.
+func (s *Server) changedAccount(r *http.Request, id string) (*persistence.UserAdminView, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), accountChangeTimeout)
+	defer cancel()
+	return s.accounts.Get(ctx, id)
 }
 
 // OperatorAccountItem routes /api/v1/operator/accounts/{id}[/grant|/revoke|/disable|/enable|/unlink].
@@ -159,7 +166,7 @@ func (s *Server) OperatorAccountItem(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "unknown account sub-route")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), accountChangeTimeout)
 	defer cancel()
 	if action == "" {
 		if r.Method != http.MethodGet {
@@ -215,7 +222,7 @@ func (s *Server) OperatorAccountItem(w http.ResponseWriter, r *http.Request) {
 		s.respondAccountError(w, err)
 		return
 	}
-	v, gerr := s.accounts.Get(ctx, id)
+	v, gerr := s.changedAccount(r, id)
 	if gerr != nil {
 		s.respondAccountError(w, gerr)
 		return
@@ -345,13 +352,7 @@ func (s *Server) handleAccountKeyPreamble(ctx context.Context, w http.ResponseWr
 	}
 	respondJSON(w, http.StatusCreated, map[string]any{
 		"code":      code,
-		"expiresIn": linkCodeTTLSeconds,
+		"expiresIn": int(s.accounts.LinkCodeTTL().Seconds()),
 	})
 	return true
 }
-
-// linkCodeTTLSeconds is the service's code lifetime in seconds, for the
-// client that has to tell a human how long they have. DERIVED, not mirrored:
-// it was a second literal, and a second literal is a number that can drift
-// from the one the service enforces.
-const linkCodeTTLSeconds = int(authz.LinkCodeTTL / time.Second)

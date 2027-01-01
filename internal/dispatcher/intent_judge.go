@@ -143,6 +143,9 @@ func (c *intentJudgeConfig) evaluate(
 	// refinement lands; this is purely calibration data.
 	if c.Refiner != nil && shouldRefine(heuristic.Risk, c.RefineMinRisk) {
 		row := row // capture for the goroutine
+		// What was stored, not argsJSON: Insert took the secrets out of the
+		// row, and the second model must not get them (GitHub #1691).
+		storedArgs := row.ToolArgs
 		heuristic := heuristic
 		runner := spawnAsync
 		if runner == nil {
@@ -154,7 +157,7 @@ func (c *intentJudgeConfig) evaluate(
 			// LLM call can't pile up goroutines forever.
 			refineCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			refined, err := c.Refiner.Refine(refineCtx, toolName, argsJSON, heuristic)
+			refined, err := c.Refiner.Refine(refineCtx, toolName, storedArgs, heuristic)
 			if err != nil {
 				outcome := "refine_" + string(ctxerr.Classify(refineCtx, err))
 				logger.Warn().Err(err).Str("tool", toolName).Str("outcome", outcome).

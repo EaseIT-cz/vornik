@@ -189,9 +189,11 @@ func TestHandleUpdate_VoiceInbound_RoutesToSTT(t *testing.T) {
 			Voice          *TelegramVoice      `json:"voice,omitempty"`
 			Audio          *TelegramAudio      `json:"audio,omitempty"`
 			Caption        string              `json:"caption,omitempty"`
-			ReplyToMessage *struct {
-				ID int64 `json:"message_id"`
-			} `json:"reply_to_message,omitempty"`
+			ReplyToMessage *repliedMessage     `json:"reply_to_message,omitempty"`
+			Quote          *messageQuote       `json:"quote,omitempty"`
+			ForwardOrigin  json.RawMessage     `json:"forward_origin,omitempty"`
+			ForwardDate    int64               `json:"forward_date,omitempty"`
+			ViaBot         json.RawMessage     `json:"via_bot,omitempty"`
 		}{
 			ID:    7,
 			Voice: &TelegramVoice{FileID: "voice-7", Duration: 2, MimeType: "audio/ogg"},
@@ -261,9 +263,11 @@ func TestHandleUpdate_VoiceInbound_STTFailReplies(t *testing.T) {
 			Voice          *TelegramVoice      `json:"voice,omitempty"`
 			Audio          *TelegramAudio      `json:"audio,omitempty"`
 			Caption        string              `json:"caption,omitempty"`
-			ReplyToMessage *struct {
-				ID int64 `json:"message_id"`
-			} `json:"reply_to_message,omitempty"`
+			ReplyToMessage *repliedMessage     `json:"reply_to_message,omitempty"`
+			Quote          *messageQuote       `json:"quote,omitempty"`
+			ForwardOrigin  json.RawMessage     `json:"forward_origin,omitempty"`
+			ForwardDate    int64               `json:"forward_date,omitempty"`
+			ViaBot         json.RawMessage     `json:"via_bot,omitempty"`
 		}{
 			ID:    8,
 			Voice: &TelegramVoice{FileID: "voice-8", Duration: 2},
@@ -314,9 +318,11 @@ func TestHandleUpdate_AudioFile_AlsoTranscribed(t *testing.T) {
 			Voice          *TelegramVoice      `json:"voice,omitempty"`
 			Audio          *TelegramAudio      `json:"audio,omitempty"`
 			Caption        string              `json:"caption,omitempty"`
-			ReplyToMessage *struct {
-				ID int64 `json:"message_id"`
-			} `json:"reply_to_message,omitempty"`
+			ReplyToMessage *repliedMessage     `json:"reply_to_message,omitempty"`
+			Quote          *messageQuote       `json:"quote,omitempty"`
+			ForwardOrigin  json.RawMessage     `json:"forward_origin,omitempty"`
+			ForwardDate    int64               `json:"forward_date,omitempty"`
+			ViaBot         json.RawMessage     `json:"via_bot,omitempty"`
 		}{
 			ID:    9,
 			Audio: &TelegramAudio{FileID: "audio-9", Duration: 3, MimeType: "audio/mpeg", FileName: "song.mp3"},
@@ -364,9 +370,11 @@ func TestHandleUpdate_TextAfterVoice_ClearsTracker(t *testing.T) {
 		Voice          *TelegramVoice      `json:"voice,omitempty"`
 		Audio          *TelegramAudio      `json:"audio,omitempty"`
 		Caption        string              `json:"caption,omitempty"`
-		ReplyToMessage *struct {
-			ID int64 `json:"message_id"`
-		} `json:"reply_to_message,omitempty"`
+		ReplyToMessage *repliedMessage     `json:"reply_to_message,omitempty"`
+		Quote          *messageQuote       `json:"quote,omitempty"`
+		ForwardOrigin  json.RawMessage     `json:"forward_origin,omitempty"`
+		ForwardDate    int64               `json:"forward_date,omitempty"`
+		ViaBot         json.RawMessage     `json:"via_bot,omitempty"`
 	}{ID: 11, Voice: &TelegramVoice{FileID: "v-11"}}}
 	upd.Message.Chat.ID = 100
 	upd.Message.From.ID = 42

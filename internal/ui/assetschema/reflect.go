@@ -93,3 +93,50 @@ func isScalarStruct(t reflect.Type) bool {
 	}
 	return false
 }
+
+// markZeroChoices sets ZeroIsChoice on each field of s, and of the items of
+// its collections, whose setting in the struct root is a pointer to a scalar.
+func markZeroChoices(s AssetSchema, root any) AssetSchema {
+	return markZeroChoicesOf(s, reflect.TypeOf(root))
+}
+
+func markZeroChoicesOf(s AssetSchema, root reflect.Type) AssetSchema {
+	for i := range s.Sections {
+		for j := range s.Sections[i].Fields {
+			f := &s.Sections[i].Fields[j]
+			t, ok := typeAtPath(root, f.Path)
+			f.ZeroIsChoice = ok && t.Kind() == reflect.Pointer && t.Elem().Kind() != reflect.Struct
+		}
+	}
+	for i := range s.Collections {
+		if t, ok := typeAtPath(root, s.Collections[i].Path); ok {
+			s.Collections[i].ItemSchema = markZeroChoicesOf(s.Collections[i].ItemSchema, t.Elem())
+		}
+	}
+	return s
+}
+
+// typeAtPath is the declared type of the setting at a dotted yaml path,
+// pointer included; false for a path that is no struct field, such as the
+// key of a map collection.
+func typeAtPath(t reflect.Type, path string) (reflect.Type, bool) {
+	for _, key := range strings.Split(path, ".") {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return nil, false
+		}
+		var next reflect.Type
+		for i := 0; i < t.NumField(); i++ {
+			if f := t.Field(i); yamlKey(f) == key {
+				next = f.Type
+			}
+		}
+		if next == nil {
+			return nil, false
+		}
+		t = next
+	}
+	return t, true
+}

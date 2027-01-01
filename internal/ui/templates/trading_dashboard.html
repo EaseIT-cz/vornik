@@ -71,7 +71,7 @@
                 <span class="px-2 py-0.5 rounded bg-amber-900/40 text-amber-700 dark:text-amber-300" title="{{.Panel.BrokerError}}">broker offline</span>
                 {{end}}
                 {{if not .Panel.FetchedAt.IsZero}}
-                <span class="text-gray-600">as of {{.Panel.FetchedAt.Format "15:04:05 UTC"}}</span>
+                <span class="text-gray-600">as of {{.Panel.FetchedAt.Format "15:04:05 MST"}}</span>
                 {{end}}
             </div>
 
@@ -129,7 +129,7 @@
 
                 {{/* Results in R per entry order (GitHub #597). Always states its sample. */}}
                 <div class="px-5 py-3 text-xs text-gray-400 border-b border-dark-700/40" data-perf-r>
-                    <p class="text-gray-500 uppercase tracking-wider">R per entry{{template "hintOpen" "About R"}}Paper fills are optimistic: no slippage or rejection as in live trading.{{template "hintClose"}}</p>
+                    <p class="text-gray-500">R per entry{{template "hintOpen" "About R"}}Paper fills are optimistic: no slippage or rejection as in live trading.{{template "hintClose"}}</p>
                     <p class="mt-1 tabular-nums text-gray-200">
                         {{if .PerfR.Scored}}mean {{printf "%+.2fR" .PerfR.MeanR}} · median {{printf "%+.2fR" .PerfR.MedianR}} · win rate {{printf "%.0f" .PerfR.WinRatePct}}% · avg win / loss {{.PerfRAvgWinLoss}} · profit factor {{.PerfRProfitFactor}}{{else}}no scored entries{{end}}
                     </p>
@@ -140,7 +140,7 @@
                 {{/* The entry signal scored on its own (GitHub #596). */}}
                 {{if .HasEntrySignal}}
                 <div class="px-5 py-3 text-xs text-gray-400 border-b border-dark-700/40" data-perf-signal>
-                    <p class="text-gray-500 uppercase tracking-wider">Entry signal: forward outcome per candidate · last {{.EntrySignalDays}} days</p>
+                    <p class="text-gray-500">Entry signal: forward outcome per candidate · last {{.EntrySignalDays}} days</p>
                     <p class="mt-1 text-gray-400">Good: proposed candidates move up more than the rejected ones, and the rejected groups move down or stay flat.</p>
                     {{if .EntrySignal.Groups}}
                     <div class="hidden sm:block overflow-x-auto mt-2">
@@ -171,7 +171,7 @@
                 {{/* The rule engine in shadow beside the strategist (GitHub #598). */}}
                 {{if .HasShadow}}
                 <div class="px-5 py-3 text-xs text-gray-400 border-b border-dark-700/40" data-perf-shadow>
-                    <p class="text-gray-500 uppercase tracking-wider">Rule engine shadow: deterministic rules vs the strategist{{template "hintOpen" "About the shadow"}}The engine decides only from the tools the strategist called; "insufficient inputs" means it would have needed data the strategist did not fetch.{{template "hintClose"}}</p>
+                    <p class="text-gray-500">Rule engine shadow: deterministic rules vs the strategist{{template "hintOpen" "About the shadow"}}The engine decides only from the tools the strategist called; "insufficient inputs" means it would have needed data the strategist did not fetch.{{template "hintClose"}}</p>
                     {{if .Shadow.Rows}}
                     <p class="mt-1 tabular-nums text-gray-200">{{.Shadow.Agree}} of {{.Shadow.Rows}} agree on the decision ({{.Shadow.SameGate}} of those name the same gate) · {{.Shadow.InsufficientInputs}} insufficient inputs · {{.Shadow.Sessions}} sessions</p>
                     <p class="mt-1 text-gray-400">Good: the two agree, and where they disagree the rules are right more often.</p>
@@ -194,7 +194,7 @@
                 {{/* The book against the benchmark (GitHub #597). */}}
                 {{if .VsBenchmarkSymbol}}
                 <div class="px-5 py-3 text-xs text-gray-400 border-b border-dark-700/40" data-perf-vs>
-                    <p class="text-gray-500 uppercase tracking-wider">Book vs {{.VsBenchmarkSymbol}}{{template "hintOpen" "About this comparison"}}The book is marked to market (realized and unrealized) on the strategy capital (max gross exposure); {{.VsBenchmarkSymbol}} is price return without dividends. A trend line, not an attribution.{{template "hintClose"}}</p>
+                    <p class="text-gray-500">Book vs {{.VsBenchmarkSymbol}}{{template "hintOpen" "About this comparison"}}The book is marked to market (realized and unrealized) on the strategy capital (max gross exposure); {{.VsBenchmarkSymbol}} is price return without dividends. A trend line, not an attribution.{{template "hintClose"}}</p>
                     {{if .VsBenchmark}}
                     <div class="overflow-x-auto mt-1">
                     <table class="tabular-nums">
@@ -212,7 +212,7 @@
                      shown even when there are no closed trades (broker-offline path). */}}
                 {{if or .PerfChart.HasBars .PerfChart.HasEquity}}
                 <div class="px-5 py-4 border-b border-dark-700/40 overflow-x-auto">
-                    <p class="text-xs text-gray-500 uppercase tracking-wider mb-2">Daily P&amp;L</p>
+                    <p class="text-xs text-gray-500 mb-2">Daily P&amp;L</p>
                     <svg width="{{.PerfChart.SVGWidth}}" height="{{.PerfChart.SVGHeight}}"
                          viewBox="0 0 {{.PerfChart.SVGWidth}} {{.PerfChart.SVGHeight}}"
                          aria-label="Daily P&amp;L chart" role="img"
@@ -307,11 +307,11 @@
                          stale-fallback / no-data so the operator knows how much to
                          trust the figures, not just "snapshot". */}}
                     {{if eq .AccountStatus "snapshot_expired"}}
-                    <span class="px-2 py-0.5 rounded bg-rose-900/50 text-rose-600 dark:text-rose-200 font-semibold uppercase tracking-wider" title="Broker portfolio unavailable and the latest snapshot is over 24h old — DO NOT act on these figures; they are almost certainly out of date.">⚠ expired snapshot · {{.SnapshotAsOf.Format "Jan 2 15:04 UTC"}}</span>
+                    <span class="px-2 py-0.5 rounded bg-rose-900/50 text-rose-600 dark:text-rose-200 font-semibold uppercase tracking-wider" title="Broker portfolio unavailable and the latest snapshot is over 24h old — DO NOT act on these figures; they are almost certainly out of date.">⚠ expired snapshot · {{.SnapshotAsOf.Format "Jan 2 15:04 MST"}}</span>
                     {{else if eq .AccountStatus "snapshot_stale"}}
-                    <span class="text-xs text-rose-700 dark:text-rose-300" title="Broker portfolio unavailable and the latest snapshot is stale (the equity sampler hasn't refreshed it) — figures may be well out of date.">⚠ stale snapshot · as of {{.SnapshotAsOf.Format "15:04 UTC on Jan 2"}}</span>
+                    <span class="text-xs text-rose-700 dark:text-rose-300" title="Broker portfolio unavailable and the latest snapshot is stale (the equity sampler hasn't refreshed it) — figures may be well out of date.">⚠ stale snapshot · as of {{.SnapshotAsOf.UTC.Format "15:04 UTC on Jan 2"}}</span>
                     {{else if eq .AccountStatus "snapshot_fresh"}}
-                    <span class="text-xs text-amber-700 dark:text-amber-300" title="Live broker portfolio momentarily unavailable; showing a recent persisted snapshot.">snapshot · as of {{.SnapshotAsOf.Format "15:04 UTC on Jan 2"}}</span>
+                    <span class="text-xs text-amber-700 dark:text-amber-300" title="Live broker portfolio momentarily unavailable; showing a recent persisted snapshot.">snapshot · as of {{.SnapshotAsOf.UTC.Format "15:04 UTC on Jan 2"}}</span>
                     {{else if eq .AccountStatus "no_snapshot"}}
                     <span class="text-xs text-rose-800 dark:text-rose-400" title="Broker unreachable and no persisted snapshot exists in the retention window.">no data · broker offline</span>
                     {{else if eq .AccountStatus "snapshot_unavailable"}}
@@ -372,7 +372,7 @@
                         <tbody class="divide-y divide-dark-700/30">
                             {{range .Panel.RecentOrders}}
                             <tr id="order-{{.ID}}" data-order{{if .ChildOf}} data-child-of="{{.ChildOf}}"{{end}}>
-                                <td class="px-5 py-2 text-gray-400 font-mono whitespace-nowrap">{{.SubmittedAt.Format "Jan 2 15:04"}}</td>
+                                <td class="px-5 py-2 text-gray-400 font-mono whitespace-nowrap">{{.SubmittedAt.Format "Jan 2 15:04 MST"}}</td>
                                 <td class="px-3 py-2 text-gray-200 font-mono whitespace-nowrap">{{if .ChildOf}}<span class="pl-4 text-gray-500" title="part of the bracket above">↳ </span>{{end}}{{.Symbol}}</td>
                                 <td class="px-3 py-2 font-mono {{.ActionClass}}">{{.Action}}</td>
                                 <td class="px-3 py-2 text-gray-400 font-mono">{{.OrderType}}</td>
@@ -405,7 +405,7 @@
                         <tbody class="divide-y divide-dark-700/30">
                             {{range .Panel.RecentFills}}
                             <tr data-fill>
-                                <td class="px-5 py-2 text-gray-400 font-mono whitespace-nowrap">{{.FilledAt.Format "Jan 2 15:04"}}</td>
+                                <td class="px-5 py-2 text-gray-400 font-mono whitespace-nowrap">{{.FilledAt.Format "Jan 2 15:04 MST"}}</td>
                                 <td class="px-3 py-2 text-gray-200 font-mono">{{.Symbol}}</td>
                                 <td class="px-3 py-2 font-mono {{.SideClass}}">{{if .Side}}{{.Side}}{{else}}<span class="text-gray-600">—</span>{{end}}</td>
                                 <td class="px-3 py-2 text-gray-300 text-xs whitespace-nowrap">{{.Trigger}}</td>
@@ -426,7 +426,7 @@
             </div>
 
             {{/* Limits and health: caps, soak metrics, security events. */}}
-            <h2 class="text-xs uppercase tracking-wider text-gray-500 px-1 pt-2" data-section-health>Limits and health</h2>
+            <h2 class="text-xs font-semibold text-gray-500 px-1 pt-2" data-section-health>Limits and health</h2>
             {{/* Caps & current usage. */}}
             {{if .Panel.BrokerReachable}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
@@ -496,7 +496,7 @@
                         <span class="{{.SeverityClass}} font-mono text-xs mt-0.5 whitespace-nowrap">{{.Severity}}</span>
                         <div class="min-w-0">
                             <p class="text-gray-200 font-mono">{{.Kind}}{{if .Symbol}} · <span class="text-gray-400">{{.Symbol}}</span>{{end}}</p>
-                            <p class="text-xs text-gray-500 font-mono">{{.RecordedAt.Format "Jan 2 15:04:05 UTC"}}</p>
+                            <p class="text-xs text-gray-500 font-mono">{{.RecordedAt.Format "Jan 2 15:04:05 MST"}}</p>
                             {{if .Detail}}
                             <div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
                                 {{range $k, $v := .Detail}}

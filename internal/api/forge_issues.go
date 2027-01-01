@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/untrusted"
 )
 
@@ -65,10 +65,22 @@ type forgeIssueAudit struct {
 	Sha             string   `json:"sha,omitempty"`
 	BodyHash        string   `json:"body_hash,omitempty"`
 	Bytes           int      `json:"bytes,omitempty"`
+	// A listing's filter as resolved and, once the provider answered, how
+	// many items it scanned and listed and what follows the page. The
+	// grooming.next_page step reads these to know the tracker's last page
+	// (GitHub #1239).
+	Filter           *forge.IssueFilter `json:"filter,omitempty"`
+	Scanned          int                `json:"scanned,omitempty"`
+	Listed           int                `json:"listed,omitempty"`
+	NextPage         int                `json:"next_page,omitempty"`
+	PageLimitReached bool               `json:"page_limit_reached,omitempty"`
 	// BudgetSkipped records, at write time, that a grooming cap counted this
 	// call instead of the read budget (#981), so a restart re-derives the
 	// spend from what happened, not from today's config.
 	BudgetSkipped bool `json:"budget_skipped,omitempty"`
+	// ClaimsRemoved counts the sentences claiming that nothing shipped that
+	// the daemon took out of a comment (GitHub #1336).
+	ClaimsRemoved int `json:"claims_removed,omitempty"`
 }
 
 // AgentForgeIssues is task-only and fails closed on every role-resolution gap.
@@ -88,17 +100,43 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	isWrite := forgeIssueOperations[req.Operation]
 	tool := "forge_" + req.Operation
+	if isWrite {
+		// Before any check and the record, so they see the name the forge gets.
+		p := s.projectRegistry.GetProject(project)
+		req.From, req.To = p.IssueLabelName(req.From), p.IssueLabelName(req.To)
+		for i, l := range req.Labels {
+			req.Labels[i] = p.IssueLabelName(l)
+		}
+	}
 	audit := forgeIssueAudit{Operation: req.Operation, Repo: req.Repo, Number: req.Number, Labels: req.Labels, DuplicateOf: req.DuplicateOf}
 	if req.Explanation != "" {
 		audit.ExplanationHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Explanation)))
 	}
 	audit.From, audit.To, audit.Sha = req.From, req.To, req.Sha
-	if req.Body != "" {
-		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Body)))
+	if req.Operation == "list_issues" {
+		if f, ferr := req.Filter.Resolve(); ferr == nil {
+			audit.Filter = &f
+		}
 	}
-	if req.Line != "" {
-		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Line)))
+	commentRefusal := ""
+	if req.Operation == "add_comment" {
+		req.Body, audit.ClaimsRemoved, commentRefusal = s.groomingComment(r.Context(), actx.taskID, req.Body)
 	}
+	// The hash names the text the operation writes: a request may carry both
+	// fields, and only one of them reaches the forge (GitHub #1185).
+	text := req.Body
+	if req.Operation == "set_customer_line" {
+		text = req.Line
+	}
+	if text != "" {
+		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	}
+	answered := false
+	defer func() {
+		if !answered {
+			s.observeRefusal(r.Context(), project, actx.taskID, tool, "")
+		}
+	}()
 	refuse := func(reason string) {
 		_ = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "refused")
 		if isGroomingOp(req.Operation) {
@@ -107,6 +145,9 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, 200, AgentQueryResponse{Refusal: reason})
 	}
 	p, reason := s.forgeIssuePolicy(project, req, isWrite)
+	if reason == "" {
+		reason = commentRefusal
+	}
 	// A close, a grooming comment and a customer line all post agent-written
 	// text publicly (audit 2026-10-12 finding C; #965; #1180), so each needs a
 	// one-repo history.
@@ -168,7 +209,8 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if isWrite {
 		if err = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "pending"); err != nil {
-			respondJSON(w, 200, AgentQueryResponse{Refusal: "Forge write blocked: durable audit unavailable"})
+			s.logForgeIssueAuditUnavailable(actx, audit, err, "pending")
+			respondJSON(w, 200, AgentQueryResponse{Refusal: forgeIssueAuditUnavailableRefusal()})
 			return
 		}
 	}
@@ -177,6 +219,10 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		// Nothing was written: the issue has a line, which the run never
 		// replaces (#1180). A refusal, not an unknown outcome.
 		refuse("the issue already has a customer line; the grooming run adds one only where there is none")
+		return
+	}
+	if errors.Is(err, forge.ErrLabelScope) {
+		refuse(forge.ErrLabelScope.Error())
 		return
 	}
 	if isWrite && isGroomingOp(req.Operation) {
@@ -191,13 +237,20 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, 200, AgentQueryResponse{Refusal: "Forge issue operation failed; check daemon audit and App permissions"})
 		return
 	}
-	s.respondForgeIssueApplied(w, r, project, actx, tool, audit, isWrite, result)
+	if audit.ClaimsRemoved > 0 {
+		result = map[string]any{"applied": true, "claims_removed": audit.ClaimsRemoved, "note": claimsRemovedNote}
+	}
+	if list, ok := result.(forge.IssueList); ok {
+		audit.Scanned, audit.Listed, audit.NextPage, audit.PageLimitReached = list.Scanned, len(list.Issues), list.NextPage, list.PageLimitReached
+	}
+	answered = s.respondForgeIssueApplied(w, r, project, actx, tool, audit, isWrite, result)
 }
 
 // respondForgeIssueApplied audits and returns a call the provider completed:
 // for a write, GitHub holds the change. No path here may audit it "refused"
-// or leave it only "pending" (audit 2026-10-12, applied-write audit).
-func (s *Server) respondForgeIssueApplied(w http.ResponseWriter, r *http.Request, project string, actx agentAPIContext, tool string, audit forgeIssueAudit, isWrite bool, result any) {
+// or leave it only "pending" (audit 2026-10-12, applied-write audit). It
+// reports whether the agent was given the forge's text.
+func (s *Server) respondForgeIssueApplied(w http.ResponseWriter, r *http.Request, project string, actx agentAPIContext, tool string, audit forgeIssueAudit, isWrite bool, result any) bool {
 	marshal := json.Marshal
 	if s.forgeIssueMarshalForTest != nil {
 		marshal = s.forgeIssueMarshalForTest
@@ -210,7 +263,7 @@ func (s *Server) respondForgeIssueApplied(w http.ResponseWriter, r *http.Request
 			s.logForgeIssueResultAuditFailure(actx, audit, isWrite, aerr)
 		}
 		respondJSON(w, 200, AgentQueryResponse{Refusal: forgeIssuePostCallReply(isWrite, "its result could not be encoded", "forge_result_unencoded")})
-		return
+		return false
 	}
 	safe := s.redactAgentAPIBody(string(raw), outputguard.ProvenanceThirdParty)
 	capped, trunc := capToolResultBytes(safe, s.toolResultMaxBytes())
@@ -220,9 +273,17 @@ func (s *Server) respondForgeIssueApplied(w http.ResponseWriter, r *http.Request
 	if err = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "ok"); err != nil {
 		s.logForgeIssueResultAuditFailure(actx, audit, isWrite, err)
 		respondJSON(w, 200, AgentQueryResponse{Refusal: forgeIssuePostCallReply(isWrite, "the daemon could not record its result audit", "forge_result_audit_failed")})
-		return
+		return false
+	}
+	// What an issue says comes from outside (GitHub #1296). The answer of a
+	// write is a source only for the judge, as with query_api.
+	observe := !isWrite || s.effectiveTaintMode(project) == taintlineage.ModeJudge
+	if observe && !s.observeSource(r.Context(), project, actx.taskID, tool, "", outsideAnswer{text: capped}) {
+		respondJSON(w, 200, AgentQueryResponse{Refusal: forgeIssuePostCallReply(isWrite, "this project holds writes that follow outside text, and this text could not be recorded", "forge_source_unrecorded")})
+		return false
 	}
 	respondJSON(w, 200, AgentQueryResponse{Body: body, Provenance: "third_party", Bytes: len(body), Truncated: trunc})
+	return true
 }
 
 // forgeIssueStatusAppliedUnencoded audits a call the provider completed whose
@@ -238,6 +299,23 @@ func forgeIssuePostCallReply(isWrite bool, why, class string) string {
 		return "Forge write applied, but " + why + "; do not repeat it (" + class + ")"
 	}
 	return "Forge read completed, but " + why + "; the result is withheld and the read may be retried (" + class + ")"
+}
+
+// forgeIssueAuditUnavailableRefusal is the plain-words reply when a call is
+// refused because the durable audit cannot be written: no DB error text, and
+// a same-input retry cannot help until recording works again.
+func forgeIssueAuditUnavailableRefusal() string {
+	return "The daemon could not record this call, so nothing was changed. A retry with the same input will not help until the daemon can record again."
+}
+
+// logForgeIssueAuditUnavailable records a refusal made because the durable
+// audit row could not be written (issue #1360).
+func (s *Server) logForgeIssueAuditUnavailable(a agentAPIContext, p forgeIssueAudit, err error, status string) {
+	s.logger.Error().Err(err).
+		Str("task_id", a.taskID).Str("execution_id", a.executionID).
+		Str("operation", p.Operation).Str("repo", p.Repo).Int("issue", p.Number).
+		Str("status", status).
+		Msg("forge issue: durable audit unavailable; call refused before any forge change")
 }
 
 // logForgeIssueResultAuditFailure is the reconciliation record when the
@@ -358,13 +436,9 @@ func (s *Server) forgeIssuePreflight(w http.ResponseWriter, r *http.Request) (st
 		return "", agentAPIContext{}, forgeIssueRequest{}, false
 	}
 	tool := "forge_" + req.Operation
-	resolve := s.roleToolAllowlistReason
-	if s.agentRoleAllowlistForTest != nil {
-		resolve = s.agentRoleAllowlistForTest
-	}
-	allowed, _ := resolve(r.Context(), actx.taskID)
-	if len(allowed) == 0 || !agenttools.RoleAllowsTool(allowed, tool) {
-		respondError(w, 403, "FORBIDDEN", "Forge tool is not in the calling role allowlist")
+	allowed, _ := s.callerAllowlist(r.Context(), actx.taskID)
+	if len(allowed.Role) == 0 || !allowed.Admits(tool) {
+		respondError(w, 403, "FORBIDDEN", "Forge tool is not in the calling role allowlist, or not in its project's permissions.allowedTools")
 		return "", agentAPIContext{}, forgeIssueRequest{}, false
 	}
 	if why, agent := s.agentToolRefusal(r.Context(), project, actx.taskID, tool); agent && why != "" {
@@ -558,17 +632,20 @@ func applyForgeIssue(ctx context.Context, provider forge.ForgeProvider, reader f
 			}
 		case "close_issue":
 			err = writer.CloseIssue(ctx, req.Repo, req.Number, forge.CloseIssueSpec{DuplicateOf: req.DuplicateOf, Explanation: req.Explanation, Notice: notice})
-		case "add_comment", "move_label":
+		case "add_comment":
+			c, ok := provider.(forge.IssueCommenter)
+			if !ok {
+				err = fmt.Errorf("issue comments unsupported")
+				break
+			}
+			err = c.AddComment(ctx, req.Repo, req.Number, groomingCommentBody(req.Body, time.Now(), notice))
+		case "move_label":
 			g, ok := provider.(forge.IssueGroomer)
 			if !ok {
 				err = fmt.Errorf("grooming writes unsupported")
 				break
 			}
-			if req.Operation == "add_comment" {
-				err = g.AddComment(ctx, req.Repo, req.Number, groomingCommentBody(req.Body, time.Now(), notice))
-			} else {
-				err = g.MoveLabel(ctx, req.Repo, req.Number, req.From, req.To)
-			}
+			err = g.MoveLabel(ctx, req.Repo, req.Number, req.From, req.To)
 		case "set_customer_line":
 			c, ok := provider.(forge.CustomerLiner)
 			if !ok {

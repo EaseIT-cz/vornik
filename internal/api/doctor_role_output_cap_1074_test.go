@@ -66,6 +66,19 @@ func TestRoleOutputCapFindings_1074(t *testing.T) {
 		{name: "entry and route raised: clean",
 			swarms: sw(reviewer), limits: map[string]executor.ModelLimit{"ergo": {Reasoning: "high", MaxTokens: 32768}},
 			routeCap: func(string) int { return 32768 }, wantItems: 0},
+		// GitHub #1252 (production, 2026-12-23): the fallback had its own
+		// 32768 and no declared level, the route cut it to 16384, and the
+		// check stayed silent for both reasons.
+		{name: "no level declared, the fallback's own entry clamped by the route: warns",
+			swarms: sw(reviewer), limits: map[string]executor.ModelLimit{"ergo": {MaxTokens: 32768}}, wantItems: 1,
+			has: []string{"companion/reviewer: ergo the role's fallback", "is set to 32768 output tokens by runtime.agent_llm.model_limits.ergo.max_tokens",
+				"clamped to 16384 by route bedrock", "chat.router.bedrock.max_tokens"}},
+		{name: "reasoning off, own entry clamped by the route: warns, a model may ignore off",
+			swarms: sw(reviewer), limits: map[string]executor.ModelLimit{"ergo": {Reasoning: "off", MaxTokens: 32768}}, wantItems: 1,
+			has: []string{"clamped to 16384 by route bedrock"}},
+		{name: "own entry clamped, but not under the floor: not flagged",
+			swarms: sw(reviewer), limits: map[string]executor.ModelLimit{"ergo": {MaxTokens: 131072}},
+			routeCap: func(string) int { return 32768 }, wantItems: 0},
 		{name: "reasoning off: not flagged",
 			swarms: sw(reviewer), limits: map[string]executor.ModelLimit{"ergo": {Reasoning: "off"}}, wantItems: 0},
 		{name: "the role's level and maxTokens apply to both models",

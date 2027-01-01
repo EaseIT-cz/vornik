@@ -27,6 +27,9 @@ const (
 	ReviewRequestChanges ReviewEvent = "request_changes"
 )
 
+// KindMission marks the job of a mission's task (ForgeJob.Kind).
+const KindMission = "mission"
+
 // ForgeJob is the provider-neutral description of a unit of forge work, produced
 // by ClassifyEvent from an inbound webhook and recorded on the task so the
 // publish step needs no free-text parsing.
@@ -88,6 +91,9 @@ type ForgeJob struct {
 	// can ask (GitHub #1134, forge-provider-design.md §10.1.2). Zero when
 	// unknown, which is never trusted.
 	AuthorID int64 `json:"author_id,omitempty"`
+	// NeedsTrustedAuthor makes the event count only when AuthorID may write to the
+	// repository: the forge lets anybody do what started it (GitHub #1137).
+	NeedsTrustedAuthor bool `json:"-"`
 	// ThreadID names the discussion a comment belongs to, so a reply lands
 	// in the same thread (GitLab's discussion_id; GitHub #1134).
 	ThreadID string `json:"thread_id,omitempty"`
@@ -144,6 +150,8 @@ type ForgeJob struct {
 	//     the CR body carries no "Closes #N" line. Stamped by the autonomy
 	//     backlog tick (internal/autonomy) for projects with a resolvable
 	//     outbound repo, so a backlog-item workflow can publish a draft PR.
+	//   - KindMission — a mission's task for one issue (GitHub #1260): its own
+	//     branch, a draft that refers to the issue and never closes it.
 	Kind string `json:"kind,omitempty"`
 	// Slug is the deterministic branch slug for numberless (backlog-origin)
 	// jobs: with no issue Number to key the publish branch off, the branch is
@@ -152,10 +160,18 @@ type ForgeJob struct {
 	// produces the same branch and the forge-side idempotency (lookup by
 	// head) holds.
 	Slug string `json:"slug,omitempty"`
+	// Branch is set on the job of a mission that works on a draft it opened
+	// (GitHub #1344): the draft's own branch, where the result goes. HeadSHA is
+	// the commit the work starts at.
+	Branch string `json:"branch,omitempty"`
 }
 
+// IsRound reports whether the job adds to a draft that exists.
+func (j ForgeJob) IsRound() bool { return j.Kind == KindMission && j.Branch != "" }
+
 // ChangeRequestSpec describes a pull/merge request to open. Title/Body are
-// templated daemon-side from the issue, never LLM-authored.
+// templated daemon-side from the issue. Only a mission's draft may carry a
+// model's text, masked and made inert first (GitHub #1300).
 type ChangeRequestSpec struct {
 	Repo   string
 	Head   string
@@ -216,6 +232,14 @@ type ThreadReplier interface {
 // untrusted: the check fails closed.
 type AuthorChecker interface {
 	CheckAuthor(ctx context.Context, repo string, authorID int64) (trusted, bot bool, err error)
+}
+
+// HeadReader is implemented by a provider that can say what a change
+// request's head commit is now (GitHub #1161). Push deliveries can arrive out
+// of order, so the last one to arrive does not name the newest head; a review
+// asks the forge. An empty answer means the forge named none.
+type HeadReader interface {
+	HeadSHA(ctx context.Context, repo string, number int) (string, error)
 }
 
 type ForgeProvider interface {

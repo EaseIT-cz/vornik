@@ -65,7 +65,8 @@ func recordHash(b []byte) string {
 	return "sha256=" + base64.RawURLEncoding.EncodeToString(s[:])
 }
 
-// tinyWheel builds a minimal, valid pure-Python wheel; requires, when set, is
+// tinyWheel builds a minimal, valid pure-Python wheel with one console script,
+// vorniktiny, that prints 42; requires, when set, is
 // a dependency the wheel declares.
 func tinyWheel(t *testing.T, dir string, requires ...string) string {
 	t.Helper()
@@ -74,10 +75,11 @@ func tinyWheel(t *testing.T, dir string, requires ...string) string {
 		meta += "Requires-Dist: " + r + "\n"
 	}
 	files := map[string][]byte{
-		"vorniktiny/__init__.py":                 []byte("MAGIC = 42\n"),
-		"vorniktiny-1.0.dist-info/METADATA":      []byte(meta),
-		"vorniktiny-1.0.dist-info/WHEEL":         []byte("Wheel-Version: 1.0\nGenerator: vornik-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"),
-		"vorniktiny-1.0.dist-info/top_level.txt": []byte("vorniktiny\n"),
+		"vorniktiny/__init__.py":                    []byte("MAGIC = 42\n\n\ndef main():\n    print(MAGIC)\n"),
+		"vorniktiny-1.0.dist-info/entry_points.txt": []byte("[console_scripts]\nvorniktiny = vorniktiny:main\n"),
+		"vorniktiny-1.0.dist-info/METADATA":         []byte(meta),
+		"vorniktiny-1.0.dist-info/WHEEL":            []byte("Wheel-Version: 1.0\nGenerator: vornik-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"),
+		"vorniktiny-1.0.dist-info/top_level.txt":    []byte("vorniktiny\n"),
 	}
 	var record strings.Builder
 	for name, body := range files {
@@ -163,7 +165,7 @@ func TestIntegrationDepsInstall_WheelImportsInsideTheImage(t *testing.T) {
 	// Import it inside the image through the same mount and env the daemon
 	// gives an agent.
 	mount := plan.Mount(store)
-	env := projectdeps.InjectEnv([]projectdeps.Mount{mount}, "/usr/bin:/bin")
+	env := projectdeps.InjectEnv([]projectdeps.Mount{mount}, map[string]string{"PATH": "/usr/bin:/bin"})
 	args := []string{"run", "--rm", "--pull=never", "--network=none", "-v", mount.VolumeSpec()}
 	for k, v := range env {
 		args = append(args, "-e", k+"="+v)
@@ -172,6 +174,80 @@ func TestIntegrationDepsInstall_WheelImportsInsideTheImage(t *testing.T) {
 	got, err := exec.Command("podman", args...).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(got)) != "42" {
 		t.Fatalf("the installed tree must import inside the agent image: %v\n%s", err, got)
+	}
+}
+
+// Design §8.12: --reinstall while a step runs. The step's container keeps the
+// tree it was started with, because the old directory is moved and not emptied.
+func TestIntegrationDepsInstall_ReinstallKeepsARunningStepsTree(t *testing.T) {
+	img := agentImage(t)
+	wheels := t.TempDir()
+	in := integrationInput(t, img, "vorniktiny==1.0 \\\n    --hash=sha256:"+tinyWheel(t, wheels)+"\n")
+	in.Wheelhouse = wheels
+	if err := runDepsInstall(context.Background(), in, execRunner, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	store := projectdeps.NewStore(in.CacheDir)
+	mount := projectdeps.NewResolver(store, "").Plan(in.ProjectRoot, in.Entries)[0].Mount(store)
+	started, err := exec.Command("podman", "run", "-d", "--rm", "--pull=never", "--network=none", "-v", mount.VolumeSpec(),
+		"-e", "PYTHONPATH=/app/deps/pip:/app/deps/pip/lib", "--entrypoint", "sleep", img, "300").Output()
+	if err != nil {
+		t.Fatalf("start the running step: %v", err)
+	}
+	id := strings.TrimSpace(string(started))
+	t.Cleanup(func() { _ = exec.Command("podman", "rm", "-f", "-t", "0", id).Run() })
+
+	in.Reinstall = true
+	var out bytes.Buffer
+	if err := runDepsInstall(context.Background(), in, execRunner, &out); err != nil || !strings.Contains(out.String(), ".replaced-") {
+		t.Fatalf("reinstall: %v\n%s", err, out.String())
+	}
+	got, err := exec.Command("podman", "exec", id, "python3", "-c", "import vorniktiny; print(vorniktiny.MAGIC)").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(got)) != "42" {
+		t.Fatalf("the running step lost its packages: %v\n%s", err, got)
+	}
+}
+
+// GitHub #1367: with real podman, the prune sees the container that mounts an
+// old tree, also after --reinstall moved that tree aside, and removes both
+// copies once the container is gone.
+func TestIntegrationDepsInstall_PruneKeepsARunningStepsTree(t *testing.T) {
+	img := agentImage(t)
+	in := depsFixture(t)
+	in.RoleImages = map[string][]string{"vornik-agent:latest": {"coder"}}
+	tree := installedOld(t, in)
+	moved := tree + ".replaced-20261101T000000.000Z"
+	if out, err := exec.Command("cp", "-a", tree, moved).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	created, err := exec.Command("podman", "create", "--pull=never", "--network=none", "-v", tree+":/app/deps/pip:ro,z", "--entrypoint", "sleep", img, "300").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(string(created))
+	t.Cleanup(func() { _ = exec.Command("podman", "rm", "-f", "-t", "0", id).Run() })
+	prune := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runDepsPrune(context.Background(), depsCache{Dir: in.CacheDir}, nil, defaultPruneGrace, true, execRunner, &out); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	if out := prune(); !strings.Contains(out, "2 mounted by a container") || !isDir(tree) || !isDir(moved) {
+		t.Fatalf("a container that is about to start:\n%s", out)
+	}
+	if out, err := exec.Command("podman", "start", id).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if out := prune(); !strings.Contains(out, "2 mounted by a container") || !isDir(tree) || !isDir(moved) {
+		t.Fatalf("a running container:\n%s", out)
+	}
+	if out, err := exec.Command("podman", "rm", "-f", "-t", "0", id).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if out := prune(); !strings.Contains(out, "removed 2 tree(s)") || isDir(tree) || isDir(moved) {
+		t.Fatalf("no container is left:\n%s", out)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,11 +126,18 @@ type ConfigSet struct {
 
 // ConfigDiff describes changes between the active and staged registry snapshots.
 type ConfigDiff struct {
-	ChangedProjects  []string
-	DeletedProjects  []string
-	ChangedSwarms    []string
-	DeletedSwarms    []string
-	ChangedWorkflows []string
+	ChangedProjects []string
+	// ProjectSettingsTasksRead holds, for each changed project whose change a
+	// running task may read, the names of those settings (GitHub #1373). A
+	// changed project that is missing here may load while its tasks run.
+	ProjectSettingsTasksRead map[string][]string
+	AddedProjects            []string
+	DeletedProjects          []string
+	ChangedSwarms            []string
+	AddedSwarms              []string
+	DeletedSwarms            []string
+	ChangedWorkflows         []string
+	AddedWorkflows           []string
 	// StructurallyChangedWorkflows is the subset of ChangedWorkflows whose
 	// change goes beyond runtime-tuning scalars (design 2026-07-23 §A). The
 	// reload conflict guard treats only these as conflicting with in-flight
@@ -139,7 +147,8 @@ type ConfigDiff struct {
 	DeletedWorkflows             []string
 }
 
-// HasChanges reports whether the diff contains any changes.
+// HasChanges reports whether the diff changes or deletes anything. An added
+// object is no change to anything that runs, so it does not count.
 func (d ConfigDiff) HasChanges() bool {
 	return len(d.ChangedProjects) > 0 ||
 		len(d.DeletedProjects) > 0 ||
@@ -189,17 +198,58 @@ func New() *Registry {
 // *ValidationError (non-fatal); the remaining projects load normally.
 // Fatal errors (I/O, parse) are returned as plain errors.
 func (r *Registry) Load(configDir string) error {
-	if err := r.Stage(configDir); err != nil {
+	warnings, err := r.LoadUsable(configDir)
+	if err != nil {
 		return err
 	}
-	warnings := r.StripInvalidFromStaged()
-	if err := r.ActivateStaged(); err != nil {
-		return err
-	}
-	if warnings != nil {
-		return warnings
+	if len(warnings) > 0 {
+		return &ValidationError{Errors: warnings}
 	}
 	return nil
+}
+
+// LoadUsable is Load for a caller that works with what loaded, as the daemon
+// does: err means that nothing was loaded, and warnings names what is wrong
+// with a project that was left out or that lost one setting. Most callers took
+// Load's one error for a failed load, so a typo in one project stopped
+// retention, saves and doctor checks for all of them (GitHub #1551).
+func (r *Registry) LoadUsable(configDir string) (warnings []error, err error) {
+	if err := r.Stage(configDir); err != nil {
+		return nil, err
+	}
+	invalid := r.StripInvalidFromStaged()
+	if err := r.ActivateStaged(); err != nil {
+		return nil, err
+	}
+	if invalid != nil {
+		warnings = invalid.Errors
+	}
+	return warnings, nil
+}
+
+// LoadEdited loads editedDir, a copy of baseDir with one change in it, and
+// refuses the faults that baseDir does not have: an edit is not refused for
+// another project's fault (GitHub #1551).
+func (r *Registry) LoadEdited(baseDir, editedDir string) error {
+	faults, err := r.LoadUsable(editedDir)
+	if err != nil || len(faults) == 0 {
+		return err
+	}
+	base := New()
+	base.agentModels, base.modelTiers, base.modelRoles = r.agentModels, r.modelTiers, r.modelRoles
+	known := map[string]bool{}
+	before, err := base.LoadUsable(baseDir)
+	if err != nil {
+		return &ValidationError{Errors: faults} // nothing to compare with
+	}
+	for _, f := range before {
+		known[f.Error()] = true
+	}
+	faults = slices.DeleteFunc(faults, func(f error) bool { return known[f.Error()] })
+	if len(faults) == 0 {
+		return nil
+	}
+	return &ValidationError{Errors: faults}
 }
 
 // Reload re-reads all configuration files from disk and validates them.
@@ -306,6 +356,12 @@ func (r *Registry) StripInvalidFromStaged() *ValidationError {
 func stripInvalidProjects(cfg *ConfigSet) *ValidationError {
 	errs := stripInvalidOwnership(cfg) // GitHub #1225
 	for projectID, project := range cfg.projects {
+		// An archived project runs nothing, and the deletion job reads it from
+		// here: left out for a swarm or a workflow that is gone, its data was
+		// never deleted (GitHub #1494).
+		if project.IsArchived() {
+			continue
+		}
 		swarm, swarmExists := cfg.swarms[project.SwarmID]
 		if !swarmExists {
 			errs = append(errs, fmt.Errorf("project '%s' references non-existent swarm '%s'", projectID, project.SwarmID))
@@ -343,6 +399,24 @@ func stripInvalidProjects(cfg *ConfigSet) *ValidationError {
 				errs = append(errs, fmt.Errorf("project '%s' github_app.reply_workflow_id references non-existent workflow '%s'", projectID, id))
 				delete(cfg.projects, projectID)
 				continue
+			}
+		}
+		// A mission's workflow that does not exist can only be refused more
+		// often, so it is a warning and the project stays (GitHub #1262).
+		for _, id := range project.Missions.Workflows {
+			if _, ok := cfg.workflows[id]; !ok {
+				errs = append(errs, fmt.Errorf("project '%s' missions.workflows references non-existent workflow '%s'", projectID, id))
+			}
+		}
+		// A project a mission can never call: a warning too (GitHub #1308).
+		for _, id := range project.Missions.CallProjects {
+			switch callee := cfg.projects[id]; {
+			case callee == nil:
+				errs = append(errs, fmt.Errorf("project '%s' missions.call_projects names project '%s', which does not exist", projectID, id))
+			case !callee.AcceptsCallsFrom(projectID):
+				errs = append(errs, fmt.Errorf("project '%s' missions.call_projects names project '%s', which does not list it in acceptCallsFrom", projectID, id))
+			case !project.CanCall(id):
+				errs = append(errs, fmt.Errorf("project '%s' missions.call_projects names project '%s', which is not in its own canCallProjects", projectID, id))
 			}
 		}
 		// Validate autonomy.workflow_id, when set — but unlike the
@@ -402,17 +476,6 @@ func stripInvalidProjects(cfg *ConfigSet) *ValidationError {
 			// this check; their gate paths are operator-vouched and
 			// failures still surface at runtime.
 			role := roleByName[step.Role]
-			// A warm container mounts no project workspace (process-spawn
-			// law S6-D5): it outlives any one task, so it cannot carry a
-			// task's worktree. A workflow step run by a warm role therefore
-			// cannot read or write the project. Warn, do not strip — same
-			// non-fatal channel as autonomy.workflow_id above.
-			if role != nil && role.RuntimePolicy == "warm" {
-				msg := fmt.Errorf("project '%s' workflow '%s' step '%s' runs role '%s' with runtimePolicy: warm, and a warm container mounts no project workspace — the step cannot read or write the project; use runtimePolicy: ephemeral for roles that work on the workspace",
-					projectID, workflow.ID, stepID, step.Role)
-				errs = append(errs, msg)
-				fmt.Fprintf(os.Stderr, "vornik/registry: WARNING: %s\n", msg)
-			}
 			if role == nil || role.OutputSchema == nil {
 				continue
 			}
@@ -571,8 +634,19 @@ func (r *Registry) DiffStaged() (ConfigDiff, error) {
 			structuralWFs = append(structuralWFs, id)
 		}
 	}
+	changedProjects := changedIDs(r.active.projects, r.staged.projects)
+	settingsRead := map[string][]string{}
+	for _, id := range changedProjects {
+		if names := projectSettingsTasksRead(r.active.projects[id], r.staged.projects[id]); len(names) > 0 {
+			settingsRead[id] = names
+		}
+	}
 	return ConfigDiff{
-		ChangedProjects:              changedIDs(r.active.projects, r.staged.projects),
+		ChangedProjects:              changedProjects,
+		ProjectSettingsTasksRead:     settingsRead,
+		AddedProjects:                deletedIDs(r.staged.projects, r.active.projects),
+		AddedSwarms:                  deletedIDs(r.staged.swarms, r.active.swarms),
+		AddedWorkflows:               deletedIDs(r.staged.workflows, r.active.workflows),
 		DeletedProjects:              deletedIDs(r.active.projects, r.staged.projects),
 		ChangedSwarms:                changedIDs(r.active.swarms, r.staged.swarms),
 		DeletedSwarms:                deletedIDs(r.active.swarms, r.staged.swarms),
@@ -823,6 +897,20 @@ func (r *Registry) GetProject(id string) *Project {
 	return r.projects[id]
 }
 
+// EmailAttachmentDirs returns the folder that the project's
+// email.attachment_store_dir names, or nil. The artifact store may read and
+// delete the project's attachments there (GitHub #1423).
+func (r *Registry) EmailAttachmentDirs(projectID string) []string {
+	p := r.GetProject(projectID)
+	if p == nil {
+		return nil
+	}
+	if dir := strings.TrimSpace(p.Email.AttachmentStoreDir); dir != "" {
+		return []string{dir}
+	}
+	return nil
+}
+
 // GetSwarm returns a swarm by ID. Returns nil if not found.
 func (r *Registry) GetSwarm(id string) *Swarm {
 	r.mu.RLock()
@@ -929,7 +1017,7 @@ func (r *Registry) ListArchivedProjects() []*Project {
 	return out
 }
 
-// ListSwarms returns all loaded swarms.
+// ListSwarms returns all loaded swarms, by id.
 func (r *Registry) ListSwarms() []*Swarm {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -938,10 +1026,11 @@ func (r *Registry) ListSwarms() []*Swarm {
 	for _, s := range r.swarms {
 		result = append(result, s)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
 }
 
-// ListWorkflows returns all loaded workflows.
+// ListWorkflows returns all loaded workflows, by id.
 func (r *Registry) ListWorkflows() []*Workflow {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -950,6 +1039,7 @@ func (r *Registry) ListWorkflows() []*Workflow {
 	for _, w := range r.workflows {
 		result = append(result, w)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
 }
 

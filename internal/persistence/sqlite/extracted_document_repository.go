@@ -157,7 +157,7 @@ func (r *ExtractedDocumentRepository) Delete(ctx context.Context, id string) err
 		return fmt.Errorf("id is empty")
 	}
 	_, err := r.db.ExecContext(ctx, `DELETE FROM extracted_documents WHERE id = ?`, id)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 type sqliteScannable interface {

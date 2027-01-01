@@ -183,7 +183,7 @@ func (r *MemoryRetrievalAuditRepository) List(ctx context.Context, filter persis
 	if len(where) > 0 {
 		q += " WHERE " + joinAnd(where)
 	}
-	q += fmt.Sprintf(" ORDER BY retrieved_at DESC LIMIT $%d OFFSET $%d",
+	q += fmt.Sprintf(" ORDER BY retrieved_at DESC, id DESC LIMIT $%d OFFSET $%d",
 		len(args)+1, len(args)+2)
 	args = append(args, filter.PageSize, filter.Offset)
 

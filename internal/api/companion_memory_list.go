@@ -99,13 +99,17 @@ type memoryListItem struct {
 }
 
 type memoryListResult struct {
-	ProjectID  string           `json:"project_id"`
-	Items      []memoryListItem `json:"items"`
-	Returned   int              `json:"returned"`
-	Examined   int              `json:"examined"`
-	NextCursor string           `json:"next_cursor"`
-	ExportURL  string           `json:"export_url"`
-	Note       string           `json:"note"`
+	ProjectID string           `json:"project_id"`
+	Items     []memoryListItem `json:"items"`
+	Returned  int              `json:"returned"`
+	Examined  int              `json:"examined"`
+	// AuthorWithheld counts the hits (at most 50) the author_id filter
+	// dropped from a query, as recall's does (GitHub #1175 C2-F1). A plain
+	// listing filters in the store and withholds nothing.
+	AuthorWithheld int    `json:"author_withheld,omitempty"`
+	NextCursor     string `json:"next_cursor"`
+	ExportURL      string `json:"export_url"`
+	Note           string `json:"note"`
 }
 
 const memoryListNote = "To forget an item, call memory_correct with its id in chunk_ids and reason \"forget_command\". " +
@@ -157,7 +161,8 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		// The query path IS recall: Recall runs the firewall itself (purpose
 		// operational, the key's role and id), as the recall tool does, and
 		// like the recall tool it carries no per-hit policy_warning and no
-		// withheld count (LLD 22, as built A2, review 6172 F1).
+		// count of what the firewall withheld (LLD 22, as built A2, review
+		// 6172 F1); author_withheld counts the author filter only.
 		recallLimit := min(limit, 50)
 		fetchLimit := recallLimit
 		if author != "" {
@@ -174,10 +179,11 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		}
 		for _, h := range hits {
 			if author != "" && h.KeyID() != author {
+				out.AuthorWithheld++
 				continue
 			}
 			if len(entries) == recallLimit { // one page, whatever the adapter returned (review 6172 F2)
-				break
+				continue // the rest still counts as withheld or not
 			}
 			at, _ := time.Parse(time.RFC3339, h.CreatedAt)
 			entries = append(entries, MemoryListEntry{ChunkID: h.ChunkID, TaskID: h.TaskID, SourceName: h.SourceName,

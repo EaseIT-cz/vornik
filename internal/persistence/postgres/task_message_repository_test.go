@@ -41,9 +41,9 @@ func TestTaskMessageRepositoryInsertValidationAndTransaction(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_messages")).
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO task_messages")).
 		WithArgs(sqlmock.AnyArg(), msg.TaskID, msg.ExecutionID, msg.ParentID, msg.AuthorKind, msg.AuthorID, msg.MessageKind, msg.Content, `{"resolved":false}`, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
 		WithArgs(sqlmock.AnyArg(), msg.TaskID).
 		WillReturnResult(sqlmock.NewResult(0, 1))

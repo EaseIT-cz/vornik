@@ -114,7 +114,7 @@ func TestQueryAPI_NotConfigured(t *testing.T) {
 
 func TestQueryAPI_RequiresActiveProject(t *testing.T) {
 	te := &ToolExecutor{apiClient: &fakeAPIClient{}}
-	res := te.queryAPI(context.Background(), `{"provider":"maps","method":"GET","path":"/x"}`, "", nil)
+	res := te.queryAPI(context.Background(), `{"provider":"maps","method":"GET","path":"/x"}`, "", []string{"*"})
 	if !strings.Contains(strings.ToLower(res.Content), "project") {
 		t.Errorf("empty activeProject should error, got %q", res.Content)
 	}

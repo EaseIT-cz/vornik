@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/memory"
-	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // Memory DLQ operator surface. Mirrors the memory reassign pattern —
@@ -58,11 +57,11 @@ func init() {
 }
 
 func connectMemoryDB(ctx context.Context) (*memory.Repository, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("open database: %w", err)
 	}
@@ -107,6 +106,7 @@ func runMemoryDLQList(cmd *cobra.Command, args []string) error {
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "CHUNK\tPROJECT\tREASON\tRETRIES\tRETRY_AFTER\tLAST_ERROR")
+	defer noteCut(len(entries), memoryDLQLimit)
 	for _, e := range entries {
 		retryLabel := fmt.Sprintf("%d", e.RetryCount)
 		if e.RetryCount < 0 {
@@ -114,11 +114,11 @@ func runMemoryDLQList(cmd *cobra.Command, args []string) error {
 		}
 		retryAfter := "—"
 		if !e.RetryAfter.IsZero() {
-			retryAfter = e.RetryAfter.Local().Format("2006-01-02 15:04")
+			retryAfter = e.RetryAfter.Local().Format("2006-01-02 15:04 MST")
 		}
 		errText := e.LastError
 		if len(errText) > 60 {
-			errText = errText[:57] + "..."
+			errText = textutil.TruncateBytes(errText, 57) + "..."
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			shortenID(e.ChunkID), e.ProjectID, e.Reason, retryLabel, retryAfter, errText)
@@ -126,7 +126,7 @@ func runMemoryDLQList(cmd *cobra.Command, args []string) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	fmt.Printf("\nTotal: %d\n", len(entries))
+	fmt.Printf("\nShown: %d\n", len(entries))
 	return nil
 }
 

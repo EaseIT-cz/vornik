@@ -31,7 +31,7 @@ func newCredExecutor(t *testing.T, repo persistence.TaskCredentialRepository) *E
 		secretsDetector:    det,
 		taskCredentialRepo: repo,
 		toolCredentialMappings: []ToolCredentialMapping{{
-			Tool:            "mcp__pagedrop__pagedrop_publish",
+			Tool:            "mcp__pages__pages_publish",
 			CredentialField: "password",
 			ArtifactField:   "url",
 			Label:           "viewing password",
@@ -43,12 +43,12 @@ func TestCaptureToolCredential(t *testing.T) {
 	ctx := context.Background()
 	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
 	exec := &persistence.Execution{ID: "e1"}
-	pagedrop := "mcp__pagedrop__pagedrop_publish"
+	pages := "mcp__pages__pages_publish"
 
 	t.Run("top-level object captured with value + url", func(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
-		e.captureToolCredential(ctx, task, exec, pagedrop, `{"password":"hunter2-xY9pQ","url":"https://v/p/1"}`)
+		e.captureToolCredential(ctx, task, exec, pages, `{"password":"hunter2-xY9pQ","url":"https://v/p/1"}`)
 		require.Len(t, repo.creds, 1)
 		require.Equal(t, "hunter2-xY9pQ", repo.creds[0].Value)
 		require.Equal(t, "https://v/p/1", repo.creds[0].ArtifactURL)
@@ -60,7 +60,7 @@ func TestCaptureToolCredential(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
 		out := `{"content":[{"type":"text","text":"{\"password\":\"env-pw-77\",\"url\":\"https://v/p/2\"}"}]}`
-		e.captureToolCredential(ctx, task, exec, pagedrop, out)
+		e.captureToolCredential(ctx, task, exec, pages, out)
 		require.Len(t, repo.creds, 1)
 		require.Equal(t, "env-pw-77", repo.creds[0].Value)
 		require.Equal(t, "https://v/p/2", repo.creds[0].ArtifactURL)
@@ -71,7 +71,7 @@ func TestCaptureToolCredential(t *testing.T) {
 		e := newCredExecutor(t, repo)
 		// An OpenAI-key-shaped value must never be captured even from a
 		// trusted tool + correct mapping.
-		e.captureToolCredential(ctx, task, exec, pagedrop, `{"password":"sk-proj1234567890abcdefghijklmnopqrstuv","url":"https://v/p/3"}`)
+		e.captureToolCredential(ctx, task, exec, pages, `{"password":"sk-proj1234567890abcdefghijklmnopqrstuv","url":"https://v/p/3"}`)
 		require.Empty(t, repo.creds, "strong-pattern value must be refused")
 	})
 
@@ -85,37 +85,37 @@ func TestCaptureToolCredential(t *testing.T) {
 	t.Run("adjacent prefix tool ignored", func(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
-		e.captureToolCredential(ctx, task, exec, "mcp__pagedrop__pagedrop_publisher_evil", `{"password":"x9y8z7q6"}`)
+		e.captureToolCredential(ctx, task, exec, "mcp__pages__pages_publisher_evil", `{"password":"x9y8z7q6"}`)
 		require.Empty(t, repo.creds, "tool credential trust must be exact or underscore-delimited")
 	})
 
 	t.Run("missing credential field: no capture", func(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
-		e.captureToolCredential(ctx, task, exec, pagedrop, `{"url":"https://v/p/4"}`)
+		e.captureToolCredential(ctx, task, exec, pages, `{"url":"https://v/p/4"}`)
 		require.Empty(t, repo.creds)
 	})
 
 	t.Run("malformed content-envelope JSON: no capture", func(t *testing.T) {
 		repo := &fakeCredRepo{}
 		e := newCredExecutor(t, repo)
-		e.captureToolCredential(ctx, task, exec, pagedrop, `{"content":[{"type":"text","text":"not json"}]}`)
+		e.captureToolCredential(ctx, task, exec, pages, `{"content":[{"type":"text","text":"not json"}]}`)
 		require.Empty(t, repo.creds)
 	})
 
 	t.Run("no mapping / nil repo: no-op", func(_ *testing.T) {
 		e := &Executor{logger: zerolog.Nop()}
-		e.captureToolCredential(ctx, task, exec, pagedrop, `{"password":"abc12345"}`) // must not panic
+		e.captureToolCredential(ctx, task, exec, pages, `{"password":"abc12345"}`) // must not panic
 	})
 }
 
-// TestCaptureToolCredential_TextPattern covers the PageDrop-style case: the
+// TestCaptureToolCredential_TextPattern covers the prose case: the
 // tool returns human-readable prose, and a regexp extracts the credential + URL.
 func TestCaptureToolCredential_TextPattern(t *testing.T) {
 	ctx := context.Background()
 	task := &persistence.Task{ID: "t1", ProjectID: "p1"}
 	exec := &persistence.Execution{ID: "e1"}
-	pagedrop := "mcp__pagedrop__pagedrop_publish_doc"
+	pages := "mcp__pages__pages_publish_doc"
 
 	repo := &fakeCredRepo{}
 	det, err := secrets.NewMultiDetector(secrets.Config{})
@@ -125,19 +125,19 @@ func TestCaptureToolCredential_TextPattern(t *testing.T) {
 		secretsDetector:    det,
 		taskCredentialRepo: repo,
 		toolCredentialMappings: []ToolCredentialMapping{{
-			Tool:   "mcp__pagedrop__pagedrop_publish",
+			Tool:   "mcp__pages__pages_publish",
 			CredRE: regexp.MustCompile(`Password:\s*(\S+)`),
 			ArtRE:  regexp.MustCompile(`View:\s*(\S+)`),
 			Label:  "viewing password",
 		}},
 	}
 
-	// The exact real shape observed from pagedrop_publish output.
+	// The exact real shape observed from a publishing tool.
 	out := `Published page: "EuroBrussels Job Scan".
 View: https://v.example.cc/p/eurobrussels-54ee31
 Shared with anyone in your organization who has the link.
 Password: wool4keg.stir.lend — share this separately from the link (shown only once).`
-	e.captureToolCredential(ctx, task, exec, pagedrop, out)
+	e.captureToolCredential(ctx, task, exec, pages, out)
 
 	require.Len(t, repo.creds, 1)
 	require.Equal(t, "wool4keg.stir.lend", repo.creds[0].Value)

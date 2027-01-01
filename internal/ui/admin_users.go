@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"sort"
 	"time"
 
@@ -57,7 +56,7 @@ func (s *Server) AdminUsers(w http.ResponseWriter, r *http.Request) {
 	data := AdminUsersData{
 		adminCommonData: adminCommonData{Title: "Users", CurrentPage: "admin", IsAdmin: true},
 		Available:       s.identityRepo != nil,
-		Notice:          r.URL.Query().Get("notice"),
+		Notice:          s.signedNotice(r),
 	}
 	if !data.Available {
 		s.render(w, "admin_users.html", data)
@@ -174,13 +173,9 @@ func lockoutBlocks(views []persistence.UserAdminView, targetID string, removesAd
 	return countEnabledAdmins(views) <= 1
 }
 
-// usersRedirect sends the operator back to the list with a notice.
-func usersRedirect(w http.ResponseWriter, r *http.Request, notice string) {
-	loc := "/ui/admin/users"
-	if notice != "" {
-		loc += "?notice=" + url.QueryEscape(notice)
-	}
-	http.Redirect(w, r, loc, http.StatusSeeOther)
+// goToUsers sends the operator back to the list with a notice.
+func (s *Server) goToUsers(w http.ResponseWriter, r *http.Request, notice string) {
+	s.redirectNotice(w, r, "/ui/admin/users", notice)
 }
 
 // auditUserAction writes one admin_audit row for an access change.
@@ -243,7 +238,7 @@ func (s *Server) usersPostPreamble(w http.ResponseWriter, r *http.Request) (cont
 	if err != nil {
 		cancel()
 		s.logger.Warn().Err(err).Msg("admin users: list failed in POST preamble")
-		usersRedirect(w, r, "failed to load users")
+		s.goToUsers(w, r, "failed to load users")
 		return nil, nil, nil, false
 	}
 	return ctx, cancel, views, true
@@ -263,14 +258,14 @@ func (s *Server) AdminUserGrant(w http.ResponseWriter, r *http.Request, id strin
 	}
 	role := r.FormValue("role")
 	if role != "admin" && role != "user" {
-		usersRedirect(w, r, "role must be admin or user")
+		s.goToUsers(w, r, "role must be admin or user")
 		return
 	}
 	var projects []string
 	if role == "user" {
 		projects = r.Form["projects"]
 		if len(projects) == 0 {
-			usersRedirect(w, r, "pick at least one project, or grant the admin role")
+			s.goToUsers(w, r, "pick at least one project, or grant the admin role")
 			return
 		}
 		// "*" (all projects) supersedes any specific selections.
@@ -283,19 +278,19 @@ func (s *Server) AdminUserGrant(w http.ResponseWriter, r *http.Request, id strin
 	}
 	// Lockout guard: demoting the last enabled admin to user is refused.
 	if lockoutBlocks(views, id, role != "admin") {
-		usersRedirect(w, r, "cannot demote the last admin")
+		s.goToUsers(w, r, "cannot demote the last admin")
 		return
 	}
 	if err := s.identityRepo.SetUserAccess(ctx, id, role, projects); err != nil {
 		s.logger.Warn().Err(err).Str("user_id", id).Msg("admin users: grant failed")
-		usersRedirect(w, r, "grant failed: "+err.Error())
+		s.goToUsers(w, r, "grant failed: "+err.Error())
 		return
 	}
 	after := map[string]any{"role": role}
 	if role == "user" {
 		after["projects"] = projects
 	}
-	usersRedirect(w, r, accessNotice("access updated", s.auditUserAction(ctx, r, "user.grant", id, after)))
+	s.goToUsers(w, r, accessNotice("access updated", s.auditUserAction(ctx, r, "user.grant", id, after)))
 }
 
 // accessNotice returns the success message, or an explicit failure
@@ -320,16 +315,16 @@ func (s *Server) AdminUserDisable(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	if lockoutBlocks(views, id, true) {
-		usersRedirect(w, r, "cannot disable the last admin")
+		s.goToUsers(w, r, "cannot disable the last admin")
 		return
 	}
 	if err := s.identityRepo.SetUserDisabled(ctx, id, true); err != nil {
 		s.logger.Warn().Err(err).Str("user_id", id).Msg("admin users: disable failed")
-		usersRedirect(w, r, "disable failed: "+err.Error())
+		s.goToUsers(w, r, "disable failed: "+err.Error())
 		return
 	}
 	audited := s.auditUserAction(ctx, r, "user.disable", id, map[string]any{"disabled": true})
-	usersRedirect(w, r, accessNotice("user disabled", audited))
+	s.goToUsers(w, r, accessNotice("user disabled", audited))
 }
 
 // AdminUserEnable handles POST /ui/admin/users/{id}/enable.
@@ -345,11 +340,11 @@ func (s *Server) AdminUserEnable(w http.ResponseWriter, r *http.Request, id stri
 	}
 	if err := s.identityRepo.SetUserDisabled(ctx, id, false); err != nil {
 		s.logger.Warn().Err(err).Str("user_id", id).Msg("admin users: enable failed")
-		usersRedirect(w, r, "enable failed: "+err.Error())
+		s.goToUsers(w, r, "enable failed: "+err.Error())
 		return
 	}
 	audited := s.auditUserAction(ctx, r, "user.enable", id, map[string]any{"disabled": false})
-	usersRedirect(w, r, accessNotice("user enabled", audited))
+	s.goToUsers(w, r, accessNotice("user enabled", audited))
 }
 
 // AdminUserRevokeAccess handles POST /ui/admin/users/{id}/revoke-access
@@ -365,16 +360,16 @@ func (s *Server) AdminUserRevokeAccess(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if lockoutBlocks(views, id, true) {
-		usersRedirect(w, r, "cannot revoke the last admin")
+		s.goToUsers(w, r, "cannot revoke the last admin")
 		return
 	}
 	if err := s.identityRepo.RemoveUserAccess(ctx, id); err != nil {
 		s.logger.Warn().Err(err).Str("user_id", id).Msg("admin users: revoke-access failed")
-		usersRedirect(w, r, "revoke failed: "+err.Error())
+		s.goToUsers(w, r, "revoke failed: "+err.Error())
 		return
 	}
 	audited := s.auditUserAction(ctx, r, "user.revoke_access", id, map[string]any{"role": ""})
-	usersRedirect(w, r, accessNotice("access revoked", audited))
+	s.goToUsers(w, r, accessNotice("access revoked", audited))
 }
 
 // AdminUserRevokeIdentity handles POST /ui/admin/users/{id}/revoke-identity
@@ -402,21 +397,21 @@ func (s *Server) AdminUserRevokeIdentity(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if !owned {
-		usersRedirect(w, r, "that identity does not belong to this user")
+		s.goToUsers(w, r, "that identity does not belong to this user")
 		return
 	}
 	// Conservatively refuse to unlink the last enabled admin (could lock
 	// out admin login if it was their only identity).
 	if lockoutBlocks(views, id, true) {
-		usersRedirect(w, r, "cannot unlink the last admin's identity")
+		s.goToUsers(w, r, "cannot unlink the last admin's identity")
 		return
 	}
 	if err := s.identityRepo.RevokeIdentity(ctx, channel, externalID); err != nil {
 		s.logger.Warn().Err(err).Str("user_id", id).Msg("admin users: revoke-identity failed")
-		usersRedirect(w, r, "unlink failed: "+err.Error())
+		s.goToUsers(w, r, "unlink failed: "+err.Error())
 		return
 	}
 	audited := s.auditUserAction(ctx, r, "user.revoke_identity", id,
 		map[string]any{"channel": channel, "external_id": externalID})
-	usersRedirect(w, r, accessNotice("identity unlinked", audited))
+	s.goToUsers(w, r, accessNotice("identity unlinked", audited))
 }

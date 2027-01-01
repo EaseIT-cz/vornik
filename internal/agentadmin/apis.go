@@ -155,7 +155,7 @@ func (r *Renderer) addAPI(st *State, raw json.RawMessage) (Change, error) {
 			next.Secrets = append(append([]string(nil), next.Secrets...), ns+"/"+cred)
 		}
 	}
-	yamlOut, err := r.renderProject(ns, &next)
+	yamlOut, err := r.renderProject(st, &next)
 	if err != nil {
 		return Change{}, err
 	}

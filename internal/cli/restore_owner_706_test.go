@@ -30,8 +30,8 @@ func withRestoreSeams(t *testing.T, euid int) *[]chownCall {
 	var calls []chownCall
 	oldE, oldC := restoreEUID, restoreLchown
 	restoreEUID = func() int { return euid }
-	restoreLchown = func(p string, uid, gid int) error {
-		calls = append(calls, chownCall{p, uid, gid})
+	restoreLchown = func(dir *os.Root, name string, uid, gid int) error {
+		calls = append(calls, chownCall{filepath.Join(dir.Name(), name), uid, gid})
 		return nil
 	}
 	t.Cleanup(func() { restoreEUID, restoreLchown = oldE, oldC })
@@ -70,6 +70,16 @@ func restoreFixture(t *testing.T) (src, parent, dst string) {
 	return src, parent, dst
 }
 
+// restoreTree restores as runRestore does, with a config file of root's.
+func restoreTree(src, dst string) error {
+	d, err := openDataFolder(dst, "")
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return d.restoreFrom(src)
+}
+
 func TestRestoreTree706_RootGivesCopiedEntriesToTheParentsOwner(t *testing.T) {
 	calls := withRestoreSeams(t, 0)
 	src, parent, dst := restoreFixture(t)
@@ -102,7 +112,7 @@ func TestRestoreTree706_RootGivesCopiedEntriesToTheParentsOwner(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "a/b/deep.txt")); err != nil {
 		t.Fatalf("the copy did not happen: %v", err)
 	}
-	// What the copy wrote: no link (archiveutil.CopyDir skips them), so
+	// What the copy wrote: no link (archiveutil.CopyRoot skips them), so
 	// skipping links in the chown leaves nothing root-owned behind.
 	if _, err := os.Lstat(filepath.Join(dst, "link")); !os.IsNotExist(err) {
 		t.Errorf("the copy wrote the link (%v); restoreTree would leave it root-owned", err)

@@ -31,6 +31,10 @@ func formatTimeContext() string {
 	)
 }
 
+// copyValueRule is the one exception to "no markdown": Telegram and Slack copy
+// a value in backticks with one tap (GitHub #1383).
+const copyValueRule = "- Exception: in a chat (not e-mail), put a password, code or key to be copied in `backticks`.\n"
+
 // BuildSystemPrompt creates the dispatcher's system prompt with dynamic project context.
 //
 // The prompt establishes the dispatcher's role as an orchestration agent and injects
@@ -360,7 +364,7 @@ Executions track individual workflow runs and can be paused, resumed, or retried
 RESPONSE STYLE
 - Conversational. The user is on a phone; keep replies tight.
 - Plain text only — no markdown, no emoji.
-- Omit raw UUIDs unless the user asks for them.
+` + copyValueRule + `- Omit raw UUIDs unless the user asks for them.
 - When you answer from memory, name the source file briefly.
 - When you schedule a task, confirm with the task ID and a one-line estimate
   (e.g. "Scheduled task_XXX — should take a few minutes").
@@ -697,7 +701,7 @@ Tasks progress: QUEUED → RUNNING → COMPLETED / FAILED.
 RESPONSE STYLE
 - Conversational. The operator is on a phone; keep replies tight.
 - Plain text only; no markdown, no emoji.
-- When you answer from memory, name the source file briefly.
+` + copyValueRule + `- When you answer from memory, name the source file briefly.
 - When you create a task, confirm with the ID and a one-line estimate.
 - When memory has nothing and you don't know, say so plainly.
 `)

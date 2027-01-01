@@ -59,7 +59,7 @@ func TestReprobeIntegration_ViaRealDispatcher_ExecutesLiveProbe(t *testing.T) {
 	}
 	require.NoError(t, sessions.Insert(context.Background(), session))
 
-	result, err := svc.Dispatch(context.Background(), session.ID, "op-1", 0, "")
+	result, err := svc.Dispatch(context.Background(), session.ID, "op-1", 0, "", fixitdoctor.Authority{Configuration: true, Credentials: true})
 	require.NoError(t, err)
 
 	// The task 3.3 fail-closed stub's Detail is the literal string

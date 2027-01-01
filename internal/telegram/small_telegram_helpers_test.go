@@ -38,6 +38,8 @@ func (s *stubWatcherRepoSmall) GetWatchers(_ context.Context, _ string) ([]int64
 	return nil, nil
 }
 
+func (s *stubWatcherRepoSmall) WatchedTasks(context.Context) ([]string, error) { return nil, nil }
+
 func (s *stubWatcherRepoSmall) RemoveWatchers(_ context.Context, _ string) error {
 	return nil
 }
@@ -155,29 +157,6 @@ func TestTruncateTelegramLogString_Long(t *testing.T) {
 	got := truncateTelegramLogString(long, 50)
 	if !strings.HasSuffix(got, "...(truncated)") {
 		t.Errorf("missing truncation marker; got %q", got[len(got)-50:])
-	}
-}
-
-// --- sanitizeTelegramError --------------------------------------------
-
-func TestSanitizeTelegramError_NilReturnsEmpty(t *testing.T) {
-	if got := sanitizeTelegramError(nil); got != "" {
-		t.Errorf("got %q, want empty", got)
-	}
-}
-
-func TestSanitizeTelegramError_NoURLPassesThrough(t *testing.T) {
-	err := errors.New("connection refused")
-	if got := sanitizeTelegramError(err); got != "connection refused" {
-		t.Errorf("got %q", got)
-	}
-}
-
-func TestSanitizeTelegramError_RedactsURLToken(t *testing.T) {
-	err := errors.New(`Post "https://api.telegram.org/bot12345:secret/getUpdates": EOF`)
-	got := sanitizeTelegramError(err)
-	if strings.Contains(got, "secret") {
-		t.Errorf("token leaked: %q", got)
 	}
 }
 

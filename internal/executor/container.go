@@ -10,11 +10,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"vornik.io/vornik/internal/projectdeps"
 
-	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/counterfactual"
@@ -26,25 +24,9 @@ import (
 	"vornik.io/vornik/internal/runtime"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/stepoutcome"
-	"vornik.io/vornik/internal/taintlineage"
 	"vornik.io/vornik/internal/toolbudget"
 	"vornik.io/vornik/internal/verifier"
 )
-
-// warmPoolStaticKeyWarnOnce deduplicates the "warm-pool role runs on static
-// key" WARN log to one emission per (project, role) per process lifetime.
-// Key format: projectID + "/" + roleName.
-var warmPoolStaticKeyWarnOnce sync.Map
-
-// shouldWarnWarmStaticKey returns true the first time it is called for a given
-// (project, role) pair within the process lifetime, false on every subsequent
-// call. It is the warn-dedup gate for the "warm-pool role runs on static key"
-// log line; extracted so unit tests can exercise the package-level map directly.
-func shouldWarnWarmStaticKey(project, role string) bool {
-	key := project + "/" + role
-	_, alreadyWarned := warmPoolStaticKeyWarnOnce.LoadOrStore(key, struct{}{})
-	return !alreadyWarned
-}
 
 type retryableError struct {
 	err error
@@ -103,6 +85,8 @@ func injectCostEnv(env map[string]string, table *pricing.Table, model string) {
 	}
 	entry, _ := table.Lookup(model)
 	env["VORNIK_LLM_COST_INPUT_PER_M"] = strconv.FormatFloat(entry.InputUSDPerMillion, 'f', -1, 64)
+	env["VORNIK_LLM_COST_CACHE_READ_PER_M"] = strconv.FormatFloat(entry.EffectiveCacheReadPerMillion(), 'f', -1, 64)
+	env["VORNIK_LLM_COST_CACHE_WRITE_PER_M"] = strconv.FormatFloat(entry.EffectiveCacheCreationPerMillion(), 'f', -1, 64)
 	env["VORNIK_LLM_COST_OUTPUT_PER_M"] = strconv.FormatFloat(entry.OutputUSDPerMillion, 'f', -1, 64)
 }
 
@@ -517,30 +501,12 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// is populated after role assignment; pre-assignment failures keep an
 	// empty model label.
 	//
-	// degenerateLoopDetail is populated by persistToolAuditFromResult
-	// during the step body when the audit scan spots 3+ consecutive
-	// identical tool calls. When non-empty on a successful step, the
-	// defer writes degenerate_loop instead of pending_validation so the
-	// quality signal doesn't get lost to an overzealous "ok" finalize
-	// from the consumer.
+	// rec is what finishAgentStep learned from the agent's end; it stays zero
+	// when the agent did not end. The defer reads it whether the step
+	// succeeded or failed.
 	var roleConfig *registry.SwarmRole
 	effectiveModel := ""
-	var degenerateLoopDetail string
-	// budgetTripwireDetail mirrors degenerateLoopDetail — populated by
-	// the result.json parser below when the agent self-aborted to stay
-	// within the project's remaining budget envelope. The defer reads
-	// it to override pending_validation with budget_tripwire so the
-	// quality view doesn't credit a tripwire bail as a clean step.
-	var budgetTripwireDetail string
-	// promptTokenBudgetDetail is the prompt-token analogue of the
-	// dollar budget tripwire: clean agent exit, but not an unconstrained
-	// OK because the wrapper forced a tool-free finalization answer.
-	var promptTokenBudgetDetail string
-	// iterationCapDetail is the tool-budget analogue of the two above: the
-	// agent exhausted its tool-call cap, produced a real answer on a forced
-	// tool-free turn, and exited cleanly. The workflow must not take a failure
-	// transition, but the quality row must not read ok either.
-	var iterationCapDetail string
+	var rec agentStepRecord
 	// agentStamp carries the migration-106 budget columns stamped on the
 	// outcome row for agent steps only. Populated from the resolved budget
 	// (resolveRoleToolBudget) and the tool-audit count (persistToolAuditFromResult);
@@ -549,25 +515,6 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	if plan != nil && plan.workflow != nil {
 		agentStamp.WorkflowID = plan.workflow.ID // migration 266, GitHub #954
 	}
-	// taintStamp carries the migration-137 taint-lineage columns stamped on the
-	// outcome row for agent steps only. Populated from persistToolAuditFromResult's
-	// StepTaint classification at both the warm and ephemeral call sites; left
-	// zero (untainted) if no tool audit was produced. The defer reads it so the
-	// columns land regardless of whether the step succeeded or failed.
-	var taintStampVal taintStamp
-	// hallucinationSignalsBlob is set by the post-step detector hook
-	// later in this function. Captured into the closure so the defer
-	// can pass it to the outcome row regardless of whether the step
-	// succeeded, failed verification, or hallucinated. Stored as raw
-	// bytes (already JSON-marshalled) to keep the persistence layer
-	// hallucination-package-free.
-	var hallucinationSignalsBlob []byte
-	// hallucinationDetail is the human-readable reason persisted on
-	// the outcome row when High signals fail the step. Without it,
-	// the row would just say "agent claimed N file(s) but verification
-	// failed: ..." even though the actual failure was an unsupported
-	// URL/ID claim — the operator's dashboard needs to distinguish.
-	var hallucinationDetail string
 	stepStartedAt := time.Now()
 	var inFlight *stepoutcome.InFlightStep
 	defer func() {
@@ -582,34 +529,33 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		outcome := string(stepoutcome.PendingValidation)
 		errClass := ""
 		errDetail := ""
-		stops := agentStops{tripwire: budgetTripwireDetail, iterationCap: iterationCapDetail, promptBudget: promptTokenBudgetDetail}
 		if err != nil {
-			outcome, errClass, errDetail = failedStepRecord(ctx, err, stops, hallucinationDetail)
+			outcome, errClass, errDetail = failedStepRecord(ctx, err, rec.stops, rec.hallucinationDetail)
 			// Carry the recorded class on the returned error so the retry
 			// ladder decides on the class this row records, not a second
 			// classification (T-0d3c; step-retry design §9 D9.1). Error()
 			// is unchanged.
 			err = withStepClass(err, errClass)
-		} else if degenerateLoopDetail != "" {
+		} else if rec.loopDetail != "" {
 			// Container exit was clean but the tool loop got stuck in a
 			// repeated call pattern. Quality failure of the step itself —
 			// not attributed to an upstream producer.
 			outcome = string(stepoutcome.DegenerateLoop)
 			errClass = stepoutcome.ClassDegenerateLoop
-			errDetail = degenerateLoopDetail
-		} else if o, c, ok := agentStopOutcome(stops); ok {
+			errDetail = rec.loopDetail
+		} else if o, c, ok := agentStopOutcome(rec.stops); ok {
 			// The agent stopped early on its own ceiling — a cost budget
 			// tripwire, the tool-iteration cap, or the prompt-token budget —
 			// with a clean exit, so the workflow does not take on_fail; but
 			// the quality signal must not count it as an unconstrained OK.
-			outcome, errClass, errDetail = string(o), c, stops.detail()
+			outcome, errClass, errDetail = string(o), c, rec.stops.detail()
 		}
 		durMS := time.Since(stepStartedAt).Milliseconds()
 		// Carry the container's exit status onto the row. nil when the step
 		// did not fail in a container, which stays NULL rather than claiming
 		// a clean exit — see migration 169 and containerExitCodeFromError.
 		agentStamp.ContainerExitCode = containerExitCodeFromError(err)
-		e.recordStepOutcomeWithSignalsAndBudget(ctx, task, execution, stepID, step.Role, effectiveModel, outcome, errClass, errDetail, nil, &durMS, hallucinationSignalsBlob, agentStamp, taintStampVal)
+		e.recordStepOutcomeWithSignalsAndBudget(ctx, task, execution, stepID, step.Role, effectiveModel, outcome, errClass, errDetail, nil, &durMS, rec.hallucinationSignals, agentStamp, rec.taint)
 		e.clearInFlightStep(execution, inFlight)
 	}()
 	// The step the watchdog would record if this one hangs (§S8.8). Set
@@ -658,7 +604,7 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// reproduction.
 	preStepArtifactSnapshot := e.SnapshotArtifactDir(filepath.Join(effectiveProjectDir, "artifacts", "out"))
 
-	tempRoot, err := os.MkdirTemp("", "vornik-exec-*")
+	tempRoot, err := os.MkdirTemp("", execTempPrefix+"*")
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create execution workspace: %w", err)
 	}
@@ -676,11 +622,17 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// Stage input artifacts from the previous step into the workspace.
 	if opts != nil && len(opts.InputArtifacts) > 0 {
 		allowedRoots := allowedStagingRoots(e.config.ProjectWorkspacePath, task.ProjectID, e.config.ArtifactStoragePath)
-		if stageErr := e.stageInputArtifacts(workspaceDir, opts.InputArtifacts, allowedRoots); stageErr != nil {
+		staged, unread, stageErr := e.stageInputArtifacts(ctx, task.ProjectID, workspaceDir, opts.InputArtifacts, allowedRoots)
+		if stageErr != nil {
 			e.logger.Warn().Err(stageErr).
 				Str("execution_id", execution.ID).
 				Msg("artifact staging: could not prepare workspace staging dirs")
 		}
+		opts.InputArtifacts = staged
+		if opts.InputArtifactsSummary != nil {
+			opts.InputArtifactsSummary.countStaged(staged)
+		}
+		e.noteUnreadInputs(ctx, task.ID, execution.ID, stepID, unread)
 	}
 	// A broker workflow's declared documents (broker design §18.3), staged
 	// after the hand-off artifacts so a same-named upstream file cannot
@@ -704,6 +656,9 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	}
 	if opts == nil {
 		opts = &agentInputOpts{}
+	}
+	if plan != nil {
+		opts.EarlierWorkNotOn = plan.earlierWorkNotOn
 	}
 	if opts.ProjectTimezone == "" && plan.project != nil {
 		opts.ProjectTimezone = plan.project.Budget.Timezone
@@ -770,12 +725,15 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// deployment AND this role may actually call it. The second half was missing:
 	// the block told every role to call a tool most of them were forbidden, and
 	// they obediently tried (§12.6a of the agent-quality design).
-	opts.ToolGrantAvailable = e.toolGrantsWired && RoleMayGrantTools(plan.swarm, step.Role)
+	opts.ToolGrantAvailable = e.toolGrantsWired && roleMayGrantTools(plan, step.Role)
 	// Set on the same one path, for the same reason: the attached-files block
 	// must not name document tools this step's role cannot call (§4.2a).
 	if plan != nil {
-		canOpenExtractions, _ := extractionAccess(plan.swarm, step.Role)
+		canOpenExtractions, _ := extractionAccess(plan, step.Role)
 		opts.RoleCannotOpenExtractions = !canOpenExtractions
+		if plan.project != nil {
+			opts.ProjectAllowedTools = plan.project.Permissions.AllowedTools
+		}
 	}
 	// Workspace-git guidance is injected only when the project really is a
 	// worktree — exactly the predicate startContainer uses to decide whether to
@@ -843,14 +801,6 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	if err := e.checkManagedCatalogue(roleConfig, effectiveModel); err != nil {
 		return "", nil, err
 	}
-	// A warm container keeps the model it first started with, whatever the
-	// check above judged, so an agent role never uses the warm pool (review
-	// 20261003-2ed0 B3): it runs on a copy whose policy is ephemeral.
-	if p := stepRuntimePolicy(task.ProjectID, roleConfig.RuntimePolicy); p != roleConfig.RuntimePolicy {
-		rc := *roleConfig
-		rc.RuntimePolicy = p
-		roleConfig = &rc
-	}
 	// The output contract this step is held to: the role's, unless the router
 	// contract replaces it (the adaptive route step).
 	contractRole := roleContractFor(roleConfig, opts)
@@ -878,70 +828,19 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 			// A step whose container never started did not reach the
 			// model: abstain, as for a chat-breaker reject (#309).
 			if isContainerNotStarted(err) {
+				e.agentHealth.Abstain(effectiveModel, agentHealthProbe)
 				return
 			}
 			e.agentHealth.Record(effectiveModel, agentHealthProbe, err)
 		}()
 	}
 
-	// Warm path: reuse a warm container if the role policy allows it.
-	// Falls back to ephemeral container if the warm pool is exhausted.
 	isReplay := counterfactual.ExtractPayload(task.Payload).IsReplay
-	// GitHub #953: a warm role's running container keeps its static tool
-	// budget, so a step's maxToolIterations cannot reach it (also when the
-	// warm pool is exhausted and the step falls through to an ephemeral spawn:
-	// stepToolBudget keeps warm roles static, as resolveRoleToolBudget does).
-	if roleConfig.RuntimePolicy == "warm" && step.MaxToolIterations > 0 {
-		e.logger.Warn().Str("execution_id", execution.ID).Str("step", stepID).Str("role", step.Role).
-			Int("max_tool_iterations", step.MaxToolIterations).
-			Msg("tool_budget: the step's maxToolIterations is ignored: a warm role keeps its static budget")
+	ended := endedAgent{
+		task: task, execution: execution, plan: plan, stepID: stepID, step: step, opts: opts,
+		effectiveModel: effectiveModel, contractRole: contractRole,
+		stepStart: stepStart, preStepArtifacts: preStepArtifactSnapshot, preStepHEAD: preStepHEAD, projectDir: effectiveProjectDir,
 	}
-	if roleConfig.RuntimePolicy == "warm" && e.warmPool != nil && !isReplay {
-		cid, result, werr := e.executeWarmAgentStep(ctx, task, execution, plan, stepID, roleConfig, input, workspaceDir, timeout, stepStart, preStepArtifactSnapshot)
-		if werr == nil {
-			agentStamp.AgentImageID = e.observeAgentImageID(ctx, cid)
-			// The one deliberate exception to mirroring the ephemeral path:
-			// the memory peak is NOT stamped. memory.peak never decreases, so
-			// in a reused container it spans every task the container ran
-			// (agent container memory limits design §2.3a). A warm-policy
-			// step whose pool was exhausted falls through to the ephemeral
-			// path below and records its own.
-			e.logger.Debug().Str("execution_id", execution.ID).Str("step", stepID).
-				Msg("memory peak suppressed: a warm container's peak spans the tasks it has run")
-			// Mirror the ephemeral path's post-exit persistence: tool
-			// audit log, LLM usage (cost+tokens), and the degenerate-
-			// loop detector. Without these, warm-pool runs were absent
-			// from task_llm_usage — which inflated ModelEffectiveCostUSD
-			// because the success counter got incremented by the defer
-			// while their cost was never summed into entry.costUSD.
-			if len(result) > 0 {
-				var toolCount int
-				var stepTaint taintlineage.StepTaint
-				toolCount, degenerateLoopDetail, stepTaint = e.persistToolAuditFromResult(ctx, task, execution, stepID, result)
-				if toolCount > 0 {
-					agentStamp.ToolCallsUsed = &toolCount
-				}
-				taintStampVal = e.taintStampFromStep(stepTaint)
-				e.recordLLMUsageFromResult(ctx, task, execution, stepID, step.Role, effectiveModel, result)
-				agentStamp.TestVerdict = testVerdictFromResult(result) // GitHub #954
-			}
-			// Output-shape contract applies to warm runs too; missing
-			// required keys downgrade the apparent success into an
-			// INVALID_OUTPUT failure the gate evaluator can trust.
-			// D6: the enum check joins the required-keys check here rather
-			// than forming a second validation tier beside it. opts carries
-			// the schema this step's model was actually handed.
-			if len(result) > 0 {
-				required, effective := outputContract(contractRole.RequiredOutputKeys, opts)
-				if msg := e.checkOutputContract(result, step.Role, required, effective); msg != "" {
-					return "", nil, fmt.Errorf("%s", msg)
-				}
-			}
-			return cid, result, nil
-		}
-		// Warm pool unavailable — fall through to ephemeral container.
-	}
-
 	// Crash-recovery re-attach (sandbox idempotency): if this step has an
 	// in-flight container recorded from a prior run that died on an UNCLEAN
 	// daemon crash (a clean shutdown drains the container in pauseWithReason,
@@ -950,9 +849,14 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// Any doubt (no record / container gone / inspect error) falls back to a
 	// fresh run below, so normal execution is byte-identical.
 	var containerID string
-	if reID, reOut, reAttached := e.reattachInFlightContainer(ctx, execution, stepID); reAttached {
+	var depMounts []projectdeps.Mount
+	if reID, reRoot, baseline, reAttached := e.reattachInFlightContainer(ctx, execution, stepID); reAttached {
+		// The container works in its own run's folders, and the step began
+		// when that run began it (design 06 §9.9 W3).
 		containerID = reID
-		outputDir = reOut // adopt the original run's output dir to read its result.json
+		outputDir, workspaceDir = filepath.Join(reRoot, "output"), filepath.Join(reRoot, "workspace")
+		ended.stepStart, ended.preStepArtifacts, ended.preStepHEAD = baseline.StartedAt, baseline.Artifacts, baseline.HEAD
+		defer e.removeReattachedRoot(reRoot)
 	} else {
 		// Mint the per-task API key here — in the same stack frame as the
 		// defer — so that a startContainer failure still triggers revoke.
@@ -964,42 +868,10 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		extraEnv := make(map[string]string)
 		// Dynamic per-role tool budget: scale the role's static
 		// VORNIK_MAX_TOOL_ITERATIONS by the planner's complexity tier when
-		// tool_budget is enabled. Ephemeral path only — warm roles return
-		// above before extraEnv exists, so they run on their static budget
-		// (LLD §8). Autonomy/delegation/checkpoint tasks are held to the
+		// tool_budget is enabled. Autonomy/delegation/checkpoint tasks are held to the
 		// tighter autonomy ceiling; only operator-initiated tasks get the
 		// full factor.
-		budgetTier := ""
-		if opts != nil {
-			budgetTier = opts.ComplexityTier
-		}
-		// Slice-4 active budget consumer: on the absent-verdict path, when the
-		// gate is on and the budget resolver is wired, look up the learned tier
-		// for this (project, role) pair. An explicit planner verdict always wins
-		// — we only fill the gap when budgetTier is empty (LLD §7).
-		// Nil resolver means "no learned tier" (Community path, or EE not yet
-		// wired) — falls back to the default budget, no panic.
-		if budgetTier == "" && e.instinctToolBudget && e.instinctBudgetResolver != nil {
-			// minConf is an intentional v1 constant (== instinct active_confidence
-			// default), NOT a config knob — LLD §7 defers per-knob config to "if a
-			// need appears" (the deadDays-style YAGNI call). Promote to
-			// instinct.consumers.tool_budget_min_confidence only when tuning is
-			// actually needed. (Companion review 2026-06-21, finding 7.)
-			const minConf = 0.6
-			if ltr, ok := e.instinctBudgetResolver.LearnedTier(ctx, task.ProjectID, step.Role, minConf); ok {
-				budgetTier = ltr.Tier
-				e.logger.Debug().
-					Str("execution_id", execution.ID).
-					Str("role", step.Role).
-					Str("learned_tier", budgetTier).
-					Str("instinct_id", ltr.InstinctID).
-					Msg("tool_budget: instinct active consumer supplied learned tier (absent-verdict path)")
-				// Record the application row — best-effort; errors are logged
-				// but never block the step. Result is "ignored" at apply time;
-				// the feedback loop can grade it later when enabled (LLD §7).
-				e.recordLearnedBudgetApplication(ctx, task, execution, stepID, ltr.InstinctID)
-			}
-		}
+		budgetTier := e.stepBudgetTier(ctx, task, execution, stepID, step.Role, opts)
 		// Stamp the tier on the outcome row for every ephemeral agent step,
 		// regardless of whether the tool-budget feature is enabled (LLD §4).
 		// When a learned tier was applied, stamp it so the extractor mines it.
@@ -1009,88 +881,11 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		// a checkpoint-retry (not the tighter autonomy cap). Coupled with the
 		// step-timeout twin in workflow.go via the same helper.
 		autonomousTask := e.budgetAutonomous(ctx, task)
-		// GitHub #951: the task's starting commit, so the tester can check the
-		// task kept the public API it started with. Not applicable without a
-		// worktree; a git failure is logged, since the check would otherwise
-		// vanish for this run without a trace.
-		if plan != nil && plan.worktreeDir != "" {
-			if base, berr := taskBaseCommit(ctx, projectRootFromWorktree(plan.worktreeDir), task.ID); berr != nil {
-				e.logger.Warn().Err(berr).Str("execution_id", execution.ID).Str("step", stepID).
-					Msg("task base commit: not computed; the tester's API check is skipped for this step")
-			} else if base != "" {
-				extraEnv["VORNIK_TASK_BASE_COMMIT"] = base
-			}
-		}
-		if eff, inject := stepToolBudget(step.MaxToolIterations, roleConfig, toolbudget.Tier(budgetTier),
-			autonomousTask, e.config.ToolBudget); inject {
-			extraEnv["VORNIK_MAX_TOOL_ITERATIONS"] = strconv.Itoa(eff)
-			e.metrics.RecordToolBudgetResolved(step.Role, budgetTier)
-			e.logger.Debug().
-				Str("execution_id", execution.ID).
-				Str("role", step.Role).
-				Str("tier", budgetTier).
-				Int("base", roleToolBudgetBase(roleConfig)).
-				Int("effective", eff).
-				Bool("autonomous", autonomousTask).
-				Msg("tool_budget: scaled VORNIK_MAX_TOOL_ITERATIONS")
-			// Stamp the resolved effective budget on the outcome row so the
-			// budget-instinct extractor can mine over/under-provisioning as
-			// a pure function over outcome rows (migration 106, LLD §4).
-			agentStamp.EffectiveToolBudget = &eff
-		}
-		// Couple the per-call LLM timeout to THIS step's effective
-		// wall-clock so a single LLM call can never outlive the step that
-		// contains it (the 2026-06-18 IBKR "podman wait timed out"
-		// incident: the agent's 300s/call default exceeded review_risk's
-		// 240s step, so one slow upstream call outlived the step and the
-		// container was killed mid-call). This per-step override wins over
-		// the static global agent_llm.timeout in AgentLLMEnv because
-		// extraEnv is merged last. Safe by construction for every workflow,
-		// regardless of config.
-		var llmCeiling time.Duration
-		if e.config.AgentLLMEnv != nil {
-			if s := e.config.AgentLLMEnv["VORNIK_LLM_TIMEOUT"]; s != "" {
-				if n, convErr := strconv.Atoi(s); convErr == nil && n > 0 {
-					llmCeiling = time.Duration(n) * time.Second
-				}
-			}
-		}
-		if llmTO := perCallTimeoutForStep(timeout, llmCeiling); llmTO > 0 {
-			extraEnv["VORNIK_LLM_TIMEOUT"] = strconv.Itoa(int(llmTO.Seconds()))
-			if timeout > 0 && llmCeiling >= timeout {
-				// Tier-1 loud guard: the operator's global ceiling would
-				// itself have outlived this step. The coupling clamped it,
-				// but surface the misconfiguration so it gets fixed.
-				e.logger.Warn().
-					Str("execution_id", execution.ID).
-					Str("role", step.Role).
-					Dur("agent_llm_timeout", llmCeiling).
-					Dur("step_timeout", timeout).
-					Dur("clamped_to", llmTO).
-					Msg("agent_llm.timeout >= step timeout: a single LLM call could outlive the step; clamped per-step. Lower agent_llm.timeout below the smallest step timeout.")
-			}
-		}
-		// Same invariant for run_shell: the agent enforces VORNIK_SHELL_TIMEOUT
-		// via `timeout "$SHELL_TIMEOUT"` (entrypoint.sh), defaulting to 300s
-		// and never injected by the daemon — so one shell command could
-		// outlive any step <300s, the latent sibling of the LLM bug above.
-		// Couple it per-step below the step budget too.
-		if shellTO := perCallTimeoutForStep(timeout, defaultAgentShellTimeout); shellTO > 0 {
-			extraEnv["VORNIK_SHELL_TIMEOUT"] = strconv.Itoa(int(shellTO.Seconds()))
-		}
-		// A decide step calls no model and runs branch-written code: no key
-		// (collaborative-steps design §2.2, #606); startContainer scrubs the
-		// rest of its environment.
-		if opts != nil && opts.Decide != nil {
-			extraEnv[decideModeEnv] = decideModeValue
-		}
-		minted, keyErr := false, error(nil)
-		if opts == nil || opts.Decide == nil {
-			minted, keyErr = e.injectPerTaskKey(ctx, task.ProjectID, task.ID, extraEnv)
-		}
+		e.addTaskBaseCommit(ctx, extraEnv, plan, task, execution.ID, stepID)
+		agentStamp.EffectiveToolBudget = e.injectToolBudget(extraEnv, execution.ID, step, roleConfig, budgetTier, autonomousTask)
+		e.boundCallTimeouts(extraEnv, execution.ID, step.Role, timeout)
+		minted, keyErr := e.stepKey(ctx, task, opts, isReplay, extraEnv)
 		if keyErr != nil {
-			// GitHub #352: never start an agent on the static (possibly
-			// upstream) credential. Retried like any infrastructure error.
 			return "", nil, keyErr
 		}
 		if minted {
@@ -1098,21 +893,15 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 			// defer fires on both success and failure paths of startContainer
 			// and everything that follows.
 			defer e.revokeTaskKey(task.ID)
-		} else if isReplay {
-			// Replay side-effect enforcement binds provenance to the
-			// per-task key. Falling back to a shared static key would let a
-			// replay omit/spoof X-Task-ID and reach real MCP side effects.
-			return "", nil, fmt.Errorf("counterfactual replay requires a per-task API key")
 		}
-		// GitHub outbound token — ephemeral path (the dev-swarm default, incl.
-		// github-classifier). Mirrors the warm path; shared helper so they can't
-		// drift (incident 2026-06-13: only the warm path was wired, so ephemeral
-		// agents hit "gh: not logged into any GitHub hosts").
+		// GitHub outbound token (incident 2026-06-13: without it agents hit
+		// "gh: not logged into any GitHub hosts").
 		e.injectGitHubToken(ctx, extraEnv, plan.project)
 		// Dependency mounts are resolved HERE, not inside startContainer, so a
 		// refusal (not installed, installed for another image) fails the step
 		// without being marked retryable: retrying cannot install anything.
-		depMounts, depErr := e.dependencyMounts(task, plan, roleConfig.Runtime.Image)
+		var depErr error
+		depMounts, depErr = e.dependencyMounts(ctx, task, plan, roleConfig.Runtime.Image)
 		if depErr != nil {
 			return "", nil, &containerNotStartedError{err: fmt.Errorf("project dependencies: %w", depErr)}
 		}
@@ -1125,9 +914,11 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		// re-running the step (which would duplicate side effects). Cleared
 		// implicitly when the workflow loop's next saveCheckpoint overwrites
 		// the snapshot from its in-memory state (which carries no in-flight).
-		e.markStepInFlight(ctx, execution, stepID, containerID, tempRoot)
+		e.markStepInFlight(ctx, execution, stepID, containerID, tempRoot,
+			stepBaseline{StartedAt: stepStart, Artifacts: preStepArtifactSnapshot, HEAD: preStepHEAD})
 	}
 	agentStamp.AgentImageID = e.observeAgentImageID(ctx, containerID)
+	e.warnImageRebuiltSinceInstall(task, roleConfig.Runtime.Image, agentStamp.AgentImageID, depMounts)
 
 	exitCode, err := e.waitForCompletion(ctx, containerID, timeout)
 	if err != nil {
@@ -1148,6 +939,64 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		cleanupCancel()
 		return "", nil, markRetryable(agentWaitError(ctx, stepID, err))
 	}
+	ended.containerID, ended.outputDir, ended.workspaceDir, ended.exitCode = containerID, outputDir, workspaceDir, exitCode
+	return e.finishAgentStep(ctx, ended, &agentStamp, &rec)
+}
+
+// agentStepRecord is what an agent's end adds to its step's outcome row.
+type agentStepRecord struct {
+	// loopDetail is set when the audit scan spots 3+ consecutive identical
+	// tool calls. On a successful step the row then says degenerate_loop and
+	// not pending_validation, so the quality signal is not lost to an "ok"
+	// finalize from the consumer.
+	loopDetail string
+	// taint carries the migration-137 taint-lineage columns; zero (untainted)
+	// if no tool audit was produced.
+	taint taintStamp
+	// stops is the early stop the agent recorded in result.json: its cost
+	// budget, its tool-iteration cap or its prompt-token budget. The exit was
+	// clean, so the workflow must not take a failure transition, but the
+	// quality row must not read ok either.
+	stops agentStops
+	// hallucinationSignals is the detector's findings, stored whether or not
+	// the step failed. Raw JSON, to keep the persistence layer
+	// hallucination-package-free.
+	hallucinationSignals []byte
+	// hallucinationDetail is the reason kept on the row when High signals fail
+	// the step, so a dashboard can tell an unsupported URL or ID claim from a
+	// file that was not written.
+	hallucinationDetail string
+}
+
+// endedAgent is an agent that has ended its step, and what the daemon needs to
+// judge its work.
+type endedAgent struct {
+	task      *persistence.Task
+	execution *persistence.Execution
+	plan      *executionPlan
+	stepID    string
+	step      registry.WorkflowStep
+	opts      *agentInputOpts
+
+	effectiveModel string
+	contractRole   *registry.SwarmRole // the output contract the step is held to
+
+	stepStart        time.Time
+	preStepArtifacts ArtifactDirSnapshot
+	preStepHEAD      string
+	projectDir       string
+
+	containerID             string
+	outputDir, workspaceDir string // host paths of the container's mounts
+	exitCode                int
+}
+
+// finishAgentStep turns an ended agent into the step's outcome: artifacts,
+// prompt, result, record, output contract, the step-outcome point, and the end
+// of the container.
+func (e *Executor) finishAgentStep(ctx context.Context, a endedAgent, stamp *agentBudgetStamp, rec *agentStepRecord) (string, []byte, error) {
+	task, execution, plan, stepID, step := a.task, a.execution, a.plan, a.stepID, a.step
+	containerID, exitCode := a.containerID, a.exitCode
 	// Always persist artifacts, even on failure — the step's
 	// {step}-response.md contains diagnostic output. stepStart +
 	// preStepArtifactSnapshot together gate the project-persisted
@@ -1155,7 +1004,7 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// re-registered as this step's. The snapshot is the
 	// load-bearing half (mtime is unreliable across worktree
 	// checkouts); stepStart is kept as a cheap pre-filter.
-	stepOutputs, _ := e.persistArtifacts(persistence.WithArtifactStep(ctx, stepID), execution.ID, task.ProjectID, task.ID, workspaceDir, effectiveProjectDir, stepStart, preStepArtifactSnapshot)
+	stepOutputs, _ := e.persistArtifacts(persistence.WithArtifactStep(ctx, stepID), execution.ID, task.ProjectID, task.ID, a.workspaceDir, a.projectDir, a.stepStart, a.preStepArtifacts)
 	// Hand the harvested store-backed outputs to the workflow loop so
 	// the next step's ephemeral container can re-stage them (task e9a5).
 	plan.stepOutputArtifacts = stepOutputs
@@ -1165,11 +1014,10 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// predating the contract writes no file. Read here, beside result.json,
 	// from the same output mount and under the same trust boundary; persisted
 	// when the outcome row is recorded.
-	agentStamp.StepPrompt = readStepPromptFile(filepath.Join(outputDir, stepPromptFileName), &e.logger, execution.ID, stepID)
+	stamp.StepPrompt = readStepPromptFile(a.outputDir, &e.logger, execution.ID, stepID)
 
 	// Read result.json once — used for both audit and status checks.
-	resultPath := filepath.Join(outputDir, "result.json")
-	resultBytes, readErr := os.ReadFile(resultPath)
+	resultBytes, readErr := safepath.ReadFileIn(a.outputDir, "result.json", maxStepOutputFile, false)
 	e.logger.Debug().
 		Str("execution_id", execution.ID).
 		Str("step", stepID).
@@ -1178,141 +1026,24 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		Err(readErr).
 		Msg("audit: read result.json")
 
-	// Secret-leak scan on the agent's primary output channel.
-	// Default action (Redact) substitutes findings with a typed
-	// marker before the bytes go anywhere downstream — persisted
-	// to the executions table, copied to artifacts, surfaced in
-	// the dashboard, forwarded to Telegram. The original file on
-	// disk is left intact (the worktree is ephemeral) so an
-	// operator debugging a failed run can still see what the
-	// agent actually produced. Detect-mode (operator override)
-	// logs without modifying. Block-mode (Phase 2) returns a
-	// sentinel error so the step fails with SECRET_LEAK class
-	// while the redacted body still flows through audit.
-	// VALIDATE BEFORE REDACT. rawResultBytes is what the agent actually wrote;
-	// resultBytes is the redacted form. The split exists because redaction is a
-	// raw byte-span replacement (secrets.Redact) with no JSON awareness: a span
-	// covering a quoted token's quotes leaves a bare token where a string belongs
-	// and the payload stops parsing. Every structural read then fails at once —
-	// validateRequiredOutputKeys reports EVERY required key as missing because
-	// normalizedResultPayload errored, and the usage/tool-audit parsers give up
-	// too, landing tool_calls_used NULL.
-	//
-	// Measured 2026-08-20: all 10 of 10 schema violations in bench arm 7 had a
-	// result_json redaction recorded (historically 120 of 180). The control makes
-	// it causal rather than correlated — 6 of 9 PASSING rungs were also redacted,
-	// so redaction is fatal only when the splice lands where it breaks the JSON.
-	// The trigger is ordinary agent output: case ids, commit SHAs, generated
-	// identifiers. The failure was reported as the model's, on a metric named
-	// model_schema_violation_rate.
-	//
-	// WHICH BYTES GO WHERE, and why this costs no confidentiality:
-	//
-	//   rawResultBytes — reads whose output is structure or numbers, never
-	//     persisted content: validateRequiredOutputKeys (returns key NAMES from
-	//     the role config), recordLLMUsageFromResult (integers only), and
-	//     persistToolAuditFromResult (each entry is independently redacted by
-	//     the auditredact repository decorator before it is stored).
-	//
-	//   resultBytes — anything whose parsed value is persisted or forwarded.
-	//     Above all the agent's own `message`, which becomes agentError, reaches
-	//     the executions table, the dashboard, Telegram, and downstream prompts.
-	//     That must never be built from the raw bytes.
-	//
-	// Redaction is unchanged: same detector, same action resolution, same audit
-	// rows. Only the reads that cannot leak are moved ahead of it.
-	rawResultBytes := resultBytes
-	var secretLeakErr error
-	resultBytes, secretLeakErr = e.scanResultForSecrets(ctx, task, execution, stepID, resultBytes)
-	// The boundary file on the way out — the redacted form, and whole even
-	// when it will not parse: that is the case where keeping it has value.
-	agentStamp.StepIO.Result = resultBytes
-
-	// Persist tool audit entries regardless of exit code. The degenerate-
-	// loop detail is captured into a closure variable that the defer
-	// reads — see the defer at the top of this function.
-	// rawResultBytes here, not resultBytes: both of these parse structure that
-	// redaction can destroy, and neither persists unredacted content. Tool-audit
-	// entries are redacted individually at the repository seam before
-	// storage, and the usage reader takes integers only. Parsing the redacted
-	// form is what nulled tool_calls_used on every corrupted result.
+	res := e.recordAgentResult(ctx, task, execution, stepID, step.Role, a.effectiveModel, resultBytes, stamp)
+	rawResultBytes := res.Raw
+	resultBytes = res.Redacted
+	rec.loopDetail, rec.taint, rec.stops = res.LoopDetail, res.Taint, res.Stops
 	if len(rawResultBytes) > 0 {
-		var toolCount int
-		var stepTaint taintlineage.StepTaint
-		toolCount, degenerateLoopDetail, stepTaint = e.persistToolAuditFromResult(ctx, task, execution, stepID, rawResultBytes)
-		if toolCount > 0 {
-			agentStamp.ToolCallsUsed = &toolCount
-		}
-		taintStampVal = e.taintStampFromStep(stepTaint)
-		e.recordLLMUsageFromResult(ctx, task, execution, stepID, step.Role, effectiveModel, rawResultBytes)
-		e.stampMemoryPeak(&agentStamp, rawResultBytes, step.Role, execution.ID, stepID)
-		agentStamp.TestVerdict = testVerdictFromResult(rawResultBytes)
-	} else {
-		e.logger.Warn().Str("execution_id", execution.ID).Str("step", stepID).
-			Msg("audit: result.json is empty or missing — no audit entries")
+		e.stampMemoryPeak(stamp, rawResultBytes, step.Role, execution.ID, stepID)
 	}
 
-	// Trust result.json status field over exit code.
-	var agentError string
+	// Trust result.json status field over exit code. agentStop is the
+	// agent-recorded stop that IS this failure's cause, carried on the error so
+	// the task class comes from it (permanent-failure design §10).
+	agentError, agentStop := res.Failure, res.FailureStop
 	// agentCrashed: the agent reported nothing and the container exited
 	// non-zero (the exit-code fallback below). Classified RUNTIME_ERROR from
 	// the type, never from the log tail (permanent-failure design §9.2 M3).
 	agentCrashed := false
-	// agentStop: the agent-recorded stop that IS this failure's cause, carried
-	// on the error so the task class comes from it (permanent-failure design
-	// §10). Set only below, on the two paths where that holds.
-	agentStop := ""
-	// Block-mode secret-leak takes precedence over the agent's own
-	// COMPLETED/FAILED self-report: even a successful task whose
-	// output contained credentials must surface as a SECRET_LEAK
-	// failure so operators see it. The classifier matches the
-	// "secret_leak:" prefix to TaskFailureClassSecretLeak.
-	if secretLeakErr != nil {
-		agentError = secretLeakErr.Error()
-	}
-	if len(resultBytes) > 0 {
-		var resultStatus struct {
-			Status  string `json:"status"`
-			Message string `json:"message"`
-		}
-		agentOutcome, agentOutcomeDetail := agentQualityOutcome(resultBytes)
-		if json.Unmarshal(resultBytes, &resultStatus) == nil {
-			if agentError == "" && resultStatus.Status == "FAILED" {
-				agentError = "agent reported FAILED status: " + resultStatus.Message
-				agentStop = agentOutcome
-				if agentStop == "" {
-					agentStop = agentDiagnosticStop(resultBytes)
-				}
-			}
-			// Agent-emitted outcome override. Clean exit
-			// (status=COMPLETED), but the agent chose to stop early for
-			// a budget guard and the per-step quality row needs to
-			// reflect that instead of being terminal-swept to OK.
-			switch agentOutcome {
-			case string(stepoutcome.BudgetTripwire):
-				budgetTripwireDetail = agentOutcomeDetail
-				if budgetTripwireDetail == "" {
-					budgetTripwireDetail = "agent self-aborted on budget tripwire (no detail provided)"
-				}
-			case string(stepoutcome.PromptTokenBudget):
-				promptTokenBudgetDetail = agentOutcomeDetail
-				if promptTokenBudgetDetail == "" {
-					promptTokenBudgetDetail = "agent self-finalized on prompt-token budget (no detail provided)"
-				}
-			case string(stepoutcome.IterationExhausted):
-				// The agent hit its tool-call cap and answered on a forced
-				// tool-free turn rather than dying with no output at all.
-				// Clean exit so the workflow does not take a failure
-				// transition, but the quality row must still record the
-				// exhaustion — 14 of 47 failed steps in the 2026-08-16 ctx32k
-				// arm were iteration caps, every one sitting exactly at its
-				// budget, and before this they produced nothing judgeable.
-				iterationCapDetail = agentOutcomeDetail
-				if iterationCapDetail == "" {
-					iterationCapDetail = "agent self-finalized on the tool iteration cap (no detail provided)"
-				}
-			}
-		}
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		agentError = "the step's result file was not accepted: " + readErr.Error()
 	}
 
 	// Fall back to exit code if status wasn't explicitly FAILED but code is non-zero.
@@ -1325,6 +1056,12 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		}
 	}
 
+	// The agent answered; what is refused from here on is refused by the daemon.
+	// Only then does the failed step hand its (redacted) result back, for the
+	// corrective retry to quote. A step that failed by itself hands back
+	// nothing: its own retries and the backup model are decided by its error.
+	answered := agentError == ""
+
 	// Output-shape contract: if the role declares requiredOutputKeys,
 	// enforce them before treating the step as successful. Malformed
 	// output ("status": undefined, missing "approved") has historically
@@ -1332,28 +1069,9 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// task records. Fail loud here instead, with a message the
 	// failure classifier maps to INVALID_OUTPUT so S2 dashboards and
 	// retry policy see the correct class.
-	// rawResultBytes: this is a STRUCTURAL check on what the agent wrote, and its
-	// output is the list of key names from the role's own config — no payload
-	// content is persisted by it. Running it on the redacted form made it report
-	// every required key missing whenever redaction broke the JSON, which is the
-	// misattribution documented at the scan above and pinned by
-	// TestValidateRequiredOutputKeys_rawPassesWhereRedactedFails.
-	if agentError == "" && len(rawResultBytes) > 0 {
-		// D6: enum enforcement joins this check. The enum half walks
-		// opts.EffectiveSchema — the schema the model was handed, which for a
-		// pinned_case_validation verifier carries the producer's ids and is
-		// nil on a recovery hop; the required-keys half is unaffected by it.
-		required, effective := outputContract(contractRole.RequiredOutputKeys, opts)
-		if msg := e.checkOutputContract(rawResultBytes, step.Role, required, effective); msg != "" {
-			// A result the agent cut short on its own stop (a budget tripwire,
-			// the iteration cap) leads with that cause and carries it, so the
-			// task class comes from the stop (GitHub #984).
-			var stop string
-			agentError, stop = requiredKeysContractError(msg, rawResultBytes)
-			if stop != "" { // never erase a stop recorded earlier (review 6bfb F1)
-				agentStop = stop
-			}
-		}
+	if agentError == "" {
+		// A result the agent cut short on its own stop leads with that cause.
+		agentError, agentStop = e.agentContractError(rawResultBytes, step.Role, a.contractRole, a.opts)
 	}
 
 	// The step-outcome point (pipeline_points.go): eight participants in the
@@ -1368,16 +1086,16 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		postStepHEAD = gitHEAD(ctx, plan.worktreeDir)
 	}
 	so := &StepOutcome{
-		Task: task, Execution: execution, Step: &step, StepID: stepID, RoleConfig: contractRole,
+		Task: task, Execution: execution, Step: &step, StepID: stepID, RoleConfig: a.contractRole,
 		ResultBytes: resultBytes, RawResultBytes: rawResultBytes,
-		WorkspaceDir: workspaceDir, ProjectDir: effectiveProjectDir, StepStart: stepStart,
-		PreStepHEAD: preStepHEAD, PostStepHEAD: postStepHEAD,
+		WorkspaceDir: a.workspaceDir, ProjectDir: a.projectDir, StepStart: a.stepStart,
+		PreStepHEAD: a.preStepHEAD, PostStepHEAD: postStepHEAD,
 	}
 	var verdict pipeline.Verdict
 	if agentError == "" {
 		verdict = e.stepOutcomePoint().Run(ctx, so)
-		hallucinationSignalsBlob = so.HallucinationSignals
-		hallucinationDetail = so.HallucinationDetail
+		rec.hallucinationSignals = so.HallucinationSignals
+		rec.hallucinationDetail = so.HallucinationDetail
 		resultBytes = so.ResultBytes
 		if verdict.Refused && stepOutcomeExitTier[verdict.Participant] {
 			agentError = verdict.Reason
@@ -1385,32 +1103,24 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		}
 	}
 
+	// On the bytes the workflow loop will read, so after the chain.
+	if agentError == "" && !verdict.Refused {
+		agentError = e.refuseDelegation(ctx, &a, resultBytes)
+	}
+
 	if agentError != "" {
-		if logs, logErr := e.runtime.Logs(ctx, containerID, containerLogTailLines); logErr == nil && logs != "" {
-			// Container logs frequently include shell output that
-			// echoes env vars or curl auth headers — scan + redact
-			// at read time so the failed-task UI doesn't display
-			// the secret. The actual container log isn't modified;
-			// only the bytes we surface to the operator.
-			logs = string(e.scanContainerLogsForSecrets(ctx, execution, stepID, []byte(logs)))
-			agentError += containerLogSection(logs)
+		err := e.failAgentStep(ctx, &a, agentError, agentStop, agentCrashed)
+		if !answered {
+			return "", nil, err
 		}
-		if rmErr := removeContainerBounded(e.runtime, containerID, true); rmErr != nil {
-			e.logger.Warn().Err(rmErr).Str("container_id", containerID).Msg("failed to remove container after agent failure")
-		}
-		if agentCrashed {
-			return "", nil, newContainerCrashError(exitCode, agentError)
-		}
-		exitErr := newContainerExitError(exitCode, agentError)
-		exitErr.agentStop = agentStop
-		return "", nil, exitErr
+		return "", resultBytes, err
 	}
 
 	if verdict.Refused {
 		if rmErr := removeContainerBounded(e.runtime, containerID, true); rmErr != nil {
 			e.logger.Warn().Err(rmErr).Str("container_id", containerID).Msg(stepOutcomeRemoveMsg[verdict.Participant])
 		}
-		return "", nil, so.Err
+		return "", resultBytes, so.Err
 	}
 
 	// Clean up the container immediately — we've read result.json and
@@ -1419,6 +1129,46 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	_ = removeContainerBounded(e.runtime, containerID, false)
 
 	return containerID, resultBytes, nil
+}
+
+// failAgentStep ends the container of a step whose agent failed and returns the
+// step's error, with the container's log tail.
+func (e *Executor) failAgentStep(ctx context.Context, a *endedAgent, agentError, agentStop string, agentCrashed bool) error {
+	if logs, logErr := e.runtime.Logs(ctx, a.containerID, containerLogTailLines); logErr == nil && logs != "" {
+		// Container logs frequently include shell output that
+		// echoes env vars or curl auth headers — scan + redact
+		// at read time so the failed-task UI doesn't display
+		// the secret. The actual container log isn't modified;
+		// only the bytes we surface to the operator.
+		logs = string(e.scanContainerLogsForSecrets(ctx, a.execution, a.stepID, []byte(logs)))
+		agentError += containerLogSection(logs)
+	}
+	if rmErr := removeContainerBounded(e.runtime, a.containerID, true); rmErr != nil {
+		e.logger.Warn().Err(rmErr).Str("container_id", a.containerID).Msg("failed to remove container after agent failure")
+	}
+	if agentCrashed {
+		return newContainerCrashError(a.exitCode, agentError)
+	}
+	exitErr := newContainerExitError(a.exitCode, agentError)
+	exitErr.agentStop = agentStop
+	return exitErr
+}
+
+// warnImageRebuiltSinceInstall logs that the step runs another build of its
+// image than the one its Python packages were installed for: the mount compares
+// image names only. It uses the id already read for the step's record, so it
+// starts no process. It does not stop the step, because most rebuilds keep the
+// same Python (dependency provisioning design §8.13).
+func (e *Executor) warnImageRebuiltSinceInstall(task *persistence.Task, image, runningID string, mounts []projectdeps.Mount) {
+	for _, m := range mounts {
+		installedID := strings.TrimPrefix(m.ImageID, "sha256:")
+		if installedID == "" || runningID == "" || installedID == strings.TrimPrefix(runningID, "sha256:") {
+			continue
+		}
+		e.logger.Warn().Str("task_id", task.ID).Str("project_id", task.ProjectID).Str("image", image).
+			Str("installed_for", "sha256:"+installedID).Str("running", runningID).
+			Msg("the agent image was rebuilt after the project's Python packages were installed; if imports fail, run `vornikctl deps install " + task.ProjectID + " --reinstall`")
+	}
 }
 
 // observeAgentImageID reads the immutable image identity from the container
@@ -2047,215 +1797,6 @@ func (e *Executor) runHallucinationDetector(ctx context.Context, task *persisten
 	return signalBlob, detail, errors.New(detail)
 }
 
-// errWarmIneligible sends a step to the ephemeral path.
-var errWarmIneligible = errors.New("warm pool: step is not eligible for a pre-started container")
-
-// executeWarmAgentStep runs a task on a warm container from the pool.
-func (e *Executor) executeWarmAgentStep(ctx context.Context, task *persistence.Task, execution *persistence.Execution, plan *executionPlan, stepID string, roleConfig *registry.SwarmRole, inputData []byte, workspaceDir string, timeout time.Duration, stepStart time.Time, preStepArtifactSnapshot ArtifactDirSnapshot) (string, []byte, error) {
-	// A warm container is started before its task, so it cannot carry the
-	// project's dependency mounts: a project that declares dependencies runs
-	// its warm roles on the ephemeral path (dependency provisioning §8.2).
-	// The caller falls through to the ephemeral container on any error.
-	if planDeclaresDependencies(plan) {
-		return "", nil, errWarmIneligible
-	}
-	key := runtime.PoolKey{
-		ProjectID: task.ProjectID,
-		Role:      roleConfig.Name,
-		Image:     roleConfig.Runtime.Image,
-		// Per-role network policy keys the pool so a daemon-only warm
-		// container is never reused for a host role (Step B).
-		Network: runtime.NetworkMode(roleConfig.Runtime.Network),
-	}
-
-	// Build per-role env overrides so warm containers get the correct model and limits.
-	roleEnv := make(map[string]string, len(roleConfig.Runtime.EnvVars)+5)
-	for k, v := range roleConfig.Runtime.EnvVars {
-		roleEnv[k] = v
-	}
-	// Project-scoped named secrets (per-secret allowlist) — warm path mirror.
-	for k, v := range e.namedSecretEnv(task.ProjectID) {
-		roleEnv[k] = v
-	}
-
-	applyMemorySearchPolicyEnv(roleEnv, roleConfig)
-
-	// Warm containers are keyed per (project, role, image), so the project
-	// ID is stable for the container's lifetime. Inject it here so the agent
-	// can call project-scoped endpoints like /api/v1/projects/{id}/mcp/*;
-	// without it, mcp-bridge fails with "VORNIK_API_URL is set but
-	// VORNIK_PROJECT_ID is empty" on every warm task.
-	if task.ProjectID != "" {
-		roleEnv["VORNIK_PROJECT_ID"] = task.ProjectID
-	}
-	if task.ID != "" {
-		roleEnv["VORNIK_TASK_ID"] = task.ID
-	}
-	if execution != nil && execution.ID != "" {
-		roleEnv["VORNIK_EXECUTION_ID"] = execution.ID
-	}
-	// Creation-source + user-context-path stamps. These let role
-	// systemPrompts in the swarm config branch deterministically:
-	// USER tasks read .autonomy/USER_GUIDANCE.md (or whatever the
-	// project's autonomy.userContextFilePath points at); autonomy /
-	// delegation / checkpoint tasks read the existing
-	// PROJECT_CONTEXT.md path. Without this split a USER request
-	// like "Ingest this CV" gets squeezed through the autonomy
-	// procedure and the agent fabricates compliance with a
-	// procedure that doesn't apply.
-	if task.CreationSource != "" {
-		roleEnv["VORNIK_TASK_CREATION_SOURCE"] = string(task.CreationSource)
-	}
-	if task.CreationSource == persistence.TaskCreationSourceUser && plan.project != nil {
-		if userCtx := plan.project.ResolveUserContextFilePath(); userCtx != "" {
-			roleEnv["VORNIK_USER_CONTEXT_PATH"] = userCtx
-		}
-	}
-	// Least-privilege GitHub outbound (warm path): mint a short-lived (~1h)
-	// installation token and inject GH_TOKEN/GITHUB_TOKEN when the project
-	// wires `github` credentials. Shared with the ephemeral path via the same
-	// helper so the two can't drift. Inert for projects without `github` set.
-	e.injectGitHubToken(ctx, roleEnv, plan.project)
-	// Effective model: operator override > counterfactual > role.model > role
-	// envVars > global (effectiveRoleModelForTask — same as the ephemeral path
-	// and the metrics path, so launch + recorded model can't drift). Subsumes
-	// the role.model default AND the counterfactual replay override
-	// (`vornikctl blackbox replay --variable model`), and adds the operator
-	// override (Fallback-model button / model:fallback hint / recovery
-	// model_fallback action) that was previously dropped on this path (2026-06-20).
-	if m := e.effectiveRoleModelForTask(task, roleConfig); m != "" {
-		roleEnv["VORNIK_LLM_MODEL"] = m
-	}
-	// Apply model-specific limits for the effective model (role override, envVars, or global).
-	// For warm containers the base env already has global defaults baked in; roleEnv carries
-	// only the delta, so fall back to the global model when nothing overrides it here.
-	effectiveModel := roleEnv["VORNIK_LLM_MODEL"]
-	if effectiveModel == "" {
-		effectiveModel = e.config.AgentLLMEnv["VORNIK_LLM_MODEL"]
-	}
-	// One implementation for both launch paths, so the warm path cannot
-	// drift from the ephemeral one (slice 1 code review of GitHub #869).
-	e.applyTokenLimits(roleEnv, effectiveModel, task, roleConfig)
-	injectCostEnv(roleEnv, e.pricing, effectiveModel)
-	if _, err := injectBudgetEnv(ctx, roleEnv, e.llmUsageRepo, plan.project, time.Now().UTC()); err != nil {
-		// Budget snapshot failed (e.g. transient DB error). The agent
-		// will see no VORNIK_BUDGET_*_REMAINING_USD env vars and treat
-		// the step as unbounded — same shape as a project with no
-		// caps configured. Log so an operator can correlate; don't
-		// block the step on it.
-		e.logger.Warn().
-			Err(err).
-			Str("project_id", task.ProjectID).
-			Str("step_id", stepID).
-			Msg("budget snapshot failed — agent will run without remaining-budget hints")
-	}
-
-	entry := e.warmPool.Acquire(key)
-	if entry == nil {
-		// Cold start of a warm container — this is the ONLY point the
-		// container's env is baked, so the scoped credential must be
-		// injected here (re-keying on Acquire reuse would require
-		// restarting the container, defeating the pool). Finding B1(b):
-		// warm-pool containers previously baked the UNSCOPED static
-		// agent key for both daemon callbacks and the LLM proxy. Pools
-		// are keyed per (project, role, image), so a PROJECT-scoped key
-		// is stable for the container's lifetime and closes the
-		// cross-project escalation (a prompt-injected warm agent can no
-		// longer replay an all-access credential against other
-		// projects, incl. broker place_order). Residual reported to the
-		// orchestrator: warm-path callers are project-scoped, not
-		// task-scoped, so B3's per-task audit binding does not constrain
-		// them. On mint failure the warm start is REFUSED (GitHub #352,
-		// 2026-10-12; the static key is never baked in). Only a nil minter
-		// (no key repository) reaches the !ok branch below.
-		ok, keyErr := e.injectWarmProjectKey(ctx, task.ProjectID, roleConfig.Name, roleEnv)
-		if keyErr != nil {
-			// GitHub #352: a warm container is never started on the static key.
-			return "", nil, keyErr
-		}
-		if !ok {
-			if e.apiKeyMinter != nil && shouldWarnWarmStaticKey(task.ProjectID, roleConfig.Name) {
-				e.logger.Warn().
-					Str("project", task.ProjectID).
-					Str("role", roleConfig.Name).
-					Str("task_id", task.ID).
-					Msg("warm-pool role runs on the static agent key; project-scoped key mint unavailable")
-			}
-		}
-		var err error
-		entry, err = e.warmPool.StartWarm(ctx, key, roleEnv)
-		if err != nil {
-			// Fallback: start a new ephemeral container
-			return "", nil, markRetryable(fmt.Errorf("warm pool unavailable: %w", err))
-		}
-	}
-
-	// Mirror staged input artifacts from the per-step temp workspace into
-	// the warm container's persistent workspace. The staging block in
-	// executeAgentStep writes into workspaceDir/artifacts/in/, which is
-	// the temp dir that ONLY ephemeral containers mount — warm containers
-	// have a separate entry.WorkspaceDir bound at /app/workspace, so
-	// without this copy the agent sees an empty artifacts/in even though
-	// task.json points at /app/workspace/artifacts/in/<file>. Also clear
-	// any stale entries from the previous task on this warm container.
-	stagedInDir := filepath.Join(workspaceDir, "artifacts", "in")
-	warmInDir := filepath.Join(entry.WorkspaceDir, "artifacts", "in")
-	_ = os.RemoveAll(warmInDir)
-	// 0o600: staged input artifacts can be operator-private; a broker
-	// document stays read-only (broker design §18.7 F6).
-	if err := mirrorStagedInputs(stagedInDir, warmInDir, func(werr error, dst string) {
-		e.logger.Warn().Err(werr).Str("dst", dst).Msg("warm: failed to mirror staged input artifact")
-	}); err != nil {
-		e.warmPool.Release(entry, false)
-		return "", nil, markRetryable(fmt.Errorf("failed to create warm artifacts/in: %w", err))
-	}
-
-	if err := e.warmPool.InjectTask(entry, inputData); err != nil {
-		e.warmPool.Release(entry, false)
-		return "", nil, markRetryable(fmt.Errorf("failed to inject task into warm container: %w", err))
-	}
-
-	resultBytes, err := e.warmPool.WaitForTaskDone(ctx, entry, timeout)
-	if err != nil {
-		e.warmPool.Release(entry, false)
-		return "", nil, markRetryable(fmt.Errorf("warm container task failed: %w", err))
-	}
-
-	// Persist artifacts from the warm container's workspace.
-	// Release as UNHEALTHY on persistArtifacts failure so the
-	// container is torn down rather than recycled — the workspace
-	// still contains the previous task's artifacts/result.json,
-	// and a healthy-release would leak that into the next task's
-	// Acquire (dirty workspace, wrong inputs).
-	warmEffectiveProjectDir := ""
-	if plan != nil {
-		warmEffectiveProjectDir = plan.worktreeDir
-	}
-	if warmEffectiveProjectDir == "" && e.config.ProjectWorkspacePath != "" && task.ProjectID != "" {
-		warmEffectiveProjectDir = filepath.Join(e.config.ProjectWorkspacePath, task.ProjectID)
-	}
-	// Pre-step snapshot was taken in the outer scope before the
-	// warm container ran — same scope as stepStart. The snapshot
-	// is the load-bearing half (mtime alone is unreliable under
-	// per-task git worktrees) so the warm path must thread it
-	// through too — without this every warm-pool task would re-
-	// register every leftover under the project-persisted
-	// artifacts tree as ITS deliverable.
-	stepOutputs, err := e.persistArtifacts(persistence.WithArtifactStep(ctx, stepID), execution.ID, task.ProjectID, task.ID, entry.WorkspaceDir, warmEffectiveProjectDir, stepStart, preStepArtifactSnapshot)
-	if err != nil {
-		e.warmPool.Release(entry, false)
-		return "", nil, err
-	}
-	// Hand the harvested store-backed outputs to the workflow loop so
-	// the next step's ephemeral container can re-stage them (task e9a5).
-	if plan != nil {
-		plan.stepOutputArtifacts = stepOutputs
-	}
-
-	e.warmPool.Release(entry, true)
-	return entry.ContainerID, resultBytes, nil
-}
-
 // startContainer creates and starts a container for the task with tracing.
 // projectDirOverride, when non-empty, is mounted as the project directory instead
 // of the default path derived from ProjectWorkspacePath — used for worktree isolation.
@@ -2400,58 +1941,6 @@ func (e *Executor) injectPerTaskKey(ctx context.Context, projectID, taskID strin
 	return true, nil
 }
 
-// warmProjectKeyMinter is an OPTIONAL capability on top of APIKeyMinter
-// (Finding B1(b)). Warm-pool containers are baked once and reused across
-// tasks, so a per-TASK key would go stale on reuse; instead they get a
-// PROJECT-scoped key. Pools are already keyed per (project, role, image),
-// so a project-scoped key is stable for the container's lifetime and
-// closes the HIGH-severity cross-project escalation that the unscoped
-// static key opened. The interface is defined here (not in executor.go)
-// and discovered via type assertion so dev/sqlite minters that only
-// implement APIKeyMinter keep working unchanged.
-type warmProjectKeyMinter interface {
-	// MintProjectScopedKey returns a RAW project-scoped key for the
-	// warm pool's (projectID, role). The implementation persists only
-	// the hash. role is advisory provenance only — scope is the
-	// project.
-	MintProjectScopedKey(ctx context.Context, projectID, role string) (string, error)
-}
-
-// injectWarmProjectKey mints a project-scoped key for a warm-pool
-// container and overwrites VORNIK_API_KEY + VORNIK_LLM_API_KEY in the
-// warm roleEnv (Finding B1(b)). Returns true when a fresh scoped key was
-// injected.
-//
-// Fail CLOSED like injectPerTaskKey (GitHub #352, 2026-10-12): with a minter
-// wired, an empty project, a minter without the project-key capability, a
-// mint error or an empty key returns an error and blanks both key variables,
-// so a warm container never starts on the static key. A nil minter returns
-// (false, nil).
-func (e *Executor) injectWarmProjectKey(ctx context.Context, projectID, role string, roleEnv map[string]string) (bool, error) {
-	if e.apiKeyMinter == nil {
-		return false, nil
-	}
-	if projectID == "" {
-		return false, refuseAgentCredential(roleEnv, fmt.Errorf("warm role %s has no project to scope a key to", role))
-	}
-	pm, ok := e.apiKeyMinter.(warmProjectKeyMinter)
-	if !ok {
-		return false, refuseAgentCredential(roleEnv, errors.New("the key minter cannot mint a project-scoped warm-pool key"))
-	}
-	raw, err := pm.MintProjectScopedKey(ctx, projectID, role)
-	if err == nil && raw == "" {
-		err = errors.New("minter returned an empty key")
-	}
-	if err != nil {
-		e.logger.Warn().Err(err).Str("project", projectID).Str("role", role).
-			Msg("warm-pool project-scoped key mint failed; refusing the warm start (no static-key fallback)")
-		return false, refuseAgentCredential(roleEnv, fmt.Errorf("warm-pool key mint failed: %w", err))
-	}
-	roleEnv["VORNIK_API_KEY"] = raw
-	roleEnv["VORNIK_LLM_API_KEY"] = raw
-	return true, nil
-}
-
 // revokeTaskKey revokes the per-task key for taskID. It is safe to call
 // with a nil minter (no-op). Runs on a fresh background context with a
 // 10-second timeout so a cancelled parent context (e.g. task timeout)
@@ -2470,14 +1959,31 @@ func (e *Executor) revokeTaskKey(taskID string) {
 
 // waitForCompletion waits for the container to finish.
 func (e *Executor) waitForCompletion(ctx context.Context, containerID string, timeout time.Duration) (int, error) {
-	// The step's own budget carries its cause, so the error can say which
-	// deadline fired (GitHub #837): this one, or the execution's wall clock.
+	exit := 0
+	err := withinStepBudget(ctx, timeout, func(waitCtx context.Context) (werr error) {
+		exit, werr = e.runtime.WaitForExit(waitCtx, containerID, timeout)
+		if errors.Is(werr, runtime.ErrServiceStopping) {
+			// Not a failure of the step: hold until the shutdown pauses this run,
+			// after its drain grace, so that the next start repeats the step
+			// (GitHub #1688). The step's own budget bounds the hold.
+			<-waitCtx.Done()
+			werr = fmt.Errorf("%w: %w", werr, waitCtx.Err())
+		}
+		return werr
+	})
+	return exit, err
+}
+
+// withinStepBudget runs a container wait under the step's own budget. The
+// budget carries its cause, so the error can say which deadline fired (GitHub
+// #837): this one, or the execution's wall clock.
+func withinStepBudget(ctx context.Context, timeout time.Duration, wait func(context.Context) error) error {
 	waitCtx, cancel := context.WithTimeoutCause(ctx, timeout, &agentStepBudget{d: timeout})
 	defer cancel()
 
-	exit, err := e.runtime.WaitForExit(waitCtx, containerID, timeout)
+	err := wait(waitCtx)
 	if err != nil {
-		// WaitForExit arms its own timer of the same length, which can fire
+		// The wait arms its own timer of the same length, which can fire
 		// before this one records its cause (review 47eb F1). A deadline
 		// while the caller's context is still live is the step's budget
 		// either way; the caller's own deadline (the wall clock) or a
@@ -2485,10 +1991,10 @@ func (e *Executor) waitForCompletion(ctx context.Context, containerID string, ti
 		var budget *agentStepBudget
 		if errors.As(context.Cause(waitCtx), &budget) ||
 			(errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
-			return exit, &agentStepBudgetError{d: timeout, err: err}
+			return &agentStepBudgetError{d: timeout, err: err}
 		}
 	}
-	return exit, err
+	return err
 }
 
 // agentStepBudget is the cause of an agent step's own wait deadline.
@@ -2557,9 +2063,12 @@ func agentWaitError(ctx context.Context, stepID string, err error) error {
 // Names are sanitised with safepath.CleanFileName and targets joined
 // with safepath.JoinUnder; files are written 0o600 (inputs may be
 // operator-private). Returns an error only if a staging directory can't
-// be created; individual unstageable artifacts are skipped (logged),
-// preserving the pre-extraction best-effort behaviour.
-func (e *Executor) stageInputArtifacts(workspaceDir string, arts []map[string]string, allowedRoots []string) error {
+// be created. kept lists only what the step gets (GitHub #1586): an artifact
+// outside the roots or with an unusable name is left out and logged. One whose
+// file cannot be read or written is left out too, and its name is in unread:
+// the caller tells the task (GitHub #1424). On S3 the file comes from the store,
+// after the roots check.
+func (e *Executor) stageInputArtifacts(ctx context.Context, projectID, workspaceDir string, arts []map[string]string, allowedRoots []string) (kept []map[string]string, unread []string, err error) {
 	artifactsInDir := filepath.Join(workspaceDir, "artifacts", "in")
 	artifactsOutDir := filepath.Join(workspaceDir, "artifacts", "out")
 	for _, art := range arts {
@@ -2569,6 +2078,7 @@ func (e *Executor) stageInputArtifacts(workspaceDir string, arts []map[string]st
 		}
 		name := art["name"]
 		if srcPath == "" || name == "" {
+			kept = append(kept, art) // names no file to stage
 			continue
 		}
 		// Security: only stage files from a small allowlist of host
@@ -2590,8 +2100,11 @@ func (e *Executor) stageInputArtifacts(workspaceDir string, arts []map[string]st
 		if err != nil {
 			continue
 		}
-		data, readErr := os.ReadFile(absSrc)
+		data, readErr := e.readStoredFile(ctx, projectID, absSrc)
 		if readErr != nil {
+			e.logger.Warn().Err(readErr).Str("project_id", projectID).Str("artifact", name).
+				Msg("artifact staging: the file could not be read; the step runs without it")
+			unread = append(unread, name)
 			continue
 		}
 
@@ -2607,7 +2120,7 @@ func (e *Executor) stageInputArtifacts(workspaceDir string, arts []map[string]st
 			containerPrefix = "/app/workspace/artifacts/in/"
 		}
 		if mkErr := os.MkdirAll(destDir, 0o755); mkErr != nil {
-			return fmt.Errorf("create staging dir %s: %w", destDir, mkErr)
+			return kept, unread, fmt.Errorf("create staging dir %s: %w", destDir, mkErr)
 		}
 		targetPath, joinErr := safepath.JoinUnder(destDir, safeName)
 		if joinErr != nil {
@@ -2616,11 +2129,17 @@ func (e *Executor) stageInputArtifacts(workspaceDir string, arts []map[string]st
 		// 0o600 — input artifacts can be operator-private
 		// (uploaded credentials, user PII). Container reads
 		// as the same UID.
-		_ = os.WriteFile(targetPath, data, 0o600)
+		if err := os.WriteFile(targetPath, data, 0o600); err != nil {
+			e.logger.Warn().Err(err).Str("project_id", projectID).Str("artifact", name).
+				Msg("artifact staging: the file could not be written; the step runs without it")
+			unread = append(unread, name)
+			continue
+		}
 		// Rewrite path to container-relative path for task.json.
 		art["path"] = containerPrefix + safeName
+		kept = append(kept, art)
 	}
-	return nil
+	return kept, unread, nil
 }
 
 // Symlinks are resolved so a caller can't smuggle a path through a
@@ -2637,7 +2156,7 @@ func allowedStagingRoots(projectWorkspacePath, projectID, artifactStoragePath st
 		}
 	}
 	if projectWorkspacePath != "" {
-		if p, jErr := safepath.JoinUnder(projectWorkspacePath, safeID, "uploads"); jErr == nil {
+		if p, jErr := safepath.JoinProject(projectWorkspacePath, safeID, "uploads"); jErr == nil {
 			roots = append(roots, canonicalRoot(p))
 		}
 	}
@@ -2691,7 +2210,7 @@ func (e *Executor) confineTaskInputArtifacts(ctx context.Context, task *persiste
 		} `json:"context"`
 	}
 	_ = json.Unmarshal(task.Payload, &p)
-	owned := map[string]string{} // canonical path -> row storage path
+	owned := map[string]*persistence.Artifact{} // canonical path -> row
 	for _, id := range p.Context.InputArtifactIDs {
 		if strings.TrimSpace(id) == "" {
 			continue
@@ -2711,7 +2230,7 @@ func (e *Executor) confineTaskInputArtifacts(ctx context.Context, task *persiste
 				Msg("input staging: refusing another project's artifact")
 			continue
 		}
-		owned[canonicalRoot(row.StoragePath)] = row.StoragePath
+		owned[canonicalRoot(row.StoragePath)] = row
 	}
 	out := make([]map[string]string, 0, len(arts))
 	for _, art := range arts {
@@ -2726,7 +2245,7 @@ func (e *Executor) confineTaskInputArtifacts(ctx context.Context, task *persiste
 		if err != nil {
 			continue
 		}
-		rowPath, ok := owned[canonicalRoot(abs)]
+		row, ok := owned[canonicalRoot(abs)]
 		if !ok {
 			e.logger.Warn().Str("task_id", task.ID).Str("src_path", src).
 				Msg("input staging: task input names no artifact row of this project; not staged")
@@ -2736,7 +2255,13 @@ func (e *Executor) confineTaskInputArtifacts(ctx context.Context, task *persiste
 		for k, v := range art {
 			kept[k] = v
 		}
-		kept["sourcePath"] = rowPath
+		kept["sourcePath"] = row.StoragePath
+		// The size limit that extractTaskInputArtifacts could not apply, as
+		// the file is not on this disk (S3, GitHub #1424).
+		if limit, err := strconv.ParseInt(kept[stageLimitKey], 10, 64); err == nil && row.SizeBytes != nil && *row.SizeBytes > limit {
+			continue
+		}
+		delete(kept, stageLimitKey)
 		out = append(out, kept)
 	}
 	if len(out) == 0 {
@@ -3046,15 +2571,14 @@ func (e *containerExitError) Error() string { return e.msg }
 func (e *containerExitError) ContainerExitCode() int { return e.exitCode }
 
 // containerExitCodeFromError lifts a container exit status out of an error
-// chain, or nil when the error did not come from a container. nil means "no
-// container ran" and is NOT interchangeable with a zero code.
+// chain, or nil when no container exited: none ran. nil is NOT interchangeable with a zero code.
 func containerExitCodeFromError(err error) *int {
 	if err == nil {
 		return nil
 	}
-	var coded interface{ ContainerExitCode() int }
-	if errors.As(err, &coded) {
-		code := coded.ContainerExitCode()
+	var ce *containerExitError
+	if errors.As(err, &ce) {
+		code := ce.ContainerExitCode()
 		return &code
 	}
 	return nil
@@ -3117,7 +2641,7 @@ func planDeclaresDependencies(plan *executionPlan) bool {
 // with no manifest gets no mounts; one whose trees are not installed, or were
 // installed for other images, refuses with the `vornikctl deps install`
 // remedy.
-func (e *Executor) dependencyMounts(task *persistence.Task, plan *executionPlan, image string) ([]projectdeps.Mount, error) {
+func (e *Executor) dependencyMounts(ctx context.Context, task *persistence.Task, plan *executionPlan, image string) ([]projectdeps.Mount, error) {
 	if !planDeclaresDependencies(plan) {
 		return nil, nil
 	}
@@ -3125,24 +2649,27 @@ func (e *Executor) dependencyMounts(task *persistence.Task, plan *executionPlan,
 		return nil, fmt.Errorf("project %s declares dependencies but no dependency cache is configured (runtime.dependency_cache_path)", task.ProjectID)
 	}
 	resolver := projectdeps.NewResolver(projectdeps.NewStore(e.config.DependencyCacheDir), "")
-	plans := resolver.Plan(e.projectDirFor(task, plan.worktreeDir), plan.project.Dependencies)
-	return resolver.Mounts(task.ProjectID, plans, image)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	mounts, unrecorded, err := resolver.Choose(ctx, task.ProjectID, e.projectDirFor(task, plan.worktreeDir), plan.project.Dependencies, image)
+	if unrecorded != nil {
+		e.logger.Warn().Err(unrecorded).Str("task_id", task.ID).Str("project_id", task.ProjectID).
+			Msg("the use of the project's dependencies could not be recorded; `vornikctl deps prune` may not see that this step is about to mount them")
+	}
+	return mounts, err
 }
 
 // applyTokenLimits sets the agent's token limits, in precedence order: the
 // effective model's configured limits (whichever source chose the model),
 // then the role's explicit overrides, then a counterfactual budget, which may
-// only LOWER max_tokens (mirroring the warm-pool path).
+// only LOWER max_tokens.
 //
-// effectiveModel is passed in: the ephemeral path reads it from envVars, the
-// warm path computes it (its roleEnv carries only the delta, so a global model
-// is not in it). It also sets the reasoning level (GitHub #869).
+// It also sets the reasoning level (GitHub #869).
 func (e *Executor) applyTokenLimits(envVars map[string]string, effectiveModel string, task *persistence.Task, roleConfig *registry.SwarmRole) {
 	// The cap's source and the fallback flag go to the agent so an output-cap
 	// failure can name them (GitHub #1074, reasoning-control design,
 	// amendment 2026-12-16). The base cap is read from the agent's base
-	// environment (e.config.AgentLLMEnv), not envVars: the warm path passes
-	// only the per-step delta.
+	// environment (e.config.AgentLLMEnv).
 	base, _ := strconv.Atoi(e.config.AgentLLMEnv["VORNIK_LLM_MAX_TOKENS"])
 	maxTokens, source := AgentOutputCap(base, e.config.ModelLimits, effectiveModel, roleConfig)
 	if source == capSourceModelLimits(effectiveModel) || source == CapSourceRole {
@@ -3164,8 +2691,12 @@ func (e *Executor) applyTokenLimits(envVars map[string]string, effectiveModel st
 		envVars["VORNIK_LLM_CONTEXT_SIZE"] = strconv.Itoa(roleConfig.ContextSize)
 	}
 	if cfBudget := e.counterfactualFor(task).Budget; cfBudget.MaxTokens > 0 {
+		// An absent cap is the resolved one (maxTokens), not no cap (GitHub #1130).
 		current, _ := strconv.Atoi(envVars["VORNIK_LLM_MAX_TOKENS"])
-		if current == 0 || cfBudget.MaxTokens < current {
+		if current == 0 {
+			current = maxTokens
+		}
+		if cfBudget.MaxTokens < current {
 			envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(cfBudget.MaxTokens)
 			source = CapSourceCounterfactual
 		}
@@ -3249,10 +2780,11 @@ func (e *Executor) agentEnv(ctx context.Context, task *persistence.Task, executi
 		envVars["VORNIK_EXECUTION_ID"] = executionID
 	}
 	// Cold-start env-stamp for creation_source + user-context-path.
-	// Mirrors the warm-path roleEnv block above so role
-	// systemPrompts can branch on VORNIK_TASK_CREATION_SOURCE +
-	// VORNIK_USER_CONTEXT_PATH regardless of whether the agent
-	// container was spun up cold or recycled from the warm pool.
+	// Role systemPrompts branch on VORNIK_TASK_CREATION_SOURCE and
+	// VORNIK_USER_CONTEXT_PATH: a USER task reads the project's
+	// autonomy.userContextFilePath, an autonomy, delegation or checkpoint task
+	// PROJECT_CONTEXT.md. Without the split a USER request like "Ingest this
+	// CV" goes through the autonomy procedure.
 	if task.CreationSource != "" {
 		envVars["VORNIK_TASK_CREATION_SOURCE"] = string(task.CreationSource)
 	}
@@ -3295,8 +2827,7 @@ func memoryPeakFromResult(raw []byte) *int64 {
 }
 
 // stampMemoryPeak puts the container's reported memory peak on the step's
-// outcome row. Called on the ephemeral path only (see the warm branch in
-// executeAgentStep). A missing peak is logged, so a column that stays NULL
+// outcome row. A missing peak is logged, so a column that stays NULL
 // across a deployment is distinguishable from one nobody tried to fill.
 func (e *Executor) stampMemoryPeak(stamp *agentBudgetStamp, rawResult []byte, role, executionID, stepID string) {
 	stamp.ContainerMemoryPeakBytes = memoryPeakFromResult(rawResult)
@@ -3307,19 +2838,6 @@ func (e *Executor) stampMemoryPeak(stamp *agentBudgetStamp, rawResult []byte, ro
 		e.logger.Debug().Str("execution_id", executionID).Str("step", stepID).
 			Msg("memory peak not reported: result.json has no usage.memory_peak_bytes (agent image predates it, or the cgroup read was not trusted)")
 	}
-}
-
-// stepRuntimePolicy is the runtime policy a step runs with. A warm
-// container's env (its model included) is baked when it first starts and
-// kept on reuse, so it would run the model it started with whatever the
-// model reach check judged for this step: an agent-namespace role's "warm"
-// becomes "ephemeral" and always starts its own container (review
-// 20261003-2ed0 B3, design §18.6 item 2).
-func stepRuntimePolicy(projectID, runtimePolicy string) string {
-	if _, agent := agentns.FromID(projectID); agent && runtimePolicy == "warm" {
-		return "ephemeral"
-	}
-	return runtimePolicy
 }
 
 // memorySearchEnvKeys are the variables handle_memory_search reads for the
@@ -3407,12 +2925,168 @@ func reasoningLevelFor(model string, limits map[string]ModelLimit, role *registr
 	return limits[model].Reasoning
 }
 
+// ReasoningBudgetFor is the thinking cap a role runs a model under, in
+// tokens: the role's, else the model's, else 0 (GitHub #1259). At level off
+// there is nothing to cap.
+func ReasoningBudgetFor(model string, limits map[string]ModelLimit, role *registry.SwarmRole) int {
+	if reasoningLevelFor(model, limits, role) == "off" {
+		return 0
+	}
+	if role != nil && role.ReasoningBudgetTokens > 0 {
+		return role.ReasoningBudgetTokens
+	}
+	return limits[model].ReasoningBudgetTokens
+}
+
 // setReasoningEnv writes the resolved level as VORNIK_LLM_REASONING, which
-// the agent sends as reasoning_effort. It is the one helper both the warm and
-// the ephemeral launch paths call, so the two cannot drift; an unset level is
-// not written at all.
+// the agent sends as reasoning_effort, and the thinking cap beside it
+// (GitHub #1259). An unset level is not written at all.
 func setReasoningEnv(env map[string]string, model string, limits map[string]ModelLimit, role *registry.SwarmRole) {
 	if level := reasoningLevelFor(model, limits, role); level != "" {
 		env["VORNIK_LLM_REASONING"] = level
+	}
+	if budget := ReasoningBudgetFor(model, limits, role); budget > 0 {
+		env["VORNIK_LLM_REASONING_BUDGET_TOKENS"] = strconv.Itoa(budget)
+	}
+}
+
+// stepBudgetTier is the planner's tier or, without one, a learned tier.
+// The slice-4 active budget consumer: on the absent-verdict path, when the
+// gate is on and the budget resolver is wired, look up the learned tier
+// for this (project, role) pair. An explicit planner verdict always wins
+// — we only fill the gap when budgetTier is empty (LLD §7).
+// Nil resolver means "no learned tier" (Community path, or EE not yet
+// wired) — falls back to the default budget, no panic.
+func (e *Executor) stepBudgetTier(ctx context.Context, task *persistence.Task, execution *persistence.Execution, stepID, role string, opts *agentInputOpts) string {
+	budgetTier := ""
+	if opts != nil {
+		budgetTier = opts.ComplexityTier
+	}
+	if budgetTier == "" && e.instinctToolBudget && e.instinctBudgetResolver != nil {
+		// minConf is an intentional v1 constant (== instinct active_confidence
+		// default), NOT a config knob — LLD §7 defers per-knob config to "if a
+		// need appears" (the deadDays-style YAGNI call). Promote to
+		// instinct.consumers.tool_budget_min_confidence only when tuning is
+		// actually needed. (Companion review 2026-06-21, finding 7.)
+		const minConf = 0.6
+		if ltr, ok := e.instinctBudgetResolver.LearnedTier(ctx, task.ProjectID, role, minConf); ok {
+			budgetTier = ltr.Tier
+			e.logger.Debug().
+				Str("execution_id", execution.ID).
+				Str("role", role).
+				Str("learned_tier", budgetTier).
+				Str("instinct_id", ltr.InstinctID).
+				Msg("tool_budget: instinct active consumer supplied learned tier (absent-verdict path)")
+			// Record the application row — best-effort; errors are logged
+			// but never block the step. Result is "ignored" at apply time;
+			// the feedback loop can grade it later when enabled (LLD §7).
+			e.recordLearnedBudgetApplication(ctx, task, execution, stepID, ltr.InstinctID)
+		}
+	}
+	return budgetTier
+}
+
+// injectToolBudget passes the step's tool budget to the agent, when one
+// applies, and returns it for the outcome row.
+func (e *Executor) injectToolBudget(extraEnv map[string]string, executionID string, step registry.WorkflowStep, roleConfig *registry.SwarmRole, budgetTier string, autonomousTask bool) *int {
+	if eff, inject := stepToolBudget(step.MaxToolIterations, roleConfig, toolbudget.Tier(budgetTier),
+		autonomousTask, e.config.ToolBudget); inject {
+		extraEnv["VORNIK_MAX_TOOL_ITERATIONS"] = strconv.Itoa(eff)
+		e.metrics.RecordToolBudgetResolved(step.Role, budgetTier)
+		e.logger.Debug().
+			Str("execution_id", executionID).
+			Str("role", step.Role).
+			Str("tier", budgetTier).
+			Int("base", roleToolBudgetBase(roleConfig)).
+			Int("effective", eff).
+			Bool("autonomous", autonomousTask).
+			Msg("tool_budget: scaled VORNIK_MAX_TOOL_ITERATIONS")
+		// Stamp the resolved effective budget on the outcome row so the
+		// budget-instinct extractor can mine over/under-provisioning as
+		// a pure function over outcome rows (migration 106, LLD §4).
+		return &eff
+	}
+	return nil
+}
+
+// stepKey mints the step's per-task key into extraEnv. The caller revokes it
+// when minted is true.
+func (e *Executor) stepKey(ctx context.Context, task *persistence.Task, opts *agentInputOpts, isReplay bool, extraEnv map[string]string) (minted bool, err error) {
+	if opts != nil && opts.Decide != nil {
+		// A decide step calls no model and runs branch-written code: no key
+		// (collaborative-steps design §2.2, #606); startContainer scrubs the
+		// rest of its environment.
+		extraEnv[decideModeEnv] = decideModeValue
+	} else if minted, err = e.injectPerTaskKey(ctx, task.ProjectID, task.ID, extraEnv); err != nil {
+		// GitHub #352: never start an agent on the static (possibly
+		// upstream) credential. Retried like any infrastructure error.
+		return false, err
+	}
+	if !minted && isReplay {
+		// Replay side-effect enforcement binds provenance to the
+		// per-task key. Falling back to a shared static key would let a
+		// replay omit/spoof X-Task-ID and reach real MCP side effects.
+		return false, fmt.Errorf("counterfactual replay requires a per-task API key")
+	}
+	return minted, nil
+}
+
+// addTaskBaseCommit (GitHub #951) passes the task's starting commit, so the tester can check the
+// task kept the public API it started with. Not applicable without a
+// worktree; a git failure is logged, since the check would otherwise
+// vanish for this run without a trace.
+func (e *Executor) addTaskBaseCommit(ctx context.Context, extraEnv map[string]string, plan *executionPlan, task *persistence.Task, executionID, stepID string) {
+	if plan != nil && plan.worktreeDir != "" {
+		if base, berr := taskBaseCommit(ctx, projectRootFromWorktree(plan.worktreeDir), task.ID, taskBaseBranch(task)); berr != nil {
+			e.logger.Warn().Err(berr).Str("execution_id", executionID).Str("step", stepID).
+				Msg("task base commit: not computed; the tester's API check is skipped for this step")
+		} else if base != "" {
+			extraEnv["VORNIK_TASK_BASE_COMMIT"] = base
+		}
+	}
+}
+
+// boundCallTimeouts keeps one LLM call and one shell command of a step shorter
+// than the step itself.
+func (e *Executor) boundCallTimeouts(extraEnv map[string]string, executionID, role string, timeout time.Duration) {
+	// Couple the per-call LLM timeout to THIS step's effective
+	// wall-clock so a single LLM call can never outlive the step that
+	// contains it (the 2026-06-18 IBKR "podman wait timed out"
+	// incident: the agent's 300s/call default exceeded review_risk's
+	// 240s step, so one slow upstream call outlived the step and the
+	// container was killed mid-call). This per-step override wins over
+	// the static global agent_llm.timeout in AgentLLMEnv because
+	// extraEnv is merged last. Safe by construction for every workflow,
+	// regardless of config.
+	var llmCeiling time.Duration
+	if e.config.AgentLLMEnv != nil {
+		if s := e.config.AgentLLMEnv["VORNIK_LLM_TIMEOUT"]; s != "" {
+			if n, convErr := strconv.Atoi(s); convErr == nil && n > 0 {
+				llmCeiling = time.Duration(n) * time.Second
+			}
+		}
+	}
+	if llmTO := perCallTimeoutForStep(timeout, llmCeiling); llmTO > 0 {
+		extraEnv["VORNIK_LLM_TIMEOUT"] = strconv.Itoa(int(llmTO.Seconds()))
+		if timeout > 0 && llmCeiling >= timeout {
+			// Tier-1 loud guard: the operator's global ceiling would
+			// itself have outlived this step. The coupling clamped it,
+			// but surface the misconfiguration so it gets fixed.
+			e.logger.Warn().
+				Str("execution_id", executionID).
+				Str("role", role).
+				Dur("agent_llm_timeout", llmCeiling).
+				Dur("step_timeout", timeout).
+				Dur("clamped_to", llmTO).
+				Msg("agent_llm.timeout >= step timeout: a single LLM call could outlive the step; clamped per-step. Lower agent_llm.timeout below the smallest step timeout.")
+		}
+	}
+	// Same invariant for run_shell: the agent enforces VORNIK_SHELL_TIMEOUT
+	// via `timeout "$SHELL_TIMEOUT"` (entrypoint.sh), defaulting to 300s
+	// and never injected by the daemon — so one shell command could
+	// outlive any step <300s, the latent sibling of the LLM bug above.
+	// Couple it per-step below the step budget too.
+	if shellTO := perCallTimeoutForStep(timeout, defaultAgentShellTimeout); shellTO > 0 {
+		extraEnv["VORNIK_SHELL_TIMEOUT"] = strconv.Itoa(int(shellTO.Seconds()))
 	}
 }

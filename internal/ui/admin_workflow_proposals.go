@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/workflowapply"
 )
 
 // WorkflowApplierUI is the narrow contract the UI needs from the
@@ -48,9 +49,14 @@ type AdminWorkflowProposalDetailData struct {
 	// applied. The detail template renders an Apply button in
 	// that case (Slice 4).
 	CanApply bool
-	// CanRollback is true when the proposal is applied and not
-	// yet rolled back. Slice 5.
+	// CanRollback is true when the proposal is applied or regressed
+	// and not yet rolled back. Slice 5.
 	CanRollback bool
+	OutcomeNote string // what became of a regressed change (#1491)
+	// StaleNote says why an open proposal can no longer be applied; CanWithdraw
+	// offers Reject on an approved one (GitHub #1538).
+	StaleNote   string
+	CanWithdraw bool
 	// HasApplier / HasRollbacker — when the wiring isn't present,
 	// hide the buttons entirely rather than offering an action
 	// that 503s. Both default to false (zero value).
@@ -122,8 +128,17 @@ func (s *Server) AdminWorkflowProposalDetail(w http.ResponseWriter, r *http.Requ
 	data.HasRollbacker = s.workflowRollbacker != nil
 	data.CanApply = data.HasApplier &&
 		got.Status == persistence.WorkflowProposalStatusApproved
+	if got.Status.Closable() {
+		data.StaleNote = s.workflowProposalStale(ctx, got)
+		data.CanApply = data.CanApply && data.StaleNote == ""
+	}
+	data.CanWithdraw = got.Status == persistence.WorkflowProposalStatusApproved
+	regressed := got.Status == persistence.WorkflowProposalStatusRegressed
 	data.CanRollback = data.HasRollbacker &&
-		got.Status == persistence.WorkflowProposalStatusApplied
+		(got.Status == persistence.WorkflowProposalStatusApplied || regressed)
+	if regressed {
+		data.OutcomeNote = cpWorkflowRegressedNote
+	}
 
 	// §8.5 diff panel: render the current on-disk WORKFLOW.md against
 	// the proposed YAML when a source is wired. Best-effort — a load
@@ -169,6 +184,23 @@ func (s *Server) AdminWorkflowProposalDetail(w http.ResponseWriter, r *http.Requ
 	s.render(w, "admin_workflow_proposal.html", data)
 }
 
+// workflowProposalStale says why an open proposal can no longer be applied: its
+// workflow changed since it was written (GitHub #1538). Empty when it can, or
+// when the page has no access to the workflow files (the apply checks again).
+func (s *Server) workflowProposalStale(ctx context.Context, p *persistence.WorkflowProposal) string {
+	if s.workflowSourceUI == nil {
+		return ""
+	}
+	cur, err := s.workflowSourceUI.Load(ctx, p.WorkflowID)
+	if err != nil {
+		return "Workflow " + p.WorkflowID + " cannot be read, so this proposal cannot be applied. Reject it if the workflow is gone."
+	}
+	if workflowapply.CheckBase(p, cur) == nil {
+		return ""
+	}
+	return "The workflow changed since this proposal was written, or the version it was written against is not recorded. It cannot be applied, because that would undo the later changes. Reject it."
+}
+
 // AdminWorkflowProposalApply handles the POST apply form. Routed
 // via adminRouter on /admin/workflow-proposals/{id}/apply.
 func (s *Server) AdminWorkflowProposalApply(w http.ResponseWriter, r *http.Request, id string) {
@@ -191,7 +223,7 @@ func (s *Server) AdminWorkflowProposalApply(w http.ResponseWriter, r *http.Reque
 			msg = msg[:200]
 		}
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
-			http.Redirect(w, r, cpHubProposalsURL("", "apply failed: "+msg), http.StatusSeeOther)
+			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "apply failed: "+msg), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r,
@@ -239,7 +271,7 @@ func (s *Server) AdminWorkflowProposalRollback(w http.ResponseWriter, r *http.Re
 			msg = msg[:200]
 		}
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
-			http.Redirect(w, r, cpHubProposalsURL("", "rollback failed: "+msg), http.StatusSeeOther)
+			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "rollback failed: "+msg), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r,
@@ -341,7 +373,7 @@ func (s *Server) AdminWorkflowProposalDecide(w http.ResponseWriter, r *http.Requ
 		// ok
 	default:
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
-			http.Redirect(w, r, cpHubProposalsURL("", "decide failed: status must be approved or rejected"), http.StatusSeeOther)
+			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "decide failed: status must be approved or rejected"), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r,
@@ -367,7 +399,7 @@ func (s *Server) AdminWorkflowProposalDecide(w http.ResponseWriter, r *http.Requ
 			msg = msg[:200]
 		}
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
-			http.Redirect(w, r, cpHubProposalsURL("", "decide failed: "+msg), http.StatusSeeOther)
+			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "decide failed: "+msg), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r,

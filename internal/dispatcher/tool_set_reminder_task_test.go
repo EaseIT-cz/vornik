@@ -42,7 +42,7 @@ func TestSetReminderTaskKindValidatesCron(t *testing.T) {
 	te := newSetReminderExecutor(repo, nil)
 	res := te.setReminder(context.Background(),
 		`{"kind":"task","cron":"not a cron","content":"digest"}`,
-		42, "news", nil)
+		42, "news", []string{"*"})
 	if !strings.Contains(strings.ToLower(res.Content), "cron") {
 		t.Fatalf("expected cron validation error, got: %s", res.Content)
 	}
@@ -59,7 +59,7 @@ func TestSetReminderTaskKindInsertsRecurring(t *testing.T) {
 	te := newSetReminderExecutor(repo, nil)
 	res := te.setReminder(context.Background(),
 		`{"kind":"task","cron":"0 7 * * *","content":"Daily news digest"}`,
-		42, "news", nil)
+		42, "news", []string{"*"})
 	if !strings.Contains(res.Content, "scheduled") && !strings.Contains(res.Content, "set") {
 		t.Fatalf("expected success confirmation, got: %s", res.Content)
 	}
@@ -92,7 +92,7 @@ func TestSetReminderTaskKindUsesActiveProjectFallback(t *testing.T) {
 	te := newSetReminderExecutor(repo, nil)
 	res := te.setReminder(context.Background(),
 		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`,
-		42, "assistant", nil)
+		42, "assistant", []string{"*"})
 	if strings.Contains(res.Content, "needs a") {
 		t.Fatalf("should not require an explicit project when one is active; got: %s", res.Content)
 	}
@@ -114,7 +114,7 @@ func TestSetReminderTaskKindEnforcesTaskCap(t *testing.T) {
 	te := newSetReminderExecutor(repo, nil)
 	res := te.setReminder(context.Background(),
 		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`,
-		42, "news", nil)
+		42, "news", []string{"*"})
 	if !strings.Contains(res.Content, "cap") {
 		t.Fatalf("expected task-cap rejection, got: %s", res.Content)
 	}
@@ -134,7 +134,7 @@ func TestSetReminderTaskCapEnvOverride(t *testing.T) {
 	repoAt := &stubReminderRepo{taskCount: 2}
 	teAt := newSetReminderExecutor(repoAt, nil)
 	resAt := teAt.setReminder(context.Background(),
-		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`, 42, "news", nil)
+		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`, 42, "news", []string{"*"})
 	if !strings.Contains(resAt.Content, "cap=2") {
 		t.Fatalf("expected rejection citing env cap=2, got: %s", resAt.Content)
 	}
@@ -144,7 +144,7 @@ func TestSetReminderTaskCapEnvOverride(t *testing.T) {
 	repoUnder := &stubReminderRepo{taskCount: 1}
 	teUnder := newSetReminderExecutor(repoUnder, nil)
 	resUnder := teUnder.setReminder(context.Background(),
-		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`, 42, "news", nil)
+		`{"kind":"task","cron":"0 7 * * *","content":"digest"}`, 42, "news", []string{"*"})
 	if strings.Contains(resUnder.Content, "cap") {
 		t.Fatalf("expected acceptance under env cap, got rejection: %s", resUnder.Content)
 	}
@@ -247,22 +247,19 @@ func TestSetReminderTaskKindAllowsPermittedProject(t *testing.T) {
 	}
 }
 
-// TestSetReminderTaskKindAllowsEmptyAllowlist: an empty/nil
-// allowedProjects means "no restriction" (matches projectAllowed's
-// documented semantics, preserving backward compatibility for the
-// dev-mode single-operator path) — task-kind scheduling must still
-// work when the session has no ACL configured at all.
-func TestSetReminderTaskKindAllowsEmptyAllowlist(t *testing.T) {
-	repo := &stubReminderRepo{}
-	te := newSetReminderExecutor(repo, nil)
-	res := te.setReminder(context.Background(),
-		`{"kind":"task","cron":"0 7 * * *","content":"digest","project":"anything"}`,
-		42, "news", nil)
-	if strings.Contains(res.Content, "not permitted") {
-		t.Fatalf("expected success with an empty allowlist, got: %s", res.Content)
-	}
-	if len(repo.rows) != 1 {
-		t.Fatalf("expected 1 inserted row, got %d", len(repo.rows))
+// TestSetReminderTaskKindRefusesWithoutProjects: an empty or missing list of
+// projects is none, so nothing is scheduled (GitHub #1412). Before, it was
+// every project.
+func TestSetReminderTaskKindRefusesWithoutProjects(t *testing.T) {
+	for _, none := range [][]string{nil, {}} {
+		repo := &stubReminderRepo{}
+		te := newSetReminderExecutor(repo, nil)
+		res := te.setReminder(context.Background(),
+			`{"kind":"task","cron":"0 7 * * *","content":"digest","project":"anything"}`,
+			42, "news", none)
+		if !strings.Contains(res.Content, "not permitted") || len(repo.rows) != 0 {
+			t.Fatalf("scheduled without a project: %d rows, %s", len(repo.rows), res.Content)
+		}
 	}
 }
 

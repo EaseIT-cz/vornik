@@ -58,13 +58,6 @@ func (s *Server) liveTerminalCheckEvery() time.Duration {
 	return livePingInterval
 }
 
-// executionNotFound is the one answer for an unknown execution and, for an
-// agent key, for an execution in a project the key does not cover (C1: no
-// existence leak).
-func executionNotFound(w http.ResponseWriter) {
-	respondError(w, http.StatusNotFound, "NOT_FOUND", "Execution not found")
-}
-
 func isTerminalExecution(st persistence.ExecutionStatus) bool {
 	switch st {
 	case persistence.ExecutionStatusCompleted, persistence.ExecutionStatusFailed, persistence.ExecutionStatusCancelled:
@@ -83,12 +76,12 @@ type liveCaller struct {
 
 // resolveLiveCaller authorises the request for exec. ok is false when it
 // already answered. An agent key (any key with a client kind) is scoped with
-// keyCoversProject and misses answer exactly as an unknown id; an operator
-// keeps requestAllowsProject and its 403.
+// keyCoversTask and misses answer exactly as an unknown id; an operator
+// is checked with requestAllowsProject and misses alike (GitHub #1400).
 func (s *Server) resolveLiveCaller(w http.ResponseWriter, r *http.Request, exec *persistence.Execution) (liveCaller, bool) {
 	if APIKeyClientKindFromContext(r.Context()) == "" {
 		if !requestAllowsProject(r, exec.ProjectID) {
-			respondError(w, http.StatusForbidden, "FORBIDDEN", "Access denied to project")
+			executionNotFound(w)
 			return liveCaller{}, false
 		}
 		switch s.errorTextAccess(r) {
@@ -121,7 +114,12 @@ func (s *Server) resolveLiveCaller(w http.ResponseWriter, r *http.Request, exec 
 		executionNotFound(w)
 		return liveCaller{}, false
 	}
-	view := s.liveViewFor(key, s.liveTaskFor(r.Context(), exec))
+	task := s.liveTaskFor(r.Context(), exec)
+	if !keyCoversTask(key, task) { // the key's workflow list (GitHub #1743)
+		executionNotFound(w)
+		return liveCaller{}, false
+	}
+	view := s.liveViewFor(key, task)
 	st := s.liveLogs()
 	if view == liveViewCompanion && st.scrub == nil {
 		respondError(w, http.StatusServiceUnavailable, "LIVE_UNAVAILABLE", "the log scrubber could not be built, so no log is served")
@@ -476,7 +474,7 @@ func (s *Server) liveTaskFor(ctx context.Context, exec *persistence.Execution) *
 
 // liveCallerStillAuthorised re-checks an agent stream: the execution still
 // exists, the bearer still resolves to an active key, and that key still
-// covers the execution's project. A transient repository error keeps the
+// covers the execution's project and its task's workflow. A transient repository error keeps the
 // stream (the next tick checks again); a missing execution or key ends it.
 func (s *Server) liveCallerStillAuthorised(ctx context.Context, caller liveCaller, e *persistence.Execution, getErr error) bool {
 	if getErr != nil {
@@ -496,7 +494,8 @@ func (s *Server) liveCallerStillAuthorised(ctx context.Context, caller liveCalle
 	// project or workflow became broker mid-stream must not keep the
 	// companion view. A change ends the stream; the client reconnects and
 	// gets the view that now applies.
-	return s.liveViewFor(row, s.liveTaskFor(ctx, e)) == caller.view
+	task := s.liveTaskFor(ctx, e)
+	return keyCoversTask(row, task) && s.liveViewFor(row, task) == caller.view
 }
 
 func liveSubscribeFromSeq(lastSeq int64) int64 {

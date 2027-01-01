@@ -29,7 +29,9 @@ func TestAckActor_EveryBranchIsNonEmptyAndNoCredential(t *testing.T) {
 		{"auth off", ContextWithAuthEnabled(bg, false), "auth-disabled"},
 		{"database key", context.WithValue(bg, apiKeyIDKey, "key-7"), "api_key_id:key-7"},
 		{"static key", context.WithValue(bg, apiKeyKey, "sk-vornik-secret"), "api_key_sha256:"},
-		{"session admin", session("gh:4242"), "session:gh:4242"},
+		{"session admin", context.WithValue(bg, identityKey, &auth.Identity{Subject: "user:u-7", Extra: map[string]any{
+			auth.ExtraSessionRole: "admin", auth.ExtraSessionUserID: "u-7"}}), "console:u-7"},
+		{"session admin without an account id", session("gh:4242"), "session:gh:4242"},
 		{"session admin without subject", session(""), "session-without-subject"},
 		{"nothing identified", bg, "unidentified-admin"},
 	}

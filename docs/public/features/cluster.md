@@ -18,21 +18,30 @@ isolate public webhook ingress in a DMZ.
 ## Node profiles
 
 A node's role is set with the `node.profile` config key. Each profile
-is a preset over two capabilities — whether the node serves public
-webhook ingress, and whether it runs the scheduler/executor and
-leader-elected background workers:
+is a preset over four capabilities:
 
-| `node.profile` | Serves UI/API | Serves webhooks | Runs workers | Typical use |
-|----------------|---------------|-----------------|--------------|-------------|
-| `all` (default) | yes | yes | yes | single-node deployment |
-| `ui` | yes | no | no | front-end / API tier |
-| `worker` | no | no | yes | job tier (scheduler + executor) |
-| `webhook` | no | yes | no | DMZ-isolated webhook relay |
+| `node.profile` | Serves UI | Serves API | Serves webhooks | Runs workers | Typical use |
+|----------------|-----------|------------|-----------------|--------------|-------------|
+| `all` (default) | yes | yes | yes | yes | single-node deployment |
+| `ui` | yes | no | no | no | console tier |
+| `worker` | no | yes | no | yes | job tier (runs the tasks) |
+| `webhook` | no | no | yes | no | DMZ-isolated webhook relay |
 
 Leave `node.profile` unset (or `all`) for a single-node install — that
 is exactly today's behaviour. You can override an individual capability
-on top of a profile with `node.serve_webhooks` and `node.run_workers`
+on top of a profile with `node.serve_ui`, `node.serve_api`,
+`node.serve_webhooks` and `node.run_workers`
 when you need a combination the presets don't cover.
+
+## More than one worker
+
+When a node dies, hangs or loses the database, another worker takes over its
+tasks and its background jobs. The nodes must share the database, the task
+files, the configuration and the project folders; Vornik does not copy files
+between them, and two workers on one shared project folder are not tested yet.
+The guide has [what to share](../guides/clustering.md#what-the-nodes-must-share),
+[how long a takeover takes](../guides/clustering.md#when-a-node-fails) and
+[what a cluster does not do](../guides/clustering.md#what-a-cluster-does-not-do).
 
 ## DMZ webhook relay
 

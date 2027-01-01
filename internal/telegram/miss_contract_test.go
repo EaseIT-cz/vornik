@@ -19,4 +19,10 @@ func TestTelegramDoubles_MissContract(t *testing.T) {
 	repotest.AssertMiss(t, "TaskMessageRepository.GetOpenCheckpoint", func() (*persistence.TaskMessage, error) {
 		return (&auditFakeMsgRepo{}).GetOpenCheckpoint(context.Background(), "task-absent")
 	})
+	repotest.AssertMiss(t, "TaskChatMessageRepository.Get", func() (*persistence.TaskChatMessage, error) {
+		return memTaskMessages{}.Get(context.Background(), "telegram", "1", "2")
+	})
+	repotest.AssertMiss(t, "TaskChatMessageRepository.LastInThread", func() (*persistence.TaskChatMessage, error) {
+		return memTaskMessages{}.LastInThread(context.Background(), "telegram", "1", "2")
+	})
 }

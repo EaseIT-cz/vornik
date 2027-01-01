@@ -19,7 +19,7 @@ func TestExecutor_HandleCancelled_UnblocksWaitingParent(t *testing.T) {
 	e, _, er, _, tr := setup()
 	parentID := "parent-1"
 	tr.AddTask(&persistence.Task{ID: parentID, ProjectID: "p1", Status: persistence.TaskStatusWaitingForChildren, CreatedAt: time.Now()})
-	tr.AddTask(&persistence.Task{ID: "child-1", ProjectID: "p1", ParentTaskID: &parentID, Status: persistence.TaskStatusRunning, CreatedAt: time.Now()})
+	tr.AddTask(&persistence.Task{ID: "child-1", ProjectID: "p1", ParentTaskID: &parentID, Status: persistence.TaskStatusCancelled, CreatedAt: time.Now()})
 	exec := &persistence.Execution{ID: "e1", TaskID: "child-1", ProjectID: "p1", Status: persistence.ExecutionStatusRunning}
 	_ = er.Create(context.Background(), exec)
 

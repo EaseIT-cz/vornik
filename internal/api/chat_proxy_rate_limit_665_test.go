@@ -20,12 +20,14 @@ func TestChatCompletions665_AnUpstreamLimitHasItsOwnCode(t *testing.T) {
 		Message: "you (acct-name) have reached your weekly usage limit, upgrade for higher limits: https://provider.example/upgrade"}
 	s, _ := exchangeTestServer(t, false, &stubProvider{err: upstream})
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(false))
+	s.ChatCompletions(w, asModelCaller(agentRequest(false)))
 
 	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
 	body := w.Body.String()
 	require.Contains(t, body, `"code":"UPSTREAM_RATE_LIMITED"`)
-	require.Contains(t, body, "UPSTREAM_RATE_LIMITED: the model provider refused the call for a usage or rate limit")
+	// Since #1252 a used-up allowance is named apart from a burst, in words the
+	// agent's circuit reads (chat.IsUsageLimit).
+	require.Contains(t, body, "UPSTREAM_RATE_LIMITED: the model provider refused the call: its usage limit is reached")
 	require.NotContains(t, body, "acct-name", "the upstream text is never forwarded")
 	require.NotContains(t, body, "provider.example")
 }
@@ -34,7 +36,15 @@ func TestChatCompletions665_AnUpstreamLimitHasItsOwnCode(t *testing.T) {
 func TestChatCompletions665_AnUpstream5xxIsStillProviderError(t *testing.T) {
 	s, _ := exchangeTestServer(t, false, &stubProvider{err: &chat.GatewayError{Status: http.StatusServiceUnavailable, Message: "down"}})
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, agentRequest(false))
+	s.ChatCompletions(w, asModelCaller(agentRequest(false)))
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Contains(t, w.Body.String(), `"code":"PROVIDER_ERROR"`)
+}
+
+// A burst limit keeps the general message (#1252).
+func TestChatCompletions1252_ABurstLimitIsNotAUsageLimit(t *testing.T) {
+	s, _ := exchangeTestServer(t, false, &stubProvider{err: &chat.GatewayError{Status: http.StatusTooManyRequests, Message: "slow down"}})
+	w := httptest.NewRecorder()
+	s.ChatCompletions(w, asModelCaller(agentRequest(false)))
+	require.Contains(t, w.Body.String(), "UPSTREAM_RATE_LIMITED: the model provider refused the call for a usage or rate limit")
 }

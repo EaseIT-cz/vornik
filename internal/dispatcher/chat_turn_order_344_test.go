@@ -34,7 +34,7 @@ func TestChatTurn_OriginTaskPrecedesItsAuditRow(t *testing.T) {
 	}}, oneSwarm("s"), oneWorkflow("w"))
 	tasks := &capturingTaskRepo{MockTaskRepository: &mocks.MockTaskRepository{}}
 	te := newExecutor(withRegistry(reg), withTaskRepo(tasks))
-	if res := te.createTask(ctx, `{"prompt":"book it"}`, "snake", nil, 0); strings.Contains(res.Content, "Error:") {
+	if res := te.createTask(ctx, `{"prompt":"book it"}`, "snake", []string{"*"}, 0); strings.Contains(res.Content, "Error:") {
 		t.Fatalf("create_task: %s", res.Content)
 	}
 	if tasks.last == nil || tasks.last.ChatTurnID == nil || *tasks.last.ChatTurnID != turn.id {

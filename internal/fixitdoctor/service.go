@@ -24,6 +24,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rs/zerolog"
+
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
@@ -74,6 +76,8 @@ type Turn struct {
 	Content   string         `json:"content"`
 	Envelope  *FixItEnvelope `json:"envelope,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
+	// ProposalID is the draft this turn filed, for the page's link (#1632).
+	ProposalID string `json:"proposal_id,omitempty"`
 }
 
 // Result is what Converse returns on a successful turn.
@@ -138,6 +142,9 @@ type Service struct {
 	MaxTurns int
 	// Timeout caps each LLM call. 0 -> 60s.
 	Timeout time.Duration
+
+	// Logger names dropped actions and failed filings. The zero value is silent.
+	Logger zerolog.Logger
 
 	// --- Task 3.3: the deny-by-default action dispatcher (dispatch.go) ---
 	// Each of the following is the execution seam for exactly one
@@ -351,8 +358,55 @@ func (s *Service) runTurn(ctx context.Context, ref FailureRef, session *persiste
 	if err != nil {
 		return nil, nil, newSignal, fmt.Errorf("fixitdoctor: parse envelope: %w", err)
 	}
-	envelope.Actions = ValidateActions(envelope.Actions, s.Edition, s.Metrics)
+	s.keepPossibleActions(ctx, ref, envelope)
 	return envelope, resp, newSignal, nil
+}
+
+// keepPossibleActions leaves the actions the server can carry out, and says in
+// the message what it left out and why (GitHub #1632: a dropped action left the
+// message claiming a proposal that did not exist).
+func (s *Service) keepPossibleActions(ctx context.Context, ref FailureRef, envelope *FixItEnvelope) {
+	proposed := envelope.Actions
+	envelope.Message = withTerminalNotes(envelope.Message, proposed)
+	valid := ValidateActions(proposed, s.Edition, s.Metrics)
+	malformed := len(proposed) - len(valid)
+	for _, a := range proposed {
+		if terminalOnlyNote(a) != "" {
+			malformed-- // it has its own note
+		}
+	}
+	if malformed > 0 {
+		s.Logger.Warn().Int("proposed", len(proposed)).Int("dropped", malformed).Msg("fixitdoctor: the model proposed actions that are unknown or incomplete")
+		envelope.Message += "\n\nVornik left out an action it could not carry out: it was unknown or incomplete."
+	}
+	envelope.Actions = make([]ProposedAction, 0, len(valid))
+	for _, a := range valid {
+		reason := s.whyImpossible(ctx, ref, a)
+		if reason == "" {
+			envelope.Actions = append(envelope.Actions, a)
+			continue
+		}
+		s.Metrics.recordGuardrailHit(GuardrailReasonImpossible)
+		s.Logger.Warn().Str("kind", string(a.Kind)).Str("reason", reason).Msg("fixitdoctor: the model proposed a change that cannot be made")
+		envelope.Message += "\n\nThis change cannot be proposed: " + reason
+	}
+}
+
+// whyImpossible is the reason a proposed setting change cannot be made, else
+// "". A check that itself fails refuses nothing: the click checks again.
+func (s *Service) whyImpossible(ctx context.Context, ref FailureRef, a ProposedAction) string {
+	if !filesDraft(a.Kind) || s.ConfigProposals == nil {
+		return ""
+	}
+	err := s.ConfigProposals.Check(ctx, ref.ProjectID, a)
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrActionConflict) {
+		return conflictReason(err)
+	}
+	s.Logger.Warn().Err(err).Str("kind", string(a.Kind)).Msg("fixitdoctor: a proposed change could not be checked")
+	return ""
 }
 
 // stateChangedNoticeFor compares the status signal observed when the
@@ -541,8 +595,13 @@ func (s *Service) objectGone(ctx context.Context, ref FailureRef) bool {
 	if ref.Kind != FailureKindFailedTask || s.Assembler == nil || s.Assembler.Tasks == nil {
 		return false
 	}
-	_, err := s.Assembler.Tasks.Get(ctx, ref.ID)
-	return errors.Is(err, persistence.ErrNotFound)
+	task, err := s.Assembler.Tasks.Get(ctx, ref.ID)
+	if err != nil {
+		return errors.Is(err, persistence.ErrNotFound)
+	}
+	// A task of another project ends the session like a missing one, so the
+	// answer does not tell that the id exists (GitHub #1400).
+	return ref.ProjectID != "" && task != nil && task.ProjectID != ref.ProjectID
 }
 
 func (s *Service) budgetBlocked(ctx context.Context, projectID string) (bool, string) {
@@ -586,10 +645,14 @@ func (s *Service) recordUsage(ctx context.Context, resp *chat.ChatResponse, sess
 	}
 	// ProjectID empty: the doctor is a daemon-level diagnostic, not project work.
 	s.Spend.Record(ctx, llmspend.Input{
-		Model:            firstNonEmpty(resp.Model, s.Model),
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
-		StepID:           sessionID,
+		Model:               firstNonEmpty(resp.Model, s.Model),
+		PromptTokens:        prompt,
+		CompletionTokens:    completion,
+		CacheCreationTokens: resp.Usage.CacheCreationTokens,
+		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
+		StepID:              sessionID,
 	})
 }
 

@@ -64,6 +64,7 @@ type StepOutcome struct {
 var stepOutcomeExitTier = map[string]bool{
 	"output_file_contract": true,
 	"review_actions":       true, // #751: the same schema-violation retry
+	"csv_files":            true, // #1372: the same
 	"broker_egress":        true,
 	"tool_contract":        true,
 	"plausibility":         true,
@@ -96,6 +97,7 @@ func (e *Executor) stepOutcomePoint() *pipeline.Decide[*StepOutcome] {
 		c := pipeline.NewDecide[*StepOutcome](pipeline.ExecutorStepOutcome, executorPipelineLogger{e.logger})
 		c.Register("output_file_contract", e.outputFileContractParticipant)
 		c.Register("review_actions", e.reviewActionsParticipant) // #751
+		c.Register("csv_files", e.csvFilesParticipant)           // #1372
 		c.Register("broker_egress", e.brokerEgressParticipant)
 		c.Register("tool_contract", e.toolContractParticipant)
 		c.Register("plausibility", e.plausibilityParticipant)

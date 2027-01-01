@@ -14,6 +14,7 @@ import (
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/pricing"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // maxChatProxyBodyBytes caps the size of an incoming chat-completions
@@ -67,13 +68,21 @@ func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request, d 
 	if !ok {
 		return nil, false
 	}
-	ctx, projectID, ok := s.authorizeChatProxyProject(w, r)
+	ctx, projectID, ok := s.authorizeChatProxyProject(w, r, d)
 	if !ok {
 		return nil, false
 	}
 	executionID, recordExchange, ok := s.authorizeChatProxyTask(w, r)
 	if !ok {
 		return nil, false
+	}
+	if IsAgentKey(ctx) {
+		model, refusal := s.agentStepModel(r, req.Model)
+		if refusal != nil {
+			d.errorReply(w, refusal.status, refusal.code, refusal.message)
+			return nil, false
+		}
+		req.Model = model
 	}
 	// Per-request model override: when the client specifies a model
 	// AND the Provider supports swapping one (chat.ModelOverridable),
@@ -107,6 +116,7 @@ func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request, d 
 		}
 	}
 
+	provider = d.fit(provider, &req)
 	ctx = s.chatProxyOptions(ctx, r, &req, projectID)
 	return &chatProxyCall{req: req, ctx: ctx, provider: provider, projectID: projectID,
 		executionID: executionID, recordExchange: recordExchange, dialect: d}, true
@@ -157,9 +167,10 @@ func (s *Server) decodeOpenAIChatBody(w http.ResponseWriter, body []byte) (chat.
 	return req, true
 }
 
-// authorizeChatProxyProject is §3 step 3: an X-Vornik-Project-ID the key may
-// use, and its priority on the context. False when it has replied.
-func (s *Server) authorizeChatProxyProject(w http.ResponseWriter, r *http.Request) (context.Context, string, bool) {
+// authorizeChatProxyProject is §3 step 3: a caller who may spend the models
+// (authorizeModelCall), and the priority of the X-Vornik-Project-ID it named
+// on the context. False when it has replied.
+func (s *Server) authorizeChatProxyProject(w http.ResponseWriter, r *http.Request, d chatDialect) (context.Context, string, bool) {
 	ctx := r.Context()
 	// Stamp Deprecation: true + rate-limited warn when the
 	// client presents X-Vornik-Project-ID alongside a DB-backed
@@ -168,16 +179,11 @@ func (s *Server) authorizeChatProxyProject(w http.ResponseWriter, r *http.Reques
 	// This surface tells the client to drop the redundant
 	// header.
 	s.maybeWarnLegacyHeaderShadowed(w, r)
+	if !s.authorizeModelCall(w, r, d.errorReply) {
+		return nil, "", false
+	}
 	projectID := r.Header.Get("X-Vornik-Project-ID")
 	if projectID != "" {
-		// Reject scoped keys claiming a project they don't own. Without
-		// this an agent running under project-A's API key could supply
-		// `X-Vornik-Project-ID: project-B` and inherit project-B's
-		// priority lane, jumping the queue.
-		if !requestAllowsProject(r, projectID) {
-			respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the requested project")
-			return nil, "", false
-		}
 		if s.projectRegistry != nil {
 			if project := s.projectRegistry.GetProject(projectID); project != nil {
 				ctx = chat.WithRequestPriority(ctx, project.DefaultPriority)
@@ -203,23 +209,31 @@ func (s *Server) authorizeChatProxyTask(w http.ResponseWriter, r *http.Request) 
 		// cross-project IDOR.
 		if taskID != "" && s.taskRepo != nil {
 			task, err := s.taskRepo.Get(r.Context(), taskID)
+			if err != nil && !isNotFound(err) {
+				refuseUnread(w, "the daemon could not read the task")
+				return "", false, false
+			}
 			if err != nil || task == nil {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "task not found or not accessible")
 				return "", false, false
 			}
 			if !requestAllowsProject(r, task.ProjectID) {
-				respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the task's project")
+				respondError(w, http.StatusForbidden, "FORBIDDEN", "task not found or not accessible")
 				return "", false, false
 			}
 		}
 		if executionID != "" && s.executionRepo != nil {
 			exec, err := s.executionRepo.Get(r.Context(), executionID)
+			if err != nil && !isNotFound(err) {
+				refuseUnread(w, "the daemon could not read the execution")
+				return "", false, false
+			}
 			if err != nil || exec == nil {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "execution not found or not accessible")
 				return "", false, false
 			}
 			if !requestAllowsProject(r, exec.ProjectID) {
-				respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the execution's project")
+				respondError(w, http.StatusForbidden, "FORBIDDEN", "execution not found or not accessible")
 				return "", false, false
 			}
 			// Recording is decided here, on the execution's OWN project — the
@@ -248,6 +262,13 @@ func (s *Server) authorizeChatProxyTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	return executionID, recordExchange, true
+}
+
+// refuseUnread answers a call whose task or execution could not be read: with
+// "not found" a short database failure ended the agent's step for good.
+func refuseUnread(w http.ResponseWriter, what string) {
+	refusal := modelCheckUnavailable(what)
+	respondError(w, refusal.status, refusal.code, refusal.message)
 }
 
 // chatProxyOptions is §3 steps 6 to 8: the per-request options, the cache
@@ -282,16 +303,16 @@ func (s *Server) chatProxyOptions(ctx context.Context, r *http.Request, req *cha
 		}
 		ctx = chat.WithReasoningEffort(ctx, effort)
 	}
-	if req.CacheStrategy != nil && req.CacheStrategy.Mode != "" && req.CacheStrategy.Mode != chat.CacheModeOff {
-		ctx = chat.WithRequestCacheStrategy(ctx, req.CacheStrategy)
-	} else if s.cachingEnabled() {
-		// Daemon-wide default kicks in when the request didn't pin
-		// a strategy. Lets operators turn caching on with a single
-		// config knob without touching every caller. Bedrock +
-		// Anthropic honour it; other providers no-op.
-		ctx = chat.WithRequestCacheStrategy(ctx, &chat.CacheStrategy{Mode: s.promptCacheMode})
+	ctx = chat.WithReasoningBudget(ctx, req.ReasoningBudgetTokens) // GitHub #1259
+	ctx = chat.WithRequestSampling(ctx, req)                       // GitHub #1277
+	// The request's cache strategy, else the daemon's default. An "off" from
+	// either stamps nothing, and a provider then does not cache (GitHub #1333).
+	strategy := req.CacheStrategy
+	if strategy == nil || strategy.Mode == "" {
+		strategy = &chat.CacheStrategy{Mode: s.promptCacheMode}
 	}
-	ctx = s.promptCacheKeyContext(ctx, r, projectID)
+	ctx = chat.WithRequestCacheStrategy(ctx, strategy)
+	ctx = s.promptCacheKeyContext(ctx, r, projectID, strategy.Mode != chat.CacheModeOff)
 	// This is the agent-container entry: MODEL_UNHEALTHY on these calls is
 	// owned by the executor's role modelFallback + both-down→PARK recovery, so
 	// the router-level non-swarm FallbackProvider must NOT also fire here.
@@ -310,25 +331,23 @@ func (s *Server) chatProxyOptions(ctx context.Context, r *http.Request, req *cha
 }
 
 // promptCacheKeyContext stamps the OpenAI prompt_cache_key of §3 step 6.
-func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, projectID string) context.Context {
+func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, projectID string, cachingAllowed bool) context.Context {
 	// OpenAI auto-cache steering (BACKLOG "OpenAI-compat prompt_cache_key
 	// passthrough"): derive a per-(project, role) cache key so requests
 	// sharing an identical static prefix land on the same server-side
 	// cache-affinity bucket upstream. The agent posts its role in
 	// X-Vornik-Role; project comes from the already-resolved projectID.
 	//
-	// Wire isolation: req.PromptCacheKey is set only inside
-	// (*chat.Client).doComplete, which is reached only by the
-	// OpenAI-compatible *Client provider. Bedrock (chat.BedrockProvider),
-	// Anthropic (chat.ClaudeSubscriptionClient) and codex
-	// (chat.CodexSubscriptionClient) are distinct Provider types with
-	// their own CompleteWithTools that never call doComplete and never
-	// marshal ChatRequest — so the field cannot ride their wire. Stamping
-	// the ctx value here is therefore a true no-op for them.
+	// Wire isolation: the ctx value is read by the OpenAI-compatible
+	// *chat.Client (doComplete, and its stream request) and by
+	// chat.CodexSubscriptionClient (#1236). The Bedrock and Anthropic
+	// clients do not read it, so the field cannot ride their wire.
 	//
 	// Gated on the same cachingEnabled() kill-switch as CacheStrategy
 	// above so one config knob governs ALL cache behaviour — an operator
 	// who turns caching off must not still steer OpenAI auto-caching.
+	// A request with cache_strategy.mode "off" also suppresses the
+	// stamp via cachingAllowed (GitHub #1333).
 	//
 	// The role is caller-supplied and NOT authz-checked, so it is
 	// validated against a strict identifier charset before flowing into
@@ -338,7 +357,7 @@ func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, pro
 	// daemon-resolved, authz-checked value (not the raw header) and vornik
 	// project IDs are themselves strict identifiers, so only the caller-
 	// controlled role half needs guarding here.
-	if s.cachingEnabled() && projectID != "" {
+	if cachingAllowed && s.cachingEnabled() && projectID != "" {
 		role := r.Header.Get("X-Vornik-Role")
 		switch {
 		case role == "":
@@ -354,7 +373,7 @@ func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, pro
 			// header can't bloat the log line.
 			logged := role
 			if len(logged) > 64 {
-				logged = logged[:64] + "…"
+				logged = textutil.TruncateBytes(logged, 64) + "…"
 			}
 			s.logger.Debug().
 				Str("role", logged).
@@ -476,7 +495,7 @@ func (s *Server) serveBufferedChat(w http.ResponseWriter, r *http.Request, call 
 		setMarkHeaders(w, compact)
 		mark = &aiGenerated{Mark: compact}
 	}
-	out := call.dialect.bufferedBody(resp, mark)
+	out := call.dialect.bufferedBody(replyFor(r, resp), mark)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(out); err != nil {
@@ -534,6 +553,11 @@ func (s *Server) computeChatCallCost(effectiveModel string, resp *chat.ChatRespo
 	if resp == nil {
 		return 0
 	}
+	return llmspend.EffectiveCost(s.calculatedChatCallCost(effectiveModel, resp), resp.Usage.ProviderCostUSD)
+}
+
+// calculatedChatCallCost is tokens × price, whatever the provider said.
+func (s *Server) calculatedChatCallCost(effectiveModel string, resp *chat.ChatResponse) float64 {
 	table := s.pricingTableLoaded()
 	if table == nil {
 		return 0
@@ -567,14 +591,31 @@ func (s *Server) pricingTableLoaded() *pricing.Table {
 	return s.pricingTableCache
 }
 
-// isInternalAgentRequest reports whether a proxy request came from a
-// vornik agent container: either id header set. It is the ONE test behind
-// both the billing skip and the call-site label, so the label always names
-// the ledger row that accounts for the call. It trusts the headers exactly as
-// far as the billing skip always has; a forged id is wrong on both at once,
-// never on one (ledger-completeness design §13).
-func isInternalAgentRequest(r *http.Request) bool {
-	return r.Header.Get("X-Vornik-Task-ID") != "" || r.Header.Get("X-Vornik-Execution-ID") != ""
+// replyFor is resp as this caller may see it: the provider's charge goes to an
+// agent, which reports it to the ledger, and not to an outside caller, because
+// it is what the operator pays (GitHub #1240). The credential decides: the task
+// headers are the client's to set, and count only with auth off, where every
+// caller is an administrator. resp itself is not changed.
+func replyFor(r *http.Request, resp *chat.ChatResponse) *chat.ChatResponse {
+	if resp.Usage.ProviderCostUSD == nil || executorAgentKey(r) ||
+		(!IsAuthEnabledFromContext(r.Context()) && namesTaskOrExecution(r)) {
+		return resp
+	}
+	out := *resp
+	out.Usage.ProviderCostUSD = nil
+	return &out
+}
+
+// serverPricing prices with the server's table, loaded on first use, so the
+// recorders can be built before the pricing path is set.
+type serverPricing struct{ s *Server }
+
+func (p serverPricing) CostUSDWithCache(model string, prompt, completion, cacheCreation, cacheRead int) float64 {
+	return p.s.pricingTableLoaded().CostUSDWithCache(model, prompt, completion, cacheCreation, cacheRead)
+}
+
+func (p serverPricing) Notional(model string) (notional, set bool) {
+	return p.s.pricingTableLoaded().Notional(model)
 }
 
 // recordChatAPIUsage writes a TaskLLMUsage row for a third-party
@@ -582,10 +623,8 @@ func isInternalAgentRequest(r *http.Request) bool {
 // keyed off external-API attribution rather than dispatcher
 // session.
 //
-//   - projectID: from X-Vornik-Project-ID header when supplied,
-//     else the daemon's externalAPIBillingProjectID, else
-//     "_external" so the row never lands with an empty project
-//     (which would fail the DB's NOT NULL constraint).
+//   - projectID: projectForCostAttribution; never empty, which would
+//     fail the DB's NOT NULL constraint.
 //   - sessionID: User-Agent fingerprint so audit queries can
 //     group "Open WebUI traffic" vs "Python SDK" vs "curl".
 //   - source: TaskLLMUsageSourceExternalAPI so the spend
@@ -597,12 +636,9 @@ func isInternalAgentRequest(r *http.Request) bool {
 // workflow step's LLM call routes through here), but they then
 // flush a workflow_step row themselves via
 // POST /api/v1/internal/llm-usage. To avoid double-billing, we
-// skip recording here whenever the request carries
-// X-Vornik-Task-ID or X-Vornik-Execution-ID — those headers are
-// only ever set by vornik-internal agents (the daemon's
-// container.go injects them; external clients have no way to
-// produce a valid task/execution ID anyway, and the IDOR guards
-// elsewhere in this file reject cross-project values).
+// skip recording here for an agent's own call: its key and its
+// task headers together (isInternalAgentRequest). A header alone
+// does not count, because any client can send one (GitHub #1701).
 //
 // Best-effort: a repo error or nil resp is a warn log + return.
 // The chat response is already on its way to the client; we
@@ -613,8 +649,7 @@ func (s *Server) recordChatAPIUsage(ctx context.Context, r *http.Request, model 
 	}
 	// Internal swarm call — agent's entrypoint.sh will flush a
 	// workflow_step row, double-recording here would inflate the
-	// cost dashboard. Detect via task/execution headers; either
-	// being non-empty marks the call as agent-originated.
+	// cost dashboard.
 	if isInternalAgentRequest(r) {
 		return
 	}
@@ -632,7 +667,7 @@ func (s *Server) recordChatAPIUsage(ctx context.Context, r *http.Request, model 
 	if effectiveModel == "" {
 		effectiveModel = model
 	}
-	costUSD := s.computeChatCallCost(effectiveModel, resp)
+	costUSD := s.calculatedChatCallCost(effectiveModel, resp)
 	// Bounded, not scanned: the caller's User-Agent (chat-audit design
 	// §10.2.3, GitHub #414).
 	sessionID := auditredact.BoundIdentity(r.Header.Get("User-Agent"))
@@ -651,16 +686,29 @@ func (s *Server) recordChatAPIUsage(ctx context.Context, r *http.Request, model 
 		APIKeyID:            strPtr(APIKeyIDFromContext(ctx)),
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           s.recipientOf(resp, model),
 	})
 	s.observeChatCacheUsage(effectiveModel, "external_api",
 		persistence.TaskLLMUsageSourceExternalAPI,
-		int64(resp.Usage.CacheCreationTokens), int64(resp.Usage.CacheReadTokens))
+		cacheTokens{int64(resp.Usage.PromptTokens), int64(resp.Usage.CacheCreationTokens), int64(resp.Usage.CacheReadTokens)})
+}
+
+// recipientOf names who received the prompt: the client that made the call says
+// so on its reply. A provider that does not is looked up by the model the
+// caller asked for, never by the name in the reply, which a server is free to
+// choose (GitHub #819).
+func (s *Server) recipientOf(resp *chat.ChatResponse, requestedModel string) string {
+	if resp.Recipient != "" {
+		return resp.Recipient
+	}
+	return chat.RecipientFor(s.chatProvider, requestedModel)
 }
 
 // observeChatCacheUsage surfaces one recorded TaskLLMUsage row's
 // prompt-cache token usage on Prometheus (audit N8). Computes the USD
 // saved from the pricing table (read tokens served below full input
-// rate). Nil-safe on both the metrics sink and the pricing table — a
+// rate) and what the writes cost above it. Nil-safe on both the metrics sink and the pricing table — a
 // deployment without either still records the row, just without the
 // Prometheus surface. Shared by the external-API proxy recorder and
 // the internal workflow-step llm-usage handler so both traffic classes
@@ -669,19 +717,57 @@ func (s *Server) recordChatAPIUsage(ctx context.Context, r *http.Request, model 
 // llmspend, the caller no longer builds a row to hand over, and reconstructing
 // one purely to satisfy this signature would be a row that never reaches the
 // ledger — an easy thing to mistake for a second write.
-func (s *Server) observeChatCacheUsage(model, role, source string, cacheCreation, cacheRead int64) {
-	if s.chatCacheMetrics == nil {
+func (s *Server) observeChatCacheUsage(model, role, source string, n cacheTokens) {
+	if s.chatCacheMetrics == nil || n == (cacheTokens{}) {
 		return
 	}
-	if cacheCreation == 0 && cacheRead == 0 {
-		return
-	}
-	var dollarsSaved float64
+	u := chat.CacheUsage{Prompt: n.prompt, Creation: n.creation, Read: n.read}
 	if table := s.pricingTableLoaded(); table != nil {
-		dollarsSaved = table.CacheSavingsUSD(model, int(cacheRead))
+		u.SavedUSD = table.CacheSavingsUSD(model, int(n.read))
+		u.SurchargeUSD = table.CacheWriteSurchargeUSD(model, int(n.creation))
 	}
-	s.chatCacheMetrics.ObserveCacheUsage(
-		model, role, source, cacheCreation, cacheRead, dollarsSaved)
+	s.chatCacheMetrics.ObserveCacheUsage(model, role, source, u)
+}
+
+// cacheTokens is a call's input: plain, written to the cache, read from it.
+type cacheTokens struct{ prompt, creation, read int64 }
+
+// cacheTotals is what one step has reported so far, and when.
+type cacheTotals struct {
+	cacheTokens
+	at time.Time
+}
+
+// cacheTotalsKept is longer than any step runs between two reports.
+const cacheTotalsKept = 24 * time.Hour
+
+// observeCumulativeChatCacheUsage counts what a step's report adds to its last
+// one. The agent reports running totals after each round, and the counters add
+// (GitHub #1333). Totals that go down are a new series: the step started again.
+func (s *Server) observeCumulativeChatCacheUsage(usageID, model, role, source string, total cacheTokens) {
+	if s.chatCacheMetrics == nil || total == (cacheTokens{}) {
+		return
+	}
+	now := time.Now()
+	s.stepCacheMu.Lock()
+	prev, seen := s.stepCacheTotals[usageID]
+	if total.prompt < prev.prompt || total.creation < prev.creation || total.read < prev.read {
+		prev = cacheTotals{}
+	}
+	if s.stepCacheTotals == nil {
+		s.stepCacheTotals = map[string]cacheTotals{}
+	}
+	if !seen {
+		for id, t := range s.stepCacheTotals {
+			if now.Sub(t.at) > cacheTotalsKept {
+				delete(s.stepCacheTotals, id)
+			}
+		}
+	}
+	s.stepCacheTotals[usageID] = cacheTotals{cacheTokens: total, at: now}
+	s.stepCacheMu.Unlock()
+	s.observeChatCacheUsage(model, role, source, cacheTokens{
+		total.prompt - prev.prompt, total.creation - prev.creation, total.read - prev.read})
 }
 
 // replyChatProviderError is §4's provider-error reply on the buffered path:

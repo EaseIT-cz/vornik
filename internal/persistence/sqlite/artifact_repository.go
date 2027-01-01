@@ -133,14 +133,14 @@ func (r *ArtifactRepository) List(ctx context.Context, filter persistence.Artifa
 // Postgres cascade does (GitHub #361; retention design §6).
 func (r *ArtifactRepository) Delete(ctx context.Context, id string) error {
 	_, err := persistence.SQLiteDeleteCascadingTx(ctx, r.db, "artifacts", `id = ?`, id)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 // DeleteByExecutionID removes every artifact for one execution, children
 // included, as Delete does (GitHub #361).
 func (r *ArtifactRepository) DeleteByExecutionID(ctx context.Context, executionID string) error {
 	_, err := persistence.SQLiteDeleteCascadingTx(ctx, r.db, "artifacts", `execution_id = ?`, executionID)
-	return err
+	return flushed(ctx, r.db, err)
 }
 
 func scanSqliteArtifact(scanner interface{ Scan(dest ...any) error }) (*persistence.Artifact, error) {

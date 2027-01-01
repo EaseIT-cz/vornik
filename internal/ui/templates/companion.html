@@ -16,7 +16,7 @@
                 Choose it in the console to connect a coding assistant.
                 {{else if .IsAdmin}}
                 There is no project to create a key in yet. Create a companion project on the server, then reload this page:
-                <pre class="mt-2 rounded bg-dark-900 px-3 py-2 text-xs text-gray-100">vornikctl init project --template companion companion-&lt;name&gt;
+                <pre class="mt-2 rounded bg-dark-900 px-3 py-2 text-xs text-gray-100 overflow-x-auto">vornikctl init project --template companion companion-&lt;name&gt;
 vornikctl config reload</pre>
                 {{else}}
                 You have no project to create a key in. Ask your operator for access to a project.
@@ -57,7 +57,7 @@ vornikctl config reload</pre>
                 </li>
                 <li>
                     In a terminal, add the marketplace and install the plugin (safe to run again):
-                    <pre class="mt-1 rounded bg-dark-800 px-3 py-2 text-xs text-gray-100">claude plugin marketplace add EaseIT-cz/vornik
+                    <pre class="mt-1 rounded bg-dark-800 px-3 py-2 text-xs text-gray-100 overflow-x-auto">claude plugin marketplace add EaseIT-cz/vornik
 claude plugin install vornik-companion@vornik</pre>
                 </li>
                 <li>

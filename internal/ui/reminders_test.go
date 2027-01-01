@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -97,8 +98,8 @@ func TestUIReminderPause_RejectsForeignReminder(t *testing.T) {
 	req := scopedUIRequest(http.MethodPost, "/reminders/b/pause", []string{"project-a"})
 	rec := httptest.NewRecorder()
 	srv.ReminderPause(rec, req, "b")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400); body=%s", rec.Code, rec.Body.String())
 	}
 	if len(repo.paused) != 0 {
 		t.Fatalf("foreign reminder was paused: %v", repo.paused)
@@ -147,24 +148,29 @@ func TestUIReminderResume_CallsRepoResume(t *testing.T) {
 	}
 }
 
-// TestUIReminderResume_OneShotRejected pins the one-shot guard: a
-// reminder with no cron_expr can't be resumed (there's no recurrence
-// rule to re-derive fire_at from), and repo.Resume must never be
-// called in that case.
-func TestUIReminderResume_OneShotRejected(t *testing.T) {
-	rem := uiReminder("o", "project-a")
-	rem.Status = persistence.ReminderStatusPaused
-	rem.CronExpr = ""
-	repo := &uiReminderRepo{rows: map[string]*persistence.Reminder{"o": rem}}
-	srv := NewServer(WithReminderRepository(repo))
-	req := scopedUIRequest(http.MethodPost, "/reminders/o/resume", []string{"project-a"})
-	rec := httptest.NewRecorder()
-	srv.ReminderResume(rec, req, "o")
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want 400; body=%s", rec.Code, rec.Body.String())
-	}
-	if len(repo.resumed) != 0 {
-		t.Fatalf("one-shot reminder must not call repo.Resume: %v", repo.resumed)
+// GitHub #1541: a one-shot reminder could be paused but never resumed. It is
+// resumed at its own time, unless that has passed.
+func TestUIReminderResume1541_OneShot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		in      time.Duration
+		code    int
+		resumed int
+	}{{"time to come", time.Hour, http.StatusSeeOther, 1}, {"time passed", -time.Hour, http.StatusConflict, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rem := uiReminder("o", "project-a")
+			rem.Status, rem.CronExpr, rem.FireAt = persistence.ReminderStatusPaused, "", time.Now().Add(tc.in)
+			repo := &uiReminderRepo{rows: map[string]*persistence.Reminder{"o": rem}}
+			rec := httptest.NewRecorder()
+			NewServer(WithReminderRepository(repo)).ReminderResume(rec,
+				scopedUIRequest(http.MethodPost, "/reminders/o/resume", []string{"project-a"}), "o")
+			if rec.Code != tc.code || len(repo.resumed) != tc.resumed {
+				t.Fatalf("status=%d resumed=%v; body=%s", rec.Code, repo.resumed, rec.Body.String())
+			}
+			if got := reminderCanResume(rem, time.Now()); tc.resumed == 0 && got {
+				t.Error("the page offers a Resume that is always refused")
+			}
+		})
 	}
 }
 
@@ -179,8 +185,8 @@ func TestUIReminderResume_RejectsForeignReminder(t *testing.T) {
 	req := scopedUIRequest(http.MethodPost, "/reminders/b/resume", []string{"project-a"})
 	rec := httptest.NewRecorder()
 	srv.ReminderResume(rec, req, "b")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400); body=%s", rec.Code, rec.Body.String())
 	}
 	if len(repo.resumed) != 0 {
 		t.Fatalf("foreign reminder was resumed: %v", repo.resumed)

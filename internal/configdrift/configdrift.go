@@ -156,28 +156,10 @@ func Compare(configsDir string) (*Report, error) {
 	}
 	origins := readOriginIndex(filepath.Join(configsDir, ".origin", ".index"))
 
-	var rels []string
-	err := filepath.WalkDir(tdir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(tdir, p)
-		rel = filepath.ToSlash(rel)
-		// Top-level dot files are the installer's metadata (and any temp file
-		// a crashed install left); no manifest entry starts with a dot.
-		if metadata[rel] || (!strings.Contains(rel, "/") && strings.HasPrefix(rel, ".")) {
-			return nil
-		}
-		rels = append(rels, rel)
-		return nil
-	})
+	rels, err := templateFiles(tdir)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(rels)
 	for _, rel := range rels {
 		r.TemplateFiles++
 		deployedPath := filepath.Join(configsDir, filepath.FromSlash(rel))
@@ -202,6 +184,50 @@ func Compare(configsDir string) (*Report, error) {
 	}
 	r.Removed = readRemoved(filepath.Join(tdir, ".removed"), configsDir, classes)
 	return r, nil
+}
+
+// templateFiles lists the templates under tdir, sorted, slash-separated.
+func templateFiles(tdir string) ([]string, error) {
+	var rels []string
+	err := filepath.WalkDir(tdir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(tdir, p)
+		rel = filepath.ToSlash(rel)
+		// Top-level dot files are the installer's metadata (and any temp file
+		// a crashed install left); no manifest entry starts with a dot.
+		if metadata[rel] || (!strings.Contains(rel, "/") && strings.HasPrefix(rel, ".")) {
+			return nil
+		}
+		rels = append(rels, rel)
+		return nil
+	})
+	sort.Strings(rels)
+	return rels, err
+}
+
+// Shipped returns the config files that came with Vornik, by path relative to
+// configsDir: those of the installed version, and deployed ones an earlier
+// version shipped. It is false when there is no readable baseline, so that
+// nobody can say what shipped.
+func Shipped(configsDir string) (map[string]bool, bool) {
+	tdir := filepath.Join(configsDir, ".templates")
+	rels, err := templateFiles(tdir)
+	if err != nil || len(rels) == 0 {
+		return nil, false
+	}
+	shipped := make(map[string]bool, len(rels))
+	for _, rel := range rels {
+		shipped[rel] = true
+	}
+	for _, rm := range readRemoved(filepath.Join(tdir, ".removed"), configsDir, nil) {
+		shipped[rm.Rel] = true
+	}
+	return shipped, true
 }
 
 func compareFile(rel string, cls Class, tmplBytes, deployedBytes []byte, configsDir string, origins map[string]originEntry) *FileFinding {

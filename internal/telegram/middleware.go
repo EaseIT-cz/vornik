@@ -2,11 +2,14 @@ package telegram
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
+	"vornik.io/vornik/internal/authz"
 	"vornik.io/vornik/internal/chatauth"
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // SetIdentityShim wires the Phase-4 compatibility shim
@@ -23,6 +26,10 @@ func (b *Bot) SetIdentityShim(s *chatauth.Shim) { b.identityShim = s }
 // leaves text untouched, which is the pre-feature behaviour.
 func (b *Bot) SetLinkCodeExposureGuard(g *chatauth.ExposureGuard) { b.exposure = g }
 
+// NoProjectText is for a person who may chat and may use no project
+// ("<id>": [] in telegram.allowed_users).
+const NoProjectText = "You can chat here, but you have no access to a project. The administrator of this Vornik can give you access."
+
 // legacyAccess reads what the hand-maintained list says about a user, in the
 // shape the shim consumes. Kept separate from IsAllowed so the legacy rule —
 // including "an empty list DENIES unless allow_unlisted_users" — stays in one
@@ -30,17 +37,16 @@ func (b *Bot) SetLinkCodeExposureGuard(g *chatauth.ExposureGuard) { b.exposure =
 func (b *Bot) legacyAccess(userID int64) chatauth.Legacy {
 	l := chatauth.Legacy{ConfigKey: "telegram.allowed_users"}
 	if len(b.config.AllowedUsers) == 0 {
-		l.Allowed = b.config.AllowUnlistedUsers
+		if b.config.AllowUnlistedUsers {
+			l.Allowed, l.Projects = true, []string{authz.AllProjects}
+		}
 		return l
 	}
 	ua, ok := b.config.AllowedUsers[userID]
 	if !ok || !ua.Allowed {
 		return l
 	}
-	l.Allowed = true
-	if !ua.Wildcard() {
-		l.Projects = ua.Projects
-	}
+	l.Allowed, l.Projects = true, ua.Projects
 	return l
 }
 
@@ -51,7 +57,7 @@ func (b *Bot) legacyAccess(userID int64) chatauth.Legacy {
 // the poll loop, so a resolver that hangs (a partitioned database hangs where
 // a stopped one fails fast) stalled the whole bot. A resolver cut off by the
 // budget is an unavailable resolver, which the shim already handles (the
-// legacy list decides, ResolverUnavailable is set).
+// legacy list decides unless compat is strict; ResolverUnavailable is set).
 func (b *Bot) authorize(userID int64) chatauth.Decision {
 	ctx, cancel := context.WithTimeout(context.Background(), authorizeBudget)
 	defer cancel()
@@ -68,6 +74,28 @@ func (b *Bot) authorizeCtx(ctx context.Context, userID int64) chatauth.Decision 
 		return chatauth.Decision{Allowed: legacy.Allowed, Projects: legacy.Projects}
 	}
 	return b.identityShim.Authorize(ctx, "telegram", strconv.FormatInt(userID, 10), legacy)
+}
+
+// mayAdminister reports whether the person may do in Telegram what the console
+// keeps for an administrator: approve a skill (GitHub #1702), switch a
+// project's autonomous work (#1719). With a linked account, the account
+// decides. Without one, it is an entry of telegram.allowed_users with every
+// project (true or "*"), which is how the operator of an installation without
+// linked accounts is written. Admitted for some projects, admitted by
+// allow_unlisted_users, a disabled account, an account without a project, or
+// accounts that cannot be read: no.
+func (b *Bot) mayAdminister(ctx context.Context, userID int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, authorizeBudget)
+	defer cancel()
+	d := b.authorizeCtx(ctx, userID)
+	if d.Principal != nil {
+		return d.AdminLinked()
+	}
+	if !d.Allowed || d.NoAccess || d.Disabled || d.ResolverUnavailable {
+		return false
+	}
+	ua := b.config.AllowedUsers[userID]
+	return ua.Allowed && ua.Wildcard()
 }
 
 // OperatorView is the dispatcher.ChannelReceiver hook that decides whether a
@@ -115,23 +143,34 @@ func (b *Bot) IsAllowed(userID int64) bool {
 // When no allowlist is configured at all, this follows IsAllowed: denied
 // unless allow_unlisted_users opts the deployment back into dev mode.
 func (b *Bot) UserCanAccessProject(userID int64, projectID string) bool {
-	d := b.authorize(userID)
-	if !d.Allowed {
-		return false
-	}
-	// Nil scope means unrestricted — a wildcard legacy entry, an admin
-	// principal, or dev mode. Otherwise the scope is whichever authority
-	// granted: the principal's when the resolver did, the allowlist's when it
-	// was the legacy list.
-	if d.Projects == nil {
+	// The scope is whichever authority granted: the principal's when the
+	// resolver did, the allowlist's when it was the legacy list.
+	return b.authorize(userID).Reaches(projectID)
+}
+
+// mayStillRead checks the access of a private chat's person again when a
+// task's result is sent there: it was checked when they asked, and they may
+// have lost it since (GitHub #1406). A group has no one person to check.
+func (b *Bot) mayStillRead(chatID int64, task *persistence.Task) bool {
+	if chatID <= 0 || b.UserCanAccessProject(chatID, task.ProjectID) {
 		return true
 	}
-	for _, p := range d.Projects {
-		if p == "*" || p == projectID {
-			return true
-		}
-	}
+	b.logger.Info().Str("task_id", task.ID).Int64("chat_id", chatID).
+		Msg("notify: this chat's person may not read the task's project now; nothing is sent")
 	return false
+}
+
+// mayGetNotices reports whether a person of the allowlist gets the notices
+// about a project, or, with an empty projectID, those about none. While the
+// allowlist admits, its entry decides; under identity.channel_compat: strict the
+// person's account does, as for a message (GitHub #1472).
+func (b *Bot) mayGetNotices(userID int64, projectID string) bool {
+	if !b.identityShim.Strict() {
+		ua := b.config.AllowedUsers[userID]
+		return ua.Allowed && (projectID == "" || ua.CanAccessProject(projectID))
+	}
+	d := b.authorize(userID)
+	return d.Allowed && (projectID == "" || d.Reaches(projectID))
 }
 
 // OperatorChatIDsForProject returns the Telegram chat IDs (a DM chat_id
@@ -147,47 +186,37 @@ func (b *Bot) OperatorChatIDsForProject(projectID string) []int64 {
 	}
 	var out []int64
 	for id, ua := range b.config.AllowedUsers {
-		if ua.Allowed && ua.CanAccessProject(projectID) {
+		if ua.Allowed && ua.CanAccessProject(projectID) && b.mayGetNotices(id, projectID) {
 			out = append(out, id)
 		}
 	}
 	return out
 }
 
-// AllowedProjectsForUser returns the project-ID whitelist for a
-// dispatcher.Request. Semantics match the API's projectIDKey context
-// value: nil → no restriction (dev mode or fully-trusted user);
-// non-nil slice → exact-match whitelist with "*" meaning wildcard.
-//
-// Returning nil when the user is wildcard (["*"]) or when no allowlist
-// is configured lets downstream tool code skip the check entirely for
-// the common case, rather than pay for an "is it in this list of 1"
-// lookup on every tool call.
+// AllowedProjectsForUser returns the projects a user may reach, for a
+// dispatcher.Request: their ids, or "*" for every one. Empty means none, for a
+// person who is not admitted and for one who may only chat (GitHub #1412).
 func (b *Bot) AllowedProjectsForUser(userID int64) []string {
-	if b.identityShim != nil {
-		d := b.authorize(userID)
-		if !d.Allowed {
-			return []string{}
-		}
-		return d.Projects
-	}
-	if len(b.config.AllowedUsers) == 0 {
+	d := b.authorize(userID)
+	if !d.Allowed {
 		return nil
 	}
-	ua, ok := b.config.AllowedUsers[userID]
-	if !ok || !ua.Allowed {
-		// Denied users shouldn't reach dispatcher at all; IsAllowed
-		// gates earlier. This is belt-and-braces: return an empty
-		// non-nil slice so any tool call is rejected structurally.
-		return []string{}
+	return slices.Clone(d.Projects) // the caller may change it
+}
+
+// projectsForTurn is the scope of a turn in a chat. A turn that the bot starts
+// itself, after a task, has no speaker: in a private chat it has the person's
+// access, in a group only the project it is about (GitHub #1412).
+func (b *Bot) projectsForTurn(chatID, speaker int64, project string) []string {
+	switch {
+	case speaker != 0:
+		return b.AllowedProjectsForUser(speaker)
+	case chatID > 0:
+		return b.AllowedProjectsForUser(chatID)
+	case project != "":
+		return []string{project}
 	}
-	if ua.Wildcard() {
-		return nil
-	}
-	// Copy to keep callers from mutating the bot's config.
-	out := make([]string, len(ua.Projects))
-	copy(out, ua.Projects)
-	return out
+	return nil
 }
 
 // CheckRateLimit checks if user has exceeded rate limit.

@@ -18,7 +18,7 @@ func TestRecencyTraceParams_ReportsEffectivePoolNotTheConfiguredFactor(t *testin
 	cfg := DefaultRecencyConfig()
 
 	// A small limit: the configured factor applies in full.
-	small := recencyTraceParams(cfg, 5, 0, 0, false)
+	small := recencyTraceParams(cfg, overFetchLimit(5, cfg, perArmCandidateCap), 0, 0, false)
 	if small["over_fetch_configured"] != 3 {
 		t.Errorf("over_fetch_configured = %v, want 3", small["over_fetch_configured"])
 	}
@@ -31,7 +31,7 @@ func TestRecencyTraceParams_ReportsEffectivePoolNotTheConfiguredFactor(t *testin
 
 	// A limit at the cap: the factor is 1.0 in reality, and the trace must
 	// say so rather than repeating the configured 3.
-	big := recencyTraceParams(cfg, 40, 0, 0, true)
+	big := recencyTraceParams(cfg, overFetchLimit(40, cfg, perArmCandidateCap), 0, 0, true)
 	if big["pool_size_effective"] != 40 {
 		t.Errorf("pool_size_effective = %v, want 40 (clipped by the per-arm cap)", big["pool_size_effective"])
 	}
@@ -43,7 +43,7 @@ func TestRecencyTraceParams_ReportsEffectivePoolNotTheConfiguredFactor(t *testin
 
 func TestRecencyTraceParams_CarriesTheTuningInputs(t *testing.T) {
 	cfg := DefaultRecencyConfig()
-	p := recencyTraceParams(cfg, 10, 4, 2, false)
+	p := recencyTraceParams(cfg, overFetchLimit(10, cfg, perArmCandidateCap), 4, 2, false)
 	if p["reordered_count"] != 4 {
 		t.Errorf("reordered_count = %v, want 4", p["reordered_count"])
 	}

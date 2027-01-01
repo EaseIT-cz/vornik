@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -70,4 +71,21 @@ func TestLogGateTrace_OnlyErrorWithoutEntries(t *testing.T) {
 	assert.NotPanics(t, func() {
 		e.logGateTrace(context.Background(), task, exec, "step-1", GateEvalTrace{}, errors.New("evaluator init failed"), "")
 	})
+}
+
+// GitHub #1542: every gate wrote 300 bytes of the step's result into the log at
+// INFO, matched or not.
+func TestLogGateTrace_LogsNoResultText(t *testing.T) {
+	var logged bytes.Buffer
+	e := &Executor{logger: zerolog.New(&logged)}
+	const text = "Marketa wrote that her appointment moved to Friday"
+	e.logGateTrace(context.Background(), &persistence.Task{ID: "t1"}, &persistence.Execution{ID: "e1"}, "step-1", GateEvalTrace{
+		RawPreview: `{"verdict":"approved","note":"` + text + `"}`,
+		Entries: []GateEvalEntry{
+			{Condition: "note == ok", Observed: text, Wanted: "ok", Found: true},
+			{Condition: "verdict == approved", Target: "next", Matched: true, Observed: "approved", Wanted: "approved", Found: true},
+		},
+	}, nil, "next")
+	assert.NotContains(t, logged.String(), "Marketa")
+	assert.Contains(t, logged.String(), `"observed":"approved"`)
 }

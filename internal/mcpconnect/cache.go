@@ -19,7 +19,7 @@ import (
 // moves the resolution from "once per reload" to "once per tool call" — so
 // without a cache every agent action would carry a database round trip.
 //
-// Three coherence rules, from review round 1 finding C. They are the whole
+// Four coherence rules, 1 to 3 from review round 1 finding C. They are the whole
 // contract; everything else here is bookkeeping:
 //
 //  1. An entry within refreshSkew of expiry is a MISS. The cache can therefore
@@ -28,6 +28,9 @@ import (
 //  2. The refresh winner writes through, so the entry is never behind the row.
 //  3. A 401 evicts (InvalidateToken), which is what lets the one-shot retry
 //     read from the store rather than from the thing that just failed.
+//  4. An entry answers only for the address it was checked for. A server whose
+//     url was changed is a MISS, and the uncached path refuses a grant issued for
+//     another audience (security, GitHub #1636).
 //
 // Cross-process staleness needs no extra mechanism: another daemon's refresh
 // rotates the token, our copy hits rule 1 at its own skew boundary, and the
@@ -43,12 +46,13 @@ import (
 //
 // Design: https://docs.vornik.io §3.1.
 
-// cachedToken is one entry. It holds only what rule 1 needs to decide
-// freshness plus the value itself — never NeedsReconnect, which is read from
+// cachedToken is one entry. It holds only what rules 1 and 4 need plus the
+// value itself — never NeedsReconnect, which is read from
 // the row on every fall-through and must never be answered from memory.
 type cachedToken struct {
 	token     string
 	expiresAt *time.Time
+	url       string // the server's address that the token was checked for, or was issued for (primeCachedToken)
 }
 
 // fresh reports whether this entry may be served without touching the store.
@@ -91,10 +95,10 @@ type tokenCacheMap = sync.Map
 func (c *Connector) CachedAccessToken(ctx context.Context, ref ServerRef) (string, error) {
 	key := cacheKey(ref.ProjectID, ref.ServerName)
 	if v, ok := c.tokenCache.Load(key); ok {
-		if entry, ok := v.(cachedToken); ok && entry.fresh(time.Now(), refreshSkew) {
+		if entry, ok := v.(cachedToken); ok && entry.url == ref.URL && entry.fresh(time.Now(), refreshSkew) {
 			return entry.token, nil
 		}
-		// Stale by rule 1. Drop it rather than leave it to be re-evaluated
+		// Stale by rule 1, or another address's by rule 4. Drop it rather than leave it to be re-evaluated
 		// on every call.
 		c.tokenCache.Delete(key)
 	}
@@ -114,7 +118,7 @@ func (c *Connector) CachedAccessToken(ctx context.Context, ref ServerRef) (strin
 	if token == "" {
 		return "", nil
 	}
-	c.tokenCache.Store(key, cachedToken{token: token, expiresAt: expiresAt})
+	c.tokenCache.Store(key, cachedToken{token: token, expiresAt: expiresAt, url: ref.URL})
 	return token, nil
 }
 
@@ -132,11 +136,12 @@ func (c *Connector) InvalidateToken(projectID, serverName string) {
 
 // primeCachedToken is the rule-2 write-through used by the grant path, so a
 // freshly consented credential is served from cache immediately rather than
-// costing one extra read.
+// costing one extra read. The address it was issued for is the server's url in
+// the usual case; when they differ, the first call reads the store.
 func (c *Connector) primeCachedToken(projectID, serverName string, tok *persistence.MCPOAuthToken) {
 	if tok == nil || tok.AccessToken == "" {
 		return
 	}
 	c.tokenCache.Store(cacheKey(projectID, serverName),
-		cachedToken{token: tok.AccessToken, expiresAt: tok.ExpiresAt})
+		cachedToken{token: tok.AccessToken, expiresAt: tok.ExpiresAt, url: tok.Resource})
 }

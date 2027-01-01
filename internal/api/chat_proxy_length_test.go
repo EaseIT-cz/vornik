@@ -50,7 +50,7 @@ func postChat(t *testing.T, s *Server, project, role, model string) {
 		req.Header.Set("X-Vornik-Role", role)
 	}
 	w := httptest.NewRecorder()
-	s.ChatCompletions(w, req)
+	s.ChatCompletions(w, asModelCaller(req))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 

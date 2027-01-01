@@ -1,6 +1,7 @@
 package hermes
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ScriptStep is one tool call a scripted model makes.
@@ -36,6 +38,10 @@ type Script struct {
 	// tool result yet) until the channel is closed or the request ends, so a
 	// lane can observe a task mid-step (GitHub #119 item 9, C6).
 	Hold <-chan struct{}
+	// HoldStream, when set, sends nothing but spaces after the first word of a
+	// streamed text until the channel is closed or the request ends, so a test
+	// can see the part of an answer that has arrived.
+	HoldStream <-chan struct{}
 }
 
 // LLMStub is a scripted OpenAI-compatible chat-completions server. It
@@ -51,6 +57,8 @@ type LLMStub struct {
 	Steps    []ScriptStep
 	Final    string
 	Scripts  []Script
+	// Usage is what each answer says it used; zero means one token each way.
+	Usage StubUsage
 	// EmbeddingDim is the embedding width; 0 means 384.
 	EmbeddingDim int
 
@@ -61,6 +69,16 @@ type LLMStub struct {
 	// firstTurns is the conversation text of every request that carried no
 	// tool result yet: what a step was given before it read anything.
 	firstTurns []string
+}
+
+// StubUsage is the token count an answer reports.
+type StubUsage struct{ Prompt, Completion int }
+
+func (u StubUsage) json() map[string]any {
+	if u == (StubUsage{}) {
+		u = StubUsage{1, 1}
+	}
+	return map[string]any{"prompt_tokens": u.Prompt, "completion_tokens": u.Completion, "total_tokens": u.Prompt + u.Completion}
 }
 
 // FirstTurns returns the conversation text of every request made before any
@@ -102,6 +120,13 @@ func (s *LLMStub) SetScripts(scripts ...Script) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Scripts = scripts
+}
+
+// AddScripts puts scripts before the ones it has, while it serves.
+func (s *LLMStub) AddScripts(scripts ...Script) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Scripts = append(append([]Script(nil), scripts...), s.Scripts...)
 }
 
 type chatRequest struct {
@@ -163,10 +188,10 @@ func (s *LLMStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	steps, final := s.Steps, s.Final
 	var finalFrom func(string) string
-	var hold <-chan struct{}
+	var hold, holdStream <-chan struct{}
 	for _, sc := range s.Scripts {
 		if sc.Marker != "" && strings.Contains(all.String(), sc.Marker) {
-			steps, final, finalFrom, hold = sc.Steps, sc.Final, sc.FinalFrom, sc.Hold
+			steps, final, finalFrom, hold, holdStream = sc.Steps, sc.Final, sc.FinalFrom, sc.Hold, sc.HoldStream
 			break
 		}
 	}
@@ -186,10 +211,10 @@ func (s *LLMStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"id": "e2e", "object": "chat.completion", "model": req.Model,
 		"choices": []map[string]any{{"index": 0, "message": msg, "finish_reason": finish}},
-		"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		"usage":   s.Usage.json(),
 	}
 	if req.Stream {
-		writeStream(w, resp)
+		writeStream(r.Context(), w, resp, holdStream)
 		return
 	}
 	writeJSON(w, resp)
@@ -220,7 +245,7 @@ func (s *LLMStub) reply(req chatRequest, steps []ScriptStep, results int, last, 
 			}
 			args, _ := json.Marshal(stepArgs)
 			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []map[string]any{{
-				"id": fmt.Sprintf("call_%d", results), "type": "function",
+				"index": 0, "id": fmt.Sprintf("call_%d", results), "type": "function",
 				"function": map[string]any{"name": name, "arguments": string(args)},
 			}}}
 			finish = "tool_calls"
@@ -234,16 +259,46 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeStream sends the reply as one SSE chunk plus [DONE], for clients that
-// ask for streaming.
-func writeStream(w http.ResponseWriter, resp map[string]any) {
+// writeStream sends the reply as a provider streams it, for clients that ask
+// for streaming: a text word by word, a tool call in one piece, then the
+// finish reason, the usage and [DONE].
+func writeStream(ctx context.Context, w http.ResponseWriter, resp map[string]any, hold <-chan struct{}) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	choice := resp["choices"].([]map[string]any)[0]
-	delta := choice["message"]
-	chunk := map[string]any{"id": resp["id"], "object": "chat.completion.chunk", "model": resp["model"],
-		"choices": []map[string]any{{"index": 0, "delta": delta, "finish_reason": choice["finish_reason"]}}}
-	b, _ := json.Marshal(chunk)
-	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+	message := choice["message"].(map[string]any)
+	send := func(delta map[string]any, finish, usage any) {
+		chunk := map[string]any{"id": resp["id"], "object": "chat.completion.chunk", "model": resp["model"],
+			"choices": []map[string]any{{"index": 0, "delta": delta, "finish_reason": finish}}}
+		if usage != nil {
+			chunk["usage"] = usage
+		}
+		b, _ := json.Marshal(chunk)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	if text, ok := message["content"].(string); ok {
+		for i, word := range strings.SplitAfter(text, " ") {
+			for held := i == 1 && hold != nil; held; {
+				select {
+				case <-hold:
+					held = false
+				case <-ctx.Done():
+					return
+				case <-time.After(200 * time.Millisecond):
+					// The daemon shows new text when a further piece arrives, at most
+					// every 800 ms (internal/chat/stream.go).
+					send(map[string]any{"role": "assistant", "content": " "}, nil, nil)
+				}
+			}
+			send(map[string]any{"role": "assistant", "content": word}, nil, nil)
+		}
+	} else {
+		send(message, nil, nil)
+	}
+	send(map[string]any{}, choice["finish_reason"], resp["usage"])
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
 // serveEmbeddings returns deterministic unit vectors derived from each

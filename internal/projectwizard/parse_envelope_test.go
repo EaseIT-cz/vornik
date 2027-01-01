@@ -122,23 +122,3 @@ func TestParseEnvelope_WithComposition(t *testing.T) {
 		t.Errorf("addon type = %q", env.Composition.Addons[0].Type)
 	}
 }
-
-func TestFirstJSONObject(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-		ok   bool
-	}{
-		{`pre {"a":1} post`, `{"a":1}`, true},
-		{`{"a":{"b":2}}`, `{"a":{"b":2}}`, true},
-		{`{"s":"}{"}`, `{"s":"}{"}`, true}, // braces in string ignored
-		{`no object`, "", false},
-		{`{"unterminated":`, "", false}, // no matching close
-	}
-	for _, c := range cases {
-		got, ok := firstJSONObject(c.in)
-		if ok != c.ok || got != c.want {
-			t.Errorf("firstJSONObject(%q) = (%q,%v), want (%q,%v)", c.in, got, ok, c.want, c.ok)
-		}
-	}
-}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"vornik.io/vornik/internal/artifacts"
 	"vornik.io/vornik/internal/email"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -29,46 +30,43 @@ import (
 // its own project ID, so dispatcher-level project scoping stays
 // inside the project that received the inbound message.
 //
-// Returned errors are operator-facing — empty IMAP password env
-// var, malformed poll interval, all surface as daemon-boot failures
-// so the misconfig is loud at startup rather than at the first
-// poll cycle. A failure on one project's channel aborts the entire
-// build so the operator sees the misconfig immediately; we don't
-// silently boot some channels and skip the broken one (that would
-// reduce visibility into "why isn't project X receiving mail?").
-func buildEmailChannels(projects []*registry.Project, artifactRepo persistence.ArtifactRepository, defaultAttachmentDir string, autoExtractor email.AttachmentAutoExtractor, logger zerolog.Logger) ([]*email.Channel, []*registry.Project, error) {
+// A project whose channel cannot be built (an empty password variable, a
+// malformed poll interval) is left out, and the error is a channelFaults that
+// names it: the other channels are returned beside it (GitHub #1605).
+func buildEmailChannels(projects []*registry.Project, artifactRepo persistence.ArtifactRepository, defaultAttachmentDir string, autoExtractor email.AttachmentAutoExtractor, files artifacts.FileSource, logger zerolog.Logger) ([]*email.Channel, []*registry.Project, error) {
 	var (
 		channels []*email.Channel
 		picked   []*registry.Project
+		faults   channelFaults
 	)
-	// Guard against two projects polling the SAME inbound mailbox — both
-	// channels would poll it on their own cadence and double-process (or
-	// race on) every incoming message. Mirrors buildSlackChannels' team_id
-	// guard. Identity is (IMAPHost, IMAPUsername, IMAPMailbox); the mailbox
-	// default ("INBOX", per email.Channel) is applied so an explicit
-	// "INBOX" and an empty value collide as they should.
-	seenMailboxes := make(map[string]string)
+	// Two projects on the SAME inbound mailbox would both process, or race
+	// on, every message: both are off. The identity is (IMAPHost,
+	// IMAPUsername, IMAPMailbox) with the mailbox's default applied.
+	byMailbox := make(map[string][]string)
+	for _, p := range projects {
+		if p.Email.Enabled() {
+			key := emailInboxIdentity(p.Email)
+			byMailbox[key] = append(byMailbox[key], p.ID)
+		}
+	}
 	for _, p := range projects {
 		if !p.Email.Enabled() {
 			continue
 		}
-		mailboxKey := emailInboxIdentity(p.Email)
-		if existing, ok := seenMailboxes[mailboxKey]; ok {
-			return nil, nil, fmt.Errorf("project %q email: duplicate inbound mailbox %q (already configured by project %q)",
-				p.ID, mailboxKey, existing)
+		if same := byMailbox[emailInboxIdentity(p.Email)]; len(same) > 1 {
+			faults = append(faults, channelFault{"email", p, fmt.Errorf("project %q email: projects %s have the same inbound mailbox (imap_host, imap_username, imap_mailbox): one mailbox can serve one project",
+				p.ID, strings.Join(same, ", "))})
+			continue
 		}
-		ch, err := buildEmailChannelForProject(p, artifactRepo, defaultAttachmentDir, autoExtractor, logger)
+		ch, err := buildEmailChannelForProject(p, artifactRepo, defaultAttachmentDir, autoExtractor, files, logger)
 		if err != nil {
-			return nil, nil, err
+			faults = append(faults, channelFault{"email", p, err})
+			continue
 		}
-		seenMailboxes[mailboxKey] = p.ID
 		channels = append(channels, ch)
 		picked = append(picked, p)
 	}
-	if len(channels) == 0 {
-		return nil, nil, nil
-	}
-	return channels, picked, nil
+	return channels, picked, faults.orNil()
 }
 
 // emailInboxIdentity returns the canonical key identifying the inbound
@@ -91,7 +89,7 @@ func emailInboxIdentity(e registry.ProjectEmail) string {
 // buildEmailChannels delegates to. Kept separate for testability —
 // callers (tests, future per-project hot-reload paths) can build
 // a single channel without iterating a registry.
-func buildEmailChannelForProject(p *registry.Project, artifactRepo persistence.ArtifactRepository, defaultAttachmentDir string, autoExtractor email.AttachmentAutoExtractor, logger zerolog.Logger) (*email.Channel, error) {
+func buildEmailChannelForProject(p *registry.Project, artifactRepo persistence.ArtifactRepository, defaultAttachmentDir string, autoExtractor email.AttachmentAutoExtractor, files artifacts.FileSource, logger zerolog.Logger) (*email.Channel, error) {
 	cfg, err := resolveEmailConfig(p.Email)
 	if err != nil {
 		return nil, fmt.Errorf("project %q email: %w", p.ID, err)
@@ -107,6 +105,7 @@ func buildEmailChannelForProject(p *registry.Project, artifactRepo persistence.A
 	}
 	cfg.Logger = channelLogger(logger, "email", p.ID)
 	cfg.ArtifactRepo = artifactRepo
+	cfg.ArtifactFiles = files
 	cfg.AttachmentProjectID = p.ID
 	cfg.AttachmentStoreDir = strings.TrimSpace(p.Email.AttachmentStoreDir)
 	if cfg.AttachmentStoreDir == "" && defaultAttachmentDir != "" {
@@ -138,7 +137,7 @@ func buildEmailChannelForProject(p *registry.Project, artifactRepo persistence.A
 //
 // Deprecated: use buildEmailChannels.
 func buildEmailChannel(projects []*registry.Project, defaultAttachmentDir string, logger zerolog.Logger) (*email.Channel, *registry.Project, error) {
-	channels, picked, err := buildEmailChannels(projects, nil, defaultAttachmentDir, nil, logger)
+	channels, picked, err := buildEmailChannels(projects, nil, defaultAttachmentDir, nil, nil, logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -238,7 +237,7 @@ func (c *Container) emailAttachmentDir() string {
 		return ""
 	}
 	if ap := strings.TrimSpace(c.Config.Storage.ArtifactsPath); ap != "" {
-		return filepath.Join(ap, "email-inbound")
+		return filepath.Join(ap, artifacts.EmailInboundDir)
 	}
 	if dataDir := strings.TrimSpace(os.Getenv("VORNIK_DATA_DIR")); dataDir != "" {
 		return filepath.Join(dataDir, "email-attachments")

@@ -58,7 +58,15 @@ func (r *recordingUsage) Upsert(ctx context.Context, u *persistence.TaskLLMUsage
 // non-zero cost_usd was computed.
 type fixedPricing struct{ usd float64 }
 
-func (p fixedPricing) CostUSD(_ string, _, _ int) float64 { return p.usd }
+func (p fixedPricing) CostUSDWithCache(_ string, _, _ int, _, _ int) float64 { return p.usd }
+
+// perTokenPricing scales cost with the token counts it is given, so a test
+// can tell whether the caller zeroed a cache hit's tokens before pricing.
+type perTokenPricing struct{ perTok float64 }
+
+func (p perTokenPricing) CostUSDWithCache(_ string, prompt, completion int, _, _ int) float64 {
+	return float64(prompt+completion) * p.perTok
+}
 
 func person(name string) graph.Candidate {
 	return graph.Candidate{Type: persistence.EntityTypePerson, Name: name}
@@ -228,6 +236,75 @@ func TestScreen_RecordsBillingRows(t *testing.T) {
 	}
 	if usage.rows[0].Role != RoleExtractor || usage.rows[1].Role != RoleResolver {
 		t.Errorf("roles = %q,%q; want %q,%q", usage.rows[0].Role, usage.rows[1].Role, RoleExtractor, RoleResolver)
+	}
+}
+
+// Cache counts on the model calls must reach the spend rows (issue #1301):
+// extractor and resolver rows both carry CacheCreationTokens / CacheReadTokens.
+func TestScreen_RecordsCacheTokens(t *testing.T) {
+	usage := &recordingUsage{}
+	g := &Gate{
+		Extractor: &fakeExtractor{
+			cands:   []graph.Candidate{person("Alice")},
+			metrics: &graph.ExtractMetrics{Model: "m", PromptTokens: 10, CompletionTokens: 5, CacheCreationTokens: 7, CacheReadTokens: 40},
+		},
+		Resolver: &fakeResolver{
+			resns:   []graph.Resolution{{Decision: "match", MatchID: "ent-alice"}},
+			metrics: &graph.ResolveMetrics{Model: "m", PromptTokens: 12, CompletionTokens: 6, CacheCreationTokens: 3, CacheReadTokens: 25},
+		},
+		Spend: llmspend.New(usage, fixedPricing{usd: 0.0021},
+			persistence.TaskLLMUsageSourceChatRememberNED, RoleExtractor),
+	}
+	g.Screen(context.Background(), "proj", "Alice")
+	if len(usage.rows) != 2 {
+		t.Fatalf("want 2 rows, got %d", len(usage.rows))
+	}
+	if usage.rows[0].CacheCreationTokens != 7 || usage.rows[0].CacheReadTokens != 40 {
+		t.Errorf("extract row cache = %d/%d, want 7/40", usage.rows[0].CacheCreationTokens, usage.rows[0].CacheReadTokens)
+	}
+	if usage.rows[1].CacheCreationTokens != 3 || usage.rows[1].CacheReadTokens != 25 {
+		t.Errorf("resolve row cache = %d/%d, want 3/25", usage.rows[1].CacheCreationTokens, usage.rows[1].CacheReadTokens)
+	}
+}
+
+// Issue #1303: an extraction served from the response cache must not be billed.
+// Gate.recordExtract used to drop ExtractMetrics.CacheHit, so the gate recorded
+// the would-have-been tokens as real spend, unlike Pipeline.recordStageUsage.
+func TestScreen_ExtractCacheHitNotBilled(t *testing.T) {
+	usage := &recordingUsage{}
+	g := &Gate{
+		Extractor: &fakeExtractor{
+			cands:   []graph.Candidate{person("Alice")},
+			metrics: &graph.ExtractMetrics{Model: "m", PromptTokens: 300, CompletionTokens: 40, CacheHit: true},
+		},
+		Resolver: &fakeResolver{
+			resns:   []graph.Resolution{{Decision: "match", MatchID: "ent-alice"}},
+			metrics: &graph.ResolveMetrics{Model: "m", PromptTokens: 500, CompletionTokens: 20},
+		},
+		// Token-scaled pricing: a constant would bill a hit even after
+		// zeroing, since Price prices before the CacheHit shortcut.
+		Spend: llmspend.New(usage, perTokenPricing{perTok: 0.0001},
+			persistence.TaskLLMUsageSourceChatRememberNED, RoleExtractor),
+	}
+	if d := g.Screen(context.Background(), "proj", "Alice"); !d.Proceeds() {
+		t.Fatalf("expected proceed; verdict=%d", d.Verdict)
+	}
+	if len(usage.rows) != 2 {
+		t.Fatalf("want 2 rows (cache hit still visible + real resolve), got %d", len(usage.rows))
+	}
+	hit := usage.rows[0]
+	if !hit.CacheHit {
+		t.Error("a response-cache hit was recorded as a real call")
+	}
+	if hit.PromptTokens != 0 || hit.CompletionTokens != 0 {
+		t.Errorf("cache hit recorded %d/%d tokens as spend, want 0/0", hit.PromptTokens, hit.CompletionTokens)
+	}
+	if hit.CostUSD != 0 {
+		t.Errorf("cache hit billed %v, want 0", hit.CostUSD)
+	}
+	called := usage.rows[1]
+	if called.CacheHit || called.PromptTokens != 500 || called.CompletionTokens != 20 || called.CostUSD <= 0 {
+		t.Errorf("real resolve call must stay billed: hit=%v tokens=%d/%d cost=%v", called.CacheHit, called.PromptTokens, called.CompletionTokens, called.CostUSD)
 	}
 }
 

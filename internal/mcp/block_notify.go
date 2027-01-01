@@ -23,6 +23,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // OperatorNotifier delivers a scraper-block alert to the operator(s). The
@@ -157,7 +159,9 @@ func (bn *BlockNotifier) MaybeNotify(project, toolName, argsJSON, resultJSON str
 }
 
 func (bn *BlockNotifier) deliver(ctx context.Context, job blockNotifyJob) {
-	loginCmd := fmt.Sprintf("vornikctl scraper login start -p %s --url %s", job.project, job.reqURL)
+	// A person pastes it into a shell, and a page can choose the address (GitHub #1646).
+	loginCmd := fmt.Sprintf("vornikctl scraper login start -p %s --url %s",
+		textutil.ShellQuote(job.project), textutil.ShellQuote(job.reqURL))
 	if err := bn.notifier.NotifyScraperBlock(ctx, job.project, job.host, job.reason, job.detail, loginCmd, job.screenshot); err != nil {
 		blockNotifyFailed().Inc()
 		bn.logger.Warn().Err(err).Str("project", job.project).Str("host", job.host).

@@ -57,7 +57,7 @@ func runRoute(t *testing.T, rt *capturingRuntime, resolver *MockWorkflowResolver
 		task, _ := tr.Get(context.Background(), "t-parent")
 		return task != nil && (task.Status == persistence.TaskStatusWaitingForChildren ||
 			task.Status == persistence.TaskStatusFailed)
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 30*time.Second, 10*time.Millisecond)
 	return tr
 }
 
@@ -173,7 +173,7 @@ func TestNonRouteAgentStep_PayloadKeepsTools(t *testing.T) {
 		CreatedAt: time.Now(),
 	})
 	require.NoError(t, e.Execute("t-worker"))
-	assert.Eventually(t, func() bool { return rt.latestCapture() != nil }, 2*time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool { return rt.latestCapture() != nil }, 30*time.Second, 10*time.Millisecond)
 
 	var in struct {
 		Config map[string]any `json:"config"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/datasubject"
+	"vornik.io/vornik/internal/persistence"
 )
 
 // GitHub #344 slice 5d-1c (art17 redact design §15.16). Found at: review (the
@@ -18,11 +20,12 @@ import (
 // is deferred, and nothing told the operator before the Art 12(3) deadline.
 
 type fakeEscSource struct {
-	reqs     []datasubject.Request
-	reports  map[string]string
-	status   map[string]string
-	raised   map[datasubject.EscalationKey]bool
-	recorded int
+	reqs      []datasubject.Request
+	reports   map[string]string
+	status    map[string]string
+	raised    map[datasubject.EscalationKey]bool
+	recorded  int
+	reportErr error
 }
 
 func (f *fakeEscSource) ListLiveRequests(context.Context) ([]datasubject.Request, error) {
@@ -30,6 +33,9 @@ func (f *fakeEscSource) ListLiveRequests(context.Context) ([]datasubject.Request
 }
 
 func (f *fakeEscSource) GetRequestReport(_ context.Context, id string) (string, string, error) {
+	if f.reportErr != nil {
+		return "", "", f.reportErr
+	}
 	r, ok := f.reports[id]
 	if !ok {
 		return "", "", errors.New("no report")
@@ -99,6 +105,25 @@ func newFixture(t *testing.T, req datasubject.Request, deferred ...datasubject.D
 func erasure(id string) datasubject.Request {
 	return datasubject.Request{ID: id, SubjectID: "s", Kind: datasubject.RequestErasure,
 		State: datasubject.StateVerified, OpenedAt: opened}
+}
+
+// GitHub #1638 (found at review): a transient GetRequestReport error must
+// surface from Run, not be read as "no erasure has run yet"; a not-found
+// report keeps returning no error.
+func TestErasureEscalation_ReportErrorSurfaces_NotFoundDoesNot(t *testing.T) {
+	inside := datasubject.FirstMonthEnd(opened).Add(-time.Hour)
+	src, esc, p := newFixture(t, erasure("r1"), liveRow("m1"))
+	src.reportErr = errors.New("connection reset")
+	if _, err := p.Run(context.Background(), inside); err == nil {
+		t.Fatal("transient report error: Run returned no error")
+	}
+	if len(esc.sent) != 0 {
+		t.Fatalf("transient report error: sent %d alerts, want 0", len(esc.sent))
+	}
+	src.reportErr = fmt.Errorf("report: %w", persistence.ErrReportNotRetained)
+	if _, err := p.Run(context.Background(), inside); err != nil {
+		t.Fatalf("not-found report: Run returned %v, want nil", err)
+	}
 }
 
 func TestErasureEscalation_AlertsOnceInsideTheMargin(t *testing.T) {

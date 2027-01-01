@@ -92,7 +92,8 @@ const (
 	// regression tripped" (design 2026-07-24 §D). It is a best-effort AUDIT
 	// badge written AFTER the durable canary trip record — trip-prevention +
 	// cooldown key off the canary row, never this status (C2). MarkRegressed
-	// accepts BOTH APPLIED→REGRESSED and ROLLED_BACK→REGRESSED.
+	// accepts ROLLED_BACK only, so a REGRESSED row was always rolled back; the
+	// operator dismisses it back to ROLLED_BACK (DismissRegressed, #1491).
 	ProposalStatusRegressed = "REGRESSED"
 )
 
@@ -161,10 +162,12 @@ const ErrProposalNotApproved RepositoryError = "control-plane proposal not APPRO
 const ErrProposalNotApplied RepositoryError = "control-plane proposal not APPLIED"
 
 // ErrProposalNotRegressable is returned by MarkRegressed when the proposal is
-// neither APPLIED nor ROLLED_BACK (the two states the audit badge accepts —
-// APPLIED→REGRESSED and, the transition that actually executes in the trip
-// path, ROLLED_BACK→REGRESSED). Design 2026-07-24 §4.4.
-const ErrProposalNotRegressable RepositoryError = "control-plane proposal not in APPLIED or ROLLED_BACK"
+// not ROLLED_BACK. Design 2026-07-24 §4.4.
+const ErrProposalNotRegressable RepositoryError = "control-plane proposal not ROLLED_BACK"
+
+// ErrProposalNotRegressed is returned by DismissRegressed when the proposal is
+// not REGRESSED.
+const ErrProposalNotRegressed RepositoryError = "control-plane proposal not REGRESSED"
 
 // ControlPlaneProposal is one ledger row.
 type ControlPlaneProposal struct {
@@ -277,6 +280,16 @@ type ProposalListFilter struct {
 	CreatedTo   time.Time
 	// Limit caps the result count; <= 0 = unbounded.
 	Limit int
+	// Offset skips that many rows of the newest-first order, for paging; it is
+	// ignored without a Limit.
+	Offset int
+}
+
+// ProposalCount is how many proposals one proposer has in one status.
+type ProposalCount struct {
+	Status     string
+	ProposedBy string
+	Count      int
 }
 
 // ProposalRepository is the backend-agnostic control-plane proposal ledger.
@@ -298,8 +311,13 @@ type ProposalRepository interface {
 	// for an empty key — legacy rows carry NULL and are never matched.
 	GetByIdempotencyKey(ctx context.Context, key string) (*ControlPlaneProposal, error)
 
-	// List returns proposals matching the filter, newest-created first.
+	// List returns proposals matching the filter, newest-created first; rows of
+	// one moment are ordered by id, so that pages neither repeat nor skip one.
 	List(ctx context.Context, f ProposalListFilter) ([]*ControlPlaneProposal, error)
+
+	// CountByStatus counts the whole ledger per status and proposer, ordered by
+	// both. A pair without a row is absent.
+	CountByStatus(ctx context.Context) ([]ProposalCount, error)
 
 	// SetStatus transitions a proposal's status and stamps decided_at. Only a
 	// DRAFT proposal may go to APPROVED or REJECTED (ErrProposalNotDraft
@@ -338,11 +356,16 @@ type ProposalRepository interface {
 	RefreshObservation(ctx context.Context, id, rationale, evidence string) error
 
 	// MarkRegressed stamps the "auto-rolled-back due to regression" audit badge
-	// (REGRESSED), recording the trip reason. It accepts BOTH APPLIED→REGRESSED
-	// and ROLLED_BACK→REGRESSED (the latter is the transition the canary guard's
-	// trip path actually executes: it Rollbacks — APPLIED→ROLLED_BACK — then
-	// best-effort MarkRegressed — design §4.4/§4.5). Any other source status
-	// returns ErrProposalNotRegressable. This is a BEST-EFFORT badge applied
-	// after the durable canary trip record; its failure never re-opens a trip.
+	// (REGRESSED); the trip reason is on the canary row. Only
+	// ROLLED_BACK→REGRESSED is allowed (ErrProposalNotRegressable otherwise):
+	// the canary guard rolls back first, then marks (design §4.4/§4.5), and the
+	// console tells the operator a REGRESSED change was rolled back (#1491).
+	// This is a BEST-EFFORT badge applied after the durable canary trip record;
+	// its failure never re-opens a trip.
 	MarkRegressed(ctx context.Context, id, reason string) error
+
+	// DismissRegressed removes the badge once the operator has read it:
+	// REGRESSED→ROLLED_BACK (ErrProposalNotRegressed otherwise). The canary row,
+	// which holds the reason and the cooldown, is untouched.
+	DismissRegressed(ctx context.Context, id string) error
 }

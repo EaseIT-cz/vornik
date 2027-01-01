@@ -334,6 +334,7 @@ func TestBeginComplete_PersistsGrantAndRecordsConsent(t *testing.T) {
 	assert.Equal(t, "rt-1", tok.RefreshToken)
 	assert.Equal(t, "alice@example.com", tok.ConnectedBy)
 	assert.Equal(t, vendor.URL+"/mcp", tok.Resource)
+	assert.Equal(t, vendor.URL+"/token", tok.TokenEndpoint, "a refresh stays with this service (GitHub #1709)")
 	require.NotNil(t, tok.ExpiresAt)
 
 	stored, err := tokens.Get(context.Background(), "p1", "linear", "")

@@ -68,7 +68,7 @@ func TestIssueInvalidInputsDoNotNetwork(t *testing.T) {
 			t.Fatal(repo)
 		}
 	}
-	for _, f := range []forge.IssueFilter{{Page: 11}, {PerPage: 101}, {Page: -1}, {State: "bad"}, {Since: "yesterday"}} {
+	for _, f := range []forge.IssueFilter{{Page: forge.MaxIssuePages + 1}, {PerPage: 101}, {Page: -1}, {State: "bad"}, {Since: "yesterday"}} {
 		if _, err := p.ListIssues(context.Background(), "o/r", f); err == nil {
 			t.Fatal(f)
 		}

@@ -36,7 +36,7 @@ func TestOrphanTaskLookup569(t *testing.T) {
 		"wait":   {Status: persistence.TaskStatusAwaitingInput},
 		"paused": {Status: persistence.TaskStatusPaused},
 	}
-	lookup := orphanTaskLookup(g)
+	lookup := orphanTaskLookup(g, nil)
 	ctx := context.Background()
 	for id, terminal := range map[string]bool{"done": true, "closed": true, "run": false, "wait": false, "paused": false} {
 		got, err := lookup(ctx, id)

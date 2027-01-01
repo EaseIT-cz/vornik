@@ -31,9 +31,10 @@
             </div>
             {{end}}
 
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-3 flex-wrap">
                 {{if .CreatedProjectID}}
                 <a href="/ui/projects/{{.CreatedProjectID}}/setup" class="px-4 py-2 text-sm rounded-lg bg-brand-600 hover:bg-brand-500 text-white">Finish setup →</a>
+                {{if .StartMission}}<a href="/ui/missions/new?project={{.CreatedProjectID}}" class="v-btn v-btn--secondary">Start a mission in it</a>{{end}}
                 <a href="/ui/projects" class="px-4 py-2 text-sm text-gray-400 hover:text-gray-200">All projects</a>
                 {{else}}
                 <a href="/ui/projects" class="px-4 py-2 text-sm rounded-lg bg-brand-600 hover:bg-brand-500 text-white">Go to projects</a>

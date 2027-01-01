@@ -74,6 +74,10 @@ type Elector struct {
 	mu      sync.RWMutex
 	leader  bool
 	lastErr error
+	// until is when the lease this elector last won or renewed ends, by its
+	// own clock and from before it asked. A process that hung, or whose
+	// renewal hangs on a dead connection, does not lead after it.
+	until time.Time
 
 	// epoch is the fence token of the lock this elector last held.
 	// It strictly increases across takeovers; a write carrying a
@@ -133,16 +137,22 @@ func (e *Elector) Standby() bool {
 	return e != nil && e.standby
 }
 
-// IsLeader returns the cached leader bit. Safe to call
-// concurrently from worker tick loops; the Run goroutine is
-// the single writer.
+// IsLeader reports whether this elector won or renewed the lock and its
+// lease has not ended since. Safe to call concurrently from worker tick
+// loops; the Run goroutine is the single writer.
 func (e *Elector) IsLeader() bool {
 	if e == nil {
 		return false
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.leader
+	if !e.leader {
+		return false
+	}
+	// Both clocks: the monotonic one stands still while a machine is suspended,
+	// the wall clock can be set back.
+	now := e.clock()
+	return now.Before(e.until) && now.Round(0).Before(e.until.Round(0))
 }
 
 // LastError returns the most recent acquire/renew error for
@@ -234,6 +244,9 @@ func (e *Elector) tryAcquireOrRenew(ctx context.Context) {
 	var ok bool
 	var err error
 	var epoch int64
+	// A renewal on a dead connection must not hold this loop past the lease.
+	ctx, cancel := context.WithTimeout(ctx, e.ttl/3)
+	defer cancel()
 	if wasLeader {
 		ok, err = e.repo.Renew(ctx, e.workerID, e.holderID, now, e.ttl)
 	} else {
@@ -244,6 +257,7 @@ func (e *Elector) tryAcquireOrRenew(ctx context.Context) {
 	}
 	e.mu.Lock()
 	e.leader = ok && err == nil
+	e.until = now.Add(e.ttl)
 	e.lastErr = err
 	e.mu.Unlock()
 

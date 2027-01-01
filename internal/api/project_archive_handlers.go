@@ -14,8 +14,10 @@ package api
 //     resp: {"status":"active"}
 //
 //   POST /api/v1/projects/{id}/delete-now
-//     body: {}
-//     resp: 200 {"status":"deleted"} once the sweeper finished the wipe;
+//     body: {} or {"confirm_restricted":true}
+//     resp: 409 RESTRICTED_RECORDS when records in the project are under a
+//           restriction (GDPR Art 18) and the body does not confirm;
+//           200 {"status":"deleted"} once the sweeper finished the wipe;
 //           500 DELETE_FAILED with the error when it failed;
 //           202 {"status":"deletion_pending",...} when no outcome arrived
 //           within the wait (GitHub #365).
@@ -58,12 +60,40 @@ type ArchiveResponse struct {
 	// ResidueSteps names the steps the warning is about ("artifacts",
 	// "reload"), so a client can word each one (section H.5, 2026-10-14).
 	ResidueSteps []string `json:"residue_steps,omitempty"`
+	// UnusedDefinitions names the shared swarm and workflows a deleted
+	// project used that no project uses any more. They were kept (#1156).
+	UnusedDefinitions []string `json:"unused_definitions,omitempty"`
 }
+
+// DeleteNowRequest is the optional body of delete-now.
+type DeleteNowRequest struct {
+	// ConfirmRestricted also deletes records under a restriction (GDPR Art 18).
+	ConfirmRestricted bool `json:"confirm_restricted"`
+}
+
+// mayChangeLifecycle refuses every caller but an administrator and a managed
+// instance's owner (GitHub #1437). It answers 403 to a project's own key too,
+// not the 404 of the hidden operator routes: the key already knows its project.
+func (s *Server) mayChangeLifecycle(w http.ResponseWriter, r *http.Request) bool {
+	allowed := s.operatorSurfaceAccess(r, SurfaceProjectLifecycle) == OperatorSurfaceAllowed
+	s.logTenantAdminDecision(r, SurfaceProjectLifecycle, allowed)
+	if !allowed {
+		respondError(w, http.StatusForbidden, "OPERATOR_CAPABILITY_REQUIRED", LifecycleRefusal)
+	}
+	return allowed
+}
+
+// LifecycleRefusal is what the console and the REST routes tell a person who
+// may not archive, restore or delete a project.
+const LifecycleRefusal = "Only an administrator can archive, restore or delete a project."
 
 // ProjectArchive handles POST /api/v1/projects/{id}/archive.
 func (s *Server) ProjectArchive(w http.ResponseWriter, r *http.Request, projectID string) {
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
+		return
+	}
+	if !s.mayChangeLifecycle(w, r) {
 		return
 	}
 	if s.archiveService == nil {
@@ -93,7 +123,7 @@ func (s *Server) ProjectArchive(w http.ResponseWriter, r *http.Request, projectI
 	snap, err := s.archiveService.Archive(ctx, projectID, projectarchive.ArchiveInput{
 		Grace:     grace,
 		Reason:    strings.TrimSpace(req.Reason),
-		Principal: apiArchivePrincipal(r),
+		Principal: requestOperatorID(r),
 	})
 	if err != nil {
 		s.handleArchiveError(w, err)
@@ -111,6 +141,9 @@ func (s *Server) ProjectArchive(w http.ResponseWriter, r *http.Request, projectI
 func (s *Server) ProjectUnarchive(w http.ResponseWriter, r *http.Request, projectID string) {
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
+		return
+	}
+	if !s.mayChangeLifecycle(w, r) {
 		return
 	}
 	if s.archiveService == nil {
@@ -136,6 +169,9 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
 		return
 	}
+	if !s.mayChangeLifecycle(w, r) {
+		return
+	}
 	if s.archiveService == nil {
 		respondError(w, http.StatusServiceUnavailable, "ARCHIVE_DISABLED",
 			"archive service not wired on this deployment")
@@ -157,6 +193,20 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 
+	var req DeleteNowRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			respondError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON: "+err.Error())
+			return
+		}
+	}
+	confirmedBy := ""
+	if req.ConfirmRestricted {
+		if confirmedBy = requestOperatorID(r); confirmedBy == "" {
+			confirmedBy = "api-anonymous"
+		}
+	}
+
 	// Wait for the sweeper's outcome so the caller learns whether the wipe
 	// worked: before GitHub #365 a failed wipe was answered 200 "archived"
 	// and only the log and the project.delete.failed audit row knew.
@@ -167,7 +217,15 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 	ctx, cancel := context.WithTimeout(r.Context(), wait+5*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
-	res, err := s.archiveService.DeleteNowAndWait(ctx, projectID, true, wait)
+	res, err := s.archiveService.DeleteNowAndWait(ctx, projectID, true, wait, confirmedBy)
+	if held := projectarchive.Restricted(err, res.Err); held != nil {
+		s.writeArchiveAudit(ctx, r, "project.delete-now", projectID, map[string]any{
+			"outcome": "restricted", "restricted_people": held.People, "restricted_records": held.Records,
+		})
+		respondError(w, http.StatusConflict, "RESTRICTED_RECORDS", fmt.Sprintf("project %q was NOT deleted: %s. It stays archived until the restriction is lifted. "+
+			"To delete these records too, repeat with \"confirm_restricted\": true (vornikctl: --confirm-restricted); the audit log records who confirmed", projectID, held))
+		return
+	}
 	if err != nil {
 		s.handleArchiveError(w, err)
 		return
@@ -175,13 +233,14 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 	s.writeArchiveAudit(ctx, r, "project.delete-now", projectID, map[string]any{
 		"scheduled_delete_at": now.Format(time.RFC3339),
 		"outcome":             string(res.State),
+		"confirm_restricted":  req.ConfirmRestricted,
 	})
 	switch res.State {
 	case projectarchive.DeleteNowFailed:
 		respondError(w, http.StatusInternalServerError, "DELETE_FAILED",
 			fmt.Sprintf("project %q was NOT deleted: %v (it stays archived; the sweeper retries on its next tick)", projectID, res.Err))
 	case projectarchive.DeleteNowDeleted:
-		respondJSON(w, http.StatusOK, ArchiveResponse{ProjectID: projectID, Status: "deleted"})
+		respondJSON(w, http.StatusOK, ArchiveResponse{ProjectID: projectID, Status: "deleted", UnusedDefinitions: res.Unused})
 	case projectarchive.DeleteNowDeletedWithErrors:
 		// The project's DB rows and YAML are gone; a later step was not done:
 		// artifact blobs may remain, and/or the registry reload failed (the
@@ -199,6 +258,8 @@ func (s *Server) ProjectDeleteNow(w http.ResponseWriter, r *http.Request, projec
 			Status:       string(projectarchive.DeleteNowDeletedWithErrors),
 			Warning:      projectarchive.ResidueWarning(res.Err) + " (recorded as project.delete.partial in the audit log)",
 			ResidueSteps: names,
+
+			UnusedDefinitions: res.Unused,
 		})
 	default:
 		respondJSON(w, http.StatusAccepted, ArchiveResponse{
@@ -240,7 +301,7 @@ func (s *Server) writeArchiveAudit(ctx context.Context, r *http.Request, action,
 	if s.adminAuditRepo == nil {
 		return
 	}
-	principal := apiArchivePrincipal(r)
+	principal := requestOperatorID(r)
 	if principal == "" {
 		principal = "api-anonymous"
 	}
@@ -258,26 +319,6 @@ func (s *Server) writeArchiveAudit(ctx context.Context, r *http.Request, action,
 		IP:        clientIPFromRequest(r),
 		UserAgent: r.UserAgent(),
 	})
-}
-
-// apiArchivePrincipal picks the operator identity for the
-// audit row. Matched-API-key principal wins; falls through to
-// the X-Operator-Id header for tooling that authenticates via
-// a shared key but identifies its operator via header.
-func apiArchivePrincipal(r *http.Request) string {
-	if p := apiKeyPrincipalFromContext(r.Context()); p != "" {
-		return p
-	}
-	// Honor the X-Operator-Id header only when auth is disabled — single-
-	// tenant tooling that authenticates via a shared key but identifies its
-	// operator via header. With auth enabled the header is caller-controlled
-	// and must not set the audit-row principal (S4, audit 2026-07-03).
-	if !IsAuthEnabledFromContext(r.Context()) {
-		if op := r.Header.Get("X-Operator-Id"); op != "" {
-			return op
-		}
-	}
-	return ""
 }
 
 // archiveSnapshotToJSON converts the service's snapshot to the

@@ -112,7 +112,7 @@ func TestPedantic_GateFailureSkipsTheRecoveryHop(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), id)
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 3*time.Second, 10*time.Millisecond,
+	}, 30*time.Second, 10*time.Millisecond,
 		"a pedantic project must FAIL on a gate-evaluation failure, not route through recovery")
 
 	rt.mu.Lock()

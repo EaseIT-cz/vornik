@@ -57,7 +57,7 @@ func seedPortabilityDB(t *testing.T) *sql.DB {
 			id TEXT PRIMARY KEY, task_id TEXT, project_id TEXT, status TEXT,
 			created_at TIMESTAMP, updated_at TIMESTAMP, error_message TEXT)`,
 		`CREATE TABLE task_watchers (task_id TEXT, chat_id TEXT, created_at TIMESTAMP)`,
-		`CREATE TABLE task_llm_usage (id TEXT PRIMARY KEY, task_id TEXT, source TEXT, recorded_at TIMESTAMP)`,
+		`CREATE TABLE task_llm_usage (id TEXT PRIMARY KEY, task_id TEXT, source TEXT, model TEXT, recorded_at TIMESTAMP)`,
 		`CREATE TABLE tool_audit_log (id TEXT PRIMARY KEY, task_id TEXT, created_at TIMESTAMP NOT NULL DEFAULT '2000-06-01 00:00:00')`,
 		`CREATE TABLE execution_step_outcomes (
 			execution_id TEXT, step_id TEXT, role TEXT, model TEXT,
@@ -126,7 +126,7 @@ func TestDoctor_EveryCheckRunsOnSQLite(t *testing.T) {
 	h := NewDoctorHandlers(db)
 	h.SetSubjectRequestLedger(sqlite.NewDataSubjectRepository(db))
 	h.SetBreachLedger(sqlite.NewIncidentRepository(db))
-	report := h.RunReportReadOnly(context.Background())
+	report := h.fullReport(context.Background(), false) // #1273: the short report left 31 checks unexamined
 	require.NotEmpty(t, report.Checks, "the report must contain checks")
 
 	for _, c := range report.Checks {

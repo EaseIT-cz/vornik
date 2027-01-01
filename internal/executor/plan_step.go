@@ -13,6 +13,7 @@ import (
 	"vornik.io/vornik/internal/playbook"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/stepoutcome"
+	"vornik.io/vornik/internal/textutil"
 	"vornik.io/vornik/internal/untrusted"
 )
 
@@ -771,6 +772,9 @@ func (e *Executor) runLeadPlanning(
 
 	if !recoveryViolation && parsedOK && parsedOutcome != nil && parsedOutcome.Outcome != LeadOutcomeContinue {
 		if e.taskMessageRepo != nil && e.persistTaskRepo != nil {
+			if recoveryContext != nil {
+				markAbortOption(parsedOutcome)
+			}
 			if hErr := e.handleLeadHandoff(ctx, task, execution, leadStepID, parsedOutcome); hErr != nil {
 				return cid, leadStepID, nil, "", fmt.Errorf("lead handoff failed: %w", hErr)
 			}
@@ -989,6 +993,7 @@ func (e *Executor) retryRecoveryContractViolation(
 	parsedOutcome2, parsedOK2, _ := ParseLeadOutcome(resultBytes2)
 	if parsedOK2 && parsedOutcome2 != nil && parsedOutcome2.Outcome != LeadOutcomeContinue {
 		if e.taskMessageRepo != nil && e.persistTaskRepo != nil {
+			markAbortOption(parsedOutcome2)
 			if hErr := e.handleLeadHandoff(ctx, task, execution, retryStepID, parsedOutcome2); hErr != nil {
 				// Handoff side-effect failed — surface as a real
 				// error (not a violation).
@@ -1132,7 +1137,7 @@ func recoveryContractViolated(parsedOK bool, o *LeadOutcome) bool {
 // role steps (task …a917b9aa76e81a8b).
 func recoveryContractCorrectiveHint(rc *RecoveryContext, firstOutcome string) string {
 	fix := "You MUST emit outcome=checkpoint with kind=decision: " +
-		`{"outcome":"checkpoint","checkpoint":{"kind":"decision","question":"<one-sentence summary of what failed and what to do>","options":[{"id":"a","label":"<alternative 1>"},{"id":"b","label":"<alternative 2>"},{"id":"abort","label":"abort with explanation"}],"default_if_no_response":"abort"},"message":"..."}` +
+		`{"outcome":"checkpoint","checkpoint":{"kind":"decision","question":"<one-sentence summary of what failed and what to do>","options":[{"id":"a","label":"<alternative 1>"},{"id":"b","label":"<alternative 2>"},{"id":"abort","label":"abort with explanation"}]},"message":"..."}` +
 		". Read your role's recovery-mode playbook for per-failure-class proposals. " +
 		"If no viable alternative exists, still emit a decision whose options include \"abort with explanation\". " +
 		"Respond ONLY with the JSON envelope.]"
@@ -1501,8 +1506,9 @@ The workflow already tried to continue and it failed; you must propose
 alternatives or signal a non-continue outcome.)
 
 (1) Checkpoint — propose alternatives for the operator (DEFAULT):
-   {"outcome":"checkpoint", "checkpoint":{"kind":"decision", "question":"<one-sentence summary of what failed + ask>", "options":[{"id":"<short-token>","label":"<human-readable proposal, 1 line>"}, ...], "default_if_no_response":"abort"}, "message":"...", "scratchpad_update":{...}}
-     - decision: 1-3 viable alternatives + always include "abort with explanation"
+   {"outcome":"checkpoint", "checkpoint":{"kind":"decision", "question":"<one-sentence summary of what failed + ask>", "options":[{"id":"<short-token>","label":"<human-readable proposal, 1 line>"}, ..., {"id":"abort","label":"abort with explanation"}]}, "message":"...", "scratchpad_update":{...}}
+     - decision: 1-3 viable alternatives + always the option with the id "abort", "abort with explanation"
+       (choosing it ends the task, so never use that id for anything else)
      - action_required: { "kind":"action_required", "task_for_human":"...", "expected_format":"..." }
      - review: { "kind":"review", "draft":"..." }
    This is what you'll use 95% of the time in recovery — see your role's playbook for per-failure-class proposals.
@@ -1533,7 +1539,7 @@ You may emit one of FOUR outcome shapes. Pick exactly one.
 
 (2) Checkpoint — block the task on operator input:
    {"outcome":"checkpoint", "checkpoint":{"kind":"decision|action_required|review", ...}, "message":"...", "scratchpad_update":{...}}
-     - decision: { "kind":"decision", "question":"...", "options":[{"id":"a","label":"..."},{"id":"b","label":"..."}], "default_if_no_response":"a" (optional) }
+     - decision: { "kind":"decision", "question":"...", "options":[{"id":"a","label":"..."},{"id":"b","label":"..."}] }
      - action_required: { "kind":"action_required", "task_for_human":"...", "expected_format":"..." }
      - review: { "kind":"review", "draft":"..." }
    Use this when you need a human decision, real-world action, or approval before proceeding.
@@ -1565,7 +1571,7 @@ Rules:
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ⏎ ")
 	if len(s) > 500 {
-		s = s[:497] + "..."
+		s = textutil.TruncateBytes(s, 497) + "..."
 	}
 	return s
 }

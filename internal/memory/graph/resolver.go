@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
@@ -49,8 +51,7 @@ type Resolution struct {
 	// the resolver-decision tile in the memory pipeline UI.
 	Reason string
 	// ShortCircuit is true when the resolver decided without an
-	// LLM call (cosine ≥ CosineGate AND levenshtein ≤ LevenGate
-	// against the top catalog hit). Counted in metrics so the
+	// LLM call (see tryShortCircuit). Counted in metrics so the
 	// dashboard can show what percentage of resolves bypass the
 	// model — that ratio is what makes the pipeline affordable
 	// at scale.
@@ -63,6 +64,12 @@ type ResolveMetrics struct {
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
+	// Input the provider wrote to and served from its prompt cache; not part
+	// of PromptTokens.
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ProviderCostUSD     *float64 // what the provider said it charged (GitHub #1240)
+	Recipient           string   // who received the prompt (GitHub #819); "" on a cache hit
 	// ShortCircuited is the count of candidates resolved without
 	// touching the LLM. Together with len(input) this gives the
 	// short-circuit ratio.
@@ -84,9 +91,9 @@ const ReasonInvalidMatchID = "resolver match_id not an entity of this project"
 // catalog. Two-tier design:
 //
 //  1. Embed the candidate name, pull top-K same-type catalog
-//     entries by pgvector cosine distance, apply the
-//     embedding+Levenshtein gate. ~70% of decisions resolve here
-//     without an LLM call (per the LLD §4.2 estimate).
+//     entries by pgvector cosine distance, and take a match that
+//     needs no model (tryShortCircuit). The LLD §4.2 estimates that
+//     ~70% of decisions resolve here; it was never measured.
 //  2. Remaining candidates batch into a single LLM call with the
 //     full catalog slice attached, returning per-candidate
 //     decisions in input order.
@@ -101,7 +108,7 @@ type Resolver struct {
 	Embedder    EmbedFn
 	CatalogTopK int
 	// CosineGate is the minimum cosine similarity to qualify for
-	// the short-circuit. 0 → 0.95 (LLD §4.2 default).
+	// the short-circuit. 0 → 0.95 (LLD §4.2a).
 	CosineGate float32
 	// LevenGate is the maximum Levenshtein edit distance between
 	// candidate.Name and catalog hit's canonical_name to qualify
@@ -140,11 +147,11 @@ func (r *Resolver) Resolve(ctx context.Context, projectID string, cands []Candid
 	catalogs := make(map[int][]*persistence.KnowledgeEntity, len(cands))
 
 	for i, c := range cands {
-		hits, err := r.shortlist(ctx, projectID, c)
+		hits, vec, err := r.shortlist(ctx, projectID, c)
 		if err != nil {
 			return nil, metrics, err
 		}
-		if dec, ok := r.tryShortCircuit(c, hits); ok {
+		if dec, ok := r.tryShortCircuit(c, vec, hits); ok {
 			out[i] = dec
 			metrics.ShortCircuited++
 			continue
@@ -159,6 +166,18 @@ func (r *Resolver) Resolve(ctx context.Context, projectID string, cands []Candid
 
 	llmRes, llmMetrics, err := r.runLLM(ctx, cands, needsLLM, catalogs)
 	if err != nil {
+		// runLLM returns populated metrics with the error when a response
+		// was received but unreadable (no choices / bad JSON) — the call
+		// was paid, so the caller (the NED gate) must still bill it.
+		if llmMetrics != nil {
+			metrics.PromptTokens += llmMetrics.PromptTokens
+			metrics.CompletionTokens += llmMetrics.CompletionTokens
+			metrics.CacheCreationTokens += llmMetrics.CacheCreationTokens
+			metrics.CacheReadTokens += llmMetrics.CacheReadTokens
+			metrics.ProviderCostUSD = llmMetrics.ProviderCostUSD
+			metrics.Recipient = llmMetrics.Recipient
+			metrics.Model = llmMetrics.Model
+		}
 		return nil, metrics, err
 	}
 	shown := make(map[string]struct{})
@@ -188,6 +207,10 @@ func (r *Resolver) Resolve(ctx context.Context, projectID string, cands []Candid
 	metrics.LLMResolved = len(needsLLM)
 	metrics.PromptTokens += llmMetrics.PromptTokens
 	metrics.CompletionTokens += llmMetrics.CompletionTokens
+	metrics.CacheCreationTokens += llmMetrics.CacheCreationTokens
+	metrics.CacheReadTokens += llmMetrics.CacheReadTokens
+	metrics.ProviderCostUSD = llmMetrics.ProviderCostUSD
+	metrics.Recipient = llmMetrics.Recipient
 	if llmMetrics.Model != "" {
 		metrics.Model = llmMetrics.Model
 	}
@@ -216,8 +239,9 @@ func (r *Resolver) matchIDIsEntity(ctx context.Context, projectID, id string, sh
 // and asks the repository for the top-K same-type catalog entries
 // by cosine distance. Empty embedder → fall back to a small name
 // prefix lookup so the resolver still has SOMETHING to reason
-// over instead of going blind.
-func (r *Resolver) shortlist(ctx context.Context, projectID string, c Candidate) ([]*persistence.KnowledgeEntity, error) {
+// over instead of going blind. The candidate's vector is returned
+// with the hits, nil when there is none.
+func (r *Resolver) shortlist(ctx context.Context, projectID string, c Candidate) ([]*persistence.KnowledgeEntity, []float32, error) {
 	topK := r.CatalogTopK
 	if topK <= 0 {
 		topK = 50
@@ -232,7 +256,7 @@ func (r *Resolver) shortlist(ctx context.Context, projectID string, c Candidate)
 	if len(vec) > 0 {
 		hits, err := r.Entities.SimilarByEmbedding(ctx, projectID, c.Type, vec, topK)
 		if err == nil && len(hits) > 0 {
-			return hits, nil
+			return hits, vec, nil
 		}
 	}
 	// Fallback: name-substring lookup keeps the resolver
@@ -245,61 +269,65 @@ func (r *Resolver) shortlist(ctx context.Context, projectID string, c Candidate)
 		Limit:     topK,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("resolver shortlist: %w", err)
+		return nil, nil, fmt.Errorf("resolver shortlist: %w", err)
 	}
-	return hits, nil
+	return hits, vec, nil
 }
 
-// tryShortCircuit applies the embedding-cosine + Levenshtein
-// gate to the top hit. Returns (Resolution{ShortCircuit:true},
-// true) when the gate fires. The candidate's own embedding isn't
-// passed in here — we use canonical_name string distance against
-// the top hit as the second-tier check, which is independent of
-// the vector and catches the case where two embeddings happen to
-// land close while the surface forms diverge.
-func (r *Resolver) tryShortCircuit(c Candidate, hits []*persistence.KnowledgeEntity) (Resolution, bool) {
-	if len(hits) == 0 {
+// shortNameRunes is the longest name that is short: three edits change half
+// of it, so only an equal name matches without the model (LLD §4.2a).
+const shortNameRunes = 6
+
+// tryShortCircuit decides a candidate without the model (LLD §4.2a). An equal
+// name matches wherever it ranks. Otherwise only the nearest entry can match,
+// as another spelling of the same name. Until GitHub #1466 the similarity was
+// not compared, and one date or price became another name of the next.
+func (r *Resolver) tryShortCircuit(c Candidate, vec []float32, hits []*persistence.KnowledgeEntity) (Resolution, bool) {
+	for _, h := range hits {
+		if h != nil && strings.EqualFold(c.Name, h.CanonicalName) {
+			return shortCircuitMatch(c, h, "equal name"), true
+		}
+	}
+	if len(hits) == 0 || hits[0] == nil || !r.sameSpelling(c.Name, vec, hits[0]) {
 		return Resolution{}, false
 	}
-	top := hits[0]
-	if top == nil {
-		return Resolution{}, false
+	return shortCircuitMatch(c, hits[0], "embedding+leven short-circuit (top catalog hit)"), true
+}
+
+// sameSpelling reports whether name is another spelling of e's name: near in
+// meaning and in letters, not short, and without a digit. One edit in a digit
+// is another date, amount or version, and so is one in the word beside it
+// ("June 2026", "1250 EUR").
+func (r *Resolver) sameSpelling(name string, vec []float32, e *persistence.KnowledgeEntity) bool {
+	other := e.CanonicalName
+	if strings.ContainsFunc(name+other, unicode.IsDigit) ||
+		min(utf8.RuneCountInString(name), utf8.RuneCountInString(other)) <= shortNameRunes {
+		return false
 	}
-	gateLeven := r.LevenGate
-	if gateLeven <= 0 {
-		gateLeven = 3
+	cosineGate, levenGate := r.CosineGate, r.LevenGate
+	if cosineGate <= 0 {
+		cosineGate = 0.95
 	}
-	// Cosine gate: top.Embedding is non-nil only when SimilarByEmbedding
-	// was the source. If the candidate's embedding is missing, we lean
-	// only on Levenshtein (the safer side: a string-distance match
-	// alone is conservative).
-	cosineOK := true
-	if r.CosineGate > 0 && len(top.Embedding) > 0 {
-		// We don't carry the candidate vector here; tryShortCircuit
-		// is called after shortlist embedded the candidate name. Re-
-		// computing is cheap enough that reading the same vector from
-		// shortlist's call would just complicate the API. For now,
-		// rely on Levenshtein alone — embedding similarity is
-		// implicitly applied by SimilarByEmbedding's ORDER BY.
-		cosineOK = true
+	if levenGate <= 0 {
+		levenGate = 3
 	}
-	if !cosineOK {
-		return Resolution{}, false
-	}
-	if levenshtein(strings.ToLower(c.Name), strings.ToLower(top.CanonicalName)) > gateLeven {
-		return Resolution{}, false
-	}
+	// cosineSim is 0 when either vector is missing.
+	return cosineSim(vec, e.Embedding) >= cosineGate &&
+		levenshtein(strings.ToLower(name), strings.ToLower(other)) <= levenGate
+}
+
+func shortCircuitMatch(c Candidate, e *persistence.KnowledgeEntity, reason string) Resolution {
 	aliases := []string{}
-	if c.Name != top.CanonicalName && !aliasContains(top.Aliases, c.Name) {
+	if c.Name != e.CanonicalName && !aliasContains(e.Aliases, c.Name) {
 		aliases = append(aliases, c.Name)
 	}
 	return Resolution{
 		Decision:     "match",
-		MatchID:      top.ID,
+		MatchID:      e.ID,
 		MergeAliases: aliases,
-		Reason:       "embedding+leven short-circuit (top catalog hit)",
+		Reason:       reason,
 		ShortCircuit: true,
-	}, true
+	}
 }
 
 // runLLM batches the un-resolved candidates into a single chat
@@ -367,16 +395,20 @@ func (r *Resolver) runLLM(ctx context.Context, all []Candidate, indices []int, c
 		{Role: "system", Content: resolverSystemPrompt},
 		{Role: "user", Content: user},
 	}, maxAttempts)
+	metrics := &ResolveMetrics{Model: r.Model}
+	// Before the error: an answer that was cut off comes with one, and was paid.
+	if resp != nil {
+		metrics.PromptTokens = resp.Usage.PromptTokens
+		metrics.CompletionTokens = resp.Usage.CompletionTokens
+		metrics.CacheCreationTokens, metrics.CacheReadTokens = resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens
+		metrics.ProviderCostUSD = resp.Usage.ProviderCostUSD
+		metrics.Recipient = resp.Recipient
+		if resp.Model != "" {
+			metrics.Model = resp.Model
+		}
+	}
 	if err != nil {
-		return nil, &ResolveMetrics{Model: r.Model}, fmt.Errorf("resolver LLM call failed: %w", err)
-	}
-	metrics := &ResolveMetrics{
-		Model:            r.Model,
-		PromptTokens:     resp.Usage.PromptTokens,
-		CompletionTokens: resp.Usage.CompletionTokens,
-	}
-	if resp.Model != "" {
-		metrics.Model = resp.Model
+		return nil, metrics, fmt.Errorf("resolver LLM call failed: %w", err)
 	}
 	if len(resp.Choices) == 0 {
 		return nil, metrics, fmt.Errorf("resolver returned no choices")
@@ -538,12 +570,8 @@ func min3(a, b, c int) int {
 	return m
 }
 
-// cosineSim is exported through the package for tests + future
-// reuse by the relationship stage's confidence calibrator. Not
-// currently called by Resolve (SimilarByEmbedding's ORDER BY
-// already ranks by cosine), but we keep it here so the gate can
-// graduate to a true Go-side cosine check when we start carrying
-// candidate vectors through the call.
+// cosineSim is the cosine similarity of two vectors, and 0 when one is
+// missing or their lengths differ.
 func cosineSim(a, b []float32) float32 {
 	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
 		return 0

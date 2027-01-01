@@ -13,14 +13,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/pgoutage"
+	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/stepoutcome"
 	"vornik.io/vornik/internal/taintlineage"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // ArtifactDirSnapshot is a content-hash map of the files in an
@@ -67,7 +69,7 @@ func (e *Executor) SnapshotArtifactDir(dir string) ArtifactDirSnapshot {
 		if entry.IsDir() {
 			continue
 		}
-		f, info, openErr := openHarvestFile(root, entry.Name())
+		f, info, openErr := safepath.OpenRegular(root, entry.Name())
 		if openErr != nil {
 			continue
 		}
@@ -113,34 +115,6 @@ func hashOpenFile(f *os.File) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// openHarvestFile opens rel beneath root for the step-output harvest
-// (GitHub #359, 15-artifact-store.md §13.3 H1). root is opened ONCE per
-// harvest source and shared by the listing (listHarvestDir) and every open,
-// so the directory listed is the directory read. os.Root resolves every
-// component relative to the previous component's descriptor with
-// O_NOFOLLOW, follows a symlink only when it is relative and stays beneath
-// root, and refuses an absolute or escaping one; so a component swapped
-// for a symlink after the listing either still lands beneath root or the
-// open fails. O_NONBLOCK keeps a FIFO from blocking the open; the Fstat on
-// the opened descriptor must report a regular file. Every later decision
-// about the file reads this descriptor, never the path again.
-func openHarvestFile(root *os.Root, rel string) (*os.File, os.FileInfo, error) {
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("%s: not a regular file (%s)", rel, info.Mode().Type())
-	}
-	return f, info, nil
-}
-
 // logHarvestRootError makes a harvest source that could not be opened
 // visible (GitHub #359 review round 2): the source then yields no outputs,
 // which must not look like a step that produced none. A missing directory
@@ -178,7 +152,7 @@ var harvestBeforeOpenHook func(name string)
 // harvestedFile is one file the executor found during a step's
 // artifact scan: its on-disk name, the harvest root it was listed under
 // and its path beneath that root. The bytes are read only through
-// openHarvestFile(root, rel) (GitHub #359); sourcePath (root/rel) is a
+// safepath.OpenRegular(root, rel) (GitHub #359); sourcePath (root/rel) is a
 // label for logs and for the repo-only fallback row, never re-opened.
 type harvestedFile struct {
 	name       string
@@ -279,8 +253,7 @@ func (e *Executor) fileIsStale(f harvestedFile, info os.FileInfo, hash string, s
 // start, so a stale file inherited from a previous task's merge
 // sails past the mtime filter. The hash check catches what mtime
 // misses. The ephemeral sources (#1, #2) are not snapshot-filtered:
-// those dirs are created fresh per ephemeral container, or wiped
-// on warm-container release.
+// those dirs are created fresh for each container.
 //
 // Directories, hidden files, and the artifacts/ subtree itself are skipped
 // when scanning the workspace root to avoid duplicates.
@@ -297,10 +270,10 @@ func (e *Executor) persistArtifacts(ctx context.Context, executionID, projectID,
 	var files []harvestedFile
 
 	// 1. Standard artifact output directory. Entries are only LISTED here;
-	// each is opened beneath workspaceDir by openHarvestFile below, so a
+	// each is opened beneath workspaceDir by safepath.OpenRegular below, so a
 	// symlink planted by the agent container (e.g. artifacts/out/foo ->
-	// /etc/passwd), or swapped in after this listing while a warm
-	// container is still running, cannot be read (GitHub #359).
+	// /etc/passwd), or swapped in after this listing while a process
+	// can still write there, cannot be read (GitHub #359).
 	//
 	// Prior-step outputs are staged into this directory so the next role
 	// can read them. If the role left one byte-for-byte unchanged, it
@@ -421,7 +394,7 @@ func (e *Executor) harvestOne(ctx context.Context, executionID, projectID, taskI
 	if harvestBeforeOpenHook != nil {
 		harvestBeforeOpenHook(f.name)
 	}
-	src, info, err := openHarvestFile(f.root, f.rel)
+	src, info, err := safepath.OpenRegular(f.root, f.rel)
 	if err != nil {
 		e.logger.Warn().Err(err).Str("entry", f.sourcePath).
 			Msg("artifacts: refusing entry that is not a regular file beneath its harvest root")
@@ -657,6 +630,11 @@ func (e *Executor) recordLLMUsageFromResult(ctx context.Context, task *persisten
 			Iterations          int `json:"iterations"`
 			CacheCreationTokens int `json:"cache_creation_tokens"`
 			CacheReadTokens     int `json:"cache_read_tokens"`
+			// False from an agent image that predates GitHub #1236.
+			PromptTokensExcludeCache bool `json:"prompt_tokens_exclude_cache"`
+			// Absent when no call carried a provider cost (GitHub #1240).
+			ProviderCostUSD  *float64        `json:"provider_cost_usd"`
+			UnreportedTokens llmspend.Tokens `json:"unreported_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(resultBytes, &parsed); err != nil {
@@ -666,23 +644,36 @@ func (e *Executor) recordLLMUsageFromResult(ctx context.Context, task *persisten
 		return
 	}
 
-	if e.metrics != nil {
-		e.metrics.RecordLLMUsageWithCache(task.ProjectID, role, model,
-			parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, parsed.Usage.Iterations,
-			parsed.Usage.CacheCreationTokens, parsed.Usage.CacheReadTokens, e.pricing)
+	if u := &parsed.Usage; !u.PromptTokensExcludeCache {
+		u.PromptTokens = int(llmspend.FreshPromptTokens(int64(u.PromptTokens), int64(u.CacheCreationTokens), int64(u.CacheReadTokens)))
+		u.UnreportedTokens = u.UnreportedTokens.Fresh()
 	}
 
 	{
-		costUSD := 0.0
-		if e.pricing != nil {
-			costUSD = e.pricing.CostUSDWithCache(model,
-				parsed.Usage.PromptTokens,
-				parsed.Usage.CompletionTokens,
-				parsed.Usage.CacheCreationTokens,
-				parsed.Usage.CacheReadTokens)
-		}
 		taskID := task.ID
 		execID := execution.ID
+		in := llmspend.Input{
+			ProjectID:           task.ProjectID,
+			Model:               model,
+			PromptTokens:        parsed.Usage.PromptTokens,
+			CompletionTokens:    parsed.Usage.CompletionTokens,
+			TaskID:              &taskID,
+			ExecutionID:         &execID,
+			StepID:              stepID,
+			RoleOverride:        role,
+			APIKeyID:            task.CreatedByAPIKeyID,
+			Iterations:          parsed.Usage.Iterations,
+			CacheCreationTokens: parsed.Usage.CacheCreationTokens,
+			CacheReadTokens:     parsed.Usage.CacheReadTokens,
+			ProviderCostUSD:     parsed.Usage.ProviderCostUSD,
+			Unreported:          parsed.Usage.UnreportedTokens,
+		}
+		if e.metrics != nil {
+			e.metrics.RecordLLMUsageWithCost(task.ProjectID, role, model,
+				parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, parsed.Usage.Iterations,
+				parsed.Usage.CacheCreationTokens, parsed.Usage.CacheReadTokens, e.pricing,
+				llmspend.Price(e.pricing, in).USD)
+		}
 		// Same deterministic id the agent's per-iteration stream lands on, so the
 		// finalize batch and the streaming path collide on the (id) PK and upsert
 		// cleanly instead of producing two rows per step. The finalize path runs
@@ -692,21 +683,9 @@ func (e *Executor) recordLLMUsageFromResult(ctx context.Context, task *persisten
 		// EXECUTION as well as the step. Without it a retry overwrote the
 		// execution it retried, erasing that attempt's spend from the ledger
 		// entirely (see llmspend/stepusage.go).
-		if err := e.spend.Upsert(ctx, llmspend.StepUsageID(taskID, execID, stepID, role), llmspend.Input{
-			ProjectID:           task.ProjectID,
-			Model:               model,
-			PromptTokens:        parsed.Usage.PromptTokens,
-			CompletionTokens:    parsed.Usage.CompletionTokens,
-			TaskID:              &taskID,
-			ExecutionID:         &execID,
-			StepID:              stepID,
-			RoleOverride:        role,
-			CostUSD:             &costUSD,
-			APIKeyID:            task.CreatedByAPIKeyID,
-			Iterations:          parsed.Usage.Iterations,
-			CacheCreationTokens: parsed.Usage.CacheCreationTokens,
-			CacheReadTokens:     parsed.Usage.CacheReadTokens,
-		}); err != nil {
+		// It is also the only record of the step's last call when the agent's
+		// own report failed, so it waits for a PostgreSQL that restarts.
+		if err := e.spend.UpsertFinal(ctx, e.isShuttingDown, llmspend.StepUsageID(taskID, execID, stepID, role), in); err != nil {
 			e.logger.Warn().Err(err).
 				Str("execution_id", execution.ID).
 				Str("step", stepID).
@@ -761,7 +740,9 @@ func (e *Executor) watchdogOwnsStepRows(ctx context.Context, executionID, stepID
 // may now have two rows, so it is logged at Warn and counted after_insert, an
 // upper bound (the watchdog may have found this row and written none).
 func (e *Executor) recordOutcomeRow(ctx context.Context, row *persistence.ExecutionStepOutcome) error {
-	if err := e.outcomeRepo.Record(ctx, row); err != nil {
+	// The step is not run again for a lost row (GitHub #1395), so the row waits
+	// for the database as the step's checkpoint does.
+	if err := pgoutage.Insert(ctx, e.isShuttingDown, func() error { return e.outcomeRepo.Record(ctx, row) }); err != nil {
 		return err
 	}
 	if e.watchdogFailedStuck(ctx, row.ExecutionID) {
@@ -1142,7 +1123,7 @@ func detectDegenerateLoop(entries []auditEntryForDetection) string {
 			if runLen >= degenerateLoopThreshold {
 				preview := runInput
 				if len(preview) > 200 {
-					preview = preview[:200] + "..."
+					preview = textutil.TruncateBytes(preview, 200) + "..."
 				}
 				return fmt.Sprintf("repeated %s call %d times with identical input: %s",
 					runTool, runLen, preview)
@@ -1160,7 +1141,7 @@ func detectDegenerateLoop(entries []auditEntryForDetection) string {
 			if nearLen >= nearDegenerateLoopThreshold {
 				preview := e.Input
 				if len(preview) > 200 {
-					preview = preview[:200] + "..."
+					preview = textutil.TruncateBytes(preview, 200) + "..."
 				}
 				return fmt.Sprintf("repeated %s call %d times with near-identical input (differing only in numbers): %s",
 					nearTool, nearLen, preview)

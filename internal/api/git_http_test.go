@@ -508,7 +508,7 @@ func gitRegisteredRouter(srv *Server, auditRepo *fakeAdminAuditRepo) http.Handle
 
 	mux := http.NewServeMux()
 	// Auth disabled → gitHTTPAuth stamps anonymous context and calls next.
-	authMW := gitHTTPAuth(nil, func(string) bool { return false }, false)
+	authMW := gitHTTPAuth(AuthConfig{}, func(string) bool { return false })
 	uploadHandler := authMW(gitServiceUpload, http.HandlerFunc(srv.GitHTTPBackend))
 	receiveHandler := authMW(gitServiceReceive, http.HandlerFunc(srv.GitHTTPBackend))
 
@@ -632,7 +632,7 @@ func TestGitHTTPRegistered_InvalidServicePath(t *testing.T) {
 func TestGitHTTPRegistered_AuthDisabledPassthrough(t *testing.T) {
 	root := t.TempDir()
 	srv := newTestServerWithWorkspaceRoot(t, root)
-	authMW := gitHTTPAuth(nil, func(string) bool { return false }, false /* disabled */)
+	authMW := gitHTTPAuth(AuthConfig{}, func(string) bool { return false })
 	var called bool
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true

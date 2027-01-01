@@ -52,9 +52,11 @@ func (s *Server) FireScheduledBroker(ctx context.Context, workflowID, idempotenc
 		return "", fmt.Errorf("%w (%s)", brokerschedule.ErrInputs, err.Error())
 	}
 	if key != nil {
-		if err := s.checkCompanionKeyBudget(ctx, key); err != nil {
+		release, err := s.checkCompanionKeyBudget(ctx, key, project.ID, idempotencyKey)
+		if err != nil {
 			return "", fmt.Errorf("%w: %v", brokerschedule.ErrBudget, err)
 		}
+		defer release()
 	}
 	task, err := s.createBrokerTask(ctx, brokerTaskParams{wf: wf, project: project, inputs: inputs, key: key,
 		taskType: wf.ID, source: persistence.TaskCreationSourceScheduled, idemKey: idempotencyKey})

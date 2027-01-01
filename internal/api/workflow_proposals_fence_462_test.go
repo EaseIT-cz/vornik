@@ -23,6 +23,7 @@ func TestWorkflowProposals462_FenceAndBusyMapTo409(t *testing.T) {
 	}{
 		{"busy", workflowapply.ErrConfigBusy, "APPLY_IN_PROGRESS"},
 		{"fenced", fmt.Errorf("%w (%s)", workflowapply.ErrWriterFenced, "superseded by a newer leader epoch"), "WRITER_FENCED"},
+		{"changed since the apply", workflowapply.ErrChangedSinceApply, "CHANGED_SINCE_APPLY"}, // #1491
 	}
 	for _, tc := range cases {
 		for _, action := range []string{"apply", "rollback"} {

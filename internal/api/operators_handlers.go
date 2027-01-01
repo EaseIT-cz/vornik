@@ -214,35 +214,8 @@ func (s *Server) SetOperatorKey(w http.ResponseWriter, r *http.Request, id strin
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	current, err := s.operatorProfileRepo.Get(ctx, id)
-	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
-		respondError(w, http.StatusInternalServerError, "INTERNAL", "lookup failed: "+err.Error())
-		return
-	}
-	if current == nil {
-		current = &persistence.OperatorProfile{OperatorID: id}
-	}
 	value := strings.TrimSpace(req.Value)
-	if key == "notes" {
-		current.Notes = value
-	} else {
-		structured := map[string]any{}
-		if len(current.Structured) > 0 {
-			_ = json.Unmarshal(current.Structured, &structured)
-		}
-		if value == "" {
-			delete(structured, key)
-		} else {
-			structured[key] = value
-		}
-		raw, mErr := json.Marshal(structured)
-		if mErr != nil {
-			respondError(w, http.StatusInternalServerError, "INTERNAL", "marshal failed: "+mErr.Error())
-			return
-		}
-		current.Structured = raw
-	}
-	if err := s.operatorProfileRepo.Upsert(ctx, current); err != nil {
+	if err := s.operatorProfileRepo.SetKey(ctx, id, key, value); err != nil {
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "save failed: "+err.Error())
 		return
 	}
@@ -255,14 +228,19 @@ func (s *Server) SetOperatorKey(w http.ResponseWriter, r *http.Request, id strin
 			"key": key, "value": value, "rationale": rationale,
 		})
 		_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
-			Principal: id,
+			Principal: operatorActor(r).Principal,
 			Source:    "api",
 			Action:    "operator_profile.updated",
 			Target:    id,
 			After:     string(afterJSON),
 		})
 	}
-	respondJSON(w, http.StatusOK, OperatorShowResponse{Entry: operatorRowToJSON(current)})
+	stored, err := s.operatorProfileRepo.Get(ctx, id)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "INTERNAL", "saved, but reading it back failed: "+err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, OperatorShowResponse{Entry: operatorRowToJSON(stored)})
 }
 
 // ForgetOperator handles DELETE /api/v1/operators/{id}.
@@ -297,33 +275,12 @@ func (s *Server) ForgetOperator(w http.ResponseWriter, r *http.Request, id strin
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if err := s.operatorProfileRepo.Delete(ctx, id); err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL", "delete failed: "+err.Error())
+	found, err := ForgetOperatorProfile(ctx, s.operatorProfileRepo, s.operatorIdentityLinkRepo, s.adminAuditRepo, operatorActor(r), id, rationale)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
 		return
 	}
-	// Also drop every identity-link row that resolves to this
-	// canonical id so the speaker → operator mapping doesn't
-	// outlive the profile it pointed at. Best-effort: failure
-	// here is logged but doesn't fail the forget call (the
-	// privacy revocation has already removed the data the
-	// operator cares about).
-	if s.operatorIdentityLinkRepo != nil {
-		if err := s.operatorIdentityLinkRepo.DeleteAllForOperator(ctx, id); err != nil {
-			s.logger.Warn().Err(err).Str("operator_id", id).
-				Msg("operator forget: identity-link cleanup failed; rows may persist")
-		}
-	}
-	if s.adminAuditRepo != nil {
-		afterJSON, _ := json.Marshal(map[string]string{"rationale": rationale})
-		_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
-			Principal: id,
-			Source:    "api",
-			Action:    "operator_profile.forgotten",
-			Target:    id,
-			After:     string(afterJSON),
-		})
-	}
-	respondJSON(w, http.StatusOK, map[string]string{"operator_id": id, "status": "forgotten"})
+	respondJSON(w, http.StatusOK, map[string]any{"operator_id": id, "status": "forgotten", "had_profile": found})
 }
 
 // operatorsRouter dispatches /api/v1/operators/{id} and the

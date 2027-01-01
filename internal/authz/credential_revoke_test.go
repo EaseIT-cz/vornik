@@ -98,6 +98,24 @@ func TestRevokeCredential_RefusesWhenTheKeyStoreIsNotWired(t *testing.T) {
 	}
 }
 
+// 2026-12-26: on a busy disk the revoked key's own wait for the disk used up the
+// request's deadline, and the sessions and the audit entry were given up.
+func TestRevokeCredential_ADeadlineSpentOnTheKeyStopsNothingAfterIt(t *testing.T) {
+	f := newCredentialRevokeFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.keys.revokedFn = cancel
+
+	if err := f.accounts.RevokeCredential(ctx, "key-1", Actor{Principal: "user:op", Source: "api"}); err != nil {
+		t.Errorf("RevokeCredential() = %v", err)
+	}
+	if !f.repo.sessionsRevokedFor["key-1"] {
+		t.Error("the key's browser sessions were not revoked")
+	}
+	if len(f.audit.entries) != 1 {
+		t.Errorf("the audit: %+v", f.audit.entries)
+	}
+}
+
 // --- fixture ---
 
 type credentialRevokeFixture struct {
@@ -113,6 +131,7 @@ type revokeKeyStore struct {
 	revoked   map[string]bool
 	revokeErr error
 	order     *[]string
+	revokedFn func() // runs after the key is revoked
 }
 
 func (s *revokeKeyStore) Revoke(_ context.Context, keyID string) error {
@@ -121,6 +140,9 @@ func (s *revokeKeyStore) Revoke(_ context.Context, keyID string) error {
 	}
 	s.revoked[keyID] = true
 	*s.order = append(*s.order, "key")
+	if s.revokedFn != nil {
+		s.revokedFn()
+	}
 	return nil
 }
 
@@ -131,7 +153,10 @@ type revokeIdentityRepo struct {
 	order              *[]string
 }
 
-func (r *revokeIdentityRepo) RevokeSessionsForCredential(_ context.Context, keyID string) error {
+func (r *revokeIdentityRepo) RevokeSessionsForCredential(ctx context.Context, keyID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	*r.order = append(*r.order, "sessions")
 	if r.revokeSessionsErr != nil {
 		return r.revokeSessionsErr
@@ -147,7 +172,10 @@ type recordingAudit struct {
 	entries []auditEntry
 }
 
-func (a *recordingAudit) Insert(_ context.Context, e *persistence.AdminAuditEntry) error {
+func (a *recordingAudit) Insert(ctx context.Context, e *persistence.AdminAuditEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.entries = append(a.entries, auditEntry{action: e.Action, target: e.Target})
 	return nil
 }

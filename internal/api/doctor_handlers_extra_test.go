@@ -453,7 +453,7 @@ budget:
 
 func TestCheckOrphanWorktrees_NoWorkspacesRoot(t *testing.T) {
 	h := &DoctorHandlers{}
-	got := h.checkOrphanWorktrees(false)
+	got := h.checkOrphanWorktrees(t.Context(), false)
 	assert.Equal(t, "SKIPPED", got.Status)
 	assert.Contains(t, got.Message, "no workspaces root")
 }
@@ -464,7 +464,7 @@ func TestCheckOrphanWorktrees_RootNotReadable(t *testing.T) {
 	// boundary: a missing workspaces root might just mean the daemon
 	// hasn't created any worktrees yet, not a real defect).
 	h := &DoctorHandlers{workspacesRoot: "/nonexistent/vornik/workspaces"}
-	got := h.checkOrphanWorktrees(false)
+	got := h.checkOrphanWorktrees(t.Context(), false)
 	assert.Equal(t, "SKIPPED", got.Status)
 	assert.Contains(t, got.Message, "not readable")
 }
@@ -473,7 +473,7 @@ func TestCheckOrphanWorktrees_EmptyRoot(t *testing.T) {
 	// Empty workspaces root → no findings, OK with the projects-checked
 	// count in the message.
 	h := &DoctorHandlers{workspacesRoot: t.TempDir(), db: closedDB(t)}
-	got := h.checkOrphanWorktrees(false)
+	got := h.checkOrphanWorktrees(t.Context(), false)
 	assert.Equal(t, "OK", got.Status)
 	assert.Contains(t, got.Message, "no orphan worktree dirs")
 }
@@ -481,15 +481,14 @@ func TestCheckOrphanWorktrees_EmptyRoot(t *testing.T) {
 func TestCheckOrphanWorktrees_FindsOrphansWithClosedDB(t *testing.T) {
 	// Create a project workspace with a stray .worktrees/task_xyz/.
 	// With a closed DB, taskStatus returns an error that's NOT
-	// sql.ErrNoRows — scanOrphanWorktrees skips silently. So findings
-	// should be empty and status OK. This exercises the project-walk
-	// path (vs. the bare-empty-root branch above).
+	// sql.ErrNoRows: nothing is classified, and the check says that it
+	// did not examine the folder.
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "proj-a", ".worktrees", "task_orphan"), 0o755))
 	h := &DoctorHandlers{workspacesRoot: root, db: closedDB(t)}
-	got := h.checkOrphanWorktrees(false)
-	assert.Equal(t, "OK", got.Status)
-	assert.Contains(t, got.Message, "no orphan worktree dirs across 1 project")
+	got := h.checkOrphanWorktrees(t.Context(), false)
+	assert.Equal(t, "WARNING", got.Status)
+	assert.Contains(t, got.Message, "1 worktree dir(s) not examined")
 }
 
 // The podman / agent-image checks moved to internal/hostdoctor with their

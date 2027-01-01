@@ -1,5 +1,5 @@
 // Coverage for pure helpers + simple option setters in the
-// runtime package. The Manager/WarmPool surfaces that actually
+// runtime package. The Manager surfaces that actually
 // talk to podman need integration tests; these tests pin the
 // data-shaping helpers and option closures.
 
@@ -37,41 +37,6 @@ func TestContainerNotFoundError_Format(t *testing.T) {
 	}
 }
 
-// TestPoolKey_String pins the key string format so logs/metrics
-// keep a stable shape. Format is project:role:image:network (the
-// trailing network segment was added in Step B so warm containers
-// don't cross network policies; no escaping — keys are validated
-// upstream).
-func TestPoolKey_String(t *testing.T) {
-	k := PoolKey{ProjectID: "vornik", Role: "lead", Image: "vornik-agent:latest", Network: NetworkDaemonOnly}
-	if got := k.String(); got != "vornik:lead:vornik-agent:latest:daemon-only" {
-		t.Errorf("PoolKey.String() = %q, want canonical", got)
-	}
-	// Empty network (the default) renders as a trailing empty segment,
-	// preserving the historical project:role:image prefix.
-	def := PoolKey{ProjectID: "vornik", Role: "lead", Image: "vornik-agent:latest"}
-	if got := def.String(); got != "vornik:lead:vornik-agent:latest:" {
-		t.Errorf("default-network PoolKey: got %q, want trailing ':'", got)
-	}
-	empty := PoolKey{}
-	if got := empty.String(); got != ":::" {
-		t.Errorf("empty PoolKey: got %q, want ':::'", got)
-	}
-}
-
-// TestDefaultPoolConfig defends the operator-visible defaults.
-// Changing these without an explicit operator-facing reason can
-// shift behaviour silently — pin them.
-func TestDefaultPoolConfig(t *testing.T) {
-	c := DefaultPoolConfig()
-	if c.MaxPerRole != 2 {
-		t.Errorf("MaxPerRole: got %d, want 2", c.MaxPerRole)
-	}
-	if c.IdleTimeout.Minutes() != 10 {
-		t.Errorf("IdleTimeout: got %v, want 10m", c.IdleTimeout)
-	}
-}
-
 // TestManagerWithLogger pins the option applies the logger to
 // the Manager. The Manager struct itself is large; we only
 // inspect the field we set.
@@ -103,29 +68,6 @@ func TestWithPrometheusRegistry_NonNilWires(t *testing.T) {
 	WithPrometheusRegistry(reg)(m)
 	if m.metrics == nil {
 		t.Error("non-nil registry: metrics should be wired")
-	}
-}
-
-// TestWithPoolOptions verifies the WarmPool option setters all
-// route to the right field. Mirrors the api/telegram option
-// tests.
-func TestWithPoolOptions(t *testing.T) {
-	p := &WarmPool{}
-	WithPoolLogger(zerolog.Nop())(p)
-	envIn := map[string]string{"FOO": "bar"}
-	WithPoolEnvVars(envIn)(p)
-	if got, want := len(p.envVars), 1; got != want {
-		t.Errorf("WithPoolEnvVars: envVars len = %d, want %d", got, want)
-	}
-}
-
-// TestWithPoolPrometheusRegistry_NilSkips matches the manager
-// helper — nil registry leaves metrics unwired.
-func TestWithPoolPrometheusRegistry_NilSkips(t *testing.T) {
-	p := &WarmPool{}
-	WithPoolPrometheusRegistry(nil)(p)
-	if p.metrics != nil {
-		t.Error("nil pool registry: metrics should stay unset")
 	}
 }
 

@@ -104,6 +104,12 @@ var ledgerWiringRegistry = map[string]ledgerWiring{
 		bills:   false,
 		note:    "Telegram bot READS the ledger to enforce per-project budgets in create_task (bot.go:344). Writes no rows.",
 	},
+	"write_judge.family_check": {
+		file:    "internal/service/container_taint_lineage.go",
+		snippet: "Usage: c.repos.LLMUsage",
+		bills:   false,
+		note:    "The write judge READS which models did the task's work, for the family check (GitHub #1288). Its own calls are billed through llmSpend.",
+	},
 	"projectdoctor.smoke": {
 		file:    "internal/service/container_http.go",
 		snippet: "newSmokeRunner(taskCreator, c.repos.Tasks, c.repos.LLMUsage)",

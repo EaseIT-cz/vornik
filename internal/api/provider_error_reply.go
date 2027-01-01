@@ -35,6 +35,12 @@ func providerErrorReply(err error) (status int, code, message string) {
 			"prompt exceeds the model's context window — compact the conversation or reduce input"
 	}
 	if chat.IsUpstreamRateLimited(err) {
+		// Named apart, still daemon-built text: the agent's circuit holds
+		// longer for a used-up allowance than for a burst (GitHub #1252).
+		if chat.IsUsageLimit(err) {
+			return http.StatusTooManyRequests, chat.CodeUpstreamRateLimited,
+				chat.CodeUpstreamRateLimited + ": the model provider refused the call: its usage limit is reached"
+		}
 		return http.StatusTooManyRequests, chat.CodeUpstreamRateLimited,
 			chat.CodeUpstreamRateLimited + ": the model provider refused the call for a usage or rate limit"
 	}

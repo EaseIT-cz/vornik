@@ -129,9 +129,10 @@ func TestInbox_RowsUseTheComponent_759(t *testing.T) {
 		t.Error("an inbox row still uses the hand-styled card")
 	}
 	// Seven since #669 item 5 added the approved-but-not-applied row; eight
-	// since #806 added the withheld-tools notice row.
-	if n := strings.Count(s, `class="v-inbox-row"><div class="v-inbox-row__body`); n != 8 {
-		t.Errorf("%d rows use .v-inbox-row, want the 8 row kinds", n)
+	// since #806 added the withheld-tools notice row; nine since #1295 added
+	// a mission's question.
+	if n := strings.Count(s, `class="v-inbox-row"><div class="v-inbox-row__body`); n != 9 {
+		t.Errorf("%d rows use .v-inbox-row, want the 9 row kinds", n)
 	}
 	for _, id := range []string{`id="inbox-item-{{.TaskID}}" class="v-inbox-row"`, `id="broker-action-{{.ActionID}}" class="v-inbox-row"`, `id="{{.Anchor}}" class="v-inbox-row"`} {
 		if !strings.Contains(s, id) {

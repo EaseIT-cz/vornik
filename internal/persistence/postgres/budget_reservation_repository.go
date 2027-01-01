@@ -25,9 +25,6 @@ func NewBudgetReservationRepository(db DBTX) *BudgetReservationRepository {
 	return &BudgetReservationRepository{db: db}
 }
 
-// terminalTaskStatuses is the set whose reservations the sweep settles.
-const terminalTaskStatusesSQL = `'COMPLETED','FAILED','CANCELLED'`
-
 func (r *BudgetReservationRepository) Reserve(ctx context.Context, req persistence.ReserveRequest) (persistence.ReserveResult, error) {
 	var res persistence.ReserveResult
 	if req.ProjectID == "" || req.TaskID == "" {
@@ -136,7 +133,7 @@ func (r *BudgetReservationRepository) SweepTerminalAndStale(ctx context.Context,
 		 SET settled_at = $1
 		 WHERE settled_at IS NULL
 		   AND (reserved_at < $2
-		        OR task_id IN (SELECT id FROM tasks WHERE status IN (`+terminalTaskStatusesSQL+`)))`,
+		        OR task_id IN (SELECT id FROM tasks WHERE status IN (`+persistence.EndedTaskStatusesSQL+`)))`,
 		now, staleCutoff,
 	)
 	if err != nil {

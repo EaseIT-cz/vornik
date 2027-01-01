@@ -63,8 +63,7 @@ func TestNav777_EveryAreaPageResolvesToItsArea(t *testing.T) {
 }
 
 func TestHome778_AllResultsListsTasks(t *testing.T) {
-	recent := []*persistence.Execution{{ID: "e1", TaskID: "task-abc", ProjectID: "p1", Status: persistence.ExecutionStatusCompleted}}
-	srv := overviewServer(overviewTasks(map[persistence.TaskStatus]int{}), WithExecutionRepository(homeExecRepo(1, recent, nil)))
+	srv := overviewServer(overviewTasks(map[persistence.TaskStatus]int{}), WithExecutionRepository(homeExecRepo(1, nil)))
 	body := renderOverview(t, srv)
 	if !regexp.MustCompile(`<a href="/ui/tasks"[^>]*>All results</a>`).MatchString(body) {
 		t.Error(`Home's "All results" does not link to /ui/tasks`)

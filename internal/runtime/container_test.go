@@ -9,11 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLifecyclePolicyConstants(t *testing.T) {
-	assert.Equal(t, LifecyclePolicy("ephemeral"), PolicyEphemeral)
-	assert.Equal(t, LifecyclePolicy("warm"), PolicyWarm)
-}
-
 func TestStatusConstants(t *testing.T) {
 	assert.Equal(t, Status("running"), StatusRunning)
 	assert.Equal(t, Status("stopped"), StatusStopped)
@@ -194,7 +189,6 @@ func TestContextWithOptionalTimeout_PositiveExpires(t *testing.T) {
 func TestDefaultContainerConfig(t *testing.T) {
 	config := DefaultContainerConfig()
 	require.NotNil(t, config)
-	assert.Equal(t, PolicyEphemeral, config.LifecyclePolicy)
 }
 
 func TestContainer_Fields(t *testing.T) {
@@ -216,22 +210,20 @@ func TestContainer_Fields(t *testing.T) {
 
 func TestContainerConfig_Fields(t *testing.T) {
 	config := &ContainerConfig{
-		Image:           "vornik/agent:latest",
-		ProjectID:       "project-1",
-		Role:            "coder",
-		TaskID:          "task-1",
-		LifecyclePolicy: PolicyWarm,
-		EnvVars:         map[string]string{"FOO": "bar"},
-		CPUQuota:        100000,
-		MemoryLimit:     1024 * 1024 * 512,
-		InputDir:        "/input",
-		OutputDir:       "/output",
-		WorkspaceDir:    "/workspace",
-		TimeoutSeconds:  300,
+		Image:          "vornik/agent:latest",
+		ProjectID:      "project-1",
+		Role:           "coder",
+		TaskID:         "task-1",
+		EnvVars:        map[string]string{"FOO": "bar"},
+		CPUQuota:       100000,
+		MemoryLimit:    1024 * 1024 * 512,
+		InputDir:       "/input",
+		OutputDir:      "/output",
+		WorkspaceDir:   "/workspace",
+		TimeoutSeconds: 300,
 	}
 
 	assert.Equal(t, "vornik/agent:latest", config.Image)
-	assert.Equal(t, PolicyWarm, config.LifecyclePolicy)
 	assert.Equal(t, "bar", config.EnvVars["FOO"])
 	assert.Equal(t, int64(100000), config.CPUQuota)
 	assert.Equal(t, 300, config.TimeoutSeconds)

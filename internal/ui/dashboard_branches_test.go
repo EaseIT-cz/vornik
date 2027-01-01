@@ -207,18 +207,15 @@ func TestDashboard_WithAutonomyEvalRendersETAs(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
-// TestDashboard_FreshInstallPrecedesRoleUserRedirect pins the task 4.4
-// precedence contract (design §5.7: "the fresh-install /ui/setup redirect
-// stays ahead of both") — a RoleUser session hitting "/" during a fresh
-// install must still land on /ui/setup, not /ui/inbox, even though the
-// RoleUser branch would otherwise redirect it there.
-func TestDashboard_FreshInstallPrecedesRoleUserRedirect(t *testing.T) {
+// TestDashboard_FreshInstallSendsAUserToTheInbox — /ui/setup refuses a
+// RoleUser session, so on a fresh install its homepage was HTTP 403 (#1381).
+func TestDashboard_FreshInstallSendsAUserToTheInbox(t *testing.T) {
 	srv := NewServer(WithOnboardingDetector(onboarding.Detector{Config: &config.Config{}}))
 	req := setupAuthRequest(http.MethodGet, "/", "user")
 	rec := httptest.NewRecorder()
 	srv.Dashboard(rec, req)
 	require.Equal(t, http.StatusFound, rec.Code)
-	assert.Equal(t, "/ui/setup", rec.Header().Get("Location"))
+	assert.Equal(t, "/ui/inbox", rec.Header().Get("Location"))
 }
 
 // TestDashboard_AdminUnaffectedByInboxDefaultHome — task 4.4 only

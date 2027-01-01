@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_lease_exp  ON tasks(lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_created    ON tasks(created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_chat_turn  ON tasks(chat_turn_id) WHERE chat_turn_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_created_by_api_key ON tasks(created_by_api_key_id) WHERE created_by_api_key_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tasks_mission ON tasks(mission_id, status) WHERE mission_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_created_by_actor ON tasks(created_by_actor, created_at DESC) WHERE created_by_actor IS NOT NULL;
 
 -- ============================================================
@@ -439,6 +440,11 @@ CREATE TABLE IF NOT EXISTS task_llm_usage (
     cache_hit             INTEGER NOT NULL DEFAULT 0,
     -- Migration 267 parity (#473, GDPR design §4.24): who received the prompt.
     recipient             TEXT NOT NULL DEFAULT '',
+    -- Migration 288 parity (#1240): the calculated cost, what the provider said
+    -- it charged, and which of them cost_usd is. NULL / '' = from before it.
+    computed_cost_usd     REAL,
+    provider_cost_usd     REAL,
+    cost_source           TEXT NOT NULL DEFAULT '',
     -- Migration 159 parity: the token counts were DERIVED, not reported by the
     -- provider (some embedding backends return none). Qualifies the token
     -- columns only; cost_usd is unaffected.
@@ -804,7 +810,211 @@ CREATE TABLE IF NOT EXISTS companion_call_tickets (
     expires_at  TEXT NOT NULL,
     used_at     TEXT
 );
+CREATE TABLE IF NOT EXISTS broker_key_schedules (
+    id                 TEXT PRIMARY KEY,
+    project_id         TEXT NOT NULL,
+    api_key_id         TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    workflow_id        TEXT NOT NULL,
+    request_id         TEXT NOT NULL,
+    doc                TEXT NOT NULL,
+    doc_sha256         TEXT NOT NULL,
+    state              TEXT NOT NULL CHECK (state IN ('pending', 'active', 'stopped')),
+    created_at         TEXT NOT NULL,
+    approved_at        TEXT,
+    approved_by_device TEXT NOT NULL DEFAULT '',
+    stopped_at         TEXT,
+    stopped_by         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_broker_key_schedules_key ON broker_key_schedules (api_key_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_broker_key_schedules_active ON broker_key_schedules (created_at) WHERE state = 'active';
+CREATE TABLE IF NOT EXISTS agent_workflow_previews (
+    id              TEXT PRIMARY KEY,
+    request_id      TEXT NOT NULL UNIQUE,
+    rendered_sha256 TEXT NOT NULL,
+    namespace       TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    workflow_id     TEXT NOT NULL,
+    device_id       TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('running', 'completed', 'stopped', 'failed')),
+    cost_usd        REAL NOT NULL DEFAULT 0,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_workflow_previews_ns ON agent_workflow_previews (namespace, started_at);
 CREATE INDEX IF NOT EXISTS idx_companion_call_tickets_key ON companion_call_tickets (key_id, expires_at);
+
+-- Postgres migration 289: missions (GitHub #1230).
+CREATE TABLE IF NOT EXISTS missions (
+    id                TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL,
+    charter           TEXT NOT NULL,
+    model             TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL CHECK (status IN ('ACTIVE', 'WAITING_OPERATOR', 'PAUSED', 'STOPPED')),
+    turn_no           INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at  TEXT,
+    next_wake_at      TEXT,
+    not_before        TEXT,
+    daily_token_limit INTEGER NOT NULL,
+    tasks_created     INTEGER NOT NULL DEFAULT 0,
+    idle_turns        INTEGER NOT NULL DEFAULT 0,
+    failed_turns      INTEGER NOT NULL DEFAULT 0,
+    notice            TEXT NOT NULL DEFAULT '',
+    notice_sent_at    TEXT,
+    limit_notice_day  TEXT NOT NULL DEFAULT '',
+    created_by        TEXT NOT NULL DEFAULT '',
+    summary           TEXT NOT NULL DEFAULT '',
+    summary_seq       INTEGER NOT NULL DEFAULT 0,
+    summary_failures  INTEGER NOT NULL DEFAULT 0,
+    report_mode       TEXT NOT NULL DEFAULT 'none',
+    notify_needs      INTEGER NOT NULL DEFAULT 1,
+    notify_jobs       INTEGER NOT NULL DEFAULT 0,
+    notify_status     INTEGER NOT NULL DEFAULT 0,
+    notice_type       TEXT NOT NULL DEFAULT 'needs',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_missions_project ON missions (project_id, created_at);
+CREATE TABLE IF NOT EXISTS mission_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    mission_id    TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('task', 'operator')),
+    reference     TEXT NOT NULL,
+    task_id       TEXT NOT NULL DEFAULT '',
+    task_status   TEXT NOT NULL DEFAULT '',
+    body          TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    consumed_turn INTEGER,
+    delivery      TEXT NOT NULL DEFAULT 'off',
+    UNIQUE (mission_id, kind, reference)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_events_waiting ON mission_events (created_at) WHERE delivery = 'waiting';
+CREATE INDEX IF NOT EXISTS idx_mission_events_pending ON mission_events (mission_id) WHERE consumed_turn IS NULL;
+CREATE TABLE IF NOT EXISTS mission_messages (
+    mission_id   TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    seq          INTEGER NOT NULL,
+    turn_no      INTEGER NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('operator', 'event', 'assistant', 'tool', 'judge')),
+    content      TEXT NOT NULL,
+    tool_calls   TEXT NOT NULL DEFAULT '',
+    tool_call_id TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    PRIMARY KEY (mission_id, seq)
+);
+
+-- Postgres migration 290: what a mission has read (GitHub #1230).
+CREATE TABLE IF NOT EXISTS mission_sources (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    mission_id      TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    source_hash     TEXT NOT NULL,
+    requires_review BOOLEAN NOT NULL,
+    sources         TEXT,
+    created_at      TEXT NOT NULL,
+    cleared_at      TEXT,
+    cleared_by      TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mission_sources_uncleared ON mission_sources (mission_id, source_hash) WHERE cleared_at IS NULL;
+CREATE TABLE IF NOT EXISTS mission_reports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    report_hash TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    outside     BOOLEAN NOT NULL,
+    message_seq INTEGER NOT NULL,
+    delivery    TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    UNIQUE (mission_id, report_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_reports_waiting ON mission_reports (created_at) WHERE delivery = 'waiting';
+CREATE TABLE IF NOT EXISTS mission_chats (
+    channel    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    bound_by   TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (channel, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chats_mission ON mission_chats (mission_id);
+CREATE TABLE IF NOT EXISTS mission_chat_messages (
+    channel    TEXT NOT NULL,
+    chat       TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    question   TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (channel, chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chat_messages_mission ON mission_chat_messages (mission_id);
+CREATE TABLE IF NOT EXISTS mission_chat_replies (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    mission_id   TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    reference    TEXT NOT NULL,
+    channel      TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    speaker      TEXT NOT NULL,
+    author       TEXT NOT NULL,
+    told         BOOLEAN NOT NULL,
+    ready_seq    INTEGER,
+    delivered_at TEXT,
+    created_at   TEXT NOT NULL,
+    UNIQUE (mission_id, reference)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_chat_replies_open ON mission_chat_replies (id) WHERE delivered_at IS NULL;
+CREATE TABLE IF NOT EXISTS task_chat_messages (
+    channel       TEXT NOT NULL,
+    chat          TEXT NOT NULL,
+    message_id    TEXT NOT NULL,
+    thread        TEXT NOT NULL,
+    task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    checkpoint_id TEXT NOT NULL,
+    to_task       BOOLEAN NOT NULL,
+    created_at    TEXT NOT NULL,
+    PRIMARY KEY (channel, chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_chat_messages_task ON task_chat_messages (task_id);
+CREATE INDEX IF NOT EXISTS idx_task_chat_messages_thread ON task_chat_messages (channel, chat, thread, message_id) WHERE thread <> '';
+CREATE TABLE IF NOT EXISTS task_end_notices (
+    task_id  TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    told_end TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_inherited_sources (
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    source_hash     TEXT NOT NULL,
+    requires_review BOOLEAN NOT NULL,
+    sources         TEXT,
+    PRIMARY KEY (task_id, source_hash)
+);
+CREATE TABLE IF NOT EXISTS task_observed_sources (
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    source_hash TEXT NOT NULL,
+    sources     TEXT NOT NULL,
+    PRIMARY KEY (task_id, source_hash)
+);
+CREATE TABLE IF NOT EXISTS task_outside_texts (
+    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    text_hash  TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    is_cut     INTEGER NOT NULL,
+    PRIMARY KEY (task_id, text_hash)
+);
+CREATE TABLE IF NOT EXISTS write_decisions (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    mission_id  TEXT NOT NULL DEFAULT '',
+    surface     TEXT NOT NULL,
+    action_hash TEXT NOT NULL,
+    texts_hash  TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    answer      TEXT NOT NULL DEFAULT '',
+    cause       TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_write_decisions_task ON write_decisions (task_id);
+CREATE INDEX IF NOT EXISTS idx_write_decisions_mission ON write_decisions (mission_id, created_at) WHERE mission_id <> '';
 
 -- Postgres migration 256: GitHub App-manifest states (GitHub #802,
 -- github-app-channel design, "One-click App creation", Data).
@@ -1608,7 +1818,7 @@ CREATE INDEX IF NOT EXISTS idx_secret_redaction_audit_project ON secret_redactio
 -- ============================================================
 -- task_credentials — migration v127 parity
 --
--- Operator-facing access credentials (e.g. a PageDrop viewing
+-- Operator-facing access credentials (e.g. a published page's viewing
 -- password) captured from a trusted tool's structured output so they
 -- can be surfaced code-formatted + copyable instead of redacted.
 -- UNIQUE(task_id, execution_id, tool, artifact_url) backs the capture
@@ -2612,6 +2822,9 @@ CREATE TABLE IF NOT EXISTS user_identities (
     created_at    TEXT NOT NULL,
     last_used_at  TEXT,
     revoked_at    TEXT,
+    -- Postgres migration 287 (GitHub #1187).
+    email          TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
     UNIQUE (channel, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities (user_id);
@@ -2803,7 +3016,7 @@ const executionQualityScoresTableSQL = `CREATE TABLE IF NOT EXISTS execution_qua
 const agentApprovalRequestsTableSQL = `CREATE TABLE IF NOT EXISTS agent_approval_requests (
     id                 TEXT PRIMARY KEY,
     namespace          TEXT NOT NULL DEFAULT '',
-    kind               TEXT NOT NULL CHECK (kind IN ('device_enrollment','widening_change','credential_slot','broker_action','host_action','memory_retention','config_journal_drift')),
+    kind               TEXT NOT NULL CHECK (kind IN ('device_enrollment','widening_change','credential_slot','broker_action','host_action','memory_retention','config_journal_drift','broker_schedule')),
     sentence           TEXT NOT NULL,
     rendered           TEXT NOT NULL,
     rendered_sha256    TEXT NOT NULL,
@@ -2858,7 +3071,8 @@ const mcpOAuthTokensTableSQL = `CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
     needs_reconnect INTEGER NOT NULL DEFAULT 0,
     connected_at    TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
-    key_version     INTEGER NOT NULL DEFAULT 0 -- migration 235 (#571 A4)
+    key_version     INTEGER NOT NULL DEFAULT 0, -- migration 235 (#571 A4)
+    token_endpoint  TEXT NOT NULL DEFAULT '' -- migration 304 (#1709); '' = not recorded
 )`
 
 const agentIntegrationApprovalsTableSQL = `CREATE TABLE IF NOT EXISTS agent_integration_approvals (
@@ -2933,7 +3147,8 @@ const instinctsTableSQL = `CREATE TABLE IF NOT EXISTS instincts (
 
 // tasksTableSQL is the tasks table, shared by schemaSQL and the rebuild that
 // widens creation_source's CHECK on an existing database (Postgres migration
-// 265, HANDOVER: agent-administered design part 24 §24.3, GitHub #920).
+// 265, HANDOVER: agent-administered design part 24 §24.3, GitHub #920; 297,
+// PREVIEW: part 09, GitHub #992).
 const tasksTableSQL = `CREATE TABLE IF NOT EXISTS tasks (
     id                  TEXT PRIMARY KEY,
     project_id          TEXT NOT NULL,
@@ -2941,7 +3156,7 @@ const tasksTableSQL = `CREATE TABLE IF NOT EXISTS tasks (
     idempotency_key     TEXT,
     parent_task_id      TEXT REFERENCES tasks(id) ON DELETE SET NULL,
     creation_source     TEXT NOT NULL DEFAULT 'USER'
-                        CHECK (creation_source IN ('USER', 'DELEGATION', 'AUTONOMOUS', 'ROUTE', 'A2A', 'COMPANION', 'SCHEDULED', 'CHECKPOINT', 'FORK', 'HANDOVER')),
+                        CHECK (creation_source IN ('USER', 'DELEGATION', 'AUTONOMOUS', 'ROUTE', 'A2A', 'COMPANION', 'SCHEDULED', 'CHECKPOINT', 'FORK', 'HANDOVER', 'PREVIEW')),
     delegation_mode     TEXT
                         CHECK (delegation_mode IS NULL OR delegation_mode IN ('SEQUENTIAL', 'PARALLEL', 'FAN_OUT')),
     status              TEXT NOT NULL DEFAULT 'QUEUED'
@@ -2995,5 +3210,7 @@ const tasksTableSQL = `CREATE TABLE IF NOT EXISTS tasks (
     created_by_api_key_id TEXT,
     created_by_actor TEXT,
     goal_origin TEXT,
+    mission_id TEXT, -- migration 289 parity (GitHub #1230)
+    cross_project_call_id TEXT, -- migration 52 parity (GitHub #1314)
     UNIQUE (project_id, idempotency_key)
 )`

@@ -7,7 +7,7 @@
 
     <main id="main" tabindex="-1" class="flex-1 max-w-7xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
         <div class="space-y-6">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
                 <div>
                     <div class="flex items-center gap-2 text-xs text-gray-500">
                         <a href="/ui/memory" class="hover:text-gray-300">Memory</a>
@@ -69,57 +69,26 @@
                     <p class="mt-1 text-xs text-gray-500">Paste any text, pick a producer role, run the gate stack against it without writing anything to memory. The trail below the form shows each gate's decision so you can see exactly why content would be admitted, redacted, or quarantined.</p>
                 </div>
 
-                <!-- Flow diagram (canonical pipeline). Already wraps
-                     in overflow-x-auto so phone users horizontally
-                     scroll the 900px SVG. Un-gated 2026-05-10 — the
-                     "memory ingestion pipeline graph is gone" report
-                     was about this visualisation; gating it was
-                     overzealous when the scroll wrapper already
-                     handles small viewports. -->
+                <!-- The gates in their order. A list, not a drawing: names
+                     over each other in a fixed drawing could not be read
+                     on any screen (GitHub #1581). -->
                 <div class="px-5 py-3 border-b border-dark-700/60">
-                    <p class="text-xs uppercase tracking-wider text-gray-500 mb-2">Canonical pipeline · numbers below each gate are project quarantine trips</p>
-                    <div class="overflow-x-auto">
-                        <svg id="pipe-flow" viewBox="0 0 900 130" preserveAspectRatio="xMinYMid meet" style="width: 100%; min-width: 900px; max-height: 160px;">
-                            <!-- Stage labels -->
-                            <text x="60" y="18" class="c-text" text-anchor="start">RECEIVE</text>
-                            <text x="280" y="18" class="c-text" text-anchor="start">CHUNK</text>
-                            <text x="580" y="18" class="c-text" text-anchor="start">CLASSIFY</text>
-                            <text x="700" y="18" class="c-text" text-anchor="start">PUBLISH</text>
-
-                            <!-- Stage divider lines -->
-                            <line x1="240" y1="30" x2="240" y2="100" class="c-grid" stroke-dasharray="2,3"/>
-                            <line x1="540" y1="30" x2="540" y2="100" class="c-grid" stroke-dasharray="2,3"/>
-                            <line x1="660" y1="30" x2="660" y2="100" class="c-grid" stroke-dasharray="2,3"/>
-
-                            <!-- Edges between adjacent gates -->
-                            {{$prev := 0}}
-                            {{range $i, $g := .FlowGates}}
-                            {{if gt $i 0}}
-                            <line x1="{{add $prev 26}}" y1="60" x2="{{sub $g.X 26}}" y2="60" class="c-stroke-muted" stroke-width="1"/>
-                            {{end}}
-                            {{$prev = $g.X}}
-                            {{end}}
-
-                            <!-- Gate nodes -->
-                            {{range $g := .FlowGates}}
-                            <g class="pipe-gate" data-gate="{{$g.Name}}">
-                                <title>{{$g.Name}} · {{$g.Description}} · {{$g.Trips}} trips</title>
-                                <rect x="{{sub $g.X 26}}" y="48" width="52" height="24" rx="6" ry="6"
-                                    class="g-node{{if gt $g.Trips 0}} g-node--recovery c-stroke-danger{{end}}"
-                                    stroke-width="1"/>
-                                <text x="{{$g.X}}" y="63" class="g-label" text-anchor="middle">{{$g.Name}}</text>
-                                {{if gt $g.Trips 0}}
-                                <text x="{{$g.X}}" y="92" class="c-danger" text-anchor="middle" font-weight="bold">{{$g.Trips}}</text>
-                                {{else}}
-                                <text x="{{$g.X}}" y="92" class="c-text" text-anchor="middle">·</text>
+                    <p class="text-xs text-gray-500 mb-2">The gates in order. The number is how many chunks of this project the gate has quarantined.</p>
+                    <ol id="pipe-flow" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {{range .FlowStages}}
+                        <li class="rounded-lg border border-dark-700/60 p-3">
+                            <h3 class="text-xs font-semibold text-gray-400 mb-2">{{.Name}}</h3>
+                            <ol class="space-y-1.5">
+                                {{range .Gates}}
+                                <li class="pipe-gate flex items-start justify-between gap-2 rounded border border-dark-700/60 px-2 py-1 text-xs" data-gate="{{.Name}}" title="{{.Description}}">
+                                    <span class="font-mono text-gray-300 break-all">{{.Name}}</span>
+                                    <span class="tabular-nums {{if .Trips}}font-semibold text-rose-700 dark:text-rose-300{{else}}text-gray-500{{end}}">{{.Trips}}</span>
+                                </li>
                                 {{end}}
-                            </g>
-                            {{end}}
-
-                            <!-- Halo overlay for inspector-result highlighting -->
-                            <rect id="pipe-halo" x="0" y="0" width="0" height="0" rx="6" ry="6" fill="none" class="c-stroke-warn" stroke-width="2" opacity="0" pointer-events="none"/>
-                        </svg>
-                    </div>
+                            </ol>
+                        </li>
+                        {{end}}
+                    </ol>
                 </div>
 
                 <!-- Inspector form -->
@@ -159,38 +128,14 @@
                     var form = document.getElementById('pipe-form');
                     if (!form) return;
                     var resultDiv = document.getElementById('pipe-result');
-                    var halo = document.getElementById('pipe-halo');
-                    var flowSvg = document.getElementById('pipe-flow');
-
-                    // Map gate-name → bounding box of its node (for the
-                    // halo overlay). Computed once at script init from
-                    // the rendered <rect> attributes.
-                    var gateBoxes = {};
-                    Array.prototype.forEach.call(
-                        flowSvg.querySelectorAll('g.pipe-gate'),
-                        function(g) {
-                            var rect = g.querySelector('rect');
-                            if (!rect) return;
-                            gateBoxes[g.getAttribute('data-gate')] = {
-                                x: parseFloat(rect.getAttribute('x')),
-                                y: parseFloat(rect.getAttribute('y')),
-                                w: parseFloat(rect.getAttribute('width')),
-                                h: parseFloat(rect.getAttribute('height'))
-                            };
-                        }
-                    );
+                    var flow = document.getElementById('pipe-flow');
 
                     function highlightGate(name) {
-                        var b = gateBoxes[name];
-                        if (!b) {
-                            halo.setAttribute('opacity', '0');
-                            return;
-                        }
-                        halo.setAttribute('x', (b.x - 3).toFixed(1));
-                        halo.setAttribute('y', (b.y - 3).toFixed(1));
-                        halo.setAttribute('width', (b.w + 6).toFixed(1));
-                        halo.setAttribute('height', (b.h + 6).toFixed(1));
-                        halo.setAttribute('opacity', '1');
+                        flow.querySelectorAll('.pipe-gate').forEach(function(g) {
+                            var on = g.getAttribute('data-gate') === name;
+                            g.classList.toggle('ring-2', on);
+                            g.classList.toggle('ring-amber-500', on);
+                        });
                     }
 
                     function actionToColour(action) {
@@ -346,7 +291,7 @@
                             el.style.cursor = 'pointer';
                             el.addEventListener('click', function() {
                                 highlightGate(el.getAttribute('data-quar-gate'));
-                                flowSvg.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                                flow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                             });
                         }
                     );
@@ -459,7 +404,7 @@
                         <line x1="0" y1="65" x2="{{muli (len .Timeline) 18}}" y2="65" class="c-axis" />
                         {{range .Timeline}}
                         <g>
-                            <title>{{.ID}} · created {{.CreatedAt.Format "2006-01-02 15:04"}} · {{.Total}} chunks{{if not .IsActive}} · ROLLED BACK{{end}}</title>
+                            <title>{{.ID}} · created {{.CreatedAt.Format "2006-01-02 15:04 MST"}} · {{.Total}} chunks{{if not .IsActive}} · ROLLED BACK{{end}}</title>
                             {{$y := 65}}
                             <!-- Admitted (base) -->
                             {{if gt .AdmittedHeight 0}}
@@ -640,6 +585,10 @@
                             <svg width="12" height="12" class="inline-block" aria-hidden="true"><circle cx="6" cy="6" r="5" class="c-fill-muted c-stroke-s5" stroke-width="2"/></svg>legacy
                         </span>
                     </div>
+                </div>
+                {{else if .Scatter.Failed}}
+                <div class="px-5 py-6 text-sm text-amber-700 dark:text-amber-300" role="status">
+                    The map could not be drawn: the memory did not answer in time. Reload the page to try again.
                 </div>
                 {{else}}
                 <div class="px-5 py-6 text-sm text-gray-500">
@@ -1442,7 +1391,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .QuarantinePending}}
                             <tr class="hover:bg-dark-700/30 align-top">
-                                <td class="px-3 py-2 text-gray-400 whitespace-nowrap">{{.QuarantinedAt.Format "2006-01-02 15:04"}}</td>
+                                <td class="px-3 py-2 text-gray-400 whitespace-nowrap">{{.QuarantinedAt.Format "2006-01-02 15:04 MST"}}</td>
                                 <td class="px-3 py-2 text-gray-300">{{if .ProducerRole}}{{.ProducerRole}}{{else}}—{{end}}</td>
                                 <td class="px-3 py-2 text-gray-300 font-mono">{{if .ProposedClass}}{{.ProposedClass}}{{else}}—{{end}}</td>
                                 <td class="px-3 py-2 font-mono text-rose-700 dark:text-rose-300" data-quar-gate="{{.FailedGate}}" title="Click to highlight this gate in the pipeline diagram">{{.FailedGate}}</td>
@@ -1547,6 +1496,11 @@
                                class="w-full px-3 py-2 text-xs rounded-lg bg-dark-900 border border-control focus:border-rose-500 focus:outline-none text-gray-200">
                         <p class="text-xs text-gray-500 mt-1">Recorded verbatim on every <code class="text-gray-400">memory_eviction_audit</code> row. GDPR Art 30 ROPA hook.</p>
                     </div>
+                    <label class="flex items-center gap-2 text-xs text-gray-300">
+                        <input type="checkbox" name="confirm_restricted" value="yes"
+                               class="form-checkbox h-3.5 w-3.5 rounded border-control bg-dark-700 text-rose-800 dark:text-rose-500 focus:ring-rose-500">
+                        Also erase chunks under a restriction (GDPR Art 18). Without this, one such chunk stops the whole eviction.
+                    </label>
                     <div class="flex items-center justify-between gap-3 pt-2 border-t border-dark-700/40">
                         <label class="inline-flex items-center gap-2 text-xs text-gray-300">
                             <input type="checkbox" name="confirm" value="yes" required
@@ -1653,7 +1607,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Rollbacks}}
                             <tr class="hover:bg-dark-700/30">
-                                <td class="px-3 py-2 text-gray-400">{{.AppliedAt.Format "2006-01-02 15:04"}}</td>
+                                <td class="px-3 py-2 text-gray-400">{{.AppliedAt.Format "2006-01-02 15:04 MST"}}</td>
                                 <td class="px-3 py-2 font-mono text-gray-500" {{if .FromEpochID}}title="{{.FromEpochID}}"{{end}}>{{if .FromEpochID}}{{shortID .FromEpochID}}{{else}}—{{end}}</td>
                                 <td class="px-3 py-2 font-mono text-gray-300" title="{{.ToEpochID}}">{{shortID .ToEpochID}}</td>
                                 <td class="px-3 py-2 text-gray-300">{{.TriggeredBy}}</td>
@@ -1685,8 +1639,8 @@
 {{define "memEpochRow"}}{{$pid := .ProjectID}}{{with .Row}}
                             <tr class="hover:bg-dark-700/30">
                                 <td class="px-3 py-2 font-mono text-gray-400" title="{{.ID}}">{{shortID .ID}}</td>
-                                <td class="px-3 py-2 text-gray-400">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
-                                <td class="px-3 py-2 text-gray-500">{{if .ClosedAt}}{{.ClosedAt.Format "15:04:05"}}{{else}}<span class="text-amber-800 dark:text-amber-400">open</span>{{end}}</td>
+                                <td class="px-3 py-2 text-gray-400">{{.CreatedAt.Format "2006-01-02 15:04 MST"}}</td>
+                                <td class="px-3 py-2 text-gray-500">{{if .ClosedAt}}{{.ClosedAt.Format "15:04:05 MST"}}{{else}}<span class="text-amber-800 dark:text-amber-400">open</span>{{end}}</td>
                                 <td class="px-3 py-2 text-right tabular-nums text-gray-300">{{.ChunksAdmitted}}</td>
                                 <td class="px-3 py-2 text-right tabular-nums {{if .ChunksQuarantined}}text-rose-700 dark:text-rose-300{{else}}text-gray-500{{end}}">{{.ChunksQuarantined}}</td>
                                 <td class="px-3 py-2 text-right tabular-nums {{if .ChunksVerified}}text-emerald-700 dark:text-emerald-300{{else}}text-gray-500{{end}}">{{.ChunksVerified}}</td>

@@ -220,6 +220,9 @@ func TestAdminWorkflowProposalsItem_EmptyID(t *testing.T) {
 
 // DECIDE ---------------------------------------------------------
 
+// wantAdminKeyPrincipal is what a record holds of the key "sk-admin".
+var wantAdminKeyPrincipal = "api_key_sha256:" + config.KeyHashID("sk-admin")
+
 func TestAdminWorkflowProposalsItem_Decide_Approve(t *testing.T) {
 	repo := &stubProposalRepo{
 		getResult: &persistence.WorkflowProposal{
@@ -243,8 +246,9 @@ func TestAdminWorkflowProposalsItem_Decide_Approve(t *testing.T) {
 	if repo.decideNotes != "ship it" {
 		t.Errorf("notes: %q", repo.decideNotes)
 	}
-	if repo.decideBy != "sk-admin" {
-		t.Errorf("decided_by should be admin key: %q", repo.decideBy)
+	// GitHub #1431: the key itself was stored, and this test asked for it.
+	if repo.decideBy != wantAdminKeyPrincipal {
+		t.Errorf("decided_by = %q, want the key's fingerprint %q", repo.decideBy, wantAdminKeyPrincipal)
 	}
 }
 
@@ -606,8 +610,8 @@ func TestAdminWorkflowProposalsItem_Apply_HappyPath(t *testing.T) {
 	if stub.lastID != "wpr-1" {
 		t.Errorf("id not threaded: %q", stub.lastID)
 	}
-	if stub.lastAppliedBy != "sk-admin" {
-		t.Errorf("applied_by should be admin key: %q", stub.lastAppliedBy)
+	if stub.lastAppliedBy != wantAdminKeyPrincipal { // GitHub #1431
+		t.Errorf("applied_by = %q, want the key's fingerprint", stub.lastAppliedBy)
 	}
 	if !bytes.Contains(rec.Body.Bytes(), []byte("abc1234")) {
 		t.Errorf("body should include commit SHA: %s", rec.Body.String())
@@ -708,7 +712,7 @@ func TestAdminWorkflowProposalsItem_Rollback_HappyPath(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d", rec.Code)
 	}
-	if stub.lastID != "wpr-1" || stub.lastBy != "sk-admin" {
+	if stub.lastID != "wpr-1" || stub.lastBy != wantAdminKeyPrincipal {
 		t.Errorf("threading: id=%q by=%q", stub.lastID, stub.lastBy)
 	}
 }

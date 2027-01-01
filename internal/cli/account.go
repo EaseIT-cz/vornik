@@ -30,9 +30,11 @@ type accountWire struct {
 	Role        string   `json:"role"`
 	Projects    []string `json:"projects"`
 	Identities  []struct {
-		Channel    string `json:"channel"`
-		ExternalID string `json:"externalId"`
-		Display    string `json:"display"`
+		Channel       string `json:"channel"`
+		ExternalID    string `json:"externalId"`
+		Display       string `json:"display"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"emailVerified"`
 	} `json:"identities"`
 	ActiveSessions int    `json:"activeSessions"`
 	CreatedAt      string `json:"createdAt"`
@@ -107,14 +109,34 @@ func decodeAccountEnvelope(resp *http.Response) (*accountWire, error) {
 	return &out.Account, nil
 }
 
+// emails lists the addresses the account's sign-in providers sent, each with
+// whether the provider verified it (GitHub #1187); "-" when there is none.
+func (a *accountWire) emails() string {
+	var out []string
+	for _, i := range a.Identities {
+		if i.Email == "" {
+			continue
+		}
+		state := "not verified"
+		if i.EmailVerified {
+			state = "verified"
+		}
+		out = append(out, i.Email+" ("+state+")")
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, ", ")
+}
+
 func printAccount(a *accountWire) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	role := a.Role
 	if role == "" {
 		role = "awaiting"
 	}
-	if _, err := fmt.Fprintf(tw, "id\t%s\nname\t%s\nrole\t%s\nprojects\t%s\ndisabled\t%v\nsessions\t%d\ncreated\t%s\n",
-		a.ID, a.DisplayName, role, strings.Join(a.Projects, ","), a.Disabled, a.ActiveSessions, a.CreatedAt); err != nil {
+	if _, err := fmt.Fprintf(tw, "id\t%s\nname\t%s\nemail\t%s\nrole\t%s\nprojects\t%s\ndisabled\t%v\nsessions\t%d\ncreated\t%s\n",
+		a.ID, a.DisplayName, a.emails(), role, strings.Join(a.Projects, ","), a.Disabled, a.ActiveSessions, a.CreatedAt); err != nil {
 		return err
 	}
 	for _, i := range a.Identities {
@@ -144,7 +166,7 @@ func runAccountList(_ *cobra.Command, _ []string) error {
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "ID\tNAME\tROLE\tPROJECTS\tIDENTITIES\tDISABLED"); err != nil {
+	if _, err := fmt.Fprintln(tw, "ID\tNAME\tEMAIL\tROLE\tPROJECTS\tIDENTITIES\tDISABLED"); err != nil {
 		return err
 	}
 	for _, a := range out.Accounts {
@@ -156,7 +178,7 @@ func runAccountList(_ *cobra.Command, _ []string) error {
 		for _, i := range a.Identities {
 			ids = append(ids, i.Channel+":"+i.ExternalID)
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%v\n", a.ID, a.DisplayName, role, strings.Join(a.Projects, ","), strings.Join(ids, " "), a.Disabled); err != nil {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%v\n", a.ID, a.DisplayName, a.emails(), role, strings.Join(a.Projects, ","), strings.Join(ids, " "), a.Disabled); err != nil {
 			return err
 		}
 	}

@@ -12,11 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
-	"vornik.io/vornik/internal/storage"
 	"vornik.io/vornik/internal/subjectresolve"
 )
 
@@ -63,7 +61,9 @@ it is written. The same rules govern the console's Resolve page.
 
 Run with no --entity to PREVIEW. Nothing is written: you get every PERSON entity
 whose canonical name or alias contains one of this subject's names, with how
-many records mentions it, and who (if anyone) already holds it.
+many records mentions it, how the graph stores it, and who (if anyone) already
+holds it. Entities the graph no longer uses (quarantined, superseded) are listed
+too: they are still stored.
 
 Re-run with --entity <id> for each entity that really is this person. Links are
 written at 'possible' confidence — this binder is the widest net available and
@@ -112,11 +112,11 @@ func init() {
 // graph, the Art 18 screen and admin_audit — the same production
 // implementations the console page is wired with.
 func openKGResolver(ctx context.Context) (resolveKGDeps, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return resolveKGDeps{}, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return resolveKGDeps{}, nil, fmt.Errorf("open database: %w", err)
 	}
@@ -250,7 +250,7 @@ func previewKGCandidates(ctx context.Context, d resolveKGDeps, req datasubject.R
 	}
 
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ENTITY\tPROJECT\tNAME\tMATCHED ON\tRECORDS\tSTATE")
+	_, _ = fmt.Fprintln(w, "ENTITY\tPROJECT\tNAME\tMATCHED ON\tRECORDS\tSTORED AS\tSTATE")
 	plain := make([]datasubject.KGCandidate, 0, len(cands))
 	withheld := 0
 	for _, c := range cands {
@@ -258,14 +258,14 @@ func previewKGCandidates(ctx context.Context, d resolveKGDeps, req datasubject.R
 			// Art 18: stored, not used. Id and project only — no name,
 			// match, count, state or action.
 			withheld++
-			_, _ = fmt.Fprintf(w, "%s\t%s\t-\t-\t-\theld under an active restriction — details withheld\n",
+			_, _ = fmt.Fprintf(w, "%s\t%s\t-\t-\t-\t-\theld under an active restriction — details withheld\n",
 				c.Entity.ID, c.Entity.ProjectID)
 			continue
 		}
 		plain = append(plain, c.KGCandidate)
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n",
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 			c.Entity.ID, c.Entity.ProjectID, truncateName(c.Entity.CanonicalName),
-			c.MatchedOn, c.MentionCount, describeKGState(c.KGCandidate))
+			c.MatchedOn, c.MentionCount, c.Entity.StoredState, describeKGState(c.KGCandidate))
 	}
 	_ = w.Flush()
 
@@ -350,7 +350,7 @@ func bindKGEntities(ctx context.Context, d resolveKGDeps, req datasubject.Reques
 		return errors.New(strings.Join(errs, "; "))
 	}
 	_, _ = fmt.Fprintf(out, "\nLinks are recorded at 'possible' confidence and marked as shared rows: an access\n")
-	_, _ = fmt.Fprintf(out, "export LISTS them and withholds their content under Art 15(4), and an erasure\n")
+	_, _ = fmt.Fprintf(out, "export LISTS them without their content, and an erasure\n")
 	_, _ = fmt.Fprintf(out, "treats them under the shared-record rule for the request's Art 17(1) ground.\n")
 	return nil
 }

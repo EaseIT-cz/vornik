@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -48,14 +49,31 @@ func (s *Server) loadTaskRating(ctx context.Context, r *http.Request, exec *pers
 		// silently absent on a deployment that could fix it with a key.
 		return view
 	}
-	existing, err := s.ratingRepo.Get(ctx, exec.ID, rater)
-	if err != nil {
+	existing, _ := s.ownRating(ctx, r, exec.ID, rater)
+	if existing == nil {
 		return view
 	}
 	view.Verdict = existing.Verdict
 	view.Reason = existing.Reason
 	view.RatedAt = existing.CreatedAt
 	return view
+}
+
+// ownRating is the person's rating of a run, nil when there is none. A signed-in
+// person without one gets the one under the shared name (#1442), and that name.
+func (s *Server) ownRating(ctx context.Context, r *http.Request, execID, rater string) (*persistence.ExecutionRating, string) {
+	if got, err := s.ratingRepo.Get(ctx, execID, rater); err == nil || !errors.Is(err, persistence.ErrNotFound) {
+		return got, ""
+	}
+	shared := api.SharedOwnerName(r, s.singleTenantOperatorID)
+	if shared == "" {
+		return nil, ""
+	}
+	got, err := s.ratingRepo.Get(ctx, execID, shared)
+	if err != nil {
+		return nil, ""
+	}
+	return got, shared
 }
 
 // TaskRate handles POST /tasks/{id}/rate — the page's form target.
@@ -112,7 +130,14 @@ func (s *Server) TaskRate(w http.ResponseWriter, r *http.Request, taskID string)
 		return
 	}
 
+	// A rating from before #1442 is the one they see, so it is the one they
+	// change: it goes, or the run would be rated twice.
+	_, old := s.ownRating(ctx, r, exec.ID, rater)
+
 	if r.FormValue("clear") != "" {
+		if old != "" {
+			rater = old
+		}
 		if err := s.ratingRepo.Delete(ctx, exec.ID, rater); err != nil {
 			s.logger.Warn().Err(err).Str("execution_id", exec.ID).Msg("rating: delete failed")
 			http.Error(w, "failed to withdraw the rating", http.StatusInternalServerError)
@@ -147,6 +172,11 @@ func (s *Server) TaskRate(w http.ResponseWriter, r *http.Request, taskID string)
 		s.logger.Warn().Err(err).Str("execution_id", exec.ID).Msg("rating: upsert failed")
 		http.Error(w, "failed to record the rating", http.StatusInternalServerError)
 		return
+	}
+	if old != "" {
+		if err := s.ratingRepo.Delete(ctx, exec.ID, old); err != nil {
+			s.logger.Warn().Err(err).Str("execution_id", exec.ID).Msg("rating: the one it replaces was not removed")
+		}
 	}
 	http.Redirect(w, r, "/ui/tasks/"+taskID, http.StatusSeeOther)
 }

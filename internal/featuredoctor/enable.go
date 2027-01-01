@@ -1,6 +1,7 @@
 package featuredoctor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -206,6 +207,17 @@ func ApplyEnable(ctx context.Context, f Feature, deps Deps, plan *EnablePlan, w 
 			if err := r.Reload(ctx); err != nil {
 				return PrereqResult{}, rollback(fmt.Errorf("reload failed: %w", err))
 			}
+			// "Enabled" is said only of a gate the daemon now reads as set:
+			// a reload that succeeds and applies nothing looked the same
+			// (GitHub #1486).
+			for _, ch := range plan.Changes {
+				if deps.Config == nil {
+					break
+				}
+				if now, _ := deps.Config.GateValue(ch.Key); !reflect.DeepEqual(now, ch.To) {
+					return PrereqResult{}, rollback(fmt.Errorf("the reload did not apply %s: it is still %v", ch.Key, now))
+				}
+			}
 		}
 
 		// Step 5: verify.
@@ -275,6 +287,12 @@ func (w *FileConfigWriter) Write(data []byte) error {
 	if err := config.StdioMCPChange(existing, data); err != nil {
 		return err
 	}
+	return w.replace(data)
+}
+
+// replace puts data in place of the file, whole or not at all where the
+// filesystem allows a rename.
+func (w *FileConfigWriter) replace(data []byte) error {
 	dir := filepath.Dir(w.Path)
 	tmp, err := os.CreateTemp(dir, ".config-*.yaml.tmp")
 	if err != nil {
@@ -335,9 +353,23 @@ func (w *FileConfigWriter) Backup() (string, error) {
 	return backupConfig(w.Path)
 }
 
-// Restore copies backup back to w.Path, undoing any writes made since Backup.
+// Restore puts the backup's content back at w.Path, undoing any writes made
+// since Backup. It runs after a failed write, so often on a full disk: a file
+// that did not change is left alone, and another is replaced as Write does it.
+// It truncated the file first, and could leave an empty config.yaml (GitHub
+// #1542).
 func (w *FileConfigWriter) Restore(backup string) error {
-	return restoreConfig(backup, w.Path)
+	data, err := os.ReadFile(backup)
+	if err != nil {
+		return fmt.Errorf("restore: read backup %s: %w", backup, err)
+	}
+	if current, err := os.ReadFile(w.Path); err == nil && bytes.Equal(current, data) {
+		return nil
+	}
+	if err := w.replace(data); err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	return nil
 }
 
 // Validate re-reads the file at w.Path and runs the config parse+validate

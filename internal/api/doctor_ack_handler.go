@@ -114,8 +114,10 @@ func (h *DoctorHandlers) AckDoctorFinding(w http.ResponseWriter, r *http.Request
 //  2. a key was PRESENTED: the admin audit's principal form (api_key_id:<id>
 //     or api_key_sha256:<16 hex>), or "api-key-unresolved" should that helper
 //     return nothing; never the session branch, because for a static key
-//     auth.Identity.Subject IS the key;
-//  3. no key and a browser-session admin: "session:<sub>", or
+//     auth.Identity.Subject is another form of its hash;
+//  3. no key and a browser-session admin: "console:<users.id>", as every other
+//     record (#1463; lines before 2026-12-26 say "session:user:<users.id>"). An
+//     identity without an account id is "session:<sub>", or
 //     "session-without-subject";
 //  4. otherwise "unidentified-admin" (the gate fails closed under auth, so this
 //     is unreachable; it exists so weakening the gate cannot write "").
@@ -133,6 +135,9 @@ func ackActor(ctx context.Context) string {
 		return "api-key-unresolved"
 	}
 	if SessionRoleFromContext(ctx) == "admin" {
+		if uid := SessionUserID(ctx); uid != "" {
+			return ConsolePrincipal(uid)
+		}
 		if id := IdentityFromContext(ctx); id != nil && id.Subject != "" {
 			return "session:" + id.Subject
 		}

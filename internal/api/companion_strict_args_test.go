@@ -59,6 +59,9 @@ func TestCompanionStrictArgs_EveryToolRefusesUnknownField(t *testing.T) {
 	keyRepo.rows[len(keyRepo.rows)-1].AgentAdmin = true
 	keyRepo.rows[len(keyRepo.rows)-1].AgentNamespace = "alpha"
 
+	brokerSrv, brokerKeys, _ := newBrokerMCPServer(t)
+	brokerRaw, _ := seedCompanionKey(t, brokerKeys, "broker-acme", nil)
+
 	examined := 0
 	for _, def := range companionToolDefs() {
 		examined++
@@ -68,7 +71,11 @@ func TestCompanionStrictArgs_EveryToolRefusesUnknownField(t *testing.T) {
 		if agentAdminOnlyTools[def.Name] || companionSubscriptionTools[def.Name] {
 			raw = adminRaw
 		}
-		text, isErr := callTool(t, srv, raw, def.Name, map[string]any{unknownProbeField: 1})
+		on := srv
+		if companionScheduleTools[def.Name] { // GitHub #1155: broker-project keys only
+			on, raw = brokerSrv, brokerRaw
+		}
+		text, isErr := callTool(t, on, raw, def.Name, map[string]any{unknownProbeField: 1})
 		assert.Truef(t, isErr, "%s accepted an unknown argument: %s", def.Name, text)
 		assert.Containsf(t, text, fmt.Sprintf("unknown argument %q", unknownProbeField), "%s: %s", def.Name, text)
 	}

@@ -34,6 +34,7 @@ func SubjectStoreDialect() subjectstore.Dialect {
 		TraceCache: false,
 		// Transcript erasure, slice 5d-1 (Art 17 design §15.14).
 		NullSafeEq: "IS",
+		Flush:      Flush,
 	}
 }
 

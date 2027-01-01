@@ -25,6 +25,8 @@ package registry
 import (
 	"bytes"
 	"fmt"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -120,10 +122,9 @@ type swarmSkillVornikYAML struct {
 // the order roles appear in skill.Roles. Both choices are
 // deterministic so round-trip + golden-file tests stay stable.
 //
-// Empty zero-value scalars (`prompt: ""`, `count: 0`, etc.) are
-// pruned from the frontmatter — pruning is safe because
-// yaml.Unmarshal restores the same zero values when the field
-// is absent. The pruning keeps the file readable; an operator
+// Zero values that read back the same when absent (`prompt: ""`,
+// `count: 0`, etc.) are pruned from the frontmatter; see
+// pruneLeftOut for those that stay. The pruning keeps the file readable; an operator
 // scanning a published skill should see only the fields that
 // carry signal.
 func MarshalSwarmSkill(skill *SwarmSkill, opts MarshalSwarmSkillOpts) ([]byte, error) {
@@ -334,7 +335,16 @@ func cloneWorkflowWithoutPrompts(wf *Workflow) *Workflow {
 		cp.Steps = make(map[string]WorkflowStep, len(wf.Steps))
 		for k, v := range wf.Steps {
 			v.Prompt = ""
+			if v.Attempts != nil {
+				v.Branches = nil // expandAttempts made them
+			}
 			cp.Steps[k] = v
+		}
+	}
+	cp.Proposes = slices.Clone(wf.Proposes)
+	for i := range cp.Proposes {
+		if IsDaemonBrokerTool(cp.Proposes[i].Tool) {
+			cp.Proposes[i].ArgsSchema = nil // the daemon's own
 		}
 	}
 	return &cp
@@ -376,54 +386,19 @@ func cloneRolesWithoutSystemPrompts(roles []SwarmRole) []SwarmRole {
 }
 
 // marshalEnvelopePruned yaml-marshals the envelope and walks the
-// resulting yaml.Node tree to drop entries whose value is a
-// zero-value scalar / empty mapping / empty sequence. The pruning
-// keeps the file readable; absence and zero-value parse identically.
+// resulting yaml.Node tree to drop the fields that say nothing
+// (pruneLeftOut), which keeps the file readable.
 func marshalEnvelopePruned(env *swarmSkillEnvelope) ([]byte, error) {
 	var node yaml.Node
 	if err := node.Encode(env); err != nil {
 		return nil, fmt.Errorf("%s: yaml encode: %w", swarmSkillKindLabel, err)
 	}
-	pruneZeroValueNodes(&node)
+	pruneLeftOut(&node, reflect.ValueOf(env))
 	out, err := yaml.Marshal(&node)
 	if err != nil {
 		return nil, fmt.Errorf("%s: yaml marshal: %w", swarmSkillKindLabel, err)
 	}
 	return out, nil
-}
-
-// pruneZeroValueNodes walks a yaml.Node tree and drops mapping
-// entries whose value is the zero value for its kind: "" for
-// strings, 0 / 0.0 for numbers, false for bools, and any empty
-// mapping or sequence. The required canonical fields (name,
-// description, version, schema_version) are never zero by the
-// time MarshalSwarmSkill calls this — Marshal validates them up
-// front.
-func pruneZeroValueNodes(node *yaml.Node) {
-	if node == nil {
-		return
-	}
-	switch node.Kind {
-	case yaml.DocumentNode:
-		for _, c := range node.Content {
-			pruneZeroValueNodes(c)
-		}
-	case yaml.SequenceNode:
-		for _, c := range node.Content {
-			pruneZeroValueNodes(c)
-		}
-	case yaml.MappingNode:
-		kept := node.Content[:0]
-		for i := 0; i < len(node.Content); i += 2 {
-			k, v := node.Content[i], node.Content[i+1]
-			pruneZeroValueNodes(v)
-			if isZeroValueNode(v) {
-				continue
-			}
-			kept = append(kept, k, v)
-		}
-		node.Content = kept
-	}
 }
 
 func isZeroValueNode(n *yaml.Node) bool {

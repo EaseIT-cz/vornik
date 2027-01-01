@@ -109,6 +109,9 @@ type CPCListFilter struct {
 	// hard maximum of 1000 is applied by the impl so a buggy
 	// admin client can't drain the table.
 	PageSize int
+	// Offset skips this many matching rows (0-based), for paging.
+	// Mirrors AdminAuditFilter.Offset.
+	Offset int
 }
 
 // ProjectSpawnRepository persists project_spawns rows — the
@@ -269,7 +272,7 @@ type WorkflowProposalRepository interface {
 	// commit. Called from the Slice 4 apply path.
 	MarkApplied(ctx context.Context, id, appliedCommit string) error
 
-	// MarkRolledBack flips applied → rolled_back + stamps the
+	// MarkRolledBack flips applied or regressed → rolled_back + stamps the
 	// revert commit. Called from the Slice 5 rollback button.
 	MarkRolledBack(ctx context.Context, id, rollbackCommit string) error
 

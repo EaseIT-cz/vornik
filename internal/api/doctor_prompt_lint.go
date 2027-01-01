@@ -69,10 +69,11 @@ func (h *DoctorHandlers) checkRolePromptSanity() DoctorCheck {
 			if step.Role == "" || strings.TrimSpace(step.Prompt) == "" {
 				continue
 			}
-			// Workflow declares its target swarm via `swarmId` (when set);
-			// otherwise it applies to every swarm that exposes the role
-			// name. The lint runs per-swarm, so over-mark conservatively:
-			// any swarm with a role of this name gets the bypass.
+			// A workflow does not name a swarm, and any project may start
+			// it, so every swarm with a role of this name gets the bypass.
+			// The lint therefore misses an empty systemPrompt when only
+			// another swarm's workflow has a prompt for that role name;
+			// the OK message says so (#1650).
 			for _, sw := range swarms {
 				if sw == nil {
 					continue
@@ -100,7 +101,7 @@ func (h *DoctorHandlers) checkRolePromptSanity() DoctorCheck {
 	}
 
 	if len(items) == 0 {
-		return DoctorCheck{Name: name, Status: "OK", Message: "all role prompts pass the lint"}
+		return DoctorCheck{Name: name, Status: "OK", Message: "all role prompts pass the lint; a role without a prompt of its own passes when a step of any workflow gives one to that role name"}
 	}
 	sort.Strings(items)
 	msg := fmt.Sprintf("%d lint warning(s) across swarm role prompts", len(items))

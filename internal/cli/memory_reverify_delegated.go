@@ -397,11 +397,11 @@ func runMemoryReverifyDelegated(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 	defer cancel()
-	cfg, cfgPath, err := config.Load()
+	cfg, cfgPath, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -603,7 +603,7 @@ func configuredTrustRoot(cfg *config.Config, cfgPath, projectID string) (string,
 	}
 	reg := registry.New()
 	reg.SetAgentModelCatalogue(cfg.AgentAdmin.ModelIDs())
-	if err := reg.Load(configsDir); err != nil {
+	if _, err := reg.LoadUsable(configsDir); err != nil {
 		return "", "", "", fmt.Errorf("load registry from %s: %w", configsDir, err)
 	}
 	p := reg.GetProject(projectID)

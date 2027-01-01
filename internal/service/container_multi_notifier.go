@@ -7,18 +7,10 @@ import (
 	"vornik.io/vornik/internal/persistence"
 )
 
-// multiCompletionNotifier fans out task-completion events to every
-// wired channel notifier (Telegram bot, email channels, future
-// Slack/GitHub). Each downstream notifier independently filters by
-// its own pending-followup map — a task registered on Telegram
-// fires only the bot's resume; one registered on an email channel
-// fires only that channel's resume. Cross-channel leaks are
-// impossible because each notifier is keyed on its own state.
-//
-// Used when more than one channel needs to receive completion
-// events. Single-channel deployments (Telegram-only) still use
-// the bot directly via SetCompletionNotifier; this multiplexer
-// only kicks in when emails are also wired.
+// multiCompletionNotifier fans out task-completion events to every wired
+// notifier: the Telegram bot, the durable chat-completion notice (Slack,
+// e-mail, web chat), the A2A push and the reminders. Each decides by itself
+// whether the task is its own.
 type multiCompletionNotifier struct {
 	notifiers []executor.CompletionNotifier
 }

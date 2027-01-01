@@ -45,6 +45,11 @@ func (r *ChannelSessionRepository) SaveIfVersion(_ context.Context, _, _, _ stri
 	return 0, true, nil
 }
 
+// Rename moves nothing: nothing is stored on SQLite.
+func (r *ChannelSessionRepository) Rename(_ context.Context, _, _, _ string, _ int64) (bool, error) {
+	return false, nil
+}
+
 // Fenced is false: there is nothing durable to compare against, and no
 // erasure of a channel session runs on SQLite (art17 redact design §15.18).
 func (r *ChannelSessionRepository) Fenced() bool { return false }

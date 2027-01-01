@@ -103,6 +103,9 @@ func (c *Connector) resolveAccessToken(ctx context.Context, ref ServerRef) (stri
 		if current == nil {
 			return fmt.Errorf("%w: %q (grant disappeared)", ErrNeedsReconnect, ref.ServerName)
 		}
+		if err := c.assertResourceMatches(ctx, ref, current); err != nil {
+			return err
+		}
 		// The double-check: somebody else may have refreshed while we
 		// waited for the lock, in which case there is nothing to do.
 		if current.Usable(time.Now(), refreshSkew) {
@@ -136,6 +139,9 @@ func (c *Connector) refreshLocked(ctx context.Context, ref ServerRef, current *p
 	// The resource the token was ISSUED for, not whatever discovery says now:
 	// refreshing must not silently re-audience a grant.
 	md.Resource = current.Resource
+	if err := c.checkTokenEndpoint(ctx, ref, current, md); err != nil {
+		return "", nil, err
+	}
 
 	creds, err := c.configuredClient(ref)
 	if err != nil {
@@ -173,6 +179,8 @@ func (c *Connector) refreshLocked(ctx context.Context, ref ServerRef, current *p
 		RefreshToken: tr.RefreshToken,
 		ExpiresAt:    tr.ExpiresAt,
 		Scopes:       current.Scopes,
+		// Recorded only now, after the endpoint answered with a token.
+		TokenEndpoint: md.TokenEndpoint,
 	}
 	if tr.RefreshToken == "" {
 		// Not every server rotates. Keeping the old one is what lets the
@@ -191,14 +199,50 @@ func (c *Connector) refreshLocked(ctx context.Context, ref ServerRef, current *p
 		// Another process rotated the token under us. Its value is the live
 		// one; ours is already spent, so reload rather than overwrite.
 		reloaded, err := c.Tokens.Get(ctx, ref.ProjectID, ref.ServerName, "")
-		if err != nil || reloaded == nil {
+		if errors.Is(err, persistence.ErrNotFound) || (err == nil && reloaded == nil) {
+			return "", nil, fmt.Errorf("%w: %q (grant disappeared)", ErrNeedsReconnect, ref.ServerName)
+		}
+		if err != nil {
 			return "", nil, fmt.Errorf("mcpconnect: lost the refresh race and could not reload the grant: %w", err)
+		}
+		if err := c.assertResourceMatches(ctx, ref, reloaded); err != nil {
+			return "", nil, err
 		}
 		return reloaded.AccessToken, reloaded.ExpiresAt, nil
 	}
 	c.Logger.Debug().Str("server", ref.ServerName).Str("project", ref.ProjectID).
 		Msg("mcp oauth: access token refreshed")
 	return next.AccessToken, next.ExpiresAt, nil
+}
+
+// checkTokenEndpoint keeps a refresh on the origin that issued the grant
+// (GitHub #1709). The MCP server names its authorization server in documents it
+// can change at any time, and a refresh sends the refresh token and the
+// client's secret. A new path on the same origin is followed; another origin
+// needs a person to sign in again, who sees where the sign-in goes.
+//
+// A grant from before the endpoint was recorded has nothing to compare with.
+// Its first refresh trusts the server once more, under the checks a sign-in
+// makes, so that an upgrade does not end every connection.
+func (c *Connector) checkTokenEndpoint(ctx context.Context, ref ServerRef, current *persistence.MCPOAuthToken, md mcpauth.Metadata) error {
+	if current.TokenEndpoint == "" {
+		if uri, _ := c.router(); uri != "" && md.IssuerMismatch {
+			return errMetadataIssuer(ref.ServerName)
+		}
+		return nil // mcpauth.Refresh itself requires https, or loopback
+	}
+	if sameOrigin(current.TokenEndpoint, md.TokenEndpoint) {
+		return nil
+	}
+	if err := c.Tokens.MarkNeedsReconnect(ctx, ref.ProjectID, ref.ServerName, ""); err != nil {
+		c.Logger.Error().Err(err).Str("server", ref.ServerName).
+			Msg("mcp oauth: could not flag the grant as needing reconnect")
+	}
+	was, now := originOf(current.TokenEndpoint), originOf(md.TokenEndpoint)
+	c.Logger.Warn().Str("server", ref.ServerName).Str("project", ref.ProjectID).Str("signed_in_at", was).Str("now", now).
+		Msg("mcp oauth: the server now names another sign-in service — nothing was sent there; a human must sign in again")
+	return fmt.Errorf("%w: %q now names another sign-in service (%s, it was %s); nothing was sent there; sign in again if you expect the change",
+		ErrNeedsReconnect, ref.ServerName, now, was)
 }
 
 // assertResourceMatches refuses to present a token whose audience no longer matches the server it

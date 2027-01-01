@@ -323,8 +323,8 @@ func TestMCPOAuthActor_NeverCarriesTheKey(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/x", nil)
 	r = r.WithContext(context.WithValue(r.Context(), apiKeyKey, "vk_live_supersecretkeyvalue"))
 	actor := mcpOAuthActor(r)
-	assert.NotContains(t, actor, "supersecret")
-	assert.Contains(t, actor, "api-key:")
+	// GitHub #1431: the last four characters were stored, most of a short key.
+	assert.Equal(t, "api_key_sha256:"+config.KeyHashID("vk_live_supersecretkeyvalue"), actor)
 }
 
 // TestMCPOAuthStatus_InheritedGrantIsReportedAtDaemonScope — a project that

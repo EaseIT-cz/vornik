@@ -27,7 +27,7 @@
                         <button type="button" data-spend-window="14d" aria-pressed="{{if eq .WindowDays 14}}true{{else}}false{{end}}" class="px-2.5 py-1 text-xs rounded-md transition-colors {{if eq .WindowDays 14}}bg-brand-600/80 text-white{{else}}text-gray-400 hover:text-gray-200{{end}}">14d</button>
                         <button type="button" data-spend-window="30d" aria-pressed="{{if eq .WindowDays 30}}true{{else}}false{{end}}" class="px-2.5 py-1 text-xs rounded-md transition-colors {{if eq .WindowDays 30}}bg-brand-600/80 text-white{{else}}text-gray-400 hover:bg-dark-700 hover:text-gray-200{{end}}">30d</button>
                     </div>
-                    <select name="project" class="text-sm bg-dark-800 border border-control text-gray-200 rounded-md px-2 py-1.5">
+                    <select name="project" aria-label="Project" class="text-sm bg-dark-800 border border-control text-gray-200 rounded-md px-2 py-1.5">
                         <option value="">{{if .AllAccess}}All projects{{else}}All my projects{{end}}</option>
                         {{range .ProjectsList}}
                         <option value="{{.}}" {{if eq . $.ProjectID}}selected{{end}}>{{.}}</option>
@@ -57,10 +57,18 @@
                         <p class="mt-1.5 text-3xl font-bold text-accent-300 tabular-nums">{{fmtUSD .TotalUSD}}</p>
                         {{/* Provider prompt-cache savings over the page window — visible only when prompt caching is observed. Named for the cache it measures and its window, because Vornik's own response cache (tile below, id=response-cache) is a different cache with no window (2026-10-14, local-llm-response-cache-design.md §Cache-savings figures on the console). Summed over every (role, model) pair in the window, not only the leaderboard's top 20. */}}
                         {{if gt .TotalCacheSavingsUSD 0.0}}
-                        <p class="mt-1 text-xs text-emerald-800 dark:text-emerald-400 tabular-nums" title="Provider prompt cache: the call still ran, but its repeated prompt prefix was billed at the cache-read rate. This is what those cache reads would have cost at the full input rate, over the {{.WindowLabel}} window. Falls back to input × 0.10 when pricing.yaml doesn't enumerate cache rates explicitly. Calls Vornik answered itself without a provider are counted separately in the Response cache tile below.">
+                        <p class="mt-1 text-xs text-emerald-800 dark:text-emerald-400 tabular-nums" title="Provider prompt cache: the call still ran, but its repeated prompt prefix was billed at the cache-read rate. This is what those cache reads would have cost at the full input rate, less what writing to the cache cost above it, over the {{.WindowLabel}} window. Falls back to input × 0.10 for reads and × 1.25 for writes when pricing.yaml doesn't enumerate cache rates explicitly. Calls Vornik answered itself without a provider are counted separately in the Response cache tile below.">
                             saved {{fmtUSD .TotalCacheSavingsUSD}} via provider prompt cache · {{.WindowLabel}}
                         </p>
+                        {{else if lt .TotalCacheSavingsUSD 0.0}}
+                        <p class="mt-1 text-xs text-amber-700 dark:text-amber-300 tabular-nums" title="Writing to the provider prompt cache costs more than plain input. In the {{.WindowLabel}} window too little of what was written was read back.">
+                            provider prompt cache cost {{fmtUSD .CacheLossUSD}} more than it saved · {{.WindowLabel}}
+                        </p>
                         {{end}}
+                        {{/* How the total is known (GitHub #1240). */}}
+                        <p class="mt-1 text-xs text-gray-400 tabular-nums" data-block="spend-cost-sources" title="Charged: the cost the provider sent with its reply. Calculated: tokens × the price in pricing.yaml. Self-hosted: the same calculation for a model you run yourself, which nobody bills for. Not recorded: calls from before Vornik kept this apart.">
+                            charged by provider {{fmtUSD .ProviderUSD}} · calculated {{fmtUSD .ComputedUSD}} · self-hosted {{fmtUSD .NotionalUSD}}{{if gt .UnlabelledUSD 0.0}} · not recorded {{fmtUSD .UnlabelledUSD}}{{end}}
+                        </p>
                     </div>
                     <div class="h-0.5 bg-accent-500/40"></div>
                 </div>
@@ -384,6 +392,37 @@
             </div>
             {{end}}
 
+            {{/* What providers charged beside what Vornik calculated for the same
+                 calls (GitHub #1240): a steady difference means a wrong price
+                 in pricing.yaml. */}}
+            {{if .ProviderCosts}}
+            <div class="glass rounded-xl border border-dark-700 overflow-hidden" data-block="spend-provider-costs">
+                <div class="px-5 py-3.5 border-b border-dark-700/60">
+                    <h2 class="text-sm font-semibold text-gray-200">Charged and calculated cost · {{.WindowLabel}}{{template "hintOpen" "About charged cost"}}Only calls whose provider sent a cost. A steady difference means the model's price in pricing.yaml is wrong.{{template "hintClose"}}</h2>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-sm">
+                        <thead><tr class="border-b border-dark-700/60">
+                            <th scope="col" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Model</th>
+                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Charged</th>
+                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Calculated</th>
+                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Difference</th>
+                        </tr></thead>
+                        <tbody class="divide-y divide-dark-700/30">
+                            {{range .ProviderCosts}}
+                            <tr class="hover:bg-dark-700/40">
+                                <td class="px-4 py-1.5 text-gray-300 font-mono text-xs">{{.Model}}</td>
+                                <td class="px-4 py-1.5 text-right text-accent-300 font-semibold tabular-nums">{{fmtUSD .ProviderUSD}}</td>
+                                <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{fmtUSD .CalculatedUSD}}</td>
+                                <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{printf "%+.4f" .DeltaUSD}}</td>
+                            </tr>
+                            {{end}}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {{end}}
+
             {{/* Top role+model combos. cost-per-step + input ratio
                  makes regression visible per role. */}}
             {{if .TopRoleModels}}
@@ -400,7 +439,7 @@
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Tokens (in/out)</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Input %</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider" title="$/success vs 7d baseline. >2× indicates a regression worth investigating.">Drift 24h</th>
-                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider" title="Cache hit ratio = cache_read / (cache_read + prompt_tokens). Populated for Bedrock + Anthropic; zero for providers without prompt caching.">Cache</th>
+                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider" title="Cache hit ratio = cache_read / (prompt_tokens + cache_creation + cache_read). Populated for Bedrock + Anthropic; zero for providers without prompt caching.">Cache</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">$ / step</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Cost</th>
                         </tr></thead>
@@ -426,7 +465,7 @@
                                     {{else if lt .DriftRatio 0.7}}<span class="pill pill-ok" title="Cost per success has improved relative to baseline.">{{printf "%.2f" .DriftRatio}}×</span>
                                     {{else}}<span class="text-gray-400">{{printf "%.2f" .DriftRatio}}×</span>{{end}}
                                 </td>
-                                <td class="px-4 py-1.5 text-right tabular-nums" title="cache_read tokens / (cache_read + prompt_tokens)">
+                                <td class="px-4 py-1.5 text-right tabular-nums" title="cache_read / (prompt_tokens + cache_creation + cache_read)">
                                     {{if gt .CacheReadTokens 0}}<span class="text-emerald-700 dark:text-emerald-300">{{printf "%.0f" .CacheHitRatioPct}}%</span>{{else}}<span class="text-gray-600">—</span>{{end}}
                                 </td>
                                 <td class="px-4 py-1.5 text-right text-gray-300 tabular-nums">{{fmtUSD .CostPerStepUSD}}</td>
@@ -444,18 +483,22 @@
                  client, session), one person may hold several, and many keys
                  have no person behind them at all. Rows with no attributed key
                  collapse into one "Unattributed" row rather than vanishing. */}}
-            {{if .ByAPIKey}}
+            {{if or .ByAPIKey .OwnKeysOnly}}
             <div class="glass rounded-xl border border-dark-700 overflow-hidden">
                 <div class="px-5 py-3.5 border-b border-dark-700/60">
                     <h2 class="text-sm font-semibold text-gray-200">Spend per API key · {{.WindowLabel}}</h2>
                 </div>
+                {{if .OwnKeysOnly}}
+                <p class="px-5 py-3 text-xs text-gray-500">{{if .ByAPIKey}}These are your own keys.{{else}}No key of yours spent anything here in this window.{{end}} Rows for other keys are shown to administrators. The totals on this page count everyone.</p>
+                {{end}}
+                {{if .ByAPIKey}}
                 <div class="overflow-x-auto">
                     <table class="min-w-full text-sm">
                         <thead><tr class="border-b border-dark-700/60">
                             <th scope="col" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Key</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Calls</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Tokens (in/out)</th>
-                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider" title="Cache hit ratio = cache_read / (cache_read + prompt_tokens).">Cache</th>
+                            <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider" title="Cache hit ratio = cache_read / (prompt_tokens + cache_creation + cache_read).">Cache</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Cost</th>
                             <th scope="col" class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">% of total</th>
                         </tr></thead>
@@ -477,7 +520,7 @@
                                 </td>
                                 <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{.CallCount}}</td>
                                 <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{fmtTokens .PromptTokens}} / {{fmtTokens .CompletionTokens}}</td>
-                                <td class="px-4 py-1.5 text-right tabular-nums" title="cache_read tokens / (cache_read + prompt_tokens)">
+                                <td class="px-4 py-1.5 text-right tabular-nums" title="cache_read / (prompt_tokens + cache_creation + cache_read)">
                                     {{if gt .CacheReadTokens 0}}<span class="text-emerald-700 dark:text-emerald-300">{{printf "%.0f" .CacheHitRatioPct}}%</span>{{else}}<span class="text-gray-600">—</span>{{end}}
                                 </td>
                                 <td class="px-4 py-1.5 text-right text-accent-300 font-semibold tabular-nums">{{fmtUSD .CostUSD}}</td>
@@ -487,6 +530,7 @@
                         </tbody>
                     </table>
                 </div>
+                {{end}}
             </div>
             {{end}}
 
@@ -530,7 +574,7 @@
                                 <td class="px-4 py-1.5 text-xs text-gray-400 font-mono whitespace-nowrap">
                                     {{range $det, $count := .SignalsByDetector}}<span class="inline-block px-1.5 py-0.5 mr-1 mb-0.5 rounded bg-dark-700 ring-1 ring-dark-600">{{$det}}·{{$count}}</span>{{end}}
                                 </td>
-                                <td class="px-4 py-1.5 text-right text-xs text-gray-500 whitespace-nowrap">{{.LastRecordedAt.Format "Jan 2 15:04"}}</td>
+                                <td class="px-4 py-1.5 text-right text-xs text-gray-500 whitespace-nowrap">{{.LastRecordedAt.Format "Jan 2 15:04 MST"}}</td>
                             </tr>
                             {{end}}
                         </tbody>
@@ -582,7 +626,7 @@
                                 <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{printf "%.2f" .MeanConfidence}}</td>
                                 <td class="px-4 py-1.5 text-right text-gray-400 tabular-nums">{{fmtUSD .CostPerTaskUSD}}</td>
                                 <td class="px-4 py-1.5 text-right text-accent-300 font-semibold tabular-nums">{{fmtUSD .TotalCostUSD}}</td>
-                                <td class="px-4 py-1.5 text-right text-xs text-gray-500 whitespace-nowrap">{{.LastRecordedAt.Format "Jan 2 15:04"}}</td>
+                                <td class="px-4 py-1.5 text-right text-xs text-gray-500 whitespace-nowrap">{{.LastRecordedAt.Format "Jan 2 15:04 MST"}}</td>
                             </tr>
                             {{end}}
                         </tbody>

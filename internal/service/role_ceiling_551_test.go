@@ -79,7 +79,7 @@ func TestRoleToolCeiling551_ResolvesTheExecutionsWorkflow(t *testing.T) {
 			ID: "e1", TaskID: "t1", ProjectID: "p1", WorkflowID: tc.workflow, CurrentStepID: &step,
 		}}}}
 		role, tools := c.roleToolCeiling(context.Background(), "t1")
-		if role != tc.wantRole || !reflect.DeepEqual(tools, tc.wantTools) {
+		if role != tc.wantRole || !reflect.DeepEqual(tools.Role, tc.wantTools) {
 			t.Errorf("%s: roleToolCeiling = (%q, %v), want (%q, %v)", tc.name, role, tools, tc.wantRole, tc.wantTools)
 		}
 	}

@@ -67,8 +67,8 @@ type registryVerdict struct {
 // release — so it falls through rather than condemning the image.
 //
 // KNOWN BOUND, inherited not introduced: both sides append "-dirty" (Makefile
-// VORNIK_REVISION and resolveDaemonRevision), which makes the asymmetric cases
-// safe but cannot separate two DIFFERENT dirty trees at the same commit. The
+// VORNIK_REVISION and resolveDaemonRevision), and revisionsMatch ignores it, so
+// a clean tree, a dirty one and two DIFFERENT dirty ones at one commit match. The
 // record layer closes that by refusing to record from a dirty tree; this path
 // has no record by definition.
 func (h *Checker) decideRegistryImage(ctx context.Context, tag, daemonRev string, imageRev string, labelled bool) registryVerdict {
@@ -168,8 +168,8 @@ var errSkopeoAbsent = errors.New("skopeo not found on PATH")
 
 func errorMentionsMissingSkopeo(err error) bool { return errors.Is(err, errSkopeoAbsent) }
 
-// realPublishedDigests reads what the registry currently serves, reusing the
-// recorder's reader rather than growing a second one (tenet §5).
+// realPublishedDigests reads what the registry currently serves, through
+// imagemanifest's index reader.
 func realPublishedDigests(ctx context.Context, tag string) (map[string]string, error) {
 	skopeoPath, err := exec.LookPath("skopeo")
 	if err != nil {

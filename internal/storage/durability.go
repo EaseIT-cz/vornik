@@ -19,10 +19,11 @@ type DurabilityReport struct {
 // commit contract the config-apply journal relies on (2026-09-13
 // config-assistant review R6, plan §7g):
 //
-//   - SQLite: PRAGMA synchronous must be FULL (2) or EXTRA (3). With WAL,
-//     NORMAL (1) can lose the last transactions on power loss, which turns
-//     a PREPARED journal row into a record of an apply that then did not
-//     happen — the opposite of a recovery record.
+//   - SQLite: PRAGMA synchronous must be NORMAL (1) or higher. With WAL,
+//     NORMAL can lose the last commits on power loss, so the journal
+//     repository puts each of its own commits on disk before it returns
+//     (sqlite.flushCommits; GitHub #1349). OFF (0) syncs nothing, not even a
+//     checkpoint, and a power loss can damage the file.
 //   - Postgres: synchronous_commit must be on, remote_write, or
 //     remote_apply for the daemon's session. off/local acknowledge a
 //     commit before it is durable on disk / on the replica.
@@ -44,7 +45,7 @@ func ProbeDurability(ctx context.Context, driver string, db *sql.DB) DurabilityR
 		if name == "" {
 			name = fmt.Sprintf("%d", v)
 		}
-		return DurabilityReport{Driver: driver, OK: v >= 2, Detail: "sqlite synchronous=" + name}
+		return DurabilityReport{Driver: driver, OK: v >= 1, Detail: "sqlite synchronous=" + name}
 	case "postgres":
 		var v string
 		if err := db.QueryRowContext(ctx, `SHOW synchronous_commit`).Scan(&v); err != nil {

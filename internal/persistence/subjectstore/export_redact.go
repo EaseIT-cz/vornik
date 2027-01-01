@@ -267,6 +267,8 @@ func redactExportJSON(col, s string) string {
 		out, err = exportSignals(d, v)
 	case "metadata":
 		out, err = exportMetadata(d, v)
+	case "payload": // a task's instructions: any shape, credentials removed
+		out = redactJSONValue(d, v)
 	default:
 		err = errNotStrictJSON
 	}

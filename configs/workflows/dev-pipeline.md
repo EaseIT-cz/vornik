@@ -2,7 +2,7 @@
 workflowId: "dev-pipeline"
 displayName: "Development Pipeline"
 description: "Full TDD development pipeline: analyst breaks the work into subtasks with pinned test_cases, coder writes tests-first, tester validates each pinned case, reviewer enforces tests-and-impl-in-same-commit."
-version: "2.1.0"
+version: "2.1.1"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 validation:
@@ -148,7 +148,7 @@ terminals:
     # the workflow_onfail_masking doctor check this is intentional, not a
     # failure masquerading as success.
     recovery: true
-    message: "Subtask landed; feature has remaining subtasks — next autonomy tick or operator picks up CURRENT_TASK.md"
+    message: "Stopped at a checkpoint: the feature is not finished. CURRENT_TASK.md lists what is done, blocked and left."
   failed:
     status: "FAILED"
     message: "Pipeline failed"

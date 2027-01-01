@@ -61,7 +61,7 @@ func (c *Container) initArchiveLifecycle(patcher projectarchive.YAMLPatcher) *pr
 		c.Logger.Warn().Msg("archive-lifecycle: no patcher wired; archive endpoints will return 503")
 		return nil
 	}
-	return &projectarchive.LifecycleService{
+	svc := &projectarchive.LifecycleService{
 		ConfigDir: c.Registry.GetConfigDir(),
 		Patcher:   patcher,
 		Reload: func(ctx context.Context) error {
@@ -69,6 +69,10 @@ func (c *Container) initArchiveLifecycle(patcher projectarchive.YAMLPatcher) *pr
 		},
 		Sweeper: c.archiveSweeper,
 	}
+	if c.DB != nil {
+		svc.RestrictedRecords = projectDataDeleterFor(c.Config.Database.Driver, c.DB).RestrictedRecords
+	}
+	return svc
 }
 
 // projectDataDeleterFor picks the archived-project wipe for the database
@@ -117,6 +121,11 @@ func (c *Container) initArchiveSweeper() *projectarchive.Sweeper {
 		AuditRepo:   c.repos.AdminAudit,
 		Reload: func(ctx context.Context) error {
 			return c.Registry.Reload()
+		},
+		ForgetChats: func(projectID string) {
+			if s := c.uiServer.Load(); s != nil {
+				s.ForgetProjectChats(projectID)
+			}
 		},
 		Logger: c.Logger.With().Str("component", "archive-sweeper").Logger(),
 	}

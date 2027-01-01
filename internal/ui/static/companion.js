@@ -128,7 +128,8 @@
             tr.appendChild(cell(k.clientKind));
             tr.appendChild(cell(grants(k)));
             var spend = cell(spending(k));
-            if (!k.delegateDisabled) {
+            // GitHub #1714: the API refuses a change of somebody else's key.
+            if (k.mayManage && !k.delegateDisabled) {
                 var change = document.createElement('button');
                 change.type = 'button';
                 change.className = 'ml-2 text-xs text-brand-400';
@@ -150,7 +151,7 @@
                 if (!r.ok) { showError('The key could not be revoked (' + r.status + ').'); return; }
                 load();
             });
-            td.appendChild(btn);
+            if (k.mayManage) { td.appendChild(btn); }
             tr.appendChild(td);
             body.appendChild(tr);
         });

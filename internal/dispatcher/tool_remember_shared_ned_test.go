@@ -173,8 +173,8 @@ func TestRememberSharedNED_NewBlocksNamesPersonZeroRows(t *testing.T) {
 	if !strings.Contains(res.Content, "Carol") {
 		t.Errorf("the refusal must name the detected person; got: %s", res.Content)
 	}
-	if !strings.Contains(strings.ToLower(res.Content), "personal profile") {
-		t.Errorf("the refusal must offer the personal-profile path (§6.2.1); got: %s", res.Content)
+	if !strings.Contains(res.Content, "without naming them") || !strings.Contains(res.Content, "your own note") || !strings.Contains(res.Content, "task") {
+		t.Errorf("the refusal must offer the three ways out (§6.2.1, #1304); got: %s", res.Content)
 	}
 	// ZERO rows: nothing ingested, nothing audited, and the pending row survives.
 	if w.ingestCalls != 0 {

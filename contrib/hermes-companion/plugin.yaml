@@ -1,5 +1,5 @@
 name: vornik-companion
-version: 0.23.7
+version: 0.23.9
 requires_hermes: ">=0.21.5"
 manifest_version: 2
 # Declared, not inferred: Hermes classifies an undeclared plugin whose
@@ -14,6 +14,11 @@ description: >-
   no credentials: work that touches mail, calendar, documents or accounts is
   delegated to operator-authored broker workflows on a Vornik daemon, which
   return a bounded, schema-validated result instead of raw access.
+  0.23.9 — Memory that is put into the conversation before a turn is marked as
+  data, not instructions (GitHub #1724).
+  0.23.8 — Vornik's standing rules no longer end in a cut-off list of skills
+  that names a tool this plugin does not have, and the develop-with-memory
+  skill says when vornik_companion_delegate can review or ingest.
   0.23.7 — The vornik-admin skill says a REST API whose tokens expire
   (OAuth 2.0, such as Withings or Google) uses add_api with auth.mode
   oauth2, then its client secret and its sign-in are requested.

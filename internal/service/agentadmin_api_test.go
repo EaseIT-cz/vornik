@@ -37,7 +37,7 @@ func TestAgentAdmin_APIReadEndToEnd(t *testing.T) {
 	}
 	res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "balances", Kind: "secret"})
 	slot, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
-	if err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

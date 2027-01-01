@@ -19,6 +19,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
+	"vornik.io/vornik/internal/secrets"
 )
 
 // GitHub #673 (LLD 25 F2.2, F2.3, F2.6, F2.8): the OAuth surface's
@@ -48,6 +49,11 @@ func newOAuthEnv673(t *testing.T) *oauthEnv673 {
 	e.cfg = &config.Config{}
 	e.cfg.Companion.OAuth = config.CompanionOAuthConfig{Enabled: true, PublicURL: base673}
 	e.s = NewServer(WithConfig(e.cfg), WithCompanionOAuth(e.repo), WithAPIKeyRepository(e.keys))
+	det, err := secrets.NewMultiDetector(secrets.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.secretsDetector = det // knows the tokens by name (#1438); every sign-in here must still get them whole
 	e.mux = http.NewServeMux()
 	e.s.registerCompanionOAuth(e.mux)
 	return e

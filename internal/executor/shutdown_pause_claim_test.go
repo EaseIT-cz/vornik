@@ -127,9 +127,9 @@ func pauseClaimTestExecutor(t *testing.T, retErr error) (*Executor, *MockExecRep
 // and its deferred cleanupExecution DELETES ITS OWN HANDLE. pauseWithReason
 // then looks up a task that is no longer in activeExecutions, returns
 // ErrNoActiveExecution, and Shutdown logs "pause failed (execution will be
-// recovered as RUNNING)" and moves on. One boot later, Recover()'s orphan
-// sweep marks the RUNNING row FAILED/ORPHANED: the checkpoint is abandoned and
-// an attempt is burnt by nothing but a restart.
+// recovered as RUNNING)" and moves on. One boot later, Recover() resumes the row
+// as after a crash. (Until #1385 its orphan sweep was thought to mark it
+// ORPHANED.)
 //
 // This test forces that interleaving rather than hoping for it: the seam fires
 // after Shutdown has snapshotted the active set, releases the blocked step,
@@ -173,7 +173,7 @@ func TestShutdown_PausesEvenWhenTheGoroutineExitsFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, exec)
 	assert.Equal(t, persistence.ExecutionStatusPaused, exec.Status,
-		"execution row must be PAUSED — left RUNNING it is ORPHANED by Recover()'s sweep on next boot")
+		"execution row must be PAUSED — left RUNNING it is taken for a crash on next boot")
 	st := loadExecutionState(exec)
 	assert.Equal(t, PauseReasonShutdown, st.PausedReason,
 		"pause reason must be 'shutdown' so Recover() auto-resumes from the checkpoint")

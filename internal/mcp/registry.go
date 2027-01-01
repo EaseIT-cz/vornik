@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // DefaultCatalogTTL is the freshness window for daemon-level catalog
@@ -314,7 +316,7 @@ func (r *Registry) refreshOne(ctx context.Context, cfg ServerConfig) {
 
 	// Publish BEFORE closing the client. Close() of a stdio server can
 	// stall on subprocess teardown (bounded these days, but it hung
-	// indefinitely on 2026-07-15 when pagedrop's tsx grandchild held the
+	// indefinitely on 2026-07-15 when a server's tsx grandchild held the
 	// stderr pipe) — and while refreshOne was stuck between connect and
 	// publish, the catalog kept serving the pre-seeded "not yet
 	// refreshed" row for a server that had connected fine, RefreshAll's
@@ -364,7 +366,7 @@ func shortenError(err error) string {
 	s := err.Error()
 	const cap = 256
 	if len(s) > cap {
-		return s[:cap] + "…"
+		return textutil.TruncateBytes(s, cap) + "…"
 	}
 	return s
 }

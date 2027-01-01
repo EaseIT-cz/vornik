@@ -62,6 +62,16 @@ func TestWaitForTask_ReturnsTerminalImmediately(t *testing.T) {
 	assert.Contains(t, res.Content, "COMPLETED")
 }
 
+// A closed task has ended too. The chat waited for it until the time limit and
+// then said that it was still running (#1614).
+func TestWaitForTask_AClosedTaskHasEnded_1614(t *testing.T) {
+	te := &ToolExecutor{taskRepo: newPollingRepo(
+		&persistence.Task{ID: "task_x", ProjectID: "p", Status: persistence.TaskStatusClosed},
+	)}
+	res := te.waitForTask(context.Background(), `{"task_id":"task_x","timeout_seconds":5}`, []string{"p"})
+	assert.Contains(t, res.Content, "reached status")
+}
+
 // TestWaitForTask_PollsUntilTerminal — polls walk QUEUED → RUNNING →
 // COMPLETED across calls. The tool returns the COMPLETED summary.
 // Wall-clock asserted to be small so a regression where the polling

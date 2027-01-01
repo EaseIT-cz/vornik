@@ -76,12 +76,18 @@ var digestPattern = regexp.MustCompile(`^[a-z0-9]+:[a-f0-9]{32,}$`)
 // it is a release error rather than a value worth recording.
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// releasePattern matches a release name usable as an image tag (the OCI tag
+// grammar). An unexpanded template or an empty version fails it.
+var releasePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
 // ImageRecord is one image as a release declares it.
 type ImageRecord struct {
 	Tag string `json:"tag"`
 
 	// Digests maps ARCHITECTURE to that platform's manifest digest, for
-	// registry-pinned images only. Empty for host-built ones.
+	// registry-pinned images only. Empty for host-built ones, and for every
+	// image of a RecordSourceRelease record: a package is built before the
+	// release's image exists, so it cannot know the digest (GitHub #1246).
 	//
 	// A MAP, not one value, and per-PLATFORM rather than the manifest-list
 	// digest. Both choices are load-bearing and were corrected on 2026-09-02
@@ -126,8 +132,8 @@ func (r ImageRecord) DigestForArch(arch string) (string, bool) {
 	return d, ok && d != ""
 }
 
-// Validate checks one image row.
-func (r ImageRecord) Validate() error {
+// validateIdentity checks what every image row carries, whatever its source.
+func (r ImageRecord) validateIdentity() error {
 	if r.Tag == "" {
 		return errors.New("image has no tag")
 	}
@@ -135,6 +141,14 @@ func (r ImageRecord) Validate() error {
 		return fmt.Errorf("%s: malformed source_commit %q — expected 40 lowercase hex "+
 			"characters (a -dirty suffix is a release error, not a recordable value)",
 			r.Tag, r.SourceCommit)
+	}
+	return nil
+}
+
+// Validate checks one image row of a record that carries digests.
+func (r ImageRecord) Validate() error {
+	if err := r.validateIdentity(); err != nil {
+		return err
 	}
 	if !r.IsRegistryPinned() {
 		if len(r.Digests) > 0 {
@@ -163,6 +177,15 @@ func (r ImageRecord) Validate() error {
 	return nil
 }
 
+// validateReleaseRow checks one image row of a RecordSourceRelease record.
+func (r ImageRecord) validateReleaseRow() error {
+	if len(r.Digests) > 0 {
+		return fmt.Errorf("%s: a digest beside a release name — the package is built before "+
+			"the release's image, so the digest is another build's", r.Tag)
+	}
+	return r.validateIdentity()
+}
+
 // ReleaseRecord is the shipped declaration for one release.
 type ReleaseRecord struct {
 	Version int `json:"version"`
@@ -171,20 +194,26 @@ type ReleaseRecord struct {
 	// dropping entries — the case a bare json.Unmarshal reads as success.
 	Count int `json:"count"`
 
-	// RecordSource names the mode that produced this record: the registry
-	// (authoritative for packaged releases) or local images (a dev-box
-	// convenience). Without it the two modes could silently produce
-	// conflicting records — a stale local image set and a correct registry —
-	// and nothing would show which a package carried.
+	// RecordSource names the mode that produced this record, so that modes
+	// which could disagree are told apart.
 	RecordSource string `json:"record_source"`
+
+	// Release is the release this record belongs to, for RecordSourceRelease
+	// only. A registry image of the release carries it as its version label
+	// and as its published tag.
+	Release string `json:"release,omitempty"`
 
 	Images []ImageRecord `json:"images"`
 }
 
-// The two record-producing modes.
+// The record-producing modes.
 const (
-	// RecordSourceRegistry reads published manifests. The only mode used for
-	// packaged releases, because a release describes what it PUBLISHED.
+	// RecordSourceRelease names the release and no digest. The mode of every
+	// package since GitHub #1246.
+	RecordSourceRelease = "release"
+	// RecordSourceRegistry is what packages up to 2026.12.7 carry: digests
+	// read from `:latest` while the package was built, which were another
+	// build's (#1246). Still read, no longer written.
 	RecordSourceRegistry = "registry"
 	// RecordSourceLocal reads images present on the machine. Dev boxes only.
 	RecordSourceLocal = "local"
@@ -196,15 +225,26 @@ func (rec ReleaseRecord) Validate() error {
 		return fmt.Errorf("unknown schema version %d (this build understands %d)",
 			rec.Version, RecordVersion)
 	}
+	validateImage := ImageRecord.Validate
 	switch rec.RecordSource {
+	case RecordSourceRelease:
+		if !releasePattern.MatchString(rec.Release) {
+			return fmt.Errorf("record_source %q needs a release that can be an image tag, got %q",
+				RecordSourceRelease, rec.Release)
+		}
+		validateImage = ImageRecord.validateReleaseRow
 	case RecordSourceRegistry, RecordSourceLocal:
+		if rec.Release != "" {
+			return fmt.Errorf("record_source %q carries release %q; only %q names one",
+				rec.RecordSource, rec.Release, RecordSourceRelease)
+		}
 	default:
-		return fmt.Errorf("unknown record_source %q — expected %q or %q; the producing "+
+		return fmt.Errorf("unknown record_source %q — expected %q, %q or %q; the producing "+
 			"mode must be unambiguous or two modes can disagree unnoticed",
-			rec.RecordSource, RecordSourceRegistry, RecordSourceLocal)
+			rec.RecordSource, RecordSourceRelease, RecordSourceRegistry, RecordSourceLocal)
 	}
 	for i, img := range rec.Images {
-		if err := img.Validate(); err != nil {
+		if err := validateImage(img); err != nil {
 			return fmt.Errorf("image[%d]: %w", i, err)
 		}
 	}
@@ -220,6 +260,31 @@ func (rec ReleaseRecord) Validate() error {
 			rec.Count, len(rec.Images))
 	}
 	return nil
+}
+
+// BuildReleaseRecord declares what a release's images are: the release for the
+// registry images, the source commit for the ones each host builds. It reads
+// no registry and names no digest (GitHub #1246): the release's agent image is
+// built after the package.
+func BuildReleaseRecord(images []Image, release, sourceCommit string) (*ReleaseRecord, error) {
+	rec := &ReleaseRecord{
+		Version:      RecordVersion,
+		RecordSource: RecordSourceRelease,
+		Release:      release,
+		Images:       make([]ImageRecord, 0, len(images)),
+	}
+	for _, img := range images {
+		// A test-only image is never deployed and is not part of a release.
+		if img.Condition == ConditionTest {
+			continue
+		}
+		rec.Images = append(rec.Images, ImageRecord{Tag: img.Tag, SourceCommit: sourceCommit})
+	}
+	rec.Count = len(rec.Images)
+	if err := rec.Validate(); err != nil {
+		return nil, fmt.Errorf("built an invalid record: %w", err)
+	}
+	return rec, nil
 }
 
 // Lookup returns the record for a tag.

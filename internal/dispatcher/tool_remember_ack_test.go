@@ -67,11 +67,11 @@ func TestIsShareAcknowledgement(t *testing.T) {
 // TestSyntheticTurnCannotAcknowledge is the regression net named in design §9, standing in for
 // the structural marker §5.6.4 declines.
 //
-// THE BOUNDARY IS SpeakerID != "". Two paths put MODEL-AUTHORED text in the user position and
-// call ChannelReceiver.Receive:
+// THE BOUNDARY IS SpeakerID != "". MODEL-AUTHORED text reaches the user position through a
+// synthetic turn on ChannelReceiver.Receive:
 //
-//   - internal/email/followup.go:157 — embeds task.LastError and the task's last status
-//     message in a synthetic turn; sets SpeakerID empty explicitly.
+//   - e-mail had such a path until #1354 removed it; its case stays, since the refusal
+//     must hold for any channel.
 //   - internal/telegram/bot.go:1344 — composeSyntheticTurn(outcomes); passes UserID 0, which
 //     MessageToChannelMessage (telegram/channel.go:349-351) converts to an empty SpeakerID.
 //
@@ -84,11 +84,11 @@ func TestSyntheticTurnCannotAcknowledge(t *testing.T) {
 		msg  conversation.ChannelMessage
 	}{
 		{
-			name: "email auto-resume (email/followup.go:157)",
+			name: "a synthetic e-mail turn",
 			msg: conversation.ChannelMessage{
 				Source:    "email",
 				SessionID: "thread-1",
-				// SpeakerID intentionally empty, exactly as the production path leaves it.
+				// SpeakerID intentionally empty.
 				Text: "share it",
 			},
 		},

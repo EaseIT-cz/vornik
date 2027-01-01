@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
@@ -88,7 +89,7 @@ func TestIntegrationDeleteProjectData_EvictsTheProjectsCachedEmbeddings(t *testi
 	}
 
 	deleter := postgres.NewProjectDataCleanupRepository(db, memory.EvictProjectEmbeddingCache)
-	stats, err := deleter.DeleteProjectData(ctx, projectID)
+	stats, err := deleter.DeleteProjectData(ctx, projectID, time.Time{})
 	if err != nil {
 		t.Fatalf("DeleteProjectData: %v", err)
 	}
@@ -114,7 +115,7 @@ func TestIntegrationDeleteProjectData_EvictsTheProjectsCachedEmbeddings(t *testi
 	}
 
 	// The sweeper retries; "already gone" is the expected second-run state.
-	if _, err := deleter.DeleteProjectData(ctx, projectID); err != nil {
+	if _, err := deleter.DeleteProjectData(ctx, projectID, time.Time{}); err != nil {
 		t.Errorf("second DeleteProjectData must be a no-op, got %v", err)
 	}
 }
@@ -163,7 +164,7 @@ func TestIntegrationDeleteProjectData_EvictsAHashSharedAcrossProjects(t *testing
 	}
 
 	deleter := postgres.NewProjectDataCleanupRepository(db, memory.EvictProjectEmbeddingCache)
-	if _, err := deleter.DeleteProjectData(ctx, wiped); err != nil {
+	if _, err := deleter.DeleteProjectData(ctx, wiped, time.Time{}); err != nil {
 		t.Fatalf("DeleteProjectData: %v", err)
 	}
 
@@ -218,7 +219,7 @@ func TestIntegrationDeleteProjectData_AFailedEvictionRollsBackTheWipe(t *testing
 	deleter := postgres.NewProjectDataCleanupRepository(db,
 		func(context.Context, persistence.DBTX, string) (int, error) { return 0, boom })
 
-	if _, err := deleter.DeleteProjectData(ctx, projectID); !errors.Is(err, boom) {
+	if _, err := deleter.DeleteProjectData(ctx, projectID, time.Time{}); !errors.Is(err, boom) {
 		t.Fatalf("DeleteProjectData error = %v, want the evictor's error", err)
 	}
 

@@ -55,6 +55,10 @@ func New(cfg Config, db *sql.DB, logger zerolog.Logger) (*Manager, error) {
 
 	// Apply defaults for zero-valued fields.
 	defaults := DefaultConfig()
+	column := storedWidth(db, logger)
+	if cfg.EmbeddingDimension <= 0 {
+		cfg.EmbeddingDimension = column
+	}
 	if cfg.EmbeddingDimension <= 0 {
 		cfg.EmbeddingDimension = defaults.EmbeddingDimension
 	}
@@ -70,7 +74,9 @@ func New(cfg Config, db *sql.DB, logger zerolog.Logger) (*Manager, error) {
 
 	repo := NewRepository(db)
 	repo.SetLogger(logger.With().Str("component", "memory.repository").Logger())
+	repo.SetCandidatesPerArm(cfg.SearchCandidatesPerArm)
 	embedder := NewEmbedder(cfg)
+	embedder.refuseWidth(column, logger)
 	// Phase D — embedding cache. When the daemon has pgvector +
 	// the embedding_cache table (migration 41), wire a postgres-
 	// backed cache so identical (content, model) pairs skip the

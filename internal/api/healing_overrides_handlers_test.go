@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -146,6 +147,10 @@ func TestHealingOverrideUpsert_Happy(t *testing.T) {
 	}
 	if repo.lastUpsert == nil {
 		t.Fatal("repo.Upsert not called")
+	}
+	// GitHub #1431: the key itself was stored, returned and shown on a page.
+	if repo.lastUpsert.CreatedBy != wantAdminKeyPrincipal || strings.Contains(rec.Body.String(), "sk-admin") {
+		t.Errorf("created_by = %q, want the key's fingerprint %q; answer: %s", repo.lastUpsert.CreatedBy, wantAdminKeyPrincipal, rec.Body)
 	}
 	if repo.lastUpsert.ThresholdOverride == nil || *repo.lastUpsert.ThresholdOverride != 0.50 {
 		t.Errorf("threshold: %v", repo.lastUpsert.ThresholdOverride)

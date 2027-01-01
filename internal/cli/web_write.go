@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/postgres"
 )
 
 // `vornikctl web-write resolve <submission_id> --submitted|--failed` — the
@@ -79,7 +80,7 @@ func runWebWriteResolve(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	db, err := openVornikDB(ctx)
+	db, err := openVornikDB(ctx, "web-write resolve")
 	if err != nil {
 		return err
 	}
@@ -87,6 +88,9 @@ func runWebWriteResolve(cmd *cobra.Command, args []string) error {
 
 	repo := persistence.NewWebWriteRepo(db)
 	if err := resolveWebWrite(ctx, repo, submissionID, status); err != nil {
+		return err
+	}
+	if err := auditWebWriteResolve(ctx, postgres.NewAdminAuditRepository(db), submissionID, status); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "submission %s resolved as %s\n", submissionID, status)
@@ -108,6 +112,17 @@ func webWriteResolveStatus(submitted, failed bool) (string, error) {
 	default:
 		return "", errors.New("one of --submitted or --failed is required")
 	}
+}
+
+// auditWebWriteResolve records who said what became of the submission. The help
+// text promised the row from the start; nothing wrote it before GitHub #1541.
+func auditWebWriteResolve(ctx context.Context, audit persistence.AdminAuditRepository, submissionID, status string) error {
+	err := audit.Insert(ctx, &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: cliPrincipal(), Source: "cli",
+		Action: "web_write.resolve", Target: submissionID, After: fmt.Sprintf(`{"status":%q}`, status)})
+	if err != nil {
+		return fmt.Errorf("submission %s is resolved as %s, but the audit row could not be written: %w", submissionID, status, err)
+	}
+	return nil
 }
 
 // resolveWebWrite performs the operator-recovery transition, translating the

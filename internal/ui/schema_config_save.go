@@ -33,6 +33,7 @@ type schemaAssetSpec struct {
 	collPath     string                  // "roles" | "steps"
 	bindKeyValue bool                    // workflow binds the synthetic map-key value; swarm doesn't
 	assetPath    string                  // on-disk file: data.SwarmPath | data.WorkflowPath
+	version      *string                 // the rendered data's BaseVersion
 	assetNoun    string                  // "swarm" | "workflow" — reproduces error text only
 
 	split          func(content []byte, base string) (fm, body []byte, err error)
@@ -71,8 +72,13 @@ func (s *Server) saveSchemaAsset(r *http.Request, spec schemaAssetSpec) {
 	coll, _ := spec.schema.CollectionByPath(spec.collPath)
 
 	// Step 3: parse the form.
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		spec.renderErr(http.StatusBadRequest, "Failed to parse form: "+err.Error(), nil, nil)
+		return
+	}
+
+	if staleForm(r, spec.assetPath) {
+		spec.renderErr(http.StatusConflict, staleFormMessage, nil, nil)
 		return
 	}
 
@@ -147,6 +153,8 @@ func (s *Server) saveSchemaAsset(r *http.Request, spec schemaAssetSpec) {
 		return
 	}
 
+	*spec.version = fileVersion(spec.assetPath)
+
 	// Step 13: bounded hot-reload — a busy/wedged reloader must not hang the
 	// request; it falls back to "restart required" + the persistent banner.
 	if res := s.applyConfigEdit(spec.assetNoun + " config"); res.Level == "error" {
@@ -191,6 +199,7 @@ func (s *Server) bindSchemaSaveForm(r *http.Request, spec schemaAssetSpec, coll 
 
 	items, itemErrs = bindCollectionItems(coll, r)
 	for _, it := range items {
+		values[fmt.Sprintf("%s[%d].%s", coll.Path, it.Index, wasField)] = it.Was
 		if spec.bindKeyValue {
 			full := fmt.Sprintf("%s[%d].%s", coll.Path, it.Index, coll.IDField)
 			values[full] = strings.TrimSpace(r.FormValue(full))

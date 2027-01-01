@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -105,7 +106,7 @@ type SetupProject struct {
 type SetupCredential struct {
 	Name   string     `json:"name"`
 	Kind   string     `json:"kind"`   // secret | oauth
-	Status string     `json:"status"` // missing | set | needs_reconnect
+	Status string     `json:"status"` // missing | set | needs_reconnect | unreadable
 	SetAt  *time.Time `json:"set_at,omitempty"`
 	// Account is the label of the account the credential belongs to (one,
 	// design §22.2.3 C1).
@@ -666,12 +667,18 @@ func (s *agentAdminService) credentialsOf(ctx context.Context, ns string, p *age
 		}
 		c := SetupCredential{Name: agentadmin.OAuthCredentialName(srv.Name), Kind: agentadmin.CredentialOAuth, Status: "missing"}
 		if conn != nil {
-			if tok, err := conn.Tokens.Get(ctx, p.ID, srv.Name, ""); err == nil {
+			tok, err := conn.Tokens.Get(ctx, p.ID, srv.Name, "")
+			switch {
+			case err == nil:
 				at := tok.ConnectedAt
 				c.Status, c.SetAt = "set", &at
 				if tok.NeedsReconnect {
 					c.Status = "needs_reconnect"
 				}
+			case !errors.Is(err, persistence.ErrNotFound):
+				// Stored, but not readable: not "missing" (GitHub #1507).
+				c.Status = "unreadable"
+				s.c.Logger.Warn().Err(err).Str("project", p.ID).Str("server", srv.Name).Msg("agent setup: the stored sign-in could not be read")
 			}
 		}
 		out = append(out, c)

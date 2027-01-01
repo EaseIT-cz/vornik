@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // `vornikctl companion {grant,keys}` — operator surface for the
@@ -330,14 +332,14 @@ func runCompanionGrant(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  expires_at: %s\n", out.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	fmt.Println()
+	if companionGrantOIDCOnly {
+		fmt.Println("No secret printed (--oidc-only). Bind the key to a workflow:")
+		fmt.Printf("  vornikctl companion trust-github --key %s -p %s --repo <owner/name> --repo-id <id> --ref refs/heads/main --workflow .github/workflows/<file>.yml --audience https://<this Vornik's public address>\n", out.ID, out.ProjectID)
+		return nil
+	}
 	// The daemon's record decides, not the flag (review b240 finding 7).
 	if out.ClientKind == "hermes" {
 		printHermesEnvTail(out, client.baseURL, memRead)
-		return nil
-	}
-	if companionGrantOIDCOnly {
-		fmt.Println("No secret printed (--oidc-only). Bind the key to a workflow:")
-		fmt.Printf("  vornikctl companion trust-github --key %s -p %s --repo <owner/name> --repo-id <id> --ref refs/heads/main --workflow .github/workflows/<file>.yml\n", out.ID, out.ProjectID)
 		return nil
 	}
 	fmt.Println("Secret (shown ONCE — copy it now and paste it into your plugin's .mcp.json):")
@@ -374,7 +376,11 @@ func printHermesEnvTail(out companionGrantOutput, baseURL string, askedMemory bo
 	fmt.Println()
 	fmt.Println("VORNIK_URL is the address this vornikctl used; a Hermes on another machine needs Vornik's https:// address.")
 	if out.MemoryRead && !out.DelegateDisabled {
-		fmt.Println("This memory key can also delegate; grant a Hermes memory key with --no-delegate.")
+		if len(out.AllowedWorkflows) > 0 {
+			fmt.Println("This memory key can also start: " + strings.Join(out.AllowedWorkflows, ", ") + ".")
+		} else {
+			fmt.Println("This memory key can also start every workflow of its project; limit it with --workflows, or --no-delegate for none.")
+		}
 	}
 }
 
@@ -410,7 +416,7 @@ func runCompanionKeysList(cmd *cobra.Command, args []string) error {
 		if len(k.AllowedWorkflows) > 0 {
 			wfs = strings.Join(k.AllowedWorkflows, ",")
 			if len(wfs) > 40 {
-				wfs = wfs[:37] + "..."
+				wfs = textutil.TruncateBytes(wfs, 37) + "..."
 			}
 		}
 		budget := "uncapped"

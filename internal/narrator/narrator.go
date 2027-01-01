@@ -20,6 +20,7 @@ import (
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/chatorigin"
+	"vornik.io/vornik/internal/deliverables"
 	"vornik.io/vornik/internal/executor/livepubsub"
 	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/memory"
@@ -105,6 +106,9 @@ type Narrator struct {
 	// Artifacts backs the deliverable-led completion push (§5.7 point 4).
 	// Nil ⇒ completion push falls back to the plain narration text.
 	Artifacts ArtifactLister
+	// Runs reads the workflow of a run, which may name its deliverables. Nil ⇒
+	// the push lists every output file.
+	Runs deliverables.Runs
 	// ProjectSettings resolves a project's chat_push/no_narration flags
 	// (registry.Project.Narrator). Nil ⇒ every project gets the package
 	// defaults (chat push off, narration on) — pre-2026-07-10 behaviour.
@@ -353,6 +357,11 @@ func (n *Narrator) handleBusEvent(ctx context.Context, evt livepubsub.LiveEvent)
 	if evt.Kind == livepubsub.KindNarrationLine {
 		return
 	}
+	// The node that runs it tells it. In a cluster every node hears every run,
+	// and each one paid for the line and sent it to the chat (GitHub #1539).
+	if evt.Remote {
+		return
+	}
 	st := n.stateFor(ctx, evt.ExecutionID)
 	if st == nil {
 		n.metricDropped(evt.Kind)
@@ -389,7 +398,7 @@ func (n *Narrator) stateFor(ctx context.Context, executionID string) *executionS
 	// arriving AFTER the completion line + teardown (late tool_call_finished,
 	// replayed bus event) must not resurrect the story — the sweep would
 	// emit a duplicate completion for it.
-	if isTerminalStatus(exec.Status) {
+	if exec.Status.IsTerminal() {
 		return nil
 	}
 	st := newExecutionState(executionID, exec.ProjectID, exec.TaskID, n.now())
@@ -529,63 +538,69 @@ func (n *Narrator) sweepIdle(ctx context.Context, now time.Time) {
 			}
 			continue
 		}
-		if isTerminalStatus(exec.Status) {
-			// An execution reaching a terminal status does NOT always mean the
-			// TASK is done: a recover/checkpoint flow ends an execution at an
-			// intermediate step and spawns a continuation execution, so the
-			// task is still mid-flight. Narrating "completed successfully"
-			// there is a false completion (incident 2026-07-11: a research
-			// task narrated success while it was in recovery). Only emit the
-			// completion line when the TASK itself is terminal. When the task
-			// is still active, DON'T tear down immediately — this also covers
-			// a lagging terminal-flip (exec terminal, task not yet): a later
-			// sweep re-checks and emits once the task settles, or the state is
-			// force-torn-down after ForceTeardown if a continuation took over.
-			active, known := n.taskStillActive(ctx, st.taskID)
-			if !known {
-				// Transient task-lookup error: we can't tell if this is a
-				// genuine completion or a mid-recovery execution-terminal.
-				// Emitting here risks a false completion — suppress and retry
-				// on the next tick (force-teardown remains the backstop).
-				if idle >= n.forceTeardownAfter() {
-					n.teardown(execID)
-				}
-				continue
-			}
-			if active {
-				// The task isn't terminal (retry / recovery / continuation).
-				// For a COMPLETED execution this could be a premature-success
-				// false completion (recovery incident) — suppress it. But a
-				// FAILED/CANCELLED execution must still be narrated truthfully:
-				// without it the story ends on the last step's "Finished step N"
-				// and reads as success (headmatch task ...9417765). Emit a
-				// distinct "attempt failed — retrying" line, then tear down so
-				// the retry gets a fresh story.
-				if exec.Status != persistence.ExecutionStatusCompleted {
-					n.emitLine(ctx, execID, st, triggerAttemptFailed,
-						templateInput{Role: st.currentRole, StepIdx: st.stepIdx, StepTotal: st.stepTotal, Success: false},
-						"", "", persistence.ExecutionNarrationKindCompletion)
-					n.teardown(execID)
-					continue
-				}
-				if idle >= n.forceTeardownAfter() {
-					n.teardown(execID)
-				}
-				continue
-			}
-			n.emitLine(ctx, execID, st, triggerCompletion,
-				templateInput{
-					Role: st.currentRole, StepIdx: st.stepIdx, StepTotal: st.stepTotal,
-					Success: exec.Status == persistence.ExecutionStatusCompleted,
-				},
-				"", "", persistence.ExecutionNarrationKindCompletion)
-			n.teardown(execID)
+		if exec.Status.IsTerminal() {
+			n.narrateEnd(ctx, execID, st, exec.Status, idle)
 			continue
 		}
 		if idle >= n.forceTeardownAfter() {
 			n.teardown(execID)
 		}
 	}
+}
+
+// narrateEnd tells the end of an execution when its task has ended too.
+//
+// An execution reaching a terminal status does NOT always mean the
+// TASK is done: a recover/checkpoint flow ends an execution at an
+// intermediate step and spawns a continuation execution, so the
+// task is still mid-flight. Narrating "completed successfully"
+// there is a false completion (incident 2026-07-11: a research
+// task narrated success while it was in recovery). Only emit the
+// completion line when the TASK itself is terminal. When the task
+// is still active, DON'T tear down immediately — this also covers
+// a lagging terminal-flip (exec terminal, task not yet): a later
+// sweep re-checks and emits once the task settles, or the state is
+// force-torn-down after ForceTeardown if a continuation took over.
+func (n *Narrator) narrateEnd(ctx context.Context, execID string, st *executionState, status persistence.ExecutionStatus, idle time.Duration) {
+	active, known := n.taskStillActive(ctx, st.taskID)
+	if !known {
+		// Transient task-lookup error: we can't tell if this is a
+		// genuine completion or a mid-recovery execution-terminal.
+		// Emitting here risks a false completion — suppress and retry
+		// on the next tick (force-teardown remains the backstop).
+		if idle >= n.forceTeardownAfter() {
+			n.teardown(execID)
+		}
+		return
+	}
+	if active {
+		// The task isn't terminal (retry / recovery / continuation).
+		// For a COMPLETED execution this could be a premature-success
+		// false completion (recovery incident) — suppress it. But a
+		// FAILED/CANCELLED execution must still be narrated truthfully:
+		// without it the story ends on the last step's "Finished step N"
+		// and reads as success (headmatch task ...9417765). Emit a
+		// distinct "attempt failed — retrying" line, then tear down so
+		// the retry gets a fresh story.
+		if status != persistence.ExecutionStatusCompleted {
+			n.emitLine(ctx, execID, st, triggerAttemptFailed,
+				templateInput{Role: st.currentRole, StepIdx: st.stepIdx, StepTotal: st.stepTotal, Success: false},
+				"", "", persistence.ExecutionNarrationKindCompletion)
+			n.teardown(execID)
+			return
+		}
+		if idle >= n.forceTeardownAfter() {
+			n.teardown(execID)
+		}
+		return
+	}
+	n.emitLine(ctx, execID, st, triggerCompletion,
+		templateInput{
+			Role: st.currentRole, StepIdx: st.stepIdx, StepTotal: st.stepTotal,
+			Success: status == persistence.ExecutionStatusCompleted,
+		},
+		"", "", persistence.ExecutionNarrationKindCompletion)
+	n.teardown(execID)
 }
 
 // teardown removes an execution's state and notifies the optional
@@ -597,26 +612,6 @@ func (n *Narrator) teardown(executionID string) {
 	delete(n.states, executionID)
 	if n.onTeardown != nil {
 		n.onTeardown(executionID)
-	}
-}
-
-func isTerminalStatus(s persistence.ExecutionStatus) bool {
-	switch s {
-	case persistence.ExecutionStatusCompleted, persistence.ExecutionStatusFailed, persistence.ExecutionStatusCancelled:
-		return true
-	default:
-		return false
-	}
-}
-
-// isTerminalTaskStatus reports whether a TASK status is a settled end-state.
-// PAUSED / AWAITING_* / RUNNING / QUEUED / LEASED are all "still active".
-func isTerminalTaskStatus(s persistence.TaskStatus) bool {
-	switch s {
-	case persistence.TaskStatusCompleted, persistence.TaskStatusFailed, persistence.TaskStatusCancelled:
-		return true
-	default:
-		return false
 	}
 }
 
@@ -643,7 +638,7 @@ func (n *Narrator) taskStillActive(ctx context.Context, taskID string) (active, 
 	if t == nil {
 		return false, true // not found — deterministically not active
 	}
-	return !isTerminalTaskStatus(t.Status), true
+	return !t.Status.IsTerminal(), true
 }
 
 // emitLine is the single choke point every trigger funnels through:

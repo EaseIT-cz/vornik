@@ -17,9 +17,9 @@ import (
 // the typed fields are encoded once by persistence.MarshalJournalColumns so
 // the two stores cannot disagree about the document shape.
 //
-// Durability: the DSN opens with synchronous(FULL) (sqlite.go), the SQLite
-// half of §8's contract — Prepare's commit is on disk before the engine
-// writes its first temp file.
+// Durability: every write here returns only once its commit is on disk
+// (flushCommits), the SQLite half of §8's contract — Prepare's row is durable
+// before the engine writes its first temp file.
 type ApplyJournalRepository struct {
 	db DBTX
 }
@@ -69,7 +69,10 @@ func (r *ApplyJournalRepository) Prepare(ctx context.Context, row *persistence.C
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		return persistence.ErrDuplicateKey
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return flushCommits(ctx, r.db)
 }
 
 // Get fetches a row by id; ErrNotFound when absent.
@@ -128,7 +131,10 @@ func (r *ApplyJournalRepository) Transition(ctx context.Context, id, from, to st
 	if err != nil {
 		return err
 	}
-	return r.casOutcome(ctx, res, id)
+	if err := r.casOutcome(ctx, res, id); err != nil {
+		return err
+	}
+	return flushCommits(ctx, r.db)
 }
 
 // casOutcome maps a zero-row compare-and-set to ErrNotFound (no such row) or
@@ -159,7 +165,7 @@ func (r *ApplyJournalRepository) AppendProgress(ctx context.Context, id, path st
 	if n, aerr := res.RowsAffected(); aerr == nil && n == 0 {
 		return persistence.ErrNotFound
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // MarkAppliedWithLedger commits VERIFYING → c.To on the journal and
@@ -212,9 +218,11 @@ func (r *ApplyJournalRepository) MarkAppliedWithLedger(ctx context.Context, c pe
 		return persistence.ErrProposalNotApproved
 	}
 	if ok {
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 func scanApplyJournalRow(row *sql.Row) (*persistence.ConfigApplyJournal, error) {

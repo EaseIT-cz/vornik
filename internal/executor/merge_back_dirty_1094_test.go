@@ -125,7 +125,7 @@ func TestPreserveFailedWork_ASnapshotThatFailsPinsNothing_1094(t *testing.T) {
 	assert.Empty(t, listed)
 }
 
-// Review 9c4f: a tree workspaceDirty reports dirty but stash create finds
+// Review 9c4f: a tree workspaceDirty reports dirty but the snapshot finds
 // clean (a failed git status on a clean tree) pins HEAD as before, not
 // pin_failed. Driven directly: snapshotUncommitted on a clean worktree.
 func TestSnapshotUncommitted_ACleanTreeKeepsHead_1094(t *testing.T) {
@@ -135,7 +135,7 @@ func TestSnapshotUncommitted_ACleanTreeKeepsHead_1094(t *testing.T) {
 	wt, err := createWorktree(ctx, repo, "task_1094_clean", zerolog.Nop())
 	require.NoError(t, err)
 	head := gitOut(t, wt, "git", "rev-parse", "HEAD")
-	got, err := snapshotUncommitted(ctx, wt, head)
+	got, err := snapshotUncommitted(ctx, wt, "task_1094_clean", head, zerolog.Nop())
 	require.NoError(t, err)
 	assert.Equal(t, head, got)
 }

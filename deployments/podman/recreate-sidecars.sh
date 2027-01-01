@@ -18,10 +18,15 @@
 #   - a container without compose labels belongs to a unit, and the row's
 #     `unit:<name>` condition names it: `systemctl --user restart <name>`
 #     (the unit's ExecStartPre=podman rm -f is what makes that a recreate);
+#   - a container the daemon started for its tasks (label `vornik.managed`, no
+#     compose service) is no sidecar and is left alone (GitHub #1688);
 #   - a `podman update --health-on-failure=<action>` setting is read from the
 #     old container and re-applied to the new one, because `podman update`
 #     writes container config that a recreate discards (the Makefile's
 #     trading-sidecar-autorestart lesson, 2026-08-19).
+#
+# "Recreated" means that the container has another id afterwards: compose can
+# start the old container again and exit 0 (GitHub #1572).
 #
 # A tag with no containers is a no-op that says so. A failing recreate exits
 # non-zero naming the tag — the caller (vornik-update.sh) treats that as fatal
@@ -59,8 +64,37 @@ env_file_for() {
 # The containers on this host, with the labels that say how each is run.
 # {{.Image}} is the image NAME recorded at creation — it still names the tag
 # after the tag has moved to a new image, which is exactly the case here.
-CONTAINERS="$(podman ps -a --format '{{.Names}}	{{.Image}}	{{index .Labels "com.docker.compose.project.config_files"}}	{{index .Labels "com.docker.compose.project.working_dir"}}	{{index .Labels "com.docker.compose.service"}}' 2>/dev/null)" \
-  || { echo "recreate-sidecars: podman ps failed" >&2; exit 1; }
+# JSON, because no template reads one label on every podman: `index .Labels`
+# fails on podman 6, `.Label` on podman 4.9 (GitHub #1688). The unit separator keeps empty
+# columns apart; read would merge tabs.
+PS_JSON="$(podman ps -a --format json)" || { echo "recreate-sidecars: podman ps failed" >&2; exit 1; }
+CONTAINERS="$(printf '%s' "${PS_JSON:-[]}" | python3 -I -c '
+import json, sys
+C = "com.docker.compose."
+for c in json.load(sys.stdin):
+    l = c.get("Labels") or {}
+    print("\x1f".join([c["Names"][0], c["Image"]] + [l.get(k, "") for k in (
+        C + "project.config_files", C + "project.working_dir", C + "service", "vornik.managed")]))')" \
+  || { echo "recreate-sidecars: python3 could not read the list of containers from podman ps" >&2; exit 1; }
+
+container_id() { podman inspect "$1" --format '{{.Id}}' 2>/dev/null; }
+
+# replaced <name> <tag> <old id> — wait until the name is another container. A
+# unit's restart can return before its container exists.
+replaced() {
+  local name="$1" tag="$2" old="$3" now="" i
+  for ((i = 0; i <= ${VORNIK_RECREATE_WAIT:-30}; i++)); do
+    now="$(container_id "$name")"
+    [[ -n "$now" && "$now" != "$old" ]] && return 0
+    sleep 1
+  done
+  if [[ -z "$now" ]]; then
+    echo "recreate-sidecars: FAILED: $name ($tag) was removed and no new container took its place" >&2
+  else
+    echo "recreate-sidecars: FAILED: $name is still the old container, so it does not run the new $tag. Remove it (podman rm -f $name), then run the command above by hand" >&2
+  fi
+  return 1
+}
 
 recreate_compose() { # name tag config_files working_dir service
   local name="$1" tag="$2" files="$3" workdir="$4" service="$5"
@@ -94,8 +128,10 @@ recreate_compose() { # name tag config_files working_dir service
     log "would recreate $name ($tag) with: ${cmd[*]}"
     return 0
   fi
+  local old; old="$(container_id "$name")"
   log "recreating $name ($tag): ${cmd[*]}"
   "${run[@]}" || { echo "recreate-sidecars: FAILED to recreate $name from $tag (compose exit $?) — the container still runs the previous image" >&2; return 1; }
+  replaced "$name" "$tag" "$old" || return 1
   if [[ -n "$hof" && "$hof" != none ]]; then
     if podman update "--health-on-failure=$hof" "$name" >/dev/null 2>&1; then
       log "  $name: --health-on-failure=$hof re-applied"
@@ -120,17 +156,24 @@ recreate_unit() { # name tag condition
     log "would recreate $name ($tag) with: systemctl --user restart $unit"
     return 0
   fi
+  local old; old="$(container_id "$name")"
   log "recreating $name ($tag): systemctl --user restart $unit"
   systemctl --user restart "$unit" || { echo "recreate-sidecars: FAILED to restart $unit for $name ($tag)" >&2; return 1; }
+  replaced "$name" "$tag" "$old"
 }
 
 failed=0 total=0
 while IFS=$'\t' read -r tag _containerfile _target _context condition; do
   [[ -n "$tag" ]] || continue
   matched=0
-  while IFS=$'\t' read -r name image files workdir service; do
+  while IFS=$'\x1f' read -r name image files workdir service managed; do
     [[ -n "$name" && "$image" == "$tag" ]] || continue
-    matched=$((matched + 1)); total=$((total + 1))
+    matched=$((matched + 1))
+    if [[ -z "$service" && "$managed" == true ]]; then
+      log "$name ($tag) is the daemon's own container; it ends with its task or at the restart"
+      continue
+    fi
+    total=$((total + 1))
     if [[ -n "$service" ]]; then
       recreate_compose "$name" "$tag" "$files" "$workdir" "$service" || failed=$((failed + 1))
     else

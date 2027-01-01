@@ -3,7 +3,7 @@ sources:
     - path: internal/featuredoctor/feature_auth.go
       sha256: c0d204531a03dd02c5e16a291d1d8fbedf061544fefad70b965c4358b151e715
     - path: internal/auth/backend.go
-      sha256: bf8888283c2a4e0227ef66e62bb076d5aaec7c8c6b9a4502b60e2b138dc834b3
+      sha256: d263691148997de5f3a027f548254c772df594c7589286727cdeb79dc0e90330
 ---
 # Authentication & access control
 
@@ -62,9 +62,21 @@ vornikctl key rotate <keyID> --project research-desk
 vornikctl key revoke <keyID> --project research-desk
 ```
 
+Only an administrator creates or changes these keys: in the console, or with a
+key listed in `admin.allowed_keys`. Everyone with access to the project may see the
+list, without the secrets. The one exception is a companion key: whoever made it, or has it assigned to their account, may
+also revoke it and change its spend cap.
+
 A per-project key can't be repointed at another project by a request header — its
 project is fixed at creation, which is what makes it safe to hand to an external
 caller.
+
+**A key that is assigned to an account is also that person's console login.**
+"Sign in with an API key" opens a session with the account's role and projects,
+not the key's. So a key limited to one project that is assigned to an
+administrator opens an administrator's session. A request sent with the key
+itself keeps to the key's project. Never hand out a key that is assigned to an
+account.
 
 ## Roles, groups, and project scope
 
@@ -82,7 +94,7 @@ flowchart LR
     creds --> chain["Identity resolver<br/>HTTP: ordered backend chain,<br/>first match wins, fails closed"]
     chain --> principal["Principal<br/>a role and a set of projects"]
     groups["Groups<br/>each a role and projects"] --> principal
-    owner["A key's owner<br/>narrows, never widens"] --> principal
+    owner["A key's owner, on a request sent with the key<br/>narrows, never widens"] --> principal
     principal --> guard{"Project scope guard"}
     guard -->|"allowed project"| ok["Request served"]
     guard -->|"anything else"| no["403, or 404 for a hidden admin surface"]

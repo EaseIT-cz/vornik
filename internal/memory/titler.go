@@ -37,7 +37,7 @@ type UsageRecorder interface {
 // pricing package's full surface; production wires *pricing.Table
 // directly with no adapter.
 type PricingTable interface {
-	CostUSD(model string, promptTokens, completionTokens int) float64
+	CostUSDWithCache(model string, promptTokens, completionTokens, cacheCreationTokens, cacheReadTokens int) float64
 }
 
 // titlerSystemPrompt instructs the LLM to emit a short topic label.
@@ -186,24 +186,19 @@ func (t *Titler) Title(ctx context.Context, content, projectID, chunkID string) 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		resp, err := client.Complete(callCtx, msgs)
+		// Before judging the answer: it is paid whether or not it can be used,
+		// also when it has no choices (GitHub #1459). A lost row is non-fatal.
+		t.recordUsage(ctx, resp, projectID, chunkID)
 		if err == nil && resp != nil && len(resp.Choices) > 0 {
 			raw := resp.Choices[0].Message.Content
 			cleaned := cleanTitle(raw)
 			if cleaned != "" {
-				// Bill before returning so the row lands even if the
-				// caller discards the result. Non-fatal — dashboards
-				// can miss a row, but the title still goes back.
-				t.recordUsage(ctx, resp, projectID, chunkID)
 				if t.Cache != nil && cacheKey != "" {
 					_ = t.Cache.Put(ctx, cacheKey, t.Model, ResponseCachePurposeTitler,
-						raw, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+						raw, resp.InputTokens(), resp.Usage.CompletionTokens)
 				}
 				return cleaned, nil
 			}
-			// We DID spend tokens on this call; record them so the
-			// dashboard reflects the real bill, then surface the
-			// "unusable" error to the caller.
-			t.recordUsage(ctx, resp, projectID, chunkID)
 			lastErr = fmt.Errorf("titler: empty/unusable response")
 			break
 		}
@@ -265,6 +260,8 @@ func (t *Titler) recordUsage(ctx context.Context, resp *chat.ChatResponse, proje
 		StepID:              chunkID, // exactly one chunk per title call
 		CacheCreationTokens: resp.Usage.CacheCreationTokens,
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
+		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
+		Recipient:           resp.Recipient,
 	})
 }
 

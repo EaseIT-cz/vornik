@@ -3,6 +3,7 @@ package hooks_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,55 @@ func codexHooksDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// GitHub #1356: the hints.sh User-Agent must name the installed bundle's
+// version. The hook carries a literal, so a static comparison against each
+// manifest fails when either manifest is bumped without the literal (or
+// vice versa). The User-Agent carries the base version before the "+"
+// build suffix ("0.48.3+codex.20261224" -> "0.48.3"), matching the
+// changelog key in the manifest description.
+func TestCodexHints_UserAgentMatchesManifests_1356(t *testing.T) {
+	here := codexHooksDir(t)
+	script, err := os.ReadFile(filepath.Join(here, "hints.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestVersion := func(t *testing.T, path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Version == "" {
+			t.Fatalf("%s has no version", path)
+		}
+		base, _, _ := strings.Cut(m.Version, "+")
+		return base
+	}
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		literal  string
+	}{
+		{"claude-code", filepath.Join(here, "..", "..", "claude-code-companion", ".claude-plugin", "plugin.json"),
+			`VORNIK_UA="vornik-companion/%s (claude-code)"`},
+		{"codex", filepath.Join(here, "..", "..", "codex-companion", ".codex-plugin", "plugin.json"),
+			`VORNIK_UA="vornik-companion/%s (codex)"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := fmt.Sprintf(tc.literal, manifestVersion(t, tc.manifest))
+			if !strings.Contains(string(script), want) {
+				t.Fatalf("hints.sh does not send %q (manifest version); the User-Agent has drifted from the bundle", want)
+			}
+		})
+	}
 }
 
 func TestCodexHintsHook_634(t *testing.T) {

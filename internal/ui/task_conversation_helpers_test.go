@@ -32,7 +32,6 @@ func TestParseCheckpointView_HappyPath(t *testing.T) {
 		assert.Equal(t, "review the swatch", got.TaskForHuman)
 		assert.Equal(t, "draft body", got.Draft)
 		assert.Equal(t, "2026-05-20", got.ExpectedBy)
-		assert.Equal(t, "blue", got.DefaultIfNoResponse)
 		assert.Len(t, got.Options, 2)
 		assert.Equal(t, "r", got.Options[0].ID)
 		assert.Equal(t, "Red", got.Options[0].Label)

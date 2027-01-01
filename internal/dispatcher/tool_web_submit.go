@@ -12,6 +12,7 @@ import (
 
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/untrusted"
 	"vornik.io/vornik/internal/web/urlguard"
 )
 
@@ -100,8 +101,8 @@ type SubmitReq struct {
 }
 
 // SubmitResult is the scraper's submit outcome. Status is the terminal status
-// for the row (submitted|failed|unknown). On divergence the scraper aborts the
-// send and returns Status=failed + DivergenceReason.
+// for the row: failed means nothing was sent, unknown that the form left without
+// a clear confirmation. DivergenceReason says why, for either.
 type SubmitResult struct {
 	Status           string `json:"status"`
 	Confirmation     string `json:"confirmation"`
@@ -109,18 +110,8 @@ type SubmitResult struct {
 	DivergenceReason string `json:"divergence_reason"`
 }
 
-// WebWriteApprovalHook is the seam Task 6/10 wires to move the owning task to
-// AWAITING_APPROVAL and route the approval capability back to the owning
-// agent_run_id + submission_id. At Task-5 scope the dispatcher tool has no
-// owning task_id/agent_run_id in its call context (the resume path is Task 10),
-// so preview persists the pending row and calls this hook if present; when nil,
-// it logs a clearly-marked TODO and returns the submission_id anyway (the row is
-// visible via the repo / inbox query). It is NOT faked here.
-type WebWriteApprovalHook func(ctx context.Context, action *persistence.WebWriteAction) error
-
 // WebWritePendingNotifier alerts operators that a pending web-write waits
-// in /inbox. Notify-only: it carries no way to decide. Separate from
-// WebWriteApprovalHook, whose job is parking the owning task.
+// in /inbox. Notify-only: it carries no way to decide.
 type WebWritePendingNotifier func(ctx context.Context, action *persistence.WebWriteAction)
 
 // webSubmitArgs is the LLM-facing arg shape. The schema description NEVER names
@@ -257,13 +248,13 @@ func (te *ToolExecutor) webSubmitPreview(ctx context.Context, activeProject, mod
 		Profile:   args.Profile,
 	})
 	if err != nil {
-		return ToolResult{Content: fmt.Sprintf("Web preview failed: %v", err)}
+		return ToolResult{Content: "Web preview failed:\n" + fromSite(err.Error()), Provenance: outputguard.ProvenanceThirdParty}
 	}
 	// No-evasion rule (LLD Non-Goals / Goals 6): any block_reason → refuse.
 	if strings.TrimSpace(res.BlockReason) != "" {
 		return ToolResult{Content: fmt.Sprintf(
-			"Cannot proceed: the page presented a gate (%s). Anti-bot / login / payment gates are never bypassed — hand this to a human.",
-			res.BlockReason)}
+			"Cannot proceed: the page presented a gate, or a field could not be placed. Anti-bot / login / payment gates are never bypassed — hand this to a human. Reason:\n%s",
+			fromSite(res.BlockReason)), Provenance: outputguard.ProvenanceThirdParty}
 	}
 
 	volatileJSON, err := marshalVolatile(res.Volatile)
@@ -273,10 +264,7 @@ func (te *ToolExecutor) webSubmitPreview(ctx context.Context, activeProject, mod
 
 	action := &persistence.WebWriteAction{
 		ProjectID: activeProject,
-		// TaskID / AgentRunID are the owning run's identity. The dispatcher tool
-		// call context does not carry them at Task-5 scope; the resume-capability
-		// routing that binds them is Task 10 (LLD Components.5). Left empty here;
-		// the approval hook seam below is where that wiring lands.
+		// TaskID and AgentRunID stay empty: a chat turn has no owning task.
 		TargetURL:        args.URL,
 		TargetHost:       host,
 		PayloadJSON:      nonNilJSON(res.Payload),
@@ -291,27 +279,6 @@ func (te *ToolExecutor) webSubmitPreview(ctx context.Context, activeProject, mod
 		return ToolResult{Content: fmt.Sprintf("Failed to persist the pending web-write action: %v", err)}
 	}
 
-	// Move the owning task to AWAITING_APPROVAL + route the approval capability.
-	// This is a SEAM: the existing dispatcher tool-call context carries no owning
-	// task_id/agent_run_id (the AWAITING_APPROVAL resume path is Task 10), so the
-	// transition is delegated to an injected hook. When unwired we log a
-	// clearly-marked TODO rather than fake the transition (per task instruction).
-	if te.webApprovalHook != nil {
-		if err := te.webApprovalHook(ctx, action); err != nil {
-			te.logger.Warn().Err(err).
-				Str("submission_id", action.SubmissionID).
-				Msg("dispatcher: web_submit approval hook failed — row persisted but task not parked")
-		}
-	} else {
-		// TODO(web-write Task 10): wire WithWebWriteApprovalHook to move the owning
-		// task to AWAITING_APPROVAL and route {submission_id, agent_run_id,
-		// approval_token} to the paused run. Until then the pending row is visible
-		// via the inbox/repo query but no task is auto-parked.
-		te.logger.Info().
-			Str("submission_id", action.SubmissionID).
-			Msg("dispatcher: web_submit preview stored a pending action but no approval hook is wired (TODO: Task 10 resume routing)")
-	}
-
 	if te.webPendingNotify != nil {
 		te.webPendingNotify(ctx, action)
 	}
@@ -321,7 +288,7 @@ func (te *ToolExecutor) webSubmitPreview(ctx context.Context, activeProject, mod
 	fmt.Fprintf(&b, "Target: %s (host %s)\n", args.URL, host)
 	fmt.Fprintf(&b, "Fields bound: %d; volatile (value-exempt): %d\n", len(args.Fields), len(res.Volatile))
 	if len(res.Volatile) > 0 {
-		fmt.Fprintf(&b, "Volatile fields (server-issued, not pinned): %s\n", strings.Join(res.Volatile, ", "))
+		fmt.Fprintf(&b, "Volatile fields (server-issued, not pinned):\n%s\n", fromSite(strings.Join(res.Volatile, ", ")))
 	}
 	if res.ScreenshotRef != "" {
 		fmt.Fprintf(&b, "Preview screenshot: %s\n", res.ScreenshotRef)
@@ -330,7 +297,7 @@ func (te *ToolExecutor) webSubmitPreview(ctx context.Context, activeProject, mod
 		b.WriteString("WARNING: web.writes=insecure — the per-project write allowlist was bypassed for this action.\n")
 	}
 	b.WriteString("Awaiting operator approval in /inbox. Once approved, call web_submit again with mode=submit, this submission_id, and the minted approval_token.")
-	return ToolResult{Content: b.String(), Provenance: outputguard.ProvenanceFirstParty}
+	return ToolResult{Content: b.String(), Provenance: outputguard.ProvenanceThirdParty}
 }
 
 // webSubmitSubmit handles mode=submit. Inputs are ONLY submission_id +
@@ -346,25 +313,6 @@ func (te *ToolExecutor) webSubmitSubmit(ctx context.Context, activeProject, mode
 	}
 	if strings.TrimSpace(args.SubmissionID) == "" {
 		return ToolResult{Content: "submission_id is required for a submit."}
-	}
-
-	// Resolve the approval token. Operator-chat-driven v1 (LLD Components.5):
-	// the operator-chat assistant calls submit WITHOUT holding the token — the
-	// raw token was minted + delivered daemon-side by the authenticated inbox
-	// approval into the single-use token store, keyed by submission_id. So when
-	// the arg is empty we Take it from the store. When the caller DID supply a
-	// token (future autonomous mode), that value is honoured as-is and the store
-	// is not consulted. Either path runs the SAME whole-row hash verification
-	// below — this only changes how the token is OBTAINED, never how it is
-	// verified.
-	token := strings.TrimSpace(args.ApprovalToken)
-	if token == "" && te.webWriteTokenStore != nil {
-		if stored, ok := te.webWriteTokenStore.Take(args.SubmissionID); ok {
-			token = stored
-		}
-	}
-	if token == "" {
-		return ToolResult{Content: "approval_token is required for a submit. Approve this submission in /inbox first — the operator-chat assistant then submits without holding the token."}
 	}
 
 	row, err := te.webWriteRepo.Get(ctx, args.SubmissionID)
@@ -393,6 +341,27 @@ func (te *ToolExecutor) webSubmitSubmit(ctx context.Context, activeProject, mode
 	if expired, why := webWriteTokenExpired(row); expired {
 		return ToolResult{Content: fmt.Sprintf("The approval for submission %q has expired (%s). Re-run preview to obtain a fresh approval.", args.SubmissionID, why)}
 	}
+	// Resolve the approval token, after every check that can refuse without it:
+	// Take is single-use, so a refused submit would lose the operator's approval
+	// (GitHub #1320). Operator-chat-driven v1 (LLD Components.5):
+	// the operator-chat assistant calls submit WITHOUT holding the token — the
+	// raw token was minted + delivered daemon-side by the authenticated inbox
+	// approval into the single-use token store, keyed by submission_id. So when
+	// the arg is empty we Take it from the store. When the caller DID supply a
+	// token (future autonomous mode), that value is honoured as-is and the store
+	// is not consulted. Either path runs the SAME whole-row hash verification
+	// below — this only changes how the token is OBTAINED, never how it is
+	// verified.
+	token := strings.TrimSpace(args.ApprovalToken)
+	fromStore := false
+	if token == "" && te.webWriteTokenStore != nil {
+		if stored, ok := te.webWriteTokenStore.Take(args.SubmissionID); ok {
+			token, fromStore = stored, true
+		}
+	}
+	if token == "" {
+		return ToolResult{Content: "approval_token is required for a submit. Approve this submission in /inbox first — the operator-chat assistant then submits without holding the token."}
+	}
 	if row.ApprovalTokenHash == "" || !tokenMatchesRow(token, row) {
 		return ToolResult{Content: "The approval_token is invalid for this submission (token mismatch or the approved content changed). Re-run preview and obtain a fresh approval."}
 	}
@@ -401,6 +370,9 @@ func (te *ToolExecutor) webSubmitSubmit(ctx context.Context, activeProject, mode
 	// submit happens only after this commits (C3 double-submit guard).
 	won, err := te.webWriteRepo.CASToSubmitting(ctx, args.SubmissionID)
 	if err != nil {
+		if fromStore {
+			te.webWriteTokenStore.Put(args.SubmissionID, token)
+		}
 		return ToolResult{Content: fmt.Sprintf("Failed to transition submission %q to submitting: %v", args.SubmissionID, err)}
 	}
 	if !won {
@@ -431,8 +403,8 @@ func (te *ToolExecutor) runAndFinalizeWebSubmit(ctx context.Context, activeProje
 
 	// Determine the terminal status. A transport error after the token was
 	// consumed means we cannot be sure the POST landed → unknown (held for
-	// operator adjudication via the recovery command). Otherwise take the
-	// scraper's status, defaulting an unrecognized value to failed (fail-closed).
+	// operator adjudication via the recovery command), and so does a status we do
+	// not know: failed is reported as "nothing was sent" (GitHub #1320).
 	var status string
 	if serr != nil {
 		status = "unknown"
@@ -441,8 +413,14 @@ func (te *ToolExecutor) runAndFinalizeWebSubmit(ctx context.Context, activeProje
 		case "submitted", "failed", "unknown":
 			status = sres.Status
 		default:
-			status = "failed"
+			status = "unknown"
 		}
+	}
+	if status == "unknown" {
+		te.logger.Warn().Err(serr).
+			Str("submission_id", row.SubmissionID).
+			Str("reason", sres.DivergenceReason).
+			Msg("dispatcher: web_submit outcome unknown; an operator must resolve it")
 	}
 	if ferr := te.webWriteRepo.Finalize(ctx, row.SubmissionID, status); ferr != nil {
 		te.logger.Warn().Err(ferr).
@@ -456,27 +434,34 @@ func (te *ToolExecutor) runAndFinalizeWebSubmit(ctx context.Context, activeProje
 	case "submitted":
 		fmt.Fprintf(&b, "Submission %q completed: submitted.\n", row.SubmissionID)
 		if sres.Confirmation != "" {
-			fmt.Fprintf(&b, "Confirmation: %s\n", sres.Confirmation)
+			fmt.Fprintf(&b, "What the site answered:\n%s\n", fromSite(sres.Confirmation))
 		}
 	case "failed":
 		fmt.Fprintf(&b, "Submission %q failed and nothing was sent.\n", row.SubmissionID)
 		if sres.DivergenceReason != "" {
-			fmt.Fprintf(&b, "Reason: %s\n", sres.DivergenceReason)
+			fmt.Fprintf(&b, "Reason:\n%s\n", fromSite(sres.DivergenceReason))
 		} else if serr != nil {
-			fmt.Fprintf(&b, "Reason: %v\n", serr)
+			fmt.Fprintf(&b, "Reason:\n%s\n", fromSite(serr.Error()))
 		}
 	case "unknown":
 		fmt.Fprintf(&b, "Submission %q is in an unknown state: the request may have been sent but the outcome is ambiguous.\n", row.SubmissionID)
 		if serr != nil {
-			fmt.Fprintf(&b, "Detail: %v\n", serr)
+			fmt.Fprintf(&b, "Detail:\n%s\n", fromSite(serr.Error()))
+		} else if sres.DivergenceReason != "" {
+			fmt.Fprintf(&b, "Reason:\n%s\n", fromSite(sres.DivergenceReason))
 		}
 		b.WriteString("It will NOT be re-submitted (the token is consumed). Ask the operator to verify the outcome and resolve it via `vornikctl web-write resolve`.")
 	}
 	if insecureBypass {
 		b.WriteString("\nNote: this write ran under web.writes=insecure (allowlist bypassed).")
 	}
-	return ToolResult{Content: b.String(), Provenance: outputguard.ProvenanceFirstParty}
+	return ToolResult{Content: b.String(), Provenance: outputguard.ProvenanceThirdParty}
 }
+
+// fromSite marks text that comes from the page or from the scraper, which may
+// repeat the page, as data and not instructions, as a fetched page is. The
+// result that holds it is third-party for the output guard (GitHub #1415).
+func fromSite(text string) string { return untrusted.WrapLabeled("web_submit", text) }
 
 // webWriteRowHash is the whole-row content hash the approval token is bound to:
 // target_url + target_host + payload + selector_bindings + volatile set. A NUL

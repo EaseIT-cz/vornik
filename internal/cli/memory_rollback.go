@@ -90,6 +90,7 @@ func runMemoryEpochs(cmd *cobra.Command, args []string) error {
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "EPOCH ID\tCREATED\tCLOSED\tACTIVE\tADM\tQUAR\tVERIF\tSUPERS")
+	defer noteCut(len(resp.Epochs), epochsLimit)
 	for _, e := range resp.Epochs {
 		closed := "open"
 		if e.ClosedAt != nil {
@@ -176,5 +177,5 @@ func trimTS(s string) string {
 		// Could be tabwriter formatting trick, return as-is.
 		return s
 	}
-	return t.Format("2006-01-02 15:04")
+	return t.Format("2006-01-02 15:04 MST")
 }

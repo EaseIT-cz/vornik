@@ -70,11 +70,8 @@ func (e *Executor) installationToken(ctx context.Context, project *registry.Proj
 
 // injectGitHubToken mints a short-lived installation token for the project (if
 // it wires `github` credentials) and sets GH_TOKEN + GITHUB_TOKEN into env so
-// the agent can authenticate gh / git push. Shared by BOTH the warm and
-// ephemeral step paths — keeping the injection in one place prevents the
-// warm/ephemeral drift that left ephemeral agents (the dev-swarm default)
-// without a token (incident 2026-06-13: github-classifier hit "gh: not logged
-// into any GitHub hosts"). No-op when the project has no github credentials;
+// the agent can authenticate gh / git push. Without it an agent hits "gh: not
+// logged into any GitHub hosts" (incident 2026-06-13, github-classifier). No-op when the project has no github credentials;
 // a mint failure is logged but never fails the step (outbound just degrades).
 //
 // SECURITY (audit HIGH-1, 2026-07-09): this token is push-capable and reaches

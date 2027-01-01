@@ -32,6 +32,7 @@ import (
 
 	"vornik.io/vornik/internal/extractor"
 	"vornik.io/vornik/internal/sandboxtool"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -209,7 +210,7 @@ func summarisePage(text string, pageNumber int) string {
 			continue
 		}
 		if len(trimmed) > 80 {
-			trimmed = trimmed[:80] + "…"
+			trimmed = textutil.TruncateBytes(trimmed, 80) + "…"
 		}
 		return trimmed
 	}

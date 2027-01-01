@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
@@ -68,7 +69,51 @@ ON CONFLICT(operator_id) DO UPDATE SET
 	if _, err := r.db.ExecContext(ctx, q, p.OperatorID, structured, p.Notes, now, now); err != nil {
 		return fmt.Errorf("operator_profile: upsert: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db) // an edit can be "forget this about me"
+}
+
+// SetKey implements persistence.OperatorProfileRepository.
+func (r *OperatorProfileRepository) SetKey(ctx context.Context, operatorID, key, value string) error {
+	if operatorID == "" || key == "" || strings.Contains(key, `"`) {
+		return fmt.Errorf("operator_profile: operator_id and a plain key required")
+	}
+	now := sqliteTime(time.Now())
+	path := `$."` + key + `"`
+	q := `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES (?, CAST(json_object(?, ?) AS BLOB), '', ?, ?)
+ON CONFLICT(operator_id) DO UPDATE SET
+    structured = CAST(json_set(CAST(operator_profile.structured AS TEXT), ?, ?) AS BLOB),
+    updated_at = excluded.updated_at
+WHERE json_type(CAST(operator_profile.structured AS TEXT)) = 'object'`
+	args := []any{operatorID, key, value, now, now, path, value}
+	switch {
+	case key == "notes":
+		q = `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES (?, CAST('{}' AS BLOB), ?, ?, ?)
+ON CONFLICT(operator_id) DO UPDATE SET notes = excluded.notes, updated_at = excluded.updated_at`
+		args = []any{operatorID, value, now, now}
+	case value == "":
+		q = `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES (?, CAST('{}' AS BLOB), '', ?, ?)
+ON CONFLICT(operator_id) DO UPDATE SET
+    structured = CAST(json_remove(CAST(operator_profile.structured AS TEXT), ?) AS BLOB),
+    updated_at = excluded.updated_at
+WHERE json_type(CAST(operator_profile.structured AS TEXT)) = 'object'`
+		args = []any{operatorID, now, now, path}
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("operator_profile: set key: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("operator_profile: set key: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("operator_profile: set key: the stored profile is not a JSON object")
+	}
+	return flushCommits(ctx, r.db) // an edit can be "forget this about me"
 }
 
 // Delete removes the profile for operatorID.
@@ -79,7 +124,7 @@ func (r *OperatorProfileRepository) Delete(ctx context.Context, operatorID strin
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM operator_profile WHERE operator_id = ?`, operatorID); err != nil {
 		return fmt.Errorf("operator_profile: delete: %w", err)
 	}
-	return nil
+	return flushCommits(ctx, r.db)
 }
 
 // List returns the most recently updated profiles, up to limit.

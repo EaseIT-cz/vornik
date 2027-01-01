@@ -121,3 +121,77 @@ func TestDaemonDrain_ConnectionRefusedIsExitOne(t *testing.T) {
 		t.Fatalf("undrain exit = %d (err %v), want 1", ExitCodeOf(err), err)
 	}
 }
+
+// GitHub #1340: --tasks uses the task drain's own endpoint. Exit 2 is a
+// daemon without it, so the deploy gate can wait as it did before.
+func taskDrainTestServer(t *testing.T, status int, body string) *drainSeen {
+	t.Helper()
+	seen := &drainSeen{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seen.method, seen.body = r.Method+" "+r.URL.Path, string(b)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	daemonDrainTasks, daemonUndrainTasks = true, true
+	t.Cleanup(func() { daemonDrainTasks, daemonUndrainTasks = false, false })
+	return seen
+}
+
+func TestDaemonTaskDrain_SetsAndClears(t *testing.T) {
+	seen := taskDrainTestServer(t, http.StatusOK, `{"tasks_held":true}`)
+	var out bytes.Buffer
+	daemonDrainCmd.SetOut(&out)
+	if err := runDaemonDrain(daemonDrainCmd, nil); err != nil {
+		t.Fatalf("drain --tasks: %v", err)
+	}
+	if seen.method != "POST /api/v1/daemon/drain/tasks" || !strings.Contains(seen.body, `"ttl_seconds":300`) {
+		t.Fatalf("request = %s %s", seen.method, seen.body)
+	}
+	if !strings.Contains(out.String(), "queued tasks: held") {
+		t.Fatalf("output = %q", out.String())
+	}
+	seen = taskDrainTestServer(t, http.StatusOK, `{"tasks_held":false}`)
+	daemonUndrainCmd.SetOut(&out)
+	if err := runDaemonUndrain(daemonUndrainCmd, nil); err != nil || seen.method != "DELETE /api/v1/daemon/drain/tasks" {
+		t.Fatalf("undrain --tasks: %v, request %s", err, seen.method)
+	}
+}
+
+func TestDaemonTaskDrain_ExitCodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   int
+	}{
+		"older daemon":       {http.StatusNotFound, `404 page not found`, 2},
+		"403":                {http.StatusForbidden, `{"error":{"code":"ADMIN_SCOPE_REQUIRED","message":"no"}}`, 1},
+		"500":                {http.StatusInternalServerError, `{"error":{"code":"X","message":"boom"}}`, 1},
+		"unparseable":        {http.StatusOK, `{`, 1},
+		"missing tasks_held": {http.StatusOK, `{}`, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			taskDrainTestServer(t, tc.status, tc.body)
+			if err := runDaemonDrain(daemonDrainCmd, nil); ExitCodeOf(err) != tc.want {
+				t.Fatalf("drain --tasks exit = %d (err %v), want %d", ExitCodeOf(err), err, tc.want)
+			}
+			if err := runDaemonUndrain(daemonUndrainCmd, nil); ExitCodeOf(err) != tc.want {
+				t.Fatalf("undrain --tasks exit = %d (err %v), want %d", ExitCodeOf(err), err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDaemonInflight_SaysTasksAreHeld(t *testing.T) {
+	inflightServer(t, http.StatusOK, `{"chat_proxy":0,"total":0,"draining":false,"tasks_held_until":"2026-12-25T10:05:00Z"}`)
+	var out bytes.Buffer
+	daemonInflightCmd.SetOut(&out)
+	if err := runDaemonInflight(daemonInflightCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "queued tasks held until 2026-12-25T10:05:00Z") {
+		t.Fatalf("output = %q", out.String())
+	}
+}

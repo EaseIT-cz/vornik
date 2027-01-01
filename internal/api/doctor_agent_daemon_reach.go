@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/registry"
 )
@@ -14,11 +15,15 @@ import (
 // agent, the circuit opens, and nothing points at server.address. A role
 // whose effective network is daemon-only reaches the daemon through the
 // mounted unix socket instead, so it does not need TCP.
+//
+// It also warns when runtime.default_network shares the host's network with
+// the agents (GitHub #1471), or is not set, which gives them the internet
+// (GitHub #1755): the same setting, the opposite mistake.
 func (h *DoctorHandlers) checkAgentDaemonReach() DoctorCheck {
 	var roleNetworks []string
 	if h.configDir != "" {
 		reg := registry.New()
-		if err := reg.Load(h.configDir); err != nil {
+		if _, err := reg.LoadUsable(h.configDir); err != nil {
 			return DoctorCheck{Name: "agent_daemon_reach", Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v", err)}
 		}
 		for _, s := range reg.ListSwarms() {
@@ -30,7 +35,21 @@ func (h *DoctorHandlers) checkAgentDaemonReach() DoctorCheck {
 			}
 		}
 	}
-	return agentDaemonReach(h.serverAddress, h.unixSocketPath, h.defaultNetwork, roleNetworks)
+	return withDefaultNetworkWarning(agentDaemonReach(h.serverAddress, h.unixSocketPath, h.defaultNetwork, roleNetworks), h.defaultNetwork)
+}
+
+// withDefaultNetworkWarning adds the warning about the default network, and
+// leaves an error an error.
+func withDefaultNetworkWarning(c DoctorCheck, defaultNetwork string) DoctorCheck {
+	warning := config.DefaultNetworkWarning(defaultNetwork)
+	if warning == "" {
+		return c
+	}
+	if c.Status == "OK" {
+		c.Status = "WARNING"
+	}
+	c.Message += ". Also: " + warning
+	return c
 }
 
 // agentDaemonReach decides the check from the listen address, the daemon's

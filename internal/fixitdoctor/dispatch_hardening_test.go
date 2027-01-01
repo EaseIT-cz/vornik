@@ -23,7 +23,7 @@ func TestDispatch_RecordFailureDoesNotFailApply(t *testing.T) {
 	svc.GatePipeline = &fakeGatePipeline{detail: "instinct.enabled -> true", diff: "- false\n+ true"}
 	store.updateErr = context.DeadlineExceeded // make recordAppliedAction fail
 
-	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "")
+	res, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440)
 	if err != nil {
 		t.Fatalf("Dispatch must not error when only the record write fails, got: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestDispatch_ConcurrentAppliesDoNotLostUpdate(t *testing.T) {
 	for i := 0; i < n; i++ {
 		go func() {
 			defer wg.Done()
-			if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, ""); err != nil {
+			if _, err := svc.Dispatch(context.Background(), sid, "op-1", 0, "", admin1440); err != nil {
 				t.Errorf("Dispatch: %v", err)
 			}
 		}()

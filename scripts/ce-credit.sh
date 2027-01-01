@@ -156,3 +156,14 @@ ce_close_prs() {
 	rm -rf "$tmp"
 	return 0
 }
+
+# ce_clone_public <url> <dir>: the public repository with every commit message
+# and only the current files. A clone of depth 1 showed the last sync's
+# CE-PR-Shipped records alone (GitHub #1285). Needs the caller's ce_git.
+ce_clone_public() { ce_git clone -q --single-branch --filter=blob:none "$1" "$2"; }
+
+# ce_shipped_prs <clone>: the PR numbers any earlier sync recorded as shipped.
+ce_shipped_prs() {
+	git -C "$1" log --format='%(trailers:key=CE-PR-Shipped,valueonly)' 2>/dev/null |
+		sed -n 's/.*#\([0-9][0-9]*\)$/\1/p' | sort -u
+}

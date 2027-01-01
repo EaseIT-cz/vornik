@@ -26,12 +26,13 @@ import (
 // agentAdminFixture boots a real container with the agent templates
 // deployed, a paired approver device and an agent admin key for "hermes".
 type agentAdminFixture struct {
-	t      *testing.T
-	c      *Container
-	svc    *agentAdminService
-	key    *persistence.APIKey
-	device *approverdevice.Device
-	cfgDir string
+	t           *testing.T
+	c           *Container
+	svc         *agentAdminService
+	key         *persistence.APIKey
+	device      *approverdevice.Device
+	cfgDir      string
+	deviceToken string // the phone's cookie
 }
 
 func copyDir(t *testing.T, src, dst string) {
@@ -114,7 +115,7 @@ func newAgentAdminFixtureWith(t *testing.T, adjust func(*config.Config)) *agentA
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &agentAdminFixture{t: t, c: c, svc: svc, device: red.Device, cfgDir: filepath.Dir(path),
+	return &agentAdminFixture{t: t, c: c, svc: svc, device: red.Device, deviceToken: red.DeviceToken, cfgDir: filepath.Dir(path),
 		key: &persistence.APIKey{ID: "akey_hermes", ClientKind: "hermes", AgentAdmin: true, AgentNamespace: "hermes"}}
 }
 

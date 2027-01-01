@@ -8,15 +8,18 @@
 # for the trivial tier, so it is left out. standard is left out too:
 # minimax-m2.7 was retired upstream on 2026-11-09 (HTTP 410, probe
 # 2026-11-22), and its suggested successor has not been measured here.
-description: "Ollama Cloud: GLM-5.2 for planning, Kimi K2.6 for code."
+# kimi-k2.7-code replaced kimi-k2.6 on 2026-12-24: Ollama Cloud retires
+# kimi-k2.6 on 2027-01-07 (GitHub #1253). It answered a live tool call that
+# day; the strategist's trading decisions on it have not been measured.
+description: "Ollama Cloud: GLM-5.2 for planning, Kimi K2.7 Code for code."
 endpoint_hosts:
   - "ollama.com"
   - "*.ollama.com"
 tiers:
-  complex:  {model: "glm-5.2", fallback: "kimi-k2.6"}
-  coding:   {model: "kimi-k2.6", fallback: "glm-5.2"}
+  complex:  {model: "glm-5.2", fallback: "kimi-k2.7-code"}
+  coding:   {model: "kimi-k2.7-code", fallback: "glm-5.2"}
   vision:   {model: "gemma4:31b"}
 roles:
   # GLM proposed sub-floor opens on the strategize step, which the scorecard
   # floor rejected, failing the tick (2026-07-25). Keep the strategist off GLM.
-  trading-swarm/strategist: {model: "kimi-k2.6"}
+  trading-swarm/strategist: {model: "kimi-k2.7-code"}

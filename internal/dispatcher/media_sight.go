@@ -158,7 +158,7 @@ func (r *ChannelReceiver) buildSightOutcomes(ctx context.Context, msg conversati
 			// declared type, and not the extension. A channel could declare
 			// image/jpeg on a PNG, and a data URI carrying the wrong type is
 			// a lie to the provider even when it happens to be tolerated.
-			mime, ok := detectInlineMIME(data)
+			mime, ok := DetectInlineMIME(data)
 			if !ok {
 				oc.reason = reasonUnsupportedMIME
 				break
@@ -187,10 +187,10 @@ func (r *ChannelReceiver) buildSightOutcomes(ctx context.Context, msg conversati
 	return out
 }
 
-// detectInlineMIME reports the allowlisted image type of a payload, based on
+// DetectInlineMIME reports the allowlisted image type of a payload, based on
 // its magic bytes. Returns false for anything not on the allowlist —
 // including a valid image type providers reject.
-func detectInlineMIME(data []byte) (string, bool) {
+func DetectInlineMIME(data []byte) (string, bool) {
 	sniffed := http.DetectContentType(data)
 	if i := strings.IndexByte(sniffed, ';'); i >= 0 {
 		sniffed = sniffed[:i]

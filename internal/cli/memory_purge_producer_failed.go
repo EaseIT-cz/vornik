@@ -2,15 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/memory"
-	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/persistence"
 )
 
 var (
@@ -35,7 +35,8 @@ Candidate selection joins chunks → artifacts → executions and filters on
 executions.status IN ('FAILED','CANCELLED'), so:
   - a task's failed-execution chunks ARE selected;
   - a task's successfully-retried (COMPLETED) execution's chunks are NOT;
-  - companion notes / uploaded docs (empty task_id) are never selected.
+  - companion notes / uploaded docs (empty task_id) are never selected;
+  - a chunk that a person's restriction covers (GDPR Art 18) is NOT selected.
 
 Deletion reuses the audited hard-evict path (per-chunk memory_eviction_audit
 tombstone). It is DESTRUCTIVE and IRREVERSIBLE — restore needs a DB restore.
@@ -65,7 +66,7 @@ func runMemoryPurgeProducerFailed(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("--project is required")
 	}
 
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -73,7 +74,7 @@ func runMemoryPurgeProducerFailed(_ *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -121,7 +122,10 @@ func runMemoryPurgeProducerFailed(_ *cobra.Command, _ []string) error {
 	// memory_eviction_audit). Searcher is nil — purge works on explicit IDs.
 	corrector := memory.NewCorrector(repo, nil)
 	reason := "producer-failed retro-clean (RAG-ingest producer-success gate §5)"
-	res, err := corrector.HardEvict(ctx, purgeProducerProject, chunkIDs, reason, currentOperatorIdentity())
+	res, err := corrector.HardEvict(ctx, purgeProducerProject, chunkIDs, reason, currentOperatorIdentity(), false)
+	if held := new(persistence.RestrictedMemoryError); errors.As(err, &held) {
+		return fmt.Errorf("purge: %w: a restriction began after the list was made; run the command again, it leaves these out", err)
+	}
 	if err != nil {
 		return fmt.Errorf("purge: %w", err)
 	}

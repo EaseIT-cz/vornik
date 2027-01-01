@@ -91,3 +91,5 @@ which project a tile applies to.
 - **Nothing is probed just by opening the page.** Loading the catalog or a
   form never dials out to a provider — only "Test connection," "Save," and
   "Re-check" do.
+- **Tests are limited to 10 a minute for each person or key,** so nobody can
+  use them to try a list of stolen passwords.

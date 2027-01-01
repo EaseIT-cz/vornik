@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
+	"vornik.io/vornik/internal/runtime"
 )
 
 // modelFallbackPlan builds a minimal single-agent workflow whose only role
@@ -156,4 +157,121 @@ func TestModelFallback_OperatorOverrideAppliedAtLaunch(t *testing.T) {
 	require.Len(t, models, 1, "single successful step → exactly one container launch")
 	assert.Equal(t, "operator-chosen", models[0],
 		"operator_model_override must be the model the container actually launches with, not the role primary")
+}
+
+// GitHub #1756: the chat proxy lets an agent use only the model its step was
+// started with (and its role's), and reads it from InFlightStep. While each
+// container starts, that record must name the model in its environment, also
+// under an operator's override and in the fallback run, or the proxy refuses
+// the agent's own model.
+func TestInFlightStep_NamesTheModelTheContainerGets_1756(t *testing.T) {
+	override, err := WithOperatorModelOverride(json.RawMessage(`{}`), map[string]string{"w": "operator-chosen"})
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		payload json.RawMessage
+		outputs []string
+		want    []string
+	}{
+		"the role's model, then its backup": {nil, []string{
+			`{"status":"FAILED","message":"Tool iteration limit reached"}`, `{"status":"COMPLETED","message":"ok"}`},
+			[]string{"primary-model", "backup-model"}},
+		"an operator's override": {override, []string{`{"status":"COMPLETED","message":"ok"}`}, []string{"operator-chosen"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewMockRuntime()
+			rt.outputJSONSequence = tc.outputs
+			er := NewMockExecRepo()
+			e := NewWithOptions(rt, er, NewMockArtifactRepo(), NewMockTaskRepo(), nil)
+			e.config.RetryDelay = 0
+			var recorded []string
+			rt.onStart = func(c *runtime.ContainerConfig) {
+				step, _ := e.InFlightStep("x-1756")
+				require.Equal(t, "w", step.Role)
+				require.Equal(t, c.EnvVars["VORNIK_LLM_MODEL"], step.Model)
+				recorded = append(recorded, step.Model)
+			}
+			exec := &persistence.Execution{ID: "x-1756", TaskID: "t", ProjectID: "p"}
+			require.NoError(t, er.Create(context.Background(), exec))
+			task := &persistence.Task{ID: "t", ProjectID: "p", Payload: tc.payload, CreatedAt: time.Now()}
+			_, _, _, err := e.executeWorkflowAttempt(context.Background(), task, exec, modelFallbackPlan("primary-model", "backup-model"), time.Minute)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, recorded)
+		})
+	}
+}
+
+// GitHub #1756, two branches at once: every branch of an `attempts` step is a
+// child task with an execution of its own, so neither replaces the other's
+// record. The children come from the real fan-out and run at the same time.
+func TestInFlightStep_BranchesDoNotShareARecord_1756(t *testing.T) {
+	e, rt, er, _, tr := setup()
+	e.config.RetryDelay = 0
+	parent := &persistence.Task{ID: "par", ProjectID: "p", Attempt: 1, Status: persistence.TaskStatusRunning}
+	tr.AddTask(parent)
+	pexec := &persistence.Execution{ID: "x-par", TaskID: "par", ProjectID: "p", Status: persistence.ExecutionStatusRunning}
+	require.NoError(t, er.Create(context.Background(), pexec))
+	var state executionState
+	_, _, paused, err := e.handleParallelStep(context.Background(), parent, pexec, "fan", registry.WorkflowStep{Type: "parallel", Join: "j",
+		Branches: []registry.WorkflowBranch{{ID: "a", Role: "w", Prompt: "p", Model: "model-a"}, {ID: "b", Role: "w", Prompt: "p", Model: "model-b"}}}, nil, &state)
+	require.NoError(t, err)
+	require.True(t, paused, "the parent waits; it runs no agent itself")
+	require.Zero(t, rt.StartCalls())
+	_, known := e.InFlightStep("x-par")
+	require.False(t, known)
+
+	children, err := tr.GetChildren(context.Background(), "par")
+	require.NoError(t, err)
+	require.Len(t, children, 2)
+	rt.outputJSON = `{"status":"COMPLETED","message":"ok"}`
+	rt.waitGate = make(chan struct{}) // both containers run until it closes
+	done := make(chan error, 2)
+	for _, c := range children {
+		x := &persistence.Execution{ID: "x-" + c.ID, TaskID: c.ID, ProjectID: "p"}
+		require.NoError(t, er.Create(context.Background(), x))
+		go func() {
+			_, _, _, err := e.executeWorkflowAttempt(context.Background(), c, x, modelFallbackPlan("primary-model", ""), time.Minute)
+			done <- err
+		}()
+	}
+	require.Eventually(t, func() bool { return rt.StartCalls() == 2 }, 10*time.Second, time.Millisecond)
+	got := map[string]bool{}
+	for _, c := range children {
+		step, ok := e.InFlightStep("x-" + c.ID)
+		require.True(t, ok)
+		require.Equal(t, taskModel(c.Payload), step.Model, "a branch is judged by its own model")
+		got[step.Model] = true
+	}
+	require.Equal(t, map[string]bool{"model-a": true, "model-b": true}, got)
+	close(rt.waitGate)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+}
+
+// GitHub #1756: what an agent may use while the daemon does not know its step.
+func TestTaskModels_1756(t *testing.T) {
+	e := NewWithOptions(nil, nil, nil, nil, &Config{AgentLLMEnv: map[string]string{"VORNIK_LLM_MODEL": "default"}})
+	swarm := &registry.Swarm{Roles: []registry.SwarmRole{{Name: "w", Model: "m", ModelFallback: "b"}, {Name: "plain"}}}
+	require.ElementsMatch(t, []string{"m", "m", "b", "default"}, e.TaskModels(nil, swarm))
+	require.ElementsMatch(t, []string{"branch", "m", "b", "branch"},
+		e.TaskModels(&persistence.Task{Payload: json.RawMessage(`{"context":{"task_model":"branch"}}`)}, swarm))
+}
+
+// GitHub #1756: the proxy's answer while the database cannot be read runs the
+// step again, on the same model, instead of failing the task.
+func TestModelCheckUnavailable_StepRunsAgain_1756(t *testing.T) {
+	rt := NewMockRuntime()
+	rt.outputJSONSequence = []string{
+		`{"status":"FAILED","message":"LLM call failed: gateway error 503: the daemon could not read the task's model; this is temporary, try again"}`,
+		`{"status":"COMPLETED","message":"ok"}`}
+	er := NewMockExecRepo()
+	e := NewWithOptions(rt, er, NewMockArtifactRepo(), NewMockTaskRepo(), nil)
+	exec := &persistence.Execution{ID: "x-again", TaskID: "t", ProjectID: "p"}
+	require.NoError(t, er.Create(context.Background(), exec))
+	plan := modelFallbackPlan("primary-model", "backup-model")
+	step := plan.workflow.Steps["step1"]
+	step.Retry = registry.WorkflowStepRetry{InitialDelay: "1ms"}
+	plan.workflow.Steps["step1"] = step
+	_, _, _, err := e.executeWorkflowAttempt(context.Background(), &persistence.Task{ID: "t", ProjectID: "p", CreatedAt: time.Now()}, exec, plan, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, []string{"primary-model", "primary-model"}, rt.LLMModelsLaunched())
 }

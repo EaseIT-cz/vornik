@@ -5,39 +5,52 @@
 <body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
     {{template "nav" .}}
 
-    <main id="main" tabindex="-1" class="flex-1 max-w-3xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
-        <div class="space-y-5">
-            <div>
-                <h1 class="text-lg font-semibold text-ink-50">Fix-It Doctor</h1>
-                <p class="text-sm text-ink-400 mt-1">
+    <main id="main" tabindex="-1" class="flex-1 shell-offset">
+        {{/* The Ask page's shell, bubbles and composer (web-chat-design.md §2.1, #1631). */}}
+        <div class="chat-shell">
+            <header class="border-b border-surface-600/60">
+                <h1 class="font-semibold text-ink-100">Fix-It Doctor</h1>
+                <p class="truncate text-xs text-ink-400">
                     Repairing <span class="font-mono text-ink-200">{{.Kind}}</span>
                     / <span class="font-mono text-ink-200">{{.RefID}}</span>
                 </p>
-            </div>
+            </header>
 
             {{if not .Configured}}
-            <div class="rounded-md border border-amber-700/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+            <div class="mt-4 rounded-md border border-amber-700/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
                 Fix-It Doctor is not configured on this deployment.
             </div>
+            {{else if .Closed}}
+            <div class="mt-4 rounded-md border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-ink-200">{{.Closed}}</div>
             {{else}}
 
-            <div id="fixit-transcript">
+            <div id="fixit-transcript" class="chat-thread">
                 {{template "fixItTranscript" .}}
             </div>
 
-            <form hx-post="/ui/fixit/{{.Kind}}/{{.RefID}}/message"
-                  hx-target="#fixit-transcript"
-                  hx-swap="innerHTML"
-                  class="space-y-2">
-                <input type="hidden" name="session_id" value="{{.SessionID}}">
-                <input type="hidden" name="project" value="{{.ProjectID}}">
-                <textarea name="message" rows="3" required
-                          placeholder="Describe what's wrong, or ask a follow-up question…"
-                          class="w-full rounded-md border border-control bg-ink-900 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-500"></textarea>
-                <div class="flex justify-end">
-                    <button type="submit" class="btn btn-primary btn-sm">Send</button>
+            {{/* Shown at once after Send, until the answer replaces the transcript (console.js). */}}
+            <template id="fixit-pending">
+                <div data-pending class="space-y-3">
+                    <div class="flex justify-end"><div class="chat-user" data-said></div></div>
+                    <div class="chat-assistant"><div class="chat-thinking" role="status"><span class="chat-thinking-dot" aria-hidden="true"></span> Thinking…</div></div>
                 </div>
-            </form>
+            </template>
+
+            <div class="chat-composer-wrap">
+                <form id="fixit-message" hx-post="/ui/fixit/{{.Kind}}/{{.RefID}}/message"
+                      hx-target="#fixit-transcript"
+                      hx-swap="innerHTML"
+                      hx-sync="this:drop">
+                    <div class="chat-composer border border-control">
+                        <label for="fixit-text" class="sr-only">Message</label>
+                        <textarea id="fixit-text" name="message" rows="1" required data-chat-input
+                                  placeholder="Ask, or say what is wrong…"
+                                  data-on-input="chat-grow" data-on-keydown="chat-keys"></textarea>
+                        <button type="submit" class="v-btn v-btn--primary chat-send" aria-label="Send"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg></button>
+                    </div>
+                    <p class="mt-1.5 text-center text-xs text-ink-500">The assistant can make mistakes. Check what matters.</p>
+                </form>
+            </div>
 
             {{end}}
         </div>
@@ -52,20 +65,24 @@
      both inline on the full page (GET) and as the standalone fragment
      the POST /message handler returns. */}}
 {{define "fixItTranscript"}}
-{{if .Notice}}
-<div class="rounded-md border border-amber-700/40 bg-amber-950/30 px-4 py-2 text-sm text-amber-800 mb-3 dark:text-amber-200">
-    {{.Notice}}
-</div>
-{{end}}
-
+{{/* The message form's, kept here so that an answer brings the chat's id: with
+     them in the form, every message after the first opened a new chat (#1440). */}}
+<input type="hidden" name="session_id" value="{{.SessionID}}" form="fixit-message">
+<input type="hidden" name="project" value="{{.ProjectID}}" form="fixit-message">
 {{if .Turns}}
-<div class="space-y-3 mb-4">
+<div class="space-y-4 mb-4">
     {{range .Turns}}
-    <div class="rounded-md border border-ink-800 px-4 py-3 {{if eq .Role "user"}}bg-ink-900{{else}}bg-ink-850{{end}}">
-        <div class="text-xs uppercase tracking-wider text-ink-500 mb-1">
-            {{if eq .Role "user"}}You{{else}}Fix-It Doctor{{end}}
-        </div>
-        <div class="text-sm text-ink-100 whitespace-pre-wrap">{{.Content}}</div>
+    {{if eq .Role "user"}}<div class="flex justify-end"><div class="chat-user">{{.Content}}</div></div>
+    {{else}}<div class="chat-assistant">
+        <div class="chat-md{{if .Plain}} whitespace-pre-wrap{{end}}">{{if .Plain}}{{.Content}}{{else}}{{renderChatMarkdown .Content}}{{end}}</div>
+
+        {{if .ProposalHref}}
+        <a href="{{.ProposalHref}}" class="mt-1 inline-block text-sm text-brand-300 hover:underline">Open the proposal in Control plane</a>
+        {{end}}
+
+        {{if .ProposesNothing}}
+        <div class="mt-2 text-xs text-ink-400">No change is proposed in this answer.</div>
+        {{end}}
 
         {{if .Resolved}}
         <div class="mt-2 text-xs text-emerald-700 dark:text-emerald-300">The assistant believes this is now resolved.</div>
@@ -74,11 +91,16 @@
         {{if .Actions}}
         <div class="mt-3 space-y-2">
             {{range .Actions}}
-            <div class="rounded border border-ink-700 px-3 py-2 text-xs {{if and (not .Executable) (not .Applyable)}}opacity-70{{end}}">
+            <div class="rounded border border-ink-700 px-3 py-2 text-xs {{if and (not .Executable) (not .Applyable) (not .Refusal)}}opacity-70{{end}}">
                 <div class="flex items-center justify-between gap-2">
                     <span class="font-medium text-ink-100">{{.Label}}</span>
                     <span class="pill pill-nodot pill-neutral">{{.Kind}}</span>
                 </div>
+                {{if and .Params (not .Executable)}}
+                <dl class="mt-1 text-ink-300 break-words">
+                    {{range $name, $value := .Params}}<div><dt class="inline text-ink-500">{{$name}}:</dt> <dd class="inline">{{$value}}</dd></div>{{end}}
+                </dl>
+                {{end}}
                 {{if .Executable}}
                 <a href="{{.LinkURL}}" class="mt-1 inline-block text-brand-300 hover:underline">Open →</a>
                 {{else if .Applyable}}
@@ -91,7 +113,7 @@
                         <input type="password" name="secret_value" required
                                placeholder="Secret value"
                                class="flex-1 rounded border border-control bg-ink-900 px-2 py-1 text-xs text-ink-100 placeholder:text-ink-500">
-                        <button type="submit" class="btn btn-primary btn-xs">Set secret</button>
+                        <button type="submit" class="v-btn v-btn--primary">Set secret</button>
                     </form>
                     {{else}}
                     <form hx-post="/ui/fixit/{{$.Kind}}/{{$.RefID}}/actions/{{.ActionIndex}}/apply"
@@ -99,9 +121,13 @@
                           class="mt-2">
                         <input type="hidden" name="session_id" value="{{$.SessionID}}">
                         <input type="hidden" name="project" value="{{$.ProjectID}}">
-                        <button type="submit" class="btn btn-primary btn-xs">Apply</button>
+                        {{if .FilesDraft}}<p class="mb-2 text-ink-300">Nothing changes until you approve and apply it in Control plane.</p>
+                        <button type="submit" class="v-btn v-btn--primary">Review in Control plane</button>
+                        {{else}}<button type="submit" class="v-btn v-btn--primary">Apply</button>{{end}}
                     </form>
                     {{end}}
+                {{else if .Refusal}}
+                <div class="mt-1 text-ink-300">{{.Refusal}}</div>
                 {{else}}
                 <div class="mt-1 text-ink-500">No longer applicable — this proposal has been superseded.</div>
                 {{end}}
@@ -110,7 +136,13 @@
         </div>
         {{end}}
     </div>
-    {{end}}
+    {{end}}{{end}}
+</div>
+{{end}}
+
+{{if .Notice}}
+<div class="rounded-md border border-amber-700/40 bg-amber-950/30 px-4 py-2 text-sm text-amber-800 mb-3 dark:text-amber-200" role="status"{{if .Unsent}} data-unsent{{end}}>
+    {{.Notice}}
 </div>
 {{end}}
 
@@ -123,13 +155,13 @@
         <input type="hidden" name="project" value="{{.ProjectID}}">
         <input type="hidden" name="proposal_id" value="{{.RollbackID}}">
         <span>A config change is applied. You can roll it back.</span>
-        <button type="submit" class="btn btn-secondary btn-xs">Rollback</button>
+        <button type="submit" class="v-btn v-btn--secondary">Rollback</button>
     </form>
 </div>
 {{end}}
 
 {{if .StatusPoll}}
-<div class="rounded-md border {{if .StatusPoll.Healthy}}border-emerald-700/40 bg-emerald-950/30 text-emerald-200{{else}}border-ink-700 bg-ink-900 text-ink-200{{end}} px-4 py-2 text-sm mb-3">
+<div class="rounded-md border {{if .StatusPoll.Healthy}}border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200{{else}}border-ink-700 bg-ink-900 text-ink-200{{end}} px-4 py-2 text-sm mb-3">
     <div class="font-medium">Current status</div>
     <div>{{.StatusPoll.Summary}}</div>
     <div class="text-xs text-ink-400 mt-1">This session stays open — close it yourself once you're satisfied.</div>

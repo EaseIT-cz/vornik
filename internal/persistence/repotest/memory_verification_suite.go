@@ -162,12 +162,13 @@ func mvCaseUnattributedRootsAreDelegated(t *testing.T, h MemoryVerificationHarne
 	webhook := mvKeyedTask(t, h, project, persistence.TaskCreationSourceUser, "", "system:webhook:github")
 	bareAutonomy := mvKeyedTask(t, h, project, persistence.TaskCreationSourceAutonomous, "")
 	spoofedAutonomy := mvKeyedTask(t, h, project, persistence.TaskCreationSourceUser, "", "system:autonomy")
+	mission := mvKeyedTask(t, h, project, persistence.TaskCreationSourceAutonomous, "", "system:mission")
 	session := mvKeyedTask(t, h, project, persistence.TaskCreationSourceUser, "", "user:operator")
 	plain := mvKeyedTask(t, h, project, persistence.TaskCreationSourceUser, plainKey, "api_key:"+plainKey)
 	autonomy := mvKeyedTask(t, h, project, persistence.TaskCreationSourceAutonomous, "", "system:autonomy")
 	sessionChild := mvTask(t, h, project, persistence.TaskCreationSourceDelegation, session)
 	unattributedChild := mvTask(t, h, project, persistence.TaskCreationSourceDelegation, unattributed)
-	ids := []string{unattributed, staticKey, webhook, bareAutonomy, spoofedAutonomy, session, plain, autonomy, sessionChild, unattributedChild}
+	ids := []string{unattributed, staticKey, webhook, bareAutonomy, spoofedAutonomy, mission, session, plain, autonomy, sessionChild, unattributedChild}
 	got, err := h.Repo.CompanionDelegatedTasks(ctx, ids)
 	if err != nil {
 		t.Fatalf("CompanionDelegatedTasks: %v", err)
@@ -175,6 +176,7 @@ func mvCaseUnattributedRootsAreDelegated(t *testing.T, h MemoryVerificationHarne
 	for id, want := range map[string]bool{
 		unattributed: true, staticKey: true, webhook: true, bareAutonomy: true,
 		spoofedAutonomy:   true, // the autonomy principal counts only on an AUTONOMOUS task
+		mission:           true, // GitHub #1230: its model wrote the goal, after it read outcomes and files
 		unattributedChild: true,
 		session:           false, plain: false, autonomy: false, sessionChild: false,
 	} {

@@ -3,6 +3,9 @@ swarmId: {{q .ID}}
 displayName: {{q .DisplayName}}
 description: {{q .Description}}
 leadRole: {{q .LeadRole}}
+{{- range .Kept}}
+{{.}}
+{{- end}}
 roles:
 {{- range .Roles}}
     - name: {{q .Name}}
@@ -15,8 +18,14 @@ roles:
 {{- if .MaxTokens}}
       maxTokens: {{.MaxTokens}}
 {{- end}}
+{{- range index $.RoleOwnKept .Name}}
+      {{.}}
+{{- end}}
       runtime:
         image: {{q $.AgentImage}}
+{{- range index $.RuntimeKept .Name}}
+        {{.}}
+{{- end}}
 {{- if .MaxToolIterations}}
         envVars:
           VORNIK_MAX_TOOL_ITERATIONS: "{{.MaxToolIterations}}"
@@ -25,6 +34,9 @@ roles:
         allowedTools:
 {{- range .Tools}}
           - {{q .}}
+{{- end}}
+{{- range index $.RoleKept .Name}}
+        {{.}}
 {{- end}}
 {{- end}}
 ---

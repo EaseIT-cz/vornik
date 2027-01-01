@@ -211,7 +211,7 @@ func (h *DoctorHandlers) checkModelCircuits() DoctorCheck {
 		case "open":
 			worst = "ERROR"
 			degraded = append(degraded, fmt.Sprintf("[ERROR] %s/%s OPEN since %s — router shedding to fallback",
-				s.Route, s.Model, s.OpenSince.Format(time.RFC3339))+tripReasonSuffix(s.TripReason))
+				s.Route, s.Model, s.OpenSince.Format(time.RFC3339))+nextTrySuffix(s.RetryAt)+tripReasonSuffix(s.TripReason))
 		case "half_open":
 			if worst != "ERROR" {
 				worst = "WARNING"
@@ -259,7 +259,7 @@ func (h *DoctorHandlers) checkAgentModelCircuits() DoctorCheck {
 		case "open":
 			worst = "ERROR"
 			degraded = append(degraded, fmt.Sprintf("[ERROR] agent/%s OPEN since %s — agent steps failing over to role modelFallback",
-				s.Model, s.OpenSince.Format(time.RFC3339))+tripReasonSuffix(s.TripReason))
+				s.Model, s.OpenSince.Format(time.RFC3339))+nextTrySuffix(s.RetryAt)+tripReasonSuffix(s.TripReason))
 		case "half_open":
 			if worst != "ERROR" {
 				worst = "WARNING"
@@ -307,7 +307,7 @@ func (h *DoctorHandlers) checkModelHealth(ctx context.Context) DoctorCheck {
 	}
 
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v", err)}
 	}
 
@@ -647,6 +647,15 @@ func (h *DoctorHandlers) queryModelHealthStats(ctx context.Context) ([]modelHeal
 		out = append(out, *st)
 	}
 	return out, nil
+}
+
+// nextTrySuffix says when an open circuit next lets a call through: after a
+// usage limit that is minutes to an hour, not 30 s (GitHub #1252).
+func nextTrySuffix(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return ", next try at " + at.Format(time.RFC3339)
 }
 
 // tripReasonSuffix names why an OPEN circuit opened and what to check

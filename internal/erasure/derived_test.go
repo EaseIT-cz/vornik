@@ -14,7 +14,7 @@ import (
 // project_memory_quarantine's is ON DELETE SET NULL — so it keeps the chunk's
 // full CONTENT with the pointer nulled. All of it survived an erasure we
 // reported as complete, and entities/edges are on the retrieval path
-// (query_expander seeds from entities, graph/searcher searches entities, edges
+// (graph/searcher searches entities, edges
 // and mentions).
 //
 // Measured read-only on production 2026-08-21: 3,795 entities with no surviving

@@ -105,22 +105,17 @@ func (s *Server) operatorJournalResolve(w http.ResponseWriter, r *http.Request, 
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "body must be JSON: {\"mode\":\"keep|restore\",\"actor\":\"...\"}")
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
-	actor := strings.TrimSpace(body.Actor)
-	if len(actor) > journalActorMax || strings.IndexFunc(actor, unicode.IsControl) >= 0 {
+	principal := adminRecordName(r.Context())
+	named := strings.TrimSpace(body.Actor) // for the audit row only (#1442)
+	if len(named) > journalActorMax || strings.IndexFunc(named, unicode.IsControl) >= 0 {
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "actor must be at most 120 characters with no control characters")
 		return
 	}
-	if actor == "" {
-		actor = principal
-	}
+	actor := s.decider(r)
 	res, err := jr.ResolveJournal(r.Context(), id, body.Mode, actor)
 	// Every call that reached the engine is audited, a refused one included
 	// (a bad mode too: impl review 20261008-461e finding 2).
-	auditErr := s.auditJournalResolve(r, principal, id, body.Mode, actor, res, err)
+	auditErr := s.auditJournalResolve(r, principal, id, body.Mode, actor, named, res, err)
 	// Every refusal is a 409 with a remedy, never a 500 (design §12.5.3,
 	// GitHub #301). The engine's ResolveRefusal is checked first, so a
 	// sentinel it wraps is never misread by a later case.
@@ -170,11 +165,14 @@ func (s *Server) operatorJournalResolve(w http.ResponseWriter, r *http.Request, 
 // auditJournalResolve writes one admin_audit row for a resolve that reached
 // the engine, refused or not. A failure is logged and returned for the
 // response; it never undoes the resolution (as the leader-lock release).
-func (s *Server) auditJournalResolve(r *http.Request, principal, id, mode, actor string, res *controlplane.ResolveResult, rerr error) error {
+func (s *Server) auditJournalResolve(r *http.Request, principal, id, mode, actor, named string, res *controlplane.ResolveResult, rerr error) error {
 	if s.adminAuditRepo == nil {
 		return errors.New("no admin audit log is wired")
 	}
 	after := map[string]any{"mode": mode, "actor": actor}
+	if named != "" {
+		after["client_actor"] = named
+	}
 	if res != nil {
 		after["state"], after["proposal_status"], after["changed"] = res.State, res.ProposalStatus, res.Changed
 		after["affected_projects"], after["left_in_place"] = res.AffectedProjects, res.LeftInPlace

@@ -113,7 +113,7 @@ func TestListAPIs_NotConfigured_ClientLacksProviderLister(t *testing.T) {
 
 func TestListAPIs_RequiresActiveProject(t *testing.T) {
 	te := &ToolExecutor{apiClient: &fakeListerClient{providers: stdProviders()}}
-	res := te.listAPIs(context.Background(), `{}`, "", nil)
+	res := te.listAPIs(context.Background(), `{}`, "", []string{"*"})
 	if !strings.Contains(strings.ToLower(res.Content), "project") {
 		t.Errorf("empty activeProject should error, got %q", res.Content)
 	}

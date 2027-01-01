@@ -123,7 +123,7 @@ func warningLines(s *safetySummary, kinds map[string]*kindAcc, order []string) [
 			s.NewestWarning = &newest
 		}
 		out = append(out, safetySummaryLine{
-			Text:          fmt.Sprintf("%s: %s, newest %s%s", kind, plural(k.n, "event", "events"), newest.RecordedAt.Format("Jan 2 15:04 UTC"), detailSuffix(newest.Detail)),
+			Text:          fmt.Sprintf("%s: %s, newest %s%s", kind, plural(k.n, "event", "events"), newest.RecordedAt.UTC().Format("Jan 2 15:04 UTC"), detailSuffix(newest.Detail)),
 			SeverityClass: newest.SeverityClass, Alert: true,
 		})
 	}

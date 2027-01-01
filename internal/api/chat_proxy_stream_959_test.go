@@ -118,7 +118,7 @@ func postStream(ctx context.Context, t *testing.T, s *Server, body string) *http
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
-	s.ChatCompletions(rr, req)
+	s.ChatCompletions(rr, asModelCaller(req))
 	return rr
 }
 
@@ -463,7 +463,7 @@ func TestChatStream959_CrossProjectStreamsAreRefusedWithNoFrame(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(streamBody)).WithContext(scoped)
 			req.Header.Set(header[0], header[1])
 			rr := httptest.NewRecorder()
-			s.ChatCompletions(rr, req)
+			s.ChatCompletions(rr, asModelCaller(req))
 			if rr.Code != http.StatusForbidden || strings.Contains(rr.Body.String(), "data: ") {
 				t.Errorf("status %d, body %q: want a 403 and no frame", rr.Code, rr.Body.String())
 			}
@@ -482,7 +482,7 @@ func TestChatStream959_TheLiveViewSeesTheCallStartAndFinish(t *testing.T) {
 	s.liveSub = sub
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(streamBody))
 	req.Header.Set("X-Vornik-Execution-ID", "exec_1")
-	s.ChatCompletions(httptest.NewRecorder(), req)
+	s.ChatCompletions(httptest.NewRecorder(), asModelCaller(req))
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && len(sub.snapshot()) < 2 {
 		time.Sleep(10 * time.Millisecond)

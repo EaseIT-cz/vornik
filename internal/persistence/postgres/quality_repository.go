@@ -25,9 +25,15 @@ func NewQualityRepository(db DBTX) *QualityRepository {
 // perStepUsage pre-aggregates task_llm_usage to one prompt-token sum per
 // (execution_id, step_id) — task_llm_usage has multiple rows per step (verified:
 // 4200+ such keys), so this collapse keeps the LEFT JOIN 1:1 on the usage side.
+//
+// It reads the usage of step_canon's executions only: without that, every
+// refresh sorted the whole ledger on disk for a 7-day window (2026-12-26:
+// 779,404 rows and 38 MB of temporary files a call, 620 ms; 22 ms with it).
 const perStepUsage = `
 	SELECT execution_id, step_id, SUM(prompt_tokens) AS pt
-	FROM task_llm_usage GROUP BY execution_id, step_id`
+	FROM task_llm_usage
+	WHERE execution_id IN (SELECT execution_id FROM step_canon)
+	GROUP BY execution_id, step_id`
 
 // A step can also have >1 execution_step_outcomes row (retries + the original's
 // 'superseded' marker; verified ~3% of step keys). Left un-deduped, COUNT and

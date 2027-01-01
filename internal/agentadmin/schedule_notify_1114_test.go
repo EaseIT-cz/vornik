@@ -37,7 +37,7 @@ func TestDefineWorkflow1114_ScheduleNotifyRendersAndGrants(t *testing.T) {
 	if !strings.Contains(proj, "hermes/HA_PUSH") {
 		t.Fatalf("the push credential is not granted to the project:\n%s", proj)
 	}
-	for _, want := range []string{"tell https://ha.example.org/api/webhook/abc when each run ends or needs you", "no bearer while HA_PUSH is unset"} {
+	for _, want := range []string{"tell https://ha.example.org/api/webhook/abc when each run ends or needs you", "with your stored credential HA_PUSH as the bearer: its value is sent to ha.example.org each time", "no bearer while HA_PUSH is unset"} {
 		if !strings.Contains(c.Sentence, want) {
 			t.Errorf("sentence lacks %q: %s", want, c.Sentence)
 		}

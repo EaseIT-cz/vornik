@@ -19,6 +19,8 @@ func (f *fakeReplaySafetyClassifier) IsReplaySafe(toolName string) bool {
 	return f.safeTools[toolName]
 }
 
+func (f *fakeReplaySafetyClassifier) SetTools([]string) {}
+
 // fakeInstinctBudgetResolver satisfies contracts.InstinctBudgetResolver.
 type fakeInstinctBudgetResolver struct {
 	result contracts.LearnedTierResult

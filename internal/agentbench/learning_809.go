@@ -72,6 +72,8 @@ type ServingLimits struct {
 	ContextSize int    `json:"contextSize,omitempty"`
 	MaxTokens   int    `json:"maxTokens,omitempty"`
 	Reasoning   string `json:"reasoning,omitempty"`
+	// ReasoningBudgetTokens is the model's thinking cap (GitHub #1259).
+	ReasoningBudgetTokens int `json:"reasoningBudgetTokens,omitempty"`
 	// HasEntry is false when the config has no model_limits entry for the
 	// model, so a missing entry does not read as chosen defaults.
 	HasEntry bool `json:"hasEntry,omitempty"`
@@ -163,6 +165,7 @@ func agentModelLimits(serving map[string]any) *ServingLimits {
 	out.ContextSize = intOf(entry["context_size"])
 	out.MaxTokens = intOf(entry["max_tokens"])
 	out.Reasoning, _ = entry["reasoning"].(string)
+	out.ReasoningBudgetTokens = intOf(entry["reasoning_budget_tokens"])
 	return out
 }
 

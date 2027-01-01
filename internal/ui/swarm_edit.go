@@ -43,6 +43,7 @@ import (
 
 // SwarmEditData backs the swarm editor template.
 type SwarmEditData struct {
+	BaseVersion string // the file's version this page shows (form_version_1542.go)
 	// ReadOnly renders the page for managed hosting's instance owner, who
 	// may read the definition and change nothing (GitHub #764).
 	ReadOnly bool
@@ -124,7 +125,7 @@ func (s *Server) SwarmSave(w http.ResponseWriter, r *http.Request, swarmID strin
 	// GitHub #881: check each model this save changes before the lock, so no
 	// model call runs under it.
 	// Parsing here consumes the body, so a bad form is reported here.
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data := s.swarmEditData(swarmID)
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
@@ -156,9 +157,15 @@ func (s *Server) SwarmSave(w http.ResponseWriter, r *http.Request, swarmID strin
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
+	if err := parseFormLF(r); err != nil {
 		data.Error = "Failed to parse form: " + err.Error()
 		w.WriteHeader(http.StatusBadRequest)
+		s.render(w, "swarm_edit.html", data)
+		return
+	}
+	if staleForm(r, data.SwarmPath) {
+		data.Error = staleFormMessage
+		w.WriteHeader(http.StatusConflict)
 		s.render(w, "swarm_edit.html", data)
 		return
 	}
@@ -276,6 +283,7 @@ func (s *Server) SwarmSave(w http.ResponseWriter, r *http.Request, swarmID strin
 		return
 	}
 	data.BackupPath = backupPath
+	data.BaseVersion = fileVersion(data.SwarmPath)
 
 	res := s.applyConfigEdit("swarm config")
 	if res.Level == "error" {
@@ -298,7 +306,7 @@ func (s *Server) SwarmSave(w http.ResponseWriter, r *http.Request, swarmID strin
 	// reflects any normalisation the loader applied.
 	if s.projectReg != nil {
 		if sw := s.projectReg.GetSwarm(swarmID); sw != nil {
-			populateSwarmEditData(&data, sw)
+			populateSwarmEditData(&data, swarmOnDisk(data.SwarmPath, sw))
 		}
 	}
 	s.render(w, "swarm_edit.html", data)
@@ -341,11 +349,12 @@ func (s *Server) swarmEditData(swarmID string) SwarmEditData {
 		return data
 	}
 	data.SwarmPath = swarmPath
+	data.BaseVersion = fileVersion(swarmPath)
 	if _, err := os.Stat(data.SwarmPath); err != nil {
 		data.Error = "Swarm file not found: " + err.Error()
 		return data
 	}
-	populateSwarmEditData(&data, sw)
+	populateSwarmEditData(&data, swarmOnDisk(data.SwarmPath, sw))
 	return data
 }
 

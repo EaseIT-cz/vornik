@@ -79,6 +79,7 @@ func TestReleaseRecoveredTask_ClearsLeaseOnTerminalCompleted(t *testing.T) {
 	exec.activeExecutions["task_terminal_stale_lease"] = &executionHandle{
 		taskID:    "task_terminal_stale_lease",
 		recovered: true,
+		leaseID:   staleLeaseID,
 	}
 	exec.cleanupExecution("task_terminal_stale_lease")
 
@@ -110,6 +111,7 @@ func TestReleaseRecoveredTask_ClearsLeaseOnTerminalFailed(t *testing.T) {
 	exec.activeExecutions["task_terminal_failed_stale"] = &executionHandle{
 		taskID:    "task_terminal_failed_stale",
 		recovered: true,
+		leaseID:   staleLeaseID,
 	}
 	exec.cleanupExecution("task_terminal_failed_stale")
 

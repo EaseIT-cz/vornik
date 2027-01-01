@@ -8,10 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/incident"
 	"vornik.io/vornik/internal/persistence/subjectstore"
-	"vornik.io/vornik/internal/storage"
 )
 
 var (
@@ -149,11 +147,11 @@ func init() {
 // openIncidentRepo opens the breach ledger on the configured driver, Postgres
 // or SQLite (GitHub #475; GDPR design §4.21).
 func openIncidentRepo(ctx context.Context) (*subjectstore.IncidentRepository, func(), error) {
-	cfg, _, err := config.Load()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	backend, err := storage.Open(ctx, cfg.Database)
+	backend, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}

@@ -121,6 +121,9 @@ func (s *Server) UpdateAPIKeyBudgetCap(w http.ResponseWriter, r *http.Request, k
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "api key not found in this project")
 		return
 	}
+	if !s.requireKeyManager(w, r, key) {
+		return
+	}
 	if err := SetCompanionKeyBudgetCap(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, capUSD, callerForAudit(r), "api", r); err != nil {
 		if errors.Is(err, ErrKeyRevoked) {
 			respondError(w, http.StatusConflict, "ALREADY_REVOKED", "cannot change the cap of a revoked key")
@@ -138,5 +141,9 @@ func (s *Server) UpdateAPIKeyBudgetCap(w http.ResponseWriter, r *http.Request, k
 		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to update the budget cap")
 		return
 	}
-	respondJSON(w, http.StatusOK, keyBudgetView{ID: key.ID, BudgetCapUSD: key.BudgetCapUSD, BudgetSpentUSD: s.keySpendView(r.Context(), key)})
+	view := keyBudgetView{ID: key.ID, BudgetCapUSD: key.BudgetCapUSD}
+	if s.credentialUse(r).Sees(key.ID) { // #1407
+		view.BudgetSpentUSD = s.keySpendView(r.Context(), key)
+	}
+	respondJSON(w, http.StatusOK, view)
 }

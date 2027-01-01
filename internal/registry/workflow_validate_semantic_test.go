@@ -134,7 +134,6 @@ func TestValidate_CallProjectStep_RequiredFields(t *testing.T) {
 	missing := map[string]func(WorkflowStep) WorkflowStep{
 		"target_project":  func(s WorkflowStep) WorkflowStep { s.TargetProject = ""; return s },
 		"target_workflow": func(s WorkflowStep) WorkflowStep { s.TargetWorkflow = ""; return s },
-		"expect.schema":   func(s WorkflowStep) WorkflowStep { s.Expect.Schema = ""; return s },
 	}
 	for field, mutate := range missing {
 		t.Run("missing_"+field, func(t *testing.T) {
@@ -147,6 +146,51 @@ func TestValidate_CallProjectStep_RequiredFields(t *testing.T) {
 			verr, ok := err.(WorkflowValidationError)
 			if !ok || !strings.Contains(verr.Field, field) {
 				t.Errorf("error field should reference %q, got: %v", field, err)
+			}
+		})
+	}
+}
+
+// GitHub #1312: a call without a schema loads, and files are plain names that
+// only a call_project step sends.
+func TestValidate_CallProjectStep_FilesAndNoSchema_1312(t *testing.T) {
+	call := WorkflowStep{Type: "call_project", TargetProject: "p", TargetWorkflow: "w", OnSuccess: "done"}
+	eleven := make([]string, 11)
+	for i := range eleven {
+		eleven[i] = string(rune('a'+i)) + ".md"
+	}
+	for name, tc := range map[string]struct {
+		files []string
+		kind  string
+		want  string // "" = it loads
+	}{
+		"no schema, no files": {nil, "call_project", ""},
+		"files":               {[]string{"change.diff", "brief.md"}, "call_project", ""},
+		"ten":                 {eleven[:10], "call_project", ""},
+		"eleven":              {eleven, "call_project", "at most 10"},
+		"a path":              {[]string{"../x"}, "call_project", "plain name"},
+		"a folder":            {[]string{"sub/x.md"}, "call_project", "plain name"},
+		"empty":               {[]string{""}, "call_project", "plain name"},
+		"twice":               {[]string{"x.md", "x.md"}, "call_project", "named twice"},
+		"another step type":   {[]string{"x.md"}, "agent", "only a call_project step"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := validAgentWorkflow()
+			step := call
+			if tc.kind != "call_project" {
+				step = w.Steps["start"]
+			}
+			step.Files = tc.files
+			w.Steps["start"] = step
+			err := w.Validate("wf.md")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("it must load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}

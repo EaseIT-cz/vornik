@@ -34,7 +34,7 @@ LEFT JOIN groups g ON g.id = gm.group_id
 LEFT JOIN group_projects gp ON gp.group_id = g.id AND g.role = 'user'
 ORDER BY u.created_at`
 
-const listUsersIdentSQL = `SELECT user_id, channel, external_id, display FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`
+const listUsersIdentSQL = `SELECT user_id, channel, external_id, display, email, email_verified FROM user_identities WHERE revoked_at IS NULL ORDER BY created_at`
 
 // Must carry `expires_at > now()` so the Users-page count and the
 // drill-down list (ListActiveByUser) use the SAME active predicate.
@@ -76,9 +76,9 @@ func TestIdentityRepository_ListUsers_Aggregates(t *testing.T) {
 		AddRow("user_member", "Bob", false, ts("2026-06-10T10:00:00Z"), "user", "snake")
 	mock.ExpectQuery(regexp.QuoteMeta(listUsersBaseSQL)).WillReturnRows(base)
 
-	idents := sqlmock.NewRows([]string{"user_id", "channel", "external_id", "display"}).
-		AddRow("user_await", "github", "295941391", "@family-lang").
-		AddRow("user_admin", "github", "5553528", "Vadim Grinco (@grinco)")
+	idents := sqlmock.NewRows([]string{"user_id", "channel", "external_id", "display", "email", "email_verified"}).
+		AddRow("user_await", "github", "295941391", "@family-lang", nil, false).
+		AddRow("user_admin", "github", "5553528", "Vadim Grinco (@grinco)", nil, false)
 	mock.ExpectQuery(regexp.QuoteMeta(listUsersIdentSQL)).WillReturnRows(idents)
 
 	sess := sqlmock.NewRows([]string{"user_id", "count"}).
@@ -128,7 +128,7 @@ func TestIdentityRepository_ListUsers_StarCollapses(t *testing.T) {
 		AddRow("u1", "All", false, ts("2026-06-10T10:00:00Z"), "user", "*")
 	mock.ExpectQuery(regexp.QuoteMeta(listUsersBaseSQL)).WillReturnRows(base)
 	mock.ExpectQuery(regexp.QuoteMeta(listUsersIdentSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "channel", "external_id", "display"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "channel", "external_id", "display", "email", "email_verified"}))
 	mock.ExpectQuery(regexp.QuoteMeta(listUsersSessSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "count"}))
 	got, err := repo.ListUsers(context.Background())

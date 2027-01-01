@@ -3,6 +3,7 @@ package featuredoctor
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -38,7 +39,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	}
 
 	// Restore from backup.
-	if err := restoreConfig(backupPath, original); err != nil {
+	if err := (&FileConfigWriter{Path: original}).Restore(backupPath); err != nil {
 		t.Fatalf("restoreConfig: %v", err)
 	}
 
@@ -66,7 +67,7 @@ func TestBackupConfig_MissingSource(t *testing.T) {
 func TestRestoreConfig_MissingBackup(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "config.yaml")
-	err := restoreConfig("/nonexistent/backup.yaml", target)
+	err := (&FileConfigWriter{Path: target}).Restore("/nonexistent/backup.yaml")
 	if err == nil {
 		t.Fatal("expected error for missing backup file")
 	}
@@ -83,7 +84,7 @@ func TestRestoreConfig_BadTargetDir(t *testing.T) {
 	}
 	// Target in a non-existent directory.
 	target := filepath.Join(dir, "noexist", "config.yaml")
-	err := restoreConfig(backupPath, target)
+	err := (&FileConfigWriter{Path: target}).Restore(backupPath)
 	if err == nil {
 		t.Fatal("expected error when target directory does not exist")
 	}
@@ -108,5 +109,60 @@ func TestBackupConfig_UnwritableDir(t *testing.T) {
 	_, err := backupConfig(src)
 	if err == nil {
 		t.Fatal("expected error writing backup in non-writable dir")
+	}
+}
+
+// GitHub #1542: a restore runs after a failed write, so often on a full disk.
+// It truncated config.yaml first and could leave it empty. A file that the
+// failed write did not change is not touched, and another is replaced whole.
+func TestRestore_NeverTruncatesTheConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	w := &FileConfigWriter{Path: path}
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := w.Backup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := renameFunc
+	t.Cleanup(func() { renameFunc = orig })
+	renameFunc = func(_, _ string) error { return syscall.ENOSPC }
+	if err := w.Restore(backup); err != nil {
+		t.Fatalf("an unchanged file needs no write: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("a: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Restore(backup); err == nil {
+		t.Fatal("the restore did not go through a new file and a rename")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "a: 2\n" {
+		t.Fatalf("after a failed restore the config is %q (%v)", got, err)
+	}
+}
+
+// GitHub #1548: backups are named by the second, and the second one of a
+// second replaced the first, so that version was gone.
+func TestBackupConfig_TwoInOneSecondAreBothKept(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "config.yaml")
+	seen := map[string]string{}
+	for _, v := range []string{"a: 1", "a: 2", "a: 3"} {
+		if err := os.WriteFile(src, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := backupConfig(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[b] = v
+	}
+	for b, v := range seen {
+		if got, _ := os.ReadFile(b); string(got) != v {
+			t.Errorf("%s holds %q, want %q", b, got, v)
+		}
+	}
+	if len(seen) != 3 {
+		t.Errorf("3 backups, %d files", len(seen))
 	}
 }

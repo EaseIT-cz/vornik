@@ -16,6 +16,7 @@
 package html
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -61,9 +62,16 @@ func (e *Extractor) Extract(_ context.Context, src extractor.Source) (extractor.
 	defer func() { _ = f.Close() }()
 
 	// LimitReader so a 500-MiB malicious page can't blow daemon
-	// memory. +1 lets us detect the cap-bust.
-	limited := io.LimitReader(f, maxHTMLBytes+1)
-	doc, err := html.Parse(limited)
+	// memory. +1 lets us detect the cap-bust; a page over the cap
+	// is refused, like the other extractors (issue #1648).
+	data, err := io.ReadAll(io.LimitReader(f, maxHTMLBytes+1))
+	if err != nil {
+		return extractor.Result{}, fmt.Errorf("html: read: %w", err)
+	}
+	if len(data) > maxHTMLBytes {
+		return extractor.Result{}, fmt.Errorf("html: file exceeds %d-byte cap", maxHTMLBytes)
+	}
+	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return extractor.Result{}, fmt.Errorf("html: parse: %w", err)
 	}

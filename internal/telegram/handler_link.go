@@ -39,6 +39,15 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, userID int64, parts
 	// need the profile repositories, and a deployment without them must not
 	// be told that `/link` is unconfigured when the account half works.
 	if len(parts) >= 2 {
+		// Redemption is reachable BEFORE authorization (§5.1's exception), so it
+		// is a surface anyone who can message the bot can reach. The code space
+		// makes a blind search hopeless, but that is an arithmetic argument and
+		// this is a mechanism. It counts for both kinds of code, and also when
+		// neither is wired: each attempt is answered (GitHub #1748).
+		if !b.redemptionLimiter.Allow("telegram", strconv.FormatInt(userID, 10)) {
+			return b.sendMessageOnce(ctx, chatID, userID,
+				"Too many link attempts. Wait a few minutes and try again — your code has not been used.")
+		}
 		if handled, err := b.tryAccountLinkCode(ctx, chatID, userID, parts[1]); handled {
 			return err
 		}
@@ -59,7 +68,7 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, userID int64, parts
 			// hoist introduced and §5.1's exception does not ask for
 			// (review-20260915-8284). Give them the refusal they would have
 			// got before the hoist existed.
-			return b.sendMessage(ctx, chatID, b.unauthorizedMessage())
+			return b.sendMessageOnce(ctx, chatID, userID, b.unauthorizedMessage())
 		}
 		return b.sendMessage(ctx, chatID,
 			"/link is not configured on this deployment (operator-profile repositories not wired). "+
@@ -98,7 +107,7 @@ func (b *Bot) handleLinkIssue(ctx context.Context, chatID int64, speaker string)
 	store := dispatcher.DefaultOperatorLinkOTPStore()
 	code := store.Issue(speaker)
 	msg := fmt.Sprintf(
-		"Link code: %s\n\n"+
+		"Link code: `%s`\n\n"+
 			"From the other channel (Telegram chat, webchat, etc.) send `/link %s` within 5 minutes to consolidate the two profiles. "+
 			"The side with more accumulated content becomes the canonical row; the other side merges in.",
 		code, code,

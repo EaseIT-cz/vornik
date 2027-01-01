@@ -8,12 +8,29 @@ package api
 // back.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/http"
 
 	"vornik.io/vornik/internal/configlock"
 	"vornik.io/vornik/internal/svcunit"
 )
+
+// bootIDHeader carries bootID on the apply reply and on every /readyz answer,
+// so a page waiting for a restart can tell the daemon it asked from the one
+// that replaced it (GitHub #1176 D3-F5).
+const bootIDHeader = "X-Vornik-Boot-Id"
+
+// bootID is random and new in each process. It says nothing about the host or
+// the start time: /readyz answers without a key.
+var bootID = newBootID()
+
+func newBootID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // crypto/rand.Read never fails (Go 1.24)
+	return hex.EncodeToString(b)
+}
 
 // WithRestartRequester wires the container's restart request: it cancels the
 // daemon's run context, as SIGTERM does, and makes Run return the restart
@@ -80,6 +97,7 @@ func (s *Server) SetupApply(w http.ResponseWriter, r *http.Request) {
 	// Held until the process exits: no config write starts after this.
 	s.setupApplyUnlock = unlock
 	s.logger.Info().Msg("setup apply: restarting the daemon to apply the setup")
+	w.Header().Set(bootIDHeader, bootID)
 	respondJSON(w, http.StatusAccepted, map[string]any{"applying": true})
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()

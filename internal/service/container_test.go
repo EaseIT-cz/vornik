@@ -601,6 +601,7 @@ defaultWorkflowId: "test-workflow"
 
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "projects", "test.yaml"), []byte(`projectId: "test-project"
 displayName: "Updated Project"
+description: "Now reads mail"
 swarmId: "test-swarm"
 defaultWorkflowId: "test-workflow"
 `), 0o644))
@@ -627,7 +628,7 @@ defaultWorkflowId: "test-workflow"
 
 	var blockedErr *config.ActivationBlockedError
 	require.True(t, errors.As(err, &blockedErr))
-	assert.Contains(t, blockedErr.Error(), "task task-1 references changed project test-project")
+	assert.Contains(t, blockedErr.Error(), "task task-1 references changed project test-project (description)")
 }
 
 func TestValidateRegistryActivationAllowsUnreferencedChanges(t *testing.T) {
@@ -666,6 +667,7 @@ defaultWorkflowId: "test-workflow"
 
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "projects", "test.yaml"), []byte(`projectId: "test-project"
 displayName: "Updated Project"
+description: "Now reads mail"
 swarmId: "test-swarm"
 defaultWorkflowId: "test-workflow"
 `), 0o644))
@@ -728,6 +730,7 @@ defaultWorkflowId: "test-workflow"
 	require.NoError(t, reg.Load(tmpDir))
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "projects", "test.yaml"), []byte(`projectId: "test-project"
 displayName: "Updated"
+description: "Now reads mail"
 swarmId: "test-swarm"
 defaultWorkflowId: "test-workflow"
 `), 0o644))
@@ -806,6 +809,7 @@ defaultWorkflowId: "test-workflow"
 	require.NoError(t, reg.Load(tmpDir))
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "projects", "test.yaml"), []byte(`projectId: "test-project"
 displayName: "Updated"
+description: "Now reads mail"
 swarmId: "test-swarm"
 defaultWorkflowId: "test-workflow"
 `), 0o644))

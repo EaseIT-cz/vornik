@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -27,6 +29,7 @@ type modelCatalogue struct {
 	byModel    map[string][]string // the sub-providers listing each model
 	at         time.Time
 	failedAt   time.Time
+	refreshing chan struct{} // closed when the refresh in flight ends; nil when none
 }
 
 // update takes a new aggregate. A sub-provider whose listing failed keeps
@@ -82,28 +85,88 @@ func (r *Router) StoreCatalogue(res ListModelsResult) {
 }
 
 // listedBy returns the sub-providers whose catalogue lists model. A stale
-// catalogue is refreshed by one caller while the others wait, at most
-// catalogueRefreshLimit; a failed or timed-out refresh keeps the previous
-// catalogue and is not retried for catalogueRetryAfter.
+// catalogue is refreshed once, outside the mutex. A model the stale
+// catalogue lists is answered from it at once; any other waits for the
+// refresh, at most catalogueRefreshLimit, since it may be new. A failed or
+// timed-out refresh keeps the previous catalogue and is not retried for
+// catalogueRetryAfter.
 func (r *Router) listedBy(ctx context.Context, model string) []string {
 	c := r.catalogue
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	if now.Sub(c.at) >= catalogueTTL && now.Sub(c.failedAt) >= catalogueRetryAfter {
-		res, ok := r.refreshCatalogue(ctx)
-		if ok {
-			c.update(res)
-		}
-		if !ok || len(res.Errors) > 0 {
-			c.failedAt = time.Now() // retried no sooner than catalogueRetryAfter
-		}
+	wait := r.refreshIfStale(ctx)
+	known := c.byModel[model]
+	c.mu.Unlock()
+	if len(known) > 0 || wait == nil {
+		return known
 	}
+	select {
+	case <-wait:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.byModel[model]
 }
 
+// refreshIfStale starts the refresh of a stale catalogue and returns the
+// channel that closes when the refresh in flight ends, nil when none runs. The
+// caller holds the catalogue's mutex.
+func (r *Router) refreshIfStale(ctx context.Context) <-chan struct{} {
+	c := r.catalogue
+	now := time.Now()
+	if c.refreshing == nil && now.Sub(c.at) >= catalogueTTL && now.Sub(c.failedAt) >= catalogueRetryAfter {
+		done := make(chan struct{})
+		c.refreshing = done
+		go func() {
+			res, ok := r.refreshCatalogue(context.WithoutCancel(ctx)) // it serves every waiter
+			c.mu.Lock()
+			if ok {
+				c.update(res)
+			}
+			if !ok || len(res.Errors) > 0 {
+				c.failedAt = time.Now() // retried no sooner than catalogueRetryAfter
+			}
+			c.refreshing = nil
+			c.mu.Unlock()
+			close(done)
+		}()
+	}
+	return c.refreshing
+}
+
+// ListedModels names every model the provider can list, sorted, for a form that
+// offers them (GitHub #1379). A router answers from its catalogue, also from a
+// stale one, and waits for the first listing until ctx ends. Nothing when
+// nobody answers.
+func ListedModels(ctx context.Context, p Provider) []string {
+	r, ok := FindInChain[*Router](p)
+	if !ok {
+		res, _ := AggregateModels(ctx, p)
+		var ids []string
+		for _, ms := range res.Providers {
+			for _, m := range ms {
+				ids = append(ids, m.ID)
+			}
+		}
+		slices.Sort(ids)
+		return slices.Compact(ids)
+	}
+	c := r.catalogue
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if wait := r.refreshIfStale(ctx); wait != nil && len(c.byModel) == 0 {
+		c.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+		}
+		c.mu.Lock()
+	}
+	return slices.Sorted(maps.Keys(c.byModel))
+}
+
 // refreshCatalogue runs the fan-out in a goroutine and stops waiting at the
-// limit, whatever the upstream does, so the mutex is never held longer.
+// limit, whatever the upstream does. The caller holds no lock.
 func (r *Router) refreshCatalogue(ctx context.Context) (ListModelsResult, bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogueRefreshLimit)
 	defer cancel()

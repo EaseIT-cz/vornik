@@ -19,10 +19,14 @@ type uiReminderRepo struct {
 	deleted   []string
 	paused    []string
 	resumed   []string
+	getErr    error // a store that cannot be read
 }
 
 func (r *uiReminderRepo) Insert(context.Context, *persistence.Reminder) error { return nil }
 func (r *uiReminderRepo) Get(_ context.Context, id string) (*persistence.Reminder, error) {
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
 	rem, ok := r.rows[id]
 	if !ok {
 		return nil, persistence.ErrNotFound
@@ -71,7 +75,13 @@ func (r *uiReminderRepo) MarkTaskSpawned(context.Context, string, string, *time.
 func (r *uiReminderRepo) ClaimDelivery(context.Context, string) (*persistence.Reminder, bool, error) {
 	return nil, false, nil
 }
-func (r *uiReminderRepo) FinalizeDelivery(context.Context, string, string, bool) error {
+func (r *uiReminderRepo) ClaimEnded(context.Context, string, persistence.TaskStatus, time.Time) (*persistence.Reminder, bool, error) {
+	return nil, false, nil
+}
+func (r *uiReminderRepo) ListAwaitingEnded(context.Context, time.Time, int) ([]*persistence.Reminder, error) {
+	return nil, nil
+}
+func (r *uiReminderRepo) FinalizeDelivery(context.Context, string, string, bool, *time.Time) error {
 	return nil
 }
 func (r *uiReminderRepo) CountTaskByOperator(context.Context, string) (int, error) {
@@ -137,8 +147,8 @@ func TestUIReminderCancel_RejectsForeignReminder(t *testing.T) {
 	req := scopedUIRequest(http.MethodPost, "/reminders/b/cancel", []string{"project-a"})
 	rec := httptest.NewRecorder()
 	srv.ReminderCancel(rec, req, "b")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400)", rec.Code)
 	}
 	if len(repo.cancelled) != 0 {
 		t.Fatalf("foreign reminder was cancelled: %v", repo.cancelled)
@@ -236,8 +246,8 @@ func TestUIReminderDelete_RejectsForeignReminder(t *testing.T) {
 	req := scopedUIRequest(http.MethodPost, "/reminders/b/delete", []string{"project-a"})
 	rec := httptest.NewRecorder()
 	srv.ReminderDelete(rec, req, "b")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status=%d, want 403", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404 (GitHub #1400)", rec.Code)
 	}
 	if len(repo.deleted) != 0 {
 		t.Fatalf("foreign reminder was deleted: %v", repo.deleted)
@@ -439,3 +449,5 @@ func uiReminder(id, projectID string) *persistence.Reminder {
 func (r *uiReminderRepo) MarkAttemptFailed(context.Context, string, string, persistence.ReminderAttemptOutcome) error {
 	return nil
 }
+
+func (r *uiReminderRepo) MarkSendStarted(context.Context, string) error { return nil }

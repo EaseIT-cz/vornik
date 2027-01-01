@@ -18,7 +18,6 @@ func instinctFeature() Feature {
 		Gates: []Gate{
 			{Key: "instinct.enabled", EnableTo: true},
 			{Key: "instinct.consumers.failure_playbooks", EnableTo: true},
-			{Key: "instinct.consumers.architect_priors", EnableTo: true},
 			{Key: "instinct.consumers.memory_hygiene", EnableTo: true},
 			{Key: "instinct.consumers.application_feedback", EnableTo: true},
 		},

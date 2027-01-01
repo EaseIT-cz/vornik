@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,4 +112,14 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// GitHub #1144: the CI VM's gate marks its containers through this file. A
+// daemon under test that did not get it would leave containers nobody may
+// remove.
+func TestCleanKeepsTheGatesPodmanSettings_1144(t *testing.T) {
+	t.Setenv("CONTAINERS_CONF_OVERRIDE", "/gate/containers.conf")
+	if !slices.Contains(Clean(), "CONTAINERS_CONF_OVERRIDE=/gate/containers.conf") {
+		t.Error("a started process does not get the gate's podman settings")
+	}
 }

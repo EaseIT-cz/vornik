@@ -62,7 +62,7 @@ func TestExtractor_CacheHit_SkipsProvider(t *testing.T) {
 		{Role: "system", Content: extractorSystemPrompt},
 		{Role: "user", Content: "CHUNK:\n" + body},
 	}
-	key := responseCacheKey(ex.Model, responseCachePurposeKGExtract, msgs)
+	key := chat.ResponseCacheKey(ex.Model, responseCachePurposeKGExtract, msgs)
 	_ = cache.Put(context.Background(), key, ex.Model, responseCachePurposeKGExtract, validExtractorJSON, 200, 50)
 
 	cands, metrics, err := ex.Extract(context.Background(), body)
@@ -141,8 +141,8 @@ func TestResponseCacheKey_GraphMatchesShape(t *testing.T) {
 		{Role: "system", Content: "sys"},
 		{Role: "user", Content: "u"},
 	}
-	k1 := responseCacheKey("m", "p", msgs)
-	k2 := responseCacheKey("m", "p", msgs)
+	k1 := chat.ResponseCacheKey("m", "p", msgs)
+	k2 := chat.ResponseCacheKey("m", "p", msgs)
 	if k1 != k2 {
 		t.Errorf("key not deterministic: %q vs %q", k1, k2)
 	}

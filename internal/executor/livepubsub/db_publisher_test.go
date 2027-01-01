@@ -224,6 +224,9 @@ func TestDBBackedPublisher_RemoteNotifyIngestsIntoLocalRing(t *testing.T) {
 		if evt.Seq != seqB {
 			t.Errorf("seq = %d, want %d", evt.Seq, seqB)
 		}
+		if !evt.Remote { // GitHub #1539: the narrator of every node told it
+			t.Error("the other node's event is not marked as remote")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("subscriber didn't receive remote event")
 	}

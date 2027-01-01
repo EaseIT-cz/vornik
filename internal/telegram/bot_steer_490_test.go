@@ -44,9 +44,9 @@ func TestSteer_490_StaleButtonAnswersWithTheReason(t *testing.T) {
 		task := &persistence.Task{ID: "t-child", ProjectID: "p", Status: persistence.TaskStatusAwaitingApproval}
 		var err error
 		if action == "approve" {
-			err = b.steerApprove(context.Background(), 555, "cb", 10, task)
+			err = b.steerApprove(context.Background(), 555, 555, "cb", 10, task)
 		} else {
-			err = b.steerReject(context.Background(), 555, "cb", 10, task)
+			err = b.steerReject(context.Background(), 555, 555, "cb", 10, task)
 		}
 		if err != nil {
 			t.Fatalf("%s: %v", action, err)

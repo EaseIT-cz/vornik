@@ -18,13 +18,13 @@ import (
 	"vornik.io/vornik/internal/artifacts/s3"
 )
 
-// memClient is an in-memory s3API used by the contract suite. It is
+// memClient is an in-memory API used by the contract suite. It is
 // intentionally minimal but page-aware so the same suite exercises
 // LocalBackend and the S3 backend against equivalent behavior.
 //
 // Lives in the s3_test (external test) package so production code
 // doesn't accidentally take a dep on it; the s3 package exposes
-// NewWithClient for this fixture (see export_test.go).
+// NewWithClient for this fixture.
 type memClient struct {
 	mu       sync.Mutex
 	objects  map[string][]byte

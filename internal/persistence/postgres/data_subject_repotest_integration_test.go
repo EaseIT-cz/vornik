@@ -120,3 +120,64 @@ func TestProfileRedact_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)
 	repotest.RunProfileRedactSuite(t, NewDataSubjectRepository(db.DB), NewOperatorProfileRepository(db.DB))
 }
+
+// GitHub #1346: an erasure left the person's name on the account row.
+func TestDataSubjectAccountName_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunDataSubjectAccountNameSuite(t, NewDataSubjectRepository(db.DB),
+		func(ctx context.Context, q string, args ...any) error {
+			_, err := db.DB.ExecContext(ctx, q, args...)
+			return err
+		},
+		func(ctx context.Context, q string, args ...any) (s string, err error) {
+			err = db.DB.QueryRowContext(ctx, q, args...).Scan(&s)
+			return s, err
+		})
+}
+
+func TestEveryPersonNameColumnIsDecided_Postgres(t *testing.T) {
+	rows, err := newIntegrationDB(t).DB.QueryContext(context.Background(), `SELECT c.table_name || '.' || c.column_name
+		FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
+		WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var columns []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	repotest.CheckPersonNameColumnsDecided(t, columns)
+}
+
+// GitHub #1456: the messages a person wrote in tasks. Same suite as SQLite.
+func TestAuthoredMessages_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunAuthoredMessagesSuite(t, NewDataSubjectRepository(db.DB), repotest.DBExec{DB: db.DB})
+}
+
+// GitHub #1464: a restriction covers the messages a person wrote in tasks.
+// Same suite as SQLite.
+func TestRestrictedMessages_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunRestrictedMessagesSuite(t, NewDataSubjectRepository(db.DB), NewTaskMessageRepository(db.DB), repotest.DBExec{DB: db.DB})
+}
+
+// GitHub #1484: a person's own chats, without a link. Same suites as SQLite,
+// which stores no conversations.
+func TestOwnTurns_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunOwnTurnsSuite(t, NewDataSubjectRepository(db.DB), repotest.DBExec{DB: db.DB}, true)
+}
+
+func TestRestrictedTurns_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunRestrictedTurnsSuite(t, NewDataSubjectRepository(db.DB), NewChatAuditRepository(db.DB), repotest.DBExec{DB: db.DB}, true)
+}

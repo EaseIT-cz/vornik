@@ -28,7 +28,9 @@ const (
 	SurfaceSetupSession         Surface = "setup_session"
 	SurfaceSetupSessionRouter   Surface = "setup_session_router"
 	SurfaceSetupManaged         Surface = "setup_managed"
-	SurfaceSetupApply           Surface = "setup_apply" // GitHub #758; not granted
+	SurfaceSetupApply           Surface = "setup_apply"        // GitHub #758; not granted
+	SurfaceSetupHealth          Surface = "setup_health"       // GitHub #1184; not granted
+	SurfaceSetupConnectApps     Surface = "setup_connect_apps" // GitHub #1164; not granted
 	SurfaceConfigAssist         Surface = "config_assist"
 	SurfaceConfigShow           Surface = "config_show"
 	SurfaceInstinctRetireGlobal Surface = "instinct_retire_global"
@@ -97,6 +99,20 @@ const (
 	SurfaceMemoryCacheStats     Surface = "memory_cache_stats"
 	SurfaceMemoryBackfillTitles Surface = "memory_backfill_titles"
 	SurfaceProjectDoctor        Surface = "project_doctor"
+	// SurfaceMissions is every missions route (GitHub #1230): a mission starts
+	// tasks nobody approves one by one. Not granted to tenant_admin.
+	SurfaceMissions Surface = "missions"
+	// SurfaceProjectLifecycle is archiving, restoring and deleting a project,
+	// on the console and over REST (GitHub #1437,
+	// 18-security-and-tenancy.md amendment 2026-12-26).
+	SurfaceProjectLifecycle Surface = "project_lifecycle"
+	// SurfaceProjectBrief is saving a project's brief and starting the setup
+	// wizard that reads it (GitHub #1437, same amendment). Its gate is in the
+	// UI package.
+	SurfaceProjectBrief Surface = "project_brief"
+	// SurfaceClusterStatus is GET /api/v1/cluster: the nodes with their
+	// addresses (GitHub #1549). Not granted to tenant_admin.
+	SurfaceClusterStatus Surface = "cluster_status"
 )
 
 // tenantAdminSurfaces is the closed allowlist of B3: granted surfaces only.
@@ -133,6 +149,11 @@ var tenantAdminSurfaces = map[Surface]bool{
 	// managed mode is single-customer (the instance and its App are the
 	// owner's); Stage T must revisit.
 	SurfaceGitHubApp: true,
+	// GitHub #1437: the owner archives and deletes their own projects, and
+	// says what they are for. Valid while managed mode is single-customer, as
+	// #754; Stage T must revisit.
+	SurfaceProjectLifecycle: true,
+	SurfaceProjectBrief:     true,
 }
 
 // TenantAdminMay reports whether a tenant_admin session may use surface.

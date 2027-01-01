@@ -6,8 +6,8 @@ import "context"
 // the Request.OriginatingChannel + OriginatingSessionID through
 // the tool-execution call stack. The dispatcher's Process /
 // ProcessStreaming entrypoints stash the values on the context
-// before invoking the agent loop, and createTask reads them when
-// deciding which per-channel ChannelFollowupRegistrar to call.
+// before invoking the agent loop, and the tools that depend on the
+// conversation read them.
 //
 // Context-threaded rather than added to Execute's signature so
 // adding more channel-aware tools later doesn't ripple a third,
@@ -37,7 +37,7 @@ func withOriginatingChannel(ctx context.Context, channel, sessionID string) cont
 // originatingChannelFromContext extracts the channel + sessionID
 // stashed by withOriginatingChannel. Returns empty strings when
 // the context wasn't set (synthesised turn or test fixture);
-// callers treat that as "no per-channel follow-up wiring."
+// callers treat that as "no conversation."
 func originatingChannelFromContext(ctx context.Context) (channel, sessionID string) {
 	if ctx == nil {
 		return "", ""

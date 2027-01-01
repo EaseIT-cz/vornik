@@ -239,9 +239,9 @@ func TestW2SchedDecrementRunningClampsAtZero(t *testing.T) {
 
 // ---- releaseExecutorLease: outcome → action matrix ------------------------
 
-// TestW2SchedReleaseExecutorLeasePausedRequeuesPending — a paused dispatch
-// reloads the task; a still-LEASED/RUNNING status is rewritten to PENDING
-// before release (so it doesn't lease again while paused).
+// TestW2SchedReleaseExecutorLeasePausedRequeuesPending: a task that still read
+// RUNNING beside its paused run becomes PENDING, so nothing takes it for lost
+// work while it waits.
 func TestW2SchedReleaseExecutorLeasePausedRequeuesPending(t *testing.T) {
 	repo := NewMockTaskRepository()
 	task := w2LeasedTask("t1")
@@ -250,7 +250,7 @@ func TestW2SchedReleaseExecutorLeasePausedRequeuesPending(t *testing.T) {
 	s := New(repo, &Config{LeaseDurationSeconds: 30})
 	s.runningCount = 1
 
-	err := s.releaseExecutorLease(task, dispatchPaused, "")
+	err := s.releaseExecutorLease(task, dispatchPausedRunning, "")
 	require.NoError(t, err)
 	assert.Equal(t, 0, s.runningCount)
 	repo.mu.Lock()
@@ -416,7 +416,7 @@ func TestW2SchedDispatchViaExecutorInterruptedOnCtxCancel(t *testing.T) {
 }
 
 // TestW2SchedDispatchViaExecutorPausedExecution — executor settles idle, the
-// task is left non-terminal, but the execution row is PAUSED → dispatchPaused.
+// task is left non-terminal, but the execution row is PAUSED → dispatchPausedRunning.
 func TestW2SchedDispatchViaExecutorPausedExecution(t *testing.T) {
 	repo := NewMockTaskRepository()
 	task := w2LeasedTask("t1")
@@ -428,7 +428,7 @@ func TestW2SchedDispatchViaExecutorPausedExecution(t *testing.T) {
 	s.executor = &w2Executor{repo: repo, busyTicks: 0, finalStatus: persistence.TaskStatusRunning}
 
 	outcome, _ := s.dispatchViaExecutor(context.Background(), task)
-	assert.Equal(t, dispatchPaused, outcome)
+	assert.Equal(t, dispatchPausedRunning, outcome)
 }
 
 // TestW2SchedLeaseTaskWithContextPropagatesRepoError — a repo LeaseTask error

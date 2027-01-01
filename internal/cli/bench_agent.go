@@ -1668,7 +1668,11 @@ func servingLimitsLine(l *agentbench.ServingLimits) string {
 	if reasoning == "" {
 		reasoning = "default"
 	}
-	return fmt.Sprintf("%s: context %s, max tokens %s, reasoning %s", l.Model, num(l.ContextSize), num(l.MaxTokens), reasoning)
+	line := fmt.Sprintf("%s: context %s, max tokens %s, reasoning %s", l.Model, num(l.ContextSize), num(l.MaxTokens), reasoning)
+	if l.ReasoningBudgetTokens > 0 {
+		line += fmt.Sprintf(", thinking cap %d", l.ReasoningBudgetTokens)
+	}
+	return line
 }
 
 func runBenchAgentCalibrate(cmd *cobra.Command, args []string) error {

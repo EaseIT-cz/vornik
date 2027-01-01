@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -59,16 +61,12 @@ func (s *Server) agentToolCheck(ctx context.Context, projectID, taskID, tool str
 	if taskID == "" {
 		return "a tool call from an agent project must carry its task"
 	}
-	resolve := s.roleToolAllowlistReason
-	if s.agentRoleAllowlistForTest != nil {
-		resolve = s.agentRoleAllowlistForTest
-	}
-	allowed, gap := resolve(ctx, taskID)
-	if len(allowed) == 0 {
+	allowed, gap := s.callerAllowlist(ctx, taskID)
+	if len(allowed.Role) == 0 {
 		return fmt.Sprintf("the calling role's allowlist did not resolve (%s)", gap)
 	}
-	if !agenttools.RoleAllowsTool(allowed, tool) {
-		return "the tool is not in the calling role's allowedTools"
+	if !allowed.Admits(tool) {
+		return "the tool is not in the calling role's allowedTools, or not in its project's permissions.allowedTools"
 	}
 	if !strings.HasPrefix(tool, "mcp__") {
 		if registry.IsBrokerSafeBuiltin(tool) {
@@ -80,6 +78,55 @@ func (s *Server) agentToolCheck(ctx context.Context, projectID, taskID, tool str
 		return "only workspace and clock built-ins are available to agent projects"
 	}
 	return agentadmin.ToolApprovalRefusal(ctx, s.agentGrants, projectID, tool, false)
+}
+
+// callerAllowlist is roleToolAllowlistReason, replaceable in tests.
+func (s *Server) callerAllowlist(ctx context.Context, taskID string) (agenttools.Allowlist, mcpGapReason) {
+	if s.agentRoleAllowlistForTest != nil {
+		return s.agentRoleAllowlistForTest(ctx, taskID)
+	}
+	return s.roleToolAllowlistReason(ctx, taskID)
+}
+
+// agentBuiltinRefusal returns why an agent's key may not use the route behind
+// a built-in tool, or "" to admit it. The container checks the same list, but
+// a model with a shell can call the route itself (GitHub #1715). The list is
+// the one the container was given (Allowlist.Container), so a tool the
+// container offers is never refused here, except where the running role can no
+// longer be told. A caller that is not an agent (the operator's own key, a
+// companion, an install without authentication) passes: the route's other
+// checks decide.
+// see LLD § https://docs.vornik.io §7.1
+func (s *Server) agentBuiltinRefusal(r *http.Request, projectID, tool string) string {
+	ctx := r.Context()
+	if !IsAgentKey(ctx) {
+		return ""
+	}
+	taskID, _ := taskScopedKeyBinding(r)
+	if reason, agent := s.agentToolRefusal(ctx, projectID, taskID, tool); agent {
+		return reason
+	}
+	reason := s.builtinToolCheck(ctx, taskID, tool)
+	if reason != "" {
+		s.logger.Warn().Str("project", projectID).Str("task_id", taskID).Str("tool", tool).Str("reason", reason).
+			Msg("built-in tool gate: refused")
+	}
+	return reason
+}
+
+func (s *Server) builtinToolCheck(ctx context.Context, taskID, tool string) string {
+	allowed, gap := s.callerAllowlist(ctx, taskID)
+	switch gap {
+	case mcpGapNone, mcpGapRoleDeclaresNone:
+	case mcpGapDepsUnwired:
+		return "" // no registry to ask, as at /mcp/call; the daemon always has both
+	default:
+		return "the calling task's role could not be resolved (" + string(gap) + "); " + tool + " is refused until it is"
+	}
+	if !slices.Contains(allowed.Container(), tool) {
+		return tool + " is not in the calling role's allowedTools, or not in its project's permissions.allowedTools"
+	}
+	return ""
 }
 
 // queryAPIRefusal admits query_api for an agent project with at least one

@@ -7,11 +7,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/metriclabel"
 	"vornik.io/vornik/internal/outputguard"
 )
 
 // Metrics holds Prometheus metrics for the dispatcher.
 type Metrics struct {
+	// tools bounds the tool label: a model can call a name it made up.
+	tools metriclabel.Cap
+
 	ToolCallsTotal *prometheus.CounterVec
 
 	// ContextTierTotal counts per-turn tier emissions, labelled by
@@ -283,7 +287,7 @@ func (m *Metrics) observeOutputGuardScan(tool string, d time.Duration) {
 	if m == nil || m.OutputGuardScanDuration == nil {
 		return
 	}
-	m.OutputGuardScanDuration.WithLabelValues(tool).Observe(d.Seconds())
+	m.OutputGuardScanDuration.WithLabelValues(m.tools.Value(tool)).Observe(d.Seconds())
 }
 
 // observeOutputGuardFindings bumps OutputGuardFindingsTotal once per
@@ -293,7 +297,7 @@ func (m *Metrics) observeOutputGuardFindings(tool string, rep outputguard.Report
 		return
 	}
 	for _, f := range rep.Findings {
-		m.OutputGuardFindingsTotal.WithLabelValues(tool, string(f.Severity), string(f.Kind)).Inc()
+		m.OutputGuardFindingsTotal.WithLabelValues(m.tools.Value(tool), string(f.Severity), string(f.Kind)).Inc()
 	}
 }
 
@@ -303,7 +307,7 @@ func (m *Metrics) observeOutputGuardRedaction(tool string) {
 	if m == nil || m.OutputGuardRedactionsTotal == nil {
 		return
 	}
-	m.OutputGuardRedactionsTotal.WithLabelValues(tool).Inc()
+	m.OutputGuardRedactionsTotal.WithLabelValues(m.tools.Value(tool)).Inc()
 }
 
 // observeOutputGuardScanPanic bumps OutputGuardScanPanicsTotal. Nil-safe.
@@ -311,14 +315,14 @@ func (m *Metrics) observeOutputGuardScanPanic(tool string) {
 	if m == nil || m.OutputGuardScanPanicsTotal == nil {
 		return
 	}
-	m.OutputGuardScanPanicsTotal.WithLabelValues(tool).Inc()
+	m.OutputGuardScanPanicsTotal.WithLabelValues(m.tools.Value(tool)).Inc()
 }
 
 func (m *Metrics) recordToolCall(tool string) {
 	if m == nil {
 		return
 	}
-	m.ToolCallsTotal.WithLabelValues(tool).Inc()
+	m.ToolCallsTotal.WithLabelValues(m.tools.Value(tool)).Inc()
 }
 
 // recordContextTier bumps the tier counter + headroom histogram for

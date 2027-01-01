@@ -44,8 +44,9 @@ fi
 # flow; exit 1 here is the loud fail-fast for a genuinely broken socket.
 if [[ -n "${CONTAINER_HOST:-}" ]]; then
     echo "[entrypoint] CONTAINER_HOST=${CONTAINER_HOST} — probing podman socket..."
-    if ! podman --remote info >/dev/null 2>&1; then
-        echo "[entrypoint] ERROR: podman socket at ${CONTAINER_HOST} is not reachable." >&2
+    if ! probe_error="$(podman --remote info 2>&1 >/dev/null)"; then
+        echo "[entrypoint] ERROR: podman socket at ${CONTAINER_HOST} is not reachable: ${probe_error}" >&2
+        echo "[entrypoint] \"permission denied\" on Fedora or RHEL: SELinux; run this container with label=disable (Kubernetes: type spc_t)." >&2
         echo "[entrypoint] Check the hostPath mount and that the node runs podman.service" >&2
         echo "[entrypoint] (rootless: \$XDG_RUNTIME_DIR/podman/podman.sock; rootful: /run/podman/podman.sock)." >&2
         exit 1

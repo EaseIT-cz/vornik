@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"vornik.io/vornik/internal/apikey"
+	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -228,12 +229,13 @@ func TestTaskAuthor432_SessionAndStaticKeyPrincipals(t *testing.T) {
 		h := AuthMiddleware(AuthConfig{Enabled: true, SessionBackend: sb})(ProjectAuthMiddleware()(http.HandlerFunc(rig.srv.apiV1ProjectsHandler)))
 		req := httptest.NewRequest(http.MethodPost, tcURL("/messages"), strings.NewReader(`{"content":"hi","authorId":"`+spoof432+`"}`))
 		req.AddCookie(&http.Cookie{Name: "vornik_session", Value: "cookie-432"})
+		req.Header.Set("X-Vornik-CSRF", authsession.CSRFToken("cookie-432"))
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 		author, meta := authorRig432{taskMessagesRig395: rig}.row(t, persistence.TaskMessageKindMessage)
-		assertAttributed432(t, author, meta, "session:u-432")
+		assertAttributed432(t, author, meta, "console:u-432")
 	})
 	t.Run("static key", func(t *testing.T) {
 		rig := newTaskMessagesRig395(t, persistence.TaskStatusRunning)

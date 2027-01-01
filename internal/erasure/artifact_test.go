@@ -6,6 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"vornik.io/vornik/internal/artifacts"
+	"vornik.io/vornik/internal/artifacts/s3"
+	"vornik.io/vornik/internal/artifacts/s3/s3test"
 )
 
 // EraseIncludingArtifact — the complete Art 17 erasure of an uploaded artifact
@@ -26,11 +30,11 @@ type fakeArtifactRows struct {
 	delErr  error
 }
 
-func (f *fakeArtifactRows) ArtifactStoragePath(_ context.Context, id string) (string, error) {
+func (f *fakeArtifactRows) ArtifactStoragePath(_ context.Context, id string) (string, string, error) {
 	if f.getErr != nil {
-		return "", f.getErr
+		return "", "", f.getErr
 	}
-	return f.paths[id], nil
+	return "assistant", f.paths[id], nil
 }
 
 func (f *fakeArtifactRows) DeleteArtifactRow(_ context.Context, id string) error {
@@ -56,6 +60,11 @@ func newCompleteService(t *testing.T) (*Service, *fakeArtifactRows, string) {
 	}
 	rows := &fakeArtifactRows{paths: map[string]string{"artifact_1": blob}}
 	svc.Artifacts = rows
+	files, err := artifacts.New(artifacts.WithBasePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Files = files
 	return svc, rows, blob
 }
 
@@ -150,12 +159,70 @@ func TestEraseIncludingArtifact_HandlesAnEmptyStoragePath(t *testing.T) {
 	}
 }
 
+// The row of a memory note names its person and has no file. Refusing its path
+// as "outside the root" kept the row and the request open for good. Found by
+// test/e2e/journeys TestErase, GitHub #1381.
+func TestEraseIncludingArtifact_ErasesANoteThatHasNoFile(t *testing.T) {
+	for path, erased := range map[string]bool{"chat://inline": true, "companion://inline": true, "repomirror://inline": true,
+		"/etc/x://inline": false, "chat://inline/../../etc": false} {
+		svc, rows, _ := newCompleteService(t)
+		rows.paths["artifact_1"] = path
+		res, err := svc.EraseIncludingArtifact(context.Background(), "artifact_1")
+		if (err == nil) != erased || (len(rows.deleted) == 1) != erased {
+			t.Errorf("%s: err %v, rows deleted %v", path, err, rows.deleted)
+		}
+		if err == nil && res.BlobsRemoved != 0 {
+			t.Errorf("%s: %d files removed", path, res.BlobsRemoved)
+		}
+	}
+}
+
+// failingFiles is a store that cannot delete.
+type failingFiles struct{ ArtifactFiles }
+
+func (failingFiles) RemoveFile(context.Context, string, string) (bool, error) {
+	return false, errors.New("permission denied")
+}
+
+// GitHub #1423 (found at review, 2026-12-25): on S3 the path in the row is on
+// no disk. The erasure looked there, found nothing, deleted the row and
+// reported the person's file as erased while the object stayed.
+func TestEraseIncludingArtifact1423_RemovesTheObjectOnS3(t *testing.T) {
+	ctx := context.Background()
+	svc, rows, blob := newCompleteService(t)
+	server := s3test.NewClient()
+	files, err := artifacts.New(artifacts.WithBasePath(svc.ArtifactRoot),
+		artifacts.WithBackend(s3.NewWithClient(s3.Options{Region: "r", Bucket: "b"}, server)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Files = files
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	const key = "assistant/uploads/mri-scan.pdf"
+	server.Objects[key] = []byte("%PDF the actual upload")
+
+	server.HeadErr = errors.New("503")
+	if _, err := svc.EraseIncludingArtifact(ctx, "artifact_1"); err == nil || len(rows.deleted) != 0 {
+		t.Fatalf("server unreachable: err %v, rows deleted %v; want an error and the row kept", err, rows.deleted)
+	}
+	server.HeadErr = nil
+	res, err := svc.EraseIncludingArtifact(ctx, "artifact_1")
+	if err != nil || res.BlobsRemoved != 1 || len(rows.deleted) != 1 {
+		t.Fatalf("result %+v, %v, rows deleted %v; want one file and one row", res, err, rows.deleted)
+	}
+	if _, left := server.Objects[key]; left {
+		t.Error("the object is still on S3")
+	}
+}
+
 // Bytes before rows, the same ordering discipline Erase() uses: if the row went
 // first and the file delete then failed, the file would be orphaned with no
 // database pointer left to find it by.
 func TestEraseIncludingArtifact_DoesNotDeleteTheRowWhenTheBlobDeleteFails(t *testing.T) {
 	svc, rows, blob := newCompleteService(t)
-	svc.removeAll = func(string) error { return errors.New("permission denied") }
+	svc.Files = failingFiles{svc.Files}
 
 	if _, err := svc.EraseIncludingArtifact(context.Background(), "artifact_1"); err == nil {
 		t.Fatal("a failed blob delete must fail the erasure")

@@ -22,7 +22,7 @@ func TestNewMetrics_RegistersCacheSeriesTwiceWithoutPanic(t *testing.T) {
 // TestMetrics_ObserveCacheUsage_CountsTokensRatioAndDollars exercises the
 // N8 observation path: the creation/read counters take the token counts
 // (labelled model/role/source), the dollars-saved counter accumulates,
-// and the hit-ratio gauge recomputes read/(read+creation).
+// and the hit-ratio gauge recomputes read over all input.
 func TestMetrics_ObserveCacheUsage_CountsTokensRatioAndDollars(t *testing.T) {
 	m := NewMetrics(prometheus.NewRegistry())
 	require.NotNil(t, m.CacheCreationTokensTotal)
@@ -30,10 +30,9 @@ func TestMetrics_ObserveCacheUsage_CountsTokensRatioAndDollars(t *testing.T) {
 	require.NotNil(t, m.CacheHitRatio)
 	require.NotNil(t, m.CacheDollarsSavedTotal)
 
-	// First call: 100 creation, 300 read → ratio 0.75.
-	m.ObserveCacheUsage("claude", "external_api", "external_api", 100, 300, 0.42)
-	// Second call same labels: +0 creation, +100 read → totals 100/400 → 0.8.
-	m.ObserveCacheUsage("claude", "external_api", "external_api", 0, 100, 0.10)
+	m.ObserveCacheUsage("claude", "external_api", "external_api", CacheUsage{Prompt: 100, Creation: 100, Read: 300, SavedUSD: 0.42, SurchargeUSD: 0.05})
+	// Totals: 200 plain, 100 written, 400 read → 400/700.
+	m.ObserveCacheUsage("claude", "external_api", "external_api", CacheUsage{Prompt: 100, Read: 100, SavedUSD: 0.10})
 
 	assert.Equal(t, 100.0, testutil.ToFloat64(
 		m.CacheCreationTokensTotal.WithLabelValues("claude", "external_api", "external_api")))
@@ -41,7 +40,9 @@ func TestMetrics_ObserveCacheUsage_CountsTokensRatioAndDollars(t *testing.T) {
 		m.CacheReadTokensTotal.WithLabelValues("claude", "external_api", "external_api")))
 	assert.InDelta(t, 0.52, testutil.ToFloat64(
 		m.CacheDollarsSavedTotal.WithLabelValues("claude", "external_api")), 1e-9)
-	assert.InDelta(t, 0.8, testutil.ToFloat64(
+	assert.InDelta(t, 0.05, testutil.ToFloat64(
+		m.CacheWriteSurchargeDollarsTotal.WithLabelValues("claude", "external_api")), 1e-9)
+	assert.InDelta(t, 4.0/7, testutil.ToFloat64(
 		m.CacheHitRatio.WithLabelValues("claude", "external_api")), 1e-9)
 }
 
@@ -51,13 +52,13 @@ func TestMetrics_ObserveCacheUsage_CountsTokensRatioAndDollars(t *testing.T) {
 func TestMetrics_ObserveCacheUsage_EmptyLabelsAndZeroTokens(t *testing.T) {
 	m := NewMetrics(prometheus.NewRegistry())
 
-	m.ObserveCacheUsage("", "", "", 50, 0, 0)
+	m.ObserveCacheUsage("", "", "", CacheUsage{Creation: 50})
 	assert.Equal(t, 50.0, testutil.ToFloat64(
 		m.CacheCreationTokensTotal.WithLabelValues("unknown", "unknown", "unknown")))
 
 	// All-zero: nothing observed.
 	before := testutil.CollectAndCount(m.CacheReadTokensTotal)
-	m.ObserveCacheUsage("m", "r", "s", 0, 0, 0)
+	m.ObserveCacheUsage("m", "r", "s", CacheUsage{})
 	assert.Equal(t, before, testutil.CollectAndCount(m.CacheReadTokensTotal))
 }
 
@@ -67,6 +68,6 @@ func TestMetrics_ObserveCacheUsage_EmptyLabelsAndZeroTokens(t *testing.T) {
 func TestMetrics_ObserveCacheUsage_NilReceiverSafe(t *testing.T) {
 	var m *Metrics
 	assert.NotPanics(t, func() {
-		m.ObserveCacheUsage("m", "r", "s", 10, 20, 0.1)
+		m.ObserveCacheUsage("m", "r", "s", CacheUsage{Creation: 10, Read: 20, SavedUSD: 0.1})
 	})
 }

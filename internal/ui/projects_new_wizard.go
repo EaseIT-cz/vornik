@@ -71,7 +71,7 @@ func (s *Server) populateWizardResume(r *http.Request, data *WizardPageData, sid
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	rows, err := s.wizardSessions.ListByOperator(ctx, operator, 100)
+	rows, err := s.wizardDrafts(ctx, r, operator, 100)
 	if err != nil {
 		return
 	}

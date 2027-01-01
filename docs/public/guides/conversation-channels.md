@@ -1,19 +1,19 @@
 ---
 sources:
     - path: docs/operator/conversation-channels.md
-      sha256: 114e7a90b2ec5e434d1e360fc034dd7aff29cbfc5e556415f472f0c113e17dbc
+      sha256: 9a802c09dc20db1279512ce7f3373b45c6512373f45a9ec0fede4eeafb78fa61
 ---
 # Conversation Channels
 
 Conversation channels let people reach vornik from the tools they already use.
 Connect a channel and inbound messages turn into tasks or chat turns, while
-vornik's replies flow back out the same way they came in. vornik ships four
-per-project channels: **GitHub**, **Slack**, **email**, and **voice messages**
-(experimental). There is also a daemon-scope **Telegram** bot you connect once
-for the whole installation from the Integrations Hub — see
-[Telegram](../integrations/telegram.md); it is not configured per project.
+vornik's replies flow back out the same way they came in. vornik ships three
+per-project channels: **GitHub**, **Slack** and **email**. Two things are set once
+for the whole installation: the **Telegram** bot, which you connect from the
+Integrations Hub (see [Telegram](../integrations/telegram.md)), and **voice
+messages** (experimental), which work on Telegram and Slack.
 
-You configure each channel per project, in that project's YAML file. Which
+You configure GitHub, Slack and email per project, in that project's YAML file. Which
 changes a `config reload` picks up depends on the setting:
 
 - **Slack inbound allowlists apply live.** Editing `channel_allowlist`,
@@ -30,6 +30,9 @@ changes a `config reload` picks up depends on the setting:
 
 ## Things every channel has in common
 
+- **A channel with a fault is off; everything else runs.** When a secret is missing or
+  a value is wrong, vornik starts without that project's channel. `vornikctl doctor`
+  names the project and the setting (check `project_channels`). Correct it and restart.
 - **Secrets never live in YAML.** Tokens, passwords, and signing secrets are
   supplied through environment variables. The YAML only names the environment
   variable to read (for example `bot_token_env`), so your config files stay
@@ -58,7 +61,8 @@ The GitHub channel lets vornik respond to issues and pull requests in the
 repositories you choose. It can:
 
 - Open a task when an issue gets a label you have nominated.
-- Open a review task when a pull request is opened.
+- Open a review task when a pull request is opened, reopened, marked ready for
+  review, or pushed to.
 - Reply when someone mentions `@vornik` on an issue or pull request.
 
 ### Setup
@@ -106,8 +110,10 @@ A webhook secret and a non-empty `repo_allowlist` are the minimum for vornik to
 
 - Label matching is **case-sensitive** — GitHub keeps your label's exact
   casing, so `Vornik` and `vornik` are different.
-- An empty `pr_review_labels` means *every* opened pull request creates a review
+- An empty `pr_review_labels` means *every* pull request creates a review
   task. List specific labels to require at least one of them.
+- An empty `sender_allowlist` lets **every** GitHub login that can comment on the
+  repository talk to vornik. Fill it in for a public repository.
 - `sender_allowlist` matches GitHub usernames, including bots. If you want a bot
   to be able to trigger vornik, add it explicitly.
 - If you are testing by re-sending a webhook, change the delivery so it looks
@@ -127,8 +133,10 @@ been allowed into.
 2. Enable the **Events API** and set the request URL to your vornik host's Slack
    webhook endpoint (`/api/v1/slack/webhook`). vornik answers Slack's
    verification challenge automatically the first time.
-3. Subscribe the bot to the `app_mention`, `message.im`, and `message.channels`
-   events.
+3. Subscribe the bot to the `app_mention`, `message.im`, `message.channels` and
+   `file_shared` events. Without `file_shared`, photos and voice messages never
+   reach vornik. For private channels add `message.groups`, with the
+   `groups:history` scope.
 4. Under **OAuth & Permissions**, add the `app_mentions:read`, `chat:write`,
    `im:history`, `im:read`, `channels:history`, `files:read`, `files:write`,
    and `commands` scopes. `files:read` lets vornik consume inbound attachments;
@@ -181,15 +189,22 @@ is what lets vornik reply.
   in the config saying so. List the channels and senders you intend, or set
   `allow_unlisted_senders: true` to opt into the open behaviour deliberately
   (dev only).
+- **A person with a linked Vornik account needs no entry in `sender_allowlist`**
+  when the account has access to the app's project. An account with access to other projects
+  only is refused, with a sentence that says so in a direct message and for a
+  slash command. An entry in the list admits them as well, unless
+  `identity.channel_compat` is `strict` (see [accounts](../features/identity.md#migrating-from-allowlists)).
 - Slack rejects requests whose timestamps are more than five minutes off, a
   standard replay defense. If valid messages get rejected, check that your
   server's clock is in sync.
 - Slack limits how fast a bot can post (roughly one message per second per
   channel). vornik respects this automatically and waits when Slack asks it to.
-- Slack retries Events API deliveries when acknowledgement is slow. vornik
-  drops Slack-marked retries (including when they reach another replica) and
-  deduplicates repeated `event_id` values, so one message produces one
-  dispatcher turn.
+- Slack sends an event again when vornik did not take it: at once, after one
+  minute and after five. So a message sent while vornik restarts is answered a
+  little later. When Slack only waited too long for the answer, vornik drops the
+  repeat, because it may be working on the message already. For outages of more
+  than about six minutes, turn on **Delayed Events** in the Slack app's event
+  subscriptions: Slack then goes on for 24 hours.
 - `/vornik` is the Slack command entry point. Telegram-specific commands such
   as `/tasks` are not separately registered in Slack; ask for those operations
   through `/vornik`, for example `/vornik show my running tasks`.
@@ -210,9 +225,17 @@ is what lets vornik reply.
   already part of continue the conversation without a mention. A new top-level
   message in a channel still needs an @-mention, which is what keeps the bot out
   of conversations between colleagues.
+- **A thread is a reply to its first message.** Under a task's question, what the
+  person who started the task types is the answer; quote nothing in it. Under
+  any other message about a task, vornik knows which task you mean. Under
+  anybody else's message, vornik reads that message when you first bring it into
+  the thread. When a task asks its question *inside* a running thread, use the
+  buttons or type exactly one of the options; other words are part of the talk.
 - Images posted to Slack are read: they go to the model directly when it can see
   images, and to the vision role when it cannot. Voice memos are transcribed when
-  voice is configured.
+  voice is configured. In a channel, a voice memo is fetched and transcribed only
+  when its message mentions vornik, or when it is in a thread vornik is part of
+  (since 2027.1.0).
 - Reports and other operator-facing task outputs can be uploaded back into the
   originating Slack thread. This requires the `files:write` OAuth scope; after
   adding it to an existing app, reinstall the app to the workspace.
@@ -231,9 +254,9 @@ is what lets vornik reply.
 ### Reporting a problem with vornik
 
 Ask the bot to report a bug ("something is broken, please file a report") on any
-channel and it prepares an anonymised report: hostnames, file paths, IP
-addresses, email addresses and anything resembling a credential are stripped
-automatically.
+channel and it prepares an anonymised report: hostnames, internal URLs, file
+paths, IP addresses, email addresses and anything resembling a credential are
+replaced automatically.
 
 It gives you back a **link**, and does not submit anything itself. The report
 would go to a public repository, and automatic redaction cannot know whether
@@ -299,18 +322,39 @@ valid if you only want it to act on incoming mail.
 - `sender_allowlist` accepts full addresses (`alice@example.com`) and bare
   domains (`example.com`). An empty allowlist accepts everyone — tighten it in
   production.
+- In a thread with several people, each answer goes to the person who wrote the message.
+  Somebody new joins the thread's conversation when an earlier message in it had them in
+  To or Cc. Anybody else who answers in the thread gets an answer too, in a
+  conversation of their own that does not contain what the others wrote. After a restart
+  Vornik knows the people who wrote in the thread, not those who were only in Cc.
 - Set `attachment_size_cap_bytes` to a sensible limit. Leaving it unset means
   *unlimited*, so a single huge attachment could land in your artifact store.
   Matching your mail provider's per-message cap (Gmail's is 25 MiB) is a good
   default.
-- Set `attachment_store_dir` the first time you enable the channel. If it is
-  empty, attachment contents are silently dropped.
+- Attachments are stored under `attachment_store_dir`. When it is empty, they go
+  to a folder for the project under vornik's own artifact storage.
 - The channel polls on `poll_interval` (60 seconds by default). Very short
   intervals are accepted but discouraged.
+- When the mail server cannot be reached, the channel tries again at each poll.
+  If the server refuses the password at the start, the channel stays off:
+  correct the password and restart vornik.
 - Optional inbound authentication checking (`verify_inbound_auth`) relies on
   your mail server stamping SPF/DKIM results. If you turn it on, start with the
   `relaxed` policy and confirm legitimate mail passes before moving to
-  `strict`.
+  `strict`. `strict` needs `trusted_auth_servers` naming the terminating relay
+  (its authserv-id): without it, every `Authentication-Results` header counts,
+  including one the sender added, so a forged `dkim=pass` satisfies `strict`.
+  Vornik warns at start and in `vornikctl doctor` when `strict` has no
+  `trusted_auth_servers`; it still runs.
+  `strict` admits a message only with a pass for the domain of its From address:
+  a DMARC pass, or an SPF or DKIM pass for the same organisation
+  (`mail.example.com` counts for `example.com`). Mail from a mailing list that
+  keeps the author's address but changes the text is refused. A result
+  that a sender wrote under your relay's name does not count below the relay's
+  own result for the same check. Your relay should still remove such results
+  from incoming mail: for a check it does not report itself, Vornik cannot tell
+  them apart. If several relays of yours check the mail, name only the one
+  that receives it from outside.
 
 ---
 
@@ -346,6 +390,9 @@ mounts each model's directory read-only into the container.
 
 ### Configuration
 
+Put this block in the daemon's `config.yaml`. In a project file it has no effect
+today.
+
 ```yaml
 voice:
   stt:
@@ -359,9 +406,9 @@ voice:
     max_text_runes: 1500
 ```
 
-You can configure `stt` alone (vornik transcribes incoming audio and replies
-with text) or `tts` alone (vornik reads its replies aloud) — you do not need
-both.
+You can configure `stt` alone: vornik transcribes incoming audio and replies with
+text. `tts` alone does nothing: vornik speaks only in answer to a voice message
+that it could transcribe.
 
 ### Voice replies are off by default (AI Act Art 50(2))
 
@@ -386,9 +433,11 @@ Transcription of incoming voice messages is not affected.
 
 ### Good to know
 
-- `max_text_runes` caps how much text gets spoken (1500 is about 90 seconds).
-  Telegram limits voice messages to 60 seconds, so set this to suit your
-  channel; vornik trims overly long replies rather than failing silently.
+- `max_text_runes` caps how much text gets spoken (1500 is about 90 seconds). A
+  longer reply, or one whose audio passes the channel's limit (60 seconds on
+  Telegram, 5 minutes on Slack), is sent as text instead.
+- Speech is recognised in one language, the one in `language_hint`; empty means
+  English. There is no automatic detection for voice messages.
 - `binary_path` and `ffmpeg_path` are **ignored since 2026.9.7**: the programs
   come from the agent image. The daemon logs a warning while they are still set;
   remove them. An agent image older than the release lacks the tools, and voice
@@ -413,6 +462,12 @@ Conversation history belongs to the conversation, not to the channel, so vornik
 remembers context across messages even if a channel reconnects. vornik sends one
 complete reply per turn rather than streaming it word by word (live typing
 indicators are specific to the Telegram and web chat experiences).
+
+When you reply to a message in Telegram, vornik sees the message you replied to,
+or the part of it you marked. A reply to a task's question answers it. Reply to
+the notice that a task finished or failed to talk about the result: vornik knows
+which task you mean, and nothing runs again by itself. To run it again, use
+`/retry` with the task's id, or ask vornik, which asks you to confirm.
 
 For tuning the model behavior and safety controls that sit behind every reply,
 see [Workflows and LLM controls](workflows-and-llm-controls.md).

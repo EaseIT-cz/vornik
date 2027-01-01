@@ -92,10 +92,11 @@ does not affect findings, only the sign of the deltas.`,
 		Use:   "sideeffects",
 		Short: "Show the active replay-safe allow-list (deny-by-default)",
 		Long: `Print the replay-safe allow-list the counterfactual gate is using.
-DENY-BY-DEFAULT: only tools on this list run live during a
-counterfactual replay; every other tool is short-circuited with a
-synthesized 'skipped' (not_replay_safe) response. Tune the list via
-the blackbox.replay_safe_tools config key + 'vornikctl daemon reload'.`,
+DENY-BY-DEFAULT: only MCP tools on this list run live during a
+counterfactual replay; every other MCP tool is short-circuited with a
+synthesized 'skipped' (not_replay_safe) response. The config key
+blackbox.replay_safe_tools replaces the built-in list; apply it with
+'vornikctl config reload'.`,
 		RunE: runBlackBoxSideEffects,
 	}
 

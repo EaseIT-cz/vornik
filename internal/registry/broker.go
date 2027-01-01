@@ -304,6 +304,19 @@ func (b *WorkflowBroker) Validate() error {
 	return b.validateSchedule(compiled)
 }
 
+// CheckSchedule checks sc against this workflow's rules without putting it in
+// the workflow: a schedule a broker key proposes for an operator workflow
+// (agent-administered design §17.8, GitHub #1155).
+func (b *WorkflowBroker) CheckSchedule(sc *BrokerSchedule) error {
+	compiled, err := CompileBrokerSchema("input_schema", b.InputSchema)
+	if err != nil {
+		return fmt.Errorf("broker.input_schema: %w", err)
+	}
+	probe := *b
+	probe.Schedule = sc
+	return probe.validateSchedule(compiled)
+}
+
 // validateSchedule checks design §17.1: the cron, the zone, the hourly floor,
 // and the fixed inputs against the input schema. A refusal names the field
 // and the rule, never a value: the inputs may come from an agent.

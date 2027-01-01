@@ -68,7 +68,7 @@ func TestDoctorMCPRoleUnreachable_1216(t *testing.T) {
 		require.Contains(t, c.Message, "subscribed", c.Message)
 		b, err := os.ReadFile(filepath.Join(dir, "projects", "named.yaml"))
 		require.NoError(t, err)
-		require.Contains(t, string(b), "allowed_tools: [web_fetch, web_search, ical_events, encode_image]")
+		require.Contains(t, string(b), "allowed_tools: [web_fetch, ical_events, encode_image]")
 		require.Equal(t, "OK", h.checkMCPRoleUnreachable(false).Status)
 	})
 }
@@ -95,4 +95,62 @@ func TestDoctorScraperUnregistered_1216(t *testing.T) {
 	up.Close()
 	h.SetDaemonMCPServerNames(func() []string { return nil })
 	require.Equal(t, "OK", h.checkScraperUnregistered().Status, "no scraper answering is not a gap")
+}
+
+// GitHub #1711 (audit of 2027.1.0): the scraper answered any local caller and
+// nothing told the operator of an existing install.
+func TestDoctorScraperToken_1711(t *testing.T) {
+	const token = "Bearer right-token"
+	asks := true
+	var got []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		if asks && r.Header.Get("Authorization") != token {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer up.Close()
+	h := &DoctorHandlers{}
+	require.Equal(t, "SKIPPED", h.checkScraperToken().Status)
+	entry := &ScraperEntry{URL: up.URL + "/sse", AuthHeaders: map[string]string{"Authorization": token}}
+	h.SetScraperEntry(func() *ScraperEntry { return entry })
+
+	c := h.checkScraperToken()
+	require.Equal(t, "OK", c.Status, c.Message)
+	require.Equal(t, []string{"POST /message ", "POST /message " + token}, got)
+
+	// GitHub #1766: after a restore on another machine the entry sends the old
+	// machine's token and the scraper has the new one's. Every call failed with
+	// 401 and the check said OK.
+	entry.AuthHeaders = map[string]string{"Authorization": "Bearer old-machine-token"}
+	c = h.checkScraperToken()
+	require.Equal(t, "WARNING", c.Status, c.Message)
+	require.Contains(t, c.Message, "secrets/scraper.env")
+	require.Contains(t, c.Message, "restart")
+	require.NotContains(t, c.Message, "old-machine-token")
+
+	entry.AuthHeaders = nil
+	c = h.checkScraperToken()
+	require.Equal(t, "WARNING", c.Status)
+	require.Contains(t, c.Message, "sends none")
+
+	asks = false
+	for _, entry.AuthHeaders = range []map[string]string{nil, {"Authorization": token}} {
+		got = nil
+		c = h.checkScraperToken()
+		require.Equal(t, "WARNING", c.Status, "a scraper that asks for nothing is open, whatever the daemon sends")
+		require.Contains(t, c.Message, "any user of this machine")
+		require.Len(t, got, 1, "the token goes only to a scraper that asks for one")
+	}
+
+	got = nil
+	entry.AuthHeaders = map[string]string{"Authorization": token}
+	entry.URL = "https://scraper.example.com/sse"
+	require.Equal(t, "SKIPPED", h.checkScraperToken().Status, "only this machine is asked")
+	entry.URL = up.URL
+	up.Close()
+	require.Equal(t, "SKIPPED", h.checkScraperToken().Status)
+	require.Empty(t, got)
+	entry = nil
+	require.Equal(t, "SKIPPED", h.checkScraperToken().Status)
 }

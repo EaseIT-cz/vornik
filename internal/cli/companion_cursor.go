@@ -22,6 +22,7 @@ import (
 	cursorcompanion "vornik.io/vornik/contrib/cursor-companion"
 	"vornik.io/vornik/internal/harnessconfig"
 	"vornik.io/vornik/internal/textutil"
+	"vornik.io/vornik/internal/untrusted"
 )
 
 const harnessCursor = "cursor"
@@ -121,9 +122,9 @@ func installCursorPlugin(dir string, entry harnessconfig.Entry) error {
 		return err
 	}
 	// The session hook runs the same binary, for the same key name and URL.
-	hookCmd := shellQuote(entry.Command) + " companion session-start --name " + shellQuote(entry.Namespace)
+	hookCmd := textutil.ShellQuote(entry.Command) + " companion session-start --name " + textutil.ShellQuote(entry.Namespace)
 	if entry.URL != "" {
-		hookCmd += " --url " + shellQuote(entry.URL)
+		hookCmd += " --url " + textutil.ShellQuote(entry.URL)
 	}
 	hooks, err := json.MarshalIndent(map[string]any{
 		"version": 1,
@@ -133,12 +134,6 @@ func installCursorPlugin(dir string, entry harnessconfig.Entry) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "hooks", "hooks.json"), append(hooks, '\n'), 0o644)
-}
-
-// shellQuote quotes s for a hook command line, which Cursor runs through a
-// shell: single quotes, with each embedded quote closed and escaped.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // finishConnectCursor is connect's last step for cursor, after the key file
@@ -342,6 +337,7 @@ func companionDigest(ctx context.Context) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("Vornik session digest (from the Vornik plugin). Results are not included; fetch one with Vornik's result tool.\n")
+	b.WriteString(untrusted.Prelude + "\n")
 	for _, part := range []struct {
 		tool, title string
 		args        map[string]any
@@ -357,7 +353,10 @@ func companionDigest(ctx context.Context) (string, error) {
 			fmt.Fprintf(&b, "\n%s: unavailable (%v).\n", part.title, err)
 			continue
 		}
-		fmt.Fprintf(&b, "\n%s:\n%s\n", part.title, textutil.TruncateRunes(text, companionDigestMax))
+		// What a task or a note says was written by somebody else, and this
+		// text goes to the assistant as a hook's own words, in opencode into
+		// the system prompt (GitHub #1724). Cut first: the end mark stays.
+		fmt.Fprintf(&b, "\n%s:\n%s\n", part.title, untrusted.WrapLabeled(part.tool, textutil.TruncateRunes(text, companionDigestMax)))
 	}
 	return b.String(), nil
 }

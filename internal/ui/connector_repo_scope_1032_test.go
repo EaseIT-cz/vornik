@@ -39,7 +39,7 @@ func TestAccount1032_AMemberChangesTheirConnectorKeysScope(t *testing.T) {
 	}
 	var row bool
 	for _, e := range a.audit.rows {
-		if e.Action == "companion.key.repo_scope" && e.Target == k.ID && e.Principal == "session:user_alice" &&
+		if e.Action == "companion.key.repo_scope" && e.Target == k.ID && e.Principal == "console:user_alice" &&
 			strings.Contains(e.After, "github.com/acme/widgets") && strings.HasPrefix(e.Before, "{") {
 			row = true
 		}

@@ -247,7 +247,7 @@
                             <tr class="border-b border-dark-700/50 text-gray-200">
                                 <td class="px-4 py-2">{{.ClientName}} <span class="font-mono text-gray-500">{{.ClientID}}</span></td>
                                 <td class="px-4 py-2 font-mono">{{.KeyPrefix}}{{if .KeyLabel}} <span class="text-gray-500">{{.KeyLabel}}</span>{{end}}</td>
-                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04 MST"}}{{else}}—{{end}}</td>
                                 <td class="px-4 py-2 text-right">
                                     <form method="POST" action="/ui/projects/{{$.ProjectID}}/keys" class="inline">
                                         <input type="hidden" name="action" value="oauth-revoke"/>

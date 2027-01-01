@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// WebChatAuditPrefix is the chat_audit_log.chat_id prefix of a web chat's turns:
+// the channel's name, which differs from its session kind ("webchat").
+const WebChatAuditPrefix = "web-chat:"
+
 // ChannelSession is one row in the `channel_sessions` table —
 // the per-channel conversation snapshot that survives daemon
 // restarts and lets a replica pick up a conversation the
@@ -17,7 +21,7 @@ import (
 // in one direction. Callers marshal at their boundary.
 //
 // Channels:
-//   - webchat: SessionID = cookie hash
+//   - webchat: SessionID = webchat.HistoryKey (view, person, cookie)
 //   - email:   SessionID = RFC822 thread root message-id
 //   - slack:   SessionID = channel.thread_ts
 //   - github:  SessionID = "owner/repo#issues/N" / "...#pulls/N"
@@ -64,6 +68,12 @@ type ChannelSessionRepository interface {
 	// version the write drew. activeProject may be empty. historyJSON is
 	// the JSON-encoded full post-turn slice.
 	SaveIfVersion(ctx context.Context, kind, sessionID, activeProject string, historyJSON []byte, expect *int64) (newVersion int64, ok bool, err error)
+
+	// Rename gives a web chat a new id, history and time untouched, and
+	// carries the data-subject links and the turns' audit rows that name it.
+	// It moves nothing (false) when the row is no longer at version or to
+	// already exists.
+	Rename(ctx context.Context, kind, from, to string, version int64) (bool, error)
 
 	// Fenced reports whether this store carries versions. False on the
 	// SQLite stub, where there is nothing durable to compare.

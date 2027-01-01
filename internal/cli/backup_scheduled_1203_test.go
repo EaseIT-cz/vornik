@@ -44,9 +44,6 @@ func stubWriter(t *testing.T, valid bool) func() {
 		if err := os.WriteFile(filepath.Join(st, "db.sql"), []byte("-- dump\n"), 0o600); err != nil {
 			return err
 		}
-		if err := createPrivateFile(outPath); err != nil {
-			return err
-		}
 		return tarGzDir(st, outPath)
 	}
 	return func() { scheduledArchiveWriter = prev }

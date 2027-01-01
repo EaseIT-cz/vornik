@@ -3,6 +3,7 @@ package repotest
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -39,6 +40,7 @@ func RunCompanionEventsSuite(t *testing.T, db *sql.DB, events persistence.Compan
 	t.Run("Kinds_and_a_held_url_change_nothing_else", func(t *testing.T) { subscriptionKindsAndHold(t, h) })
 	t.Run("Rotating_a_key_carries_its_subscription", func(t *testing.T) { subscriptionCarriedByRotation(t, h) })
 	t.Run("A_request_finds_the_row_waiting_on_it_1150", func(t *testing.T) { subscriptionByRequest(t, h) })
+	t.Run("RetentionFloor_is_the_highest_id_deleted_1665", func(t *testing.T) { eventsRetentionFloor(t, h) })
 	t.Run("A_malformed_row_is_skipped_not_fatal_1150", func(t *testing.T) { subscriptionMalformedSkipped(t, h) })
 }
 
@@ -67,6 +69,39 @@ func eventsAfter(t *testing.T, h companionEventsHarness, cursor int64, subjects 
 				out = append(out, ev)
 			}
 		}
+	}
+}
+
+// eventsRetentionFloor (GitHub #1665): a subscriber behind the floor is told it
+// missed events, so the reader must see what the pruner wrote. The row is put
+// back: the integration database is shared.
+func eventsRetentionFloor(t *testing.T, h companionEventsHarness) {
+	ctx := context.Background()
+	floor := func() int64 {
+		t.Helper()
+		got, err := h.Events.RetentionFloor(ctx)
+		if err != nil {
+			t.Fatalf("RetentionFloor: %v", err)
+		}
+		return got
+	}
+	set := func(v int64) {
+		if _, err := h.DB.ExecContext(ctx, `INSERT INTO companion_events_floor (id, retention_floor) VALUES (1, $1)
+			ON CONFLICT (id) DO UPDATE SET retention_floor = excluded.retention_floor`, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := floor()
+	t.Cleanup(func() { set(before) })
+	set(before + 41)
+	if got := floor(); got != before+41 {
+		t.Errorf("RetentionFloor = %d, want %d", got, before+41)
+	}
+	if _, err := h.DB.ExecContext(ctx, `DELETE FROM companion_events_floor`); err != nil {
+		t.Fatal(err)
+	}
+	if got := floor(); got != 0 {
+		t.Errorf("RetentionFloor before any deletion = %d, want 0", got)
 	}
 }
 
@@ -463,6 +498,11 @@ func subscriptionMalformedSkipped(t *testing.T, h companionEventsHarness) {
 	rows, err := h.Subs.ListByState(ctx, state)
 	if !errors.Is(err, persistence.ErrMalformedSubscription) {
 		t.Fatalf("want ErrMalformedSubscription, got %v", err)
+	}
+	// GitHub #1175 C5-F5: the parse error stays in the chain.
+	var cause *json.SyntaxError
+	if !errors.As(err, &cause) {
+		t.Fatalf("the cause is not in the chain: %v", err)
 	}
 	found := false
 	for _, r := range rows {

@@ -89,7 +89,8 @@ func TestCounterfactualOverridesGoThroughForTask_1073(t *testing.T) {
 		// seeds replay tasks to prove the learning filters drop them. Named
 		// by file, so the exemption cannot widen to the package (review 8563).
 		if f != "internal/persistence/goal_origin.go" && f != "internal/enterprise/blackbox/engine/counterfactual.go" &&
-			f != "internal/persistence/repotest/replay_exclusion_1077_suite.go" {
+			f != "internal/persistence/repotest/replay_exclusion_1077_suite.go" &&
+			f != "internal/persistence/repotest/activity_suite.go" { // #250: the same, for Home's feed
 			t.Errorf("%s names TaskGoalOriginCounterfactual: only the Black Box engine may create a task with that goal origin", f)
 		}
 	}

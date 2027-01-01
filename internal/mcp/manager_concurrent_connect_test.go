@@ -15,7 +15,7 @@ import (
 // regression. SyncProjects runs inside the config-reload activator (initMCP),
 // which holds the reloader's reloadMu. Pre-fix it dialled servers SERIALLY,
 // each bounded at 30s — so N slow/offline servers stalled the whole reload
-// cycle for the SUM of their timeouts (an offline pagedrop alone held it 30s
+// cycle for the SUM of their timeouts (one offline server alone held it 30s
 // every reload). Dialling concurrently caps the wall-clock at the slowest
 // SINGLE dial.
 func TestSyncProjects_ConnectsConcurrently(t *testing.T) {
@@ -51,7 +51,7 @@ func TestSyncProjects_ConnectsConcurrently(t *testing.T) {
 }
 
 // TestSyncProjects_FailingServerDoesNotDropHealthy — a server whose dial errors
-// (e.g. the real "mcp server pagedrop: command is empty") must not prevent a
+// (e.g. the real "mcp server pages: command is empty") must not prevent a
 // healthy server in the same batch from connecting; the failure is logged +
 // skipped.
 func TestSyncProjects_FailingServerDoesNotDropHealthy(t *testing.T) {

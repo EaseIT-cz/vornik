@@ -1,10 +1,13 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"vornik.io/vornik/internal/projectdeps"
 )
 
@@ -34,7 +37,7 @@ func TestWithDependencyEnvInjectsWithoutMutatingTheConfig(t *testing.T) {
 	if got["PYTHONPATH"] == "" {
 		t.Fatalf("withDependencyEnv() = %v, want PYTHONPATH", got)
 	}
-	if !strings.HasPrefix(got["PATH"], projectdeps.ContainerDepsRoot+"/pip/bin") {
+	if !strings.HasPrefix(got["PATH"], projectdeps.ContainerDepsRoot+"/pip/lib/bin:") {
 		t.Fatalf("PATH = %q, want the mount's bin dir prepended", got["PATH"])
 	}
 	if !strings.HasSuffix(got["PATH"], "/usr/bin") {
@@ -113,5 +116,83 @@ func TestDependencyEnvReachesTheContainerArgv(t *testing.T) {
 	}
 	if !sawPythonPath || !sawPath {
 		t.Fatalf("argv missing dependency env (PYTHONPATH=%v PATH=%v): %v", sawPythonPath, sawPath, args)
+	}
+}
+
+// GitHub #1265: --env PATH replaces the image's PATH, so a pip mount puts its
+// scripts in front of the image's own value, read from the image, unless the
+// role sets one. When it cannot be read there is no PATH at all: the agent then
+// starts with the image's.
+func TestRunArgs_PipScriptsGoInFrontOfTheImagePath(t *testing.T) {
+	const imagePath = "/usr/local/go/bin:/usr/bin:/bin"
+	const scripts = "/app/deps/pip/lib/bin:"
+	inspected := `["GOPATH=/go","PATH=` + imagePath + `"]`
+	pip := []projectdeps.Mount{{Ecosystem: projectdeps.EcosystemPip, HostPath: "/host/pip-abc"}}
+	goTree := []projectdeps.Mount{{Ecosystem: projectdeps.EcosystemGo, HostPath: "/host/go-abc"}}
+	cases := []struct {
+		name         string
+		mounts       []projectdeps.Mount
+		rolePath     string
+		absent       bool // the image is not local until it is pulled
+		pullErr      error
+		inspect      string
+		want         string // "" = no PATH in the argv
+		wantInspects int
+	}{
+		{name: "image path", mounts: pip, inspect: inspected, want: scripts + imagePath, wantInspects: 1},
+		{name: "after a podman warning", mounts: pip, inspect: "level=warning msg=\"x\"\n" + inspected, want: scripts + imagePath, wantInspects: 1},
+		{name: "role path wins", mounts: pip, rolePath: "/role/bin", inspect: inspected, want: scripts + "/role/bin"},
+		{name: "absent image is pulled", mounts: pip, absent: true, inspect: inspected, want: scripts + imagePath, wantInspects: 2},
+		{name: "failed pull", mounts: pip, absent: true, pullErr: errors.New("registry unreachable"), wantInspects: 1},
+		{name: "unreadable answer", mounts: pip, inspect: "not json", wantInspects: 1},
+		{name: "image without a path", mounts: pip, inspect: `["A=b"]`, wantInspects: 1},
+		{name: "go only", mounts: goTree, inspect: inspected},
+		{name: "no mounts", inspect: inspected},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inspects, local := 0, !tc.absent
+			m := &Manager{
+				logger: zerolog.Nop(),
+				execPodman: func(_ context.Context, args []string) ([]byte, error) {
+					if strings.Join(args[:2], " ") != "image inspect" {
+						t.Errorf("unexpected podman call %v", args)
+					}
+					inspects++
+					if !local {
+						return []byte("Error: " + testAgentImage + ": image not known"), errors.New("exit status 125")
+					}
+					return []byte(tc.inspect + "\n"), nil
+				},
+				imagePullFunc: func(context.Context, string) error {
+					local = tc.pullErr == nil
+					return tc.pullErr
+				},
+			}
+			cfg := &ContainerConfig{
+				Image: testAgentImage, ProjectID: "p", Role: "coder", TaskID: "t",
+				InputDir: t.TempDir(), OutputDir: t.TempDir(), WorkspaceDir: t.TempDir(),
+				EnvVars: map[string]string{"FOO": "bar"}, DependencyMounts: tc.mounts,
+			}
+			if tc.rolePath != "" {
+				cfg.EnvVars["PATH"] = tc.rolePath
+			}
+			args, err := m.RunArgsForTest(context.Background(), cfg, "host")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, a := range args {
+				if path, ok := strings.CutPrefix(a, "PATH="); ok {
+					got = path
+				}
+			}
+			if got != tc.want || inspects != tc.wantInspects {
+				t.Errorf("PATH = %q after %d inspects, want %q after %d", got, inspects, tc.want, tc.wantInspects)
+			}
+			if cfg.EnvVars["PATH"] != tc.rolePath {
+				t.Errorf("the caller's env was changed: PATH = %q", cfg.EnvVars["PATH"])
+			}
+		})
 	}
 }

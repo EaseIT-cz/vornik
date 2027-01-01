@@ -37,6 +37,9 @@ func (s *Server) LatestIntegrationProbe(kindID, projectID string) (result integr
 	if !found {
 		return integrations.ProbeResult{}, "", false
 	}
+	if installationsOwn(kind, projectID) {
+		return integrations.ProbeResult{}, kind.DocURL, false
+	}
 	entry, cached := s.cachedIntegrationProbe(kindID, projectID)
 	if !cached {
 		return integrations.ProbeResult{}, kind.DocURL, false
@@ -59,6 +62,9 @@ func (s *Server) ReprobeIntegrationLive(ctx context.Context, kindID, projectID s
 	if !found {
 		return integrations.ProbeResult{}, fmt.Errorf("ui: unknown integration kind %q", kindID)
 	}
+	if installationsOwn(kind, projectID) {
+		return integrations.ProbeResult{}, fmt.Errorf("%s belongs to the whole installation; an administrator checks it on the Integrations page", kind.DisplayName)
+	}
 	if kind.Prober == nil {
 		return integrations.ProbeResult{}, fmt.Errorf("ui: %q is not probeable", kindID)
 	}
@@ -67,6 +73,14 @@ func (s *Server) ReprobeIntegrationLive(ctx context.Context, kindID, projectID s
 	s.integrationsMetrics.RecordProbe(kind.ID, string(result.Outcome))
 	s.storeIntegrationProbe(kind.ID, projectID, result)
 	return result, nil
+}
+
+// installationsOwn: a project's chat asks about an integration of the whole
+// installation. Its check runs with the installation's token and its answer
+// names the bot, so a project's chat neither runs nor reads it (GitHub #1440).
+// A chat about the installation names no project.
+func installationsOwn(kind integrations.IntegrationKind, projectID string) bool {
+	return kind.Scope == integrations.ScopeDaemon && projectID != ""
 }
 
 // LatestReloadError reports the current config-reload validation error,

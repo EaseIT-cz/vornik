@@ -16,6 +16,11 @@ cat > "$tmp/compose/deps.compose.yaml" <<'EOF'
 services:
   postgres:
     image: ${VORNIK_PG_IMAGE:-docker.io/pgvector/pgvector@sha256:new}
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+volumes:
+  vornik-postgres-data:
+    name: vornik-postgres-data
 EOF
 
 # The stub: logs each call; answers from STUB_* variables.
@@ -23,12 +28,32 @@ cat > "$tmp/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
 case "$1" in
-  inspect) echo "${STUB_RUNNING:-sha-old}" ;;
+  inspect) case "$*" in
+             *Config.Env*) printf 'PATH=/usr/bin\nPOSTGRES_PASSWORD=%s\nPOSTGRES_USER=appuser\nPOSTGRES_DB=appdb\nPGDATA=%s\n' "s3cret pa\$s" "${STUB_PGDATA:-/var/lib/postgresql/data/pgdata}" ;;
+             *Mounts*) echo "${STUB_VOLUME:-vornik-postgres-data}" ;;
+             *) cat "$STUB_LOG.image" 2>/dev/null || echo "${STUB_RUNNING:-sha-old}" ;;
+           esac ;;
+  # The container set aside, and put back.
+  rename) if [ "$2" = vornik-postgres ]; then : > "$STUB_LOG.aside"; : > "$STUB_LOG.image"
+          elif [ -n "${STUB_NO_WAY_BACK:-}" ]; then exit 1
+          else rm -f "$STUB_LOG.aside"; echo "${STUB_RUNNING:-sha-old}" > "$STUB_LOG.image"; fi ;;
+  port) echo 127.0.0.1:5999 ;;
   image) [ -n "${STUB_PINNED_ID:-}" ] && echo "$STUB_PINNED_ID" || exit 1 ;;
   pull) [ "${STUB_PULL:-ok}" = ok ] || exit 1; echo pulled >> "$STUB_STATE" ;;
   tag) ;;
-  compose) if [ "${STUB_RECREATE:-ok}" != ok ] && [[ "$VORNIK_PG_IMAGE" != localhost/* ]]; then exit 1; fi
-           echo "recreate $VORNIK_PG_IMAGE" >> "$STUB_LOG" ;;
+  compose) # As deps.compose.yaml does, this refuses an install without the password.
+           if [ -z "${POSTGRES_PASSWORD:-}" ] && ! grep -qs '^POSTGRES_PASSWORD=' .env; then
+             echo "RuntimeError: set POSTGRES_PASSWORD in deployments/podman/.env" >&2; exit 1; fi
+           echo "values ${POSTGRES_PASSWORD:-} ${POSTGRES_USER:-} ${POSTGRES_DB:-} ${POSTGRES_BIND:-}:${POSTGRES_PORT:-}" >> "$STUB_LOG"
+           [ "$4" != config ] || exit "${STUB_RENDER:-0}"
+           if [ -n "${STUB_RECREATE_SAYS:-}" ]; then echo "podman run -e POSTGRES_PASSWORD=$POSTGRES_PASSWORD: $STUB_RECREATE_SAYS $POSTGRES_PASSWORD" >&2
+             [ -z "${STUB_GONE:-}" ] || : > "$STUB_LOG.image"; exit 1; fi
+           if [ "${STUB_RECREATE:-ok}" != ok ] && [[ "$VORNIK_PG_IMAGE" != localhost/* ]]; then exit 1; fi
+           echo "recreate $VORNIK_PG_IMAGE" >> "$STUB_LOG"
+           # STUB_FOREIGN: a container compose did not create is only started.
+           if [ -n "${STUB_FOREIGN:-}" ] && [ ! -e "$STUB_LOG.aside" ]; then exit 0; fi
+           if [ -n "${STUB_FOREIGN_FAILS:-}" ]; then echo "no space left" >&2; exit 1; fi
+           case "$VORNIK_PG_IMAGE" in localhost/*) echo "${STUB_RUNNING:-sha-old}" ;; *) echo sha-new ;; esac > "$STUB_LOG.image" ;;
   exec)
     shift; shift # exec <container>
     [ "$1" = pg_isready ] && exit 0
@@ -103,4 +128,62 @@ check "recreate fails: nothing rebuilt" "! grep -q 'REINDEX' $tmp/rf.log"
 STUB_LOG="$tmp/ri.log" STUB_RUNNING=sha-old STUB_PINNED_ID=sha-new STUB_MISMATCH=appdb STUB_FAIL_REINDEX=1 bash "$here/pg-image-step.sh" "$tmp/compose" "$tmp/ri.bk" >/dev/null 2>&1; rc=$?
 check "rebuild fails: exit 11" "[ $rc = 11 ]"
 check "rebuild fails: appdb's collation version not refreshed" "! grep -q 'appdb.*REFRESH COLLATION\|\"appdb\" REFRESH' $tmp/ri.log"
+
+# GitHub #1689 (2026-12-30): an install without deployments/podman/.env. The
+# compose file needs POSTGRES_PASSWORD, so the recreate failed after the
+# service had stopped, its message went to /dev/null, and the rollback failed
+# the same way. The values come from the running container now.
+step() { # step <name> <args...>: a run with its own log, output and backup
+  n=$1; shift; : > "$tmp/$n.log"; mkdir -p "$tmp/$n.bk"; : > "$tmp/$n.bk/STATE.txt"
+  STUB_LOG="$tmp/$n.log" STUB_RUNNING="${RUNNING:-sha-old}" STUB_PINNED_ID=sha-new bash "$here/pg-image-step.sh" "$@" >"$tmp/$n.out" 2>&1; rc=$?
+}
+unset POSTGRES_PASSWORD POSTGRES_USER POSTGRES_DB POSTGRES_BIND POSTGRES_PORT
+step noenv "$tmp/compose" "$tmp/noenv.bk"
+check "no .env: the running container's values are used" "[ $rc = 0 ] && grep -q '^values s3cret pa.s appuser appdb 127.0.0.1:5999' $tmp/noenv.log"
+check "no .env: the password is not printed" "! grep -q s3cret $tmp/noenv.out"
+
+# What the install sets itself wins.
+printf 'POSTGRES_PASSWORD=from-file\nPOSTGRES_PORT=6000\n' > "$tmp/compose/.env"
+step dotenv "$tmp/compose" "$tmp/dotenv.bk"
+check "a .env keeps its values, except the address in use" "[ $rc = 0 ] && grep -q '^values  appuser appdb 127.0.0.1:5999$' $tmp/dotenv.log"
+# #1690, found by a real upgrade: the installer left the default port in .env.
+check "another port in .env does not move the database, and is named" "grep -q 'POSTGRES_PORT=6000, but vornik-postgres uses 5999' $tmp/dotenv.out"
+rm -f "$tmp/compose/.env"
+
+# --check, before the service stops: renders, changes nothing.
+step ck --check "$tmp/compose"
+check "check: exit 0, rendered, nothing recreated" "[ $rc = 0 ] && grep -q '^compose .* config' $tmp/ck.log && ! grep -q 'up -d' $tmp/ck.log && ! grep -q '^tag' $tmp/ck.log"
+STUB_RENDER=1 step ckbad --check "$tmp/compose"
+check "check: a file that does not render is refused" "[ $rc = 12 ]"
+RUNNING=sha-new STUB_RENDER=1 step cksame --check "$tmp/compose"
+check "check: on the pin already, compose is not needed" "[ $rc = 0 ] && ! grep -q '^compose' $tmp/cksame.log"
+STUB_VOLUME=other-data step ckvol --check "$tmp/compose"
+check "check: data in another volume is refused, both named" "[ $rc = 12 ] && grep -q 'other-data' $tmp/ckvol.out && grep -q 'vornik-postgres-data' $tmp/ckvol.out"
+
+# A container that this compose project did not create: compose starts it again
+# and reports success. Found by the test with a real container.
+STUB_FOREIGN=1 step foreign "$tmp/compose" "$tmp/foreign.bk"
+check "a foreign container is replaced, then rebuilt" "[ $rc = 0 ] && grep -q '^stop .*vornik-postgres' $tmp/foreign.log && grep -q '^rm vornik-postgres-before-' $tmp/foreign.log && [ \"\$(cat $tmp/foreign.log.image)\" = sha-new ]"
+STUB_FOREIGN=1 STUB_FOREIGN_FAILS=1 step putback "$tmp/compose" "$tmp/putback.bk"
+check "a foreign container that cannot be replaced is put back and started" "[ $rc = 10 ] && grep -q '^rename vornik-postgres-before-.* vornik-postgres$' $tmp/putback.log && grep -q '^start vornik-postgres$' $tmp/putback.log && grep -q 'no space left' $tmp/putback.out && grep -q 'the old image is running again' $tmp/putback.out"
+STUB_FOREIGN=1 STUB_FOREIGN_FAILS=1 STUB_NO_WAY_BACK=1 step stuck "$tmp/compose" "$tmp/stuck.bk"
+check "a container that cannot get its name back: exit 10, said that no database runs" "[ $rc = 10 ] && grep -q 'NO DATABASE IS RUNNING' $tmp/stuck.out"
+# The right volume, another folder in it: Postgres would start empty (review d54f).
+STUB_PGDATA=/var/lib/postgresql/data step pgdata --check "$tmp/compose"
+check "check: data in another folder of the volume is refused" "[ $rc = 12 ] && grep -q 'PGDATA' $tmp/pgdata.out"
+STUB_VOLUME=other-data step movvol "$tmp/compose" "$tmp/movvol.bk"
+check "data in another volume: exit 10, nothing touched" "[ $rc = 10 ] && ! grep -qE '^(compose|rm|tag)' $tmp/movvol.log"
+
+# A failed recreate says why, without the password, and the printed rollback
+# runs on an install without a .env.
+STUB_RECREATE_SAYS="port is taken" step kept "$tmp/compose" "$tmp/kept.bk"
+check "recreate fails, the old container still runs: exit 10, said so" "[ $rc = 10 ] && grep -q 'the old image is running again' $tmp/kept.out"
+STUB_GONE=1 STUB_RECREATE_SAYS="port is taken" step why "$tmp/compose" "$tmp/why.bk"
+check "recreate fails: compose's reason is shown" "[ $rc = 10 ] && grep -q 'port is taken' $tmp/why.out"
+check "recreate fails: no password in the output" "! grep -q s3cret $tmp/why.out"
+check "recreate fails: the kept values are private" "[ \"\$(stat -c %a $tmp/why.bk/postgres.env)\" = 600 ]"
+cmd=$(sed -n 's/.*could not go back by itself; run: //p' "$tmp/why.out")
+mkdir -p "$tmp/path"; ln -sf "$tmp/podman" "$tmp/path/podman"; : > "$tmp/rb.log"
+(cd / && STUB_LOG="$tmp/rb.log" PATH="$tmp/path:$PATH" bash -c "$cmd"); rc=$?
+check "the printed rollback works without a .env" "[ $rc = 0 ] && grep -q 'recreate localhost/vornik-postgres-previous:' $tmp/rb.log && grep -q '^values s3cret pa.s appuser' $tmp/rb.log"
 exit $fail

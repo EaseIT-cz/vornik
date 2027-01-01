@@ -45,6 +45,10 @@ type Embedder struct {
 	bedrockClient  bedrockRuntimeEmbedClient
 	bedrockInitErr error
 
+	// refused is set when the memory column cannot store the configured width
+	// (refuseWidth); nothing is then sent to the provider.
+	refused *EmbedError
+
 	// metrics carries EmbedFailuresTotal; nil for an embedder built outside the
 	// memory manager (onboarding validator, doctor probe, calibration CLI).
 	metrics *Metrics
@@ -82,6 +86,8 @@ func NewEmbedder(cfg Config) *Embedder {
 type embeddingRequest struct {
 	Model string   `json:"model"`
 	Input []string `json:"input"`
+	// Dimensions asks for a shorter vector; sent only with EmbeddingShorten.
+	Dimensions int `json:"dimensions,omitempty"`
 }
 
 // embeddingResponse is the JSON body returned by the embeddings API.
@@ -174,6 +180,9 @@ func (e *Embedder) usesBedrock() bool {
 }
 
 func (e *Embedder) configured() bool {
+	if e.refused != nil {
+		return false
+	}
 	if e.usesBedrock() {
 		return strings.TrimSpace(e.cfg.EmbeddingModel) != "" && strings.TrimSpace(e.cfg.BedrockRegion) != ""
 	}
@@ -300,7 +309,7 @@ func (e *Embedder) cacheLookup(ctx context.Context, texts []string) (result [][]
 // embed is Embed after validation, uncounted, so EmbedQuery's paths count once.
 func (e *Embedder) embed(ctx context.Context, scope EmbedScope, texts []string) ([][]float32, error) {
 	if !e.configured() {
-		return nil, embedFail(EmbedReasonNotConfigured, nil)
+		return nil, e.unavailable()
 	}
 
 	result, misses, missIndices := e.cacheLookup(ctx, texts)
@@ -450,6 +459,9 @@ func (e *Embedder) embedBatch(ctx context.Context, scope EmbedScope, texts []str
 
 func (e *Embedder) embedBatchOpenAICompat(ctx context.Context, scope EmbedScope, texts []string) ([][]float32, error) {
 	reqBody := embeddingRequest{Model: e.cfg.EmbeddingModel, Input: texts}
+	if e.cfg.EmbeddingShorten {
+		reqBody.Dimensions = e.cfg.EmbeddingDimension
+	}
 	b, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, embedFail(EmbedReasonRequest, fmt.Errorf("marshal embedding request: %w", err))
@@ -655,7 +667,7 @@ func (e *Embedder) EmbedQuery(ctx context.Context, scope EmbedScope, query strin
 // embedQuery is EmbedQuery after validation, uncounted.
 func (e *Embedder) embedQuery(ctx context.Context, scope EmbedScope, query string) ([]float32, error) {
 	if !e.configured() {
-		return nil, embedFail(EmbedReasonNotConfigured, nil)
+		return nil, e.unavailable()
 	}
 	var vecs [][]float32
 	var err error

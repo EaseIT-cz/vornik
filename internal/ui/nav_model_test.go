@@ -89,7 +89,7 @@ func TestNavModelContract(t *testing.T) {
 		}
 	}
 	order("results", "results", "spend", "trends", "adoption")
-	order("manage", "manage-overview", "projects", "companion", "integrations", "admin-keys", "admin-agents", "admin-skills", "approvers", "reminders", "insights", "trading", "my-account")
+	order("manage", "manage-overview", "projects", "missions", "companion", "integrations", "admin-keys", "admin-agents", "admin-skills", "approvers", "reminders", "insights", "trading", "my-account")
 	order("diagnostics", "diagnostics-overview", "live", "tasks", "executions", "swarms", "workflows", "memory", "quality", "audit")
 	order("operator", "admin", "operator", "regulatory", "admin-control-plane")
 	// Diagnostics lands on its overview (#756).
@@ -107,10 +107,10 @@ func TestNavModelContract(t *testing.T) {
 	}
 }
 
-// navGate adapts a static bool to the func() bool predicate navModelFunc and
-// navModelForPage take. Production passes Server.tradingNavEnabled, which is
+// navGate adapts a static bool to the capability predicate navModelFunc and
+// navModelForPage take. Production passes Server.navCap, which is
 // re-evaluated per render (see trading_nav_gate_test.go).
-func navGate(v bool) func() bool { return func() bool { return v } }
+func navGate(v bool) func(string) bool { return func(string) bool { return v } }
 
 // TestNavModelCommunityHidesTrading pins the 2026-06-29 fix: trading is an
 // Enterprise-only capability (the /trading route 404s on CE via

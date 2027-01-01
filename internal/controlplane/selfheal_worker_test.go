@@ -34,6 +34,26 @@ func (d *fakeIncidentDiagnoser) Diagnose(ctx context.Context, focus string, _ bo
 	return &DiagnoseVerdict{RootCause: "web_fetch timeout", Confidence: "high"}, p.ID, nil
 }
 
+// GitHub #1638 (found at review): a List error in hasOpenIncident still errs
+// on the side of not opening, but the failure must be recorded, not swallowed.
+type failingIncidentList struct {
+	persistence.ProposalRepository
+}
+
+func (f failingIncidentList) List(_ context.Context, _ persistence.ProposalListFilter) ([]*persistence.ControlPlaneProposal, error) {
+	return nil, errors.New("proposal list read failed")
+}
+
+func TestSelfHeal_HasOpenIncidentListErrorIsRecorded_1638(t *testing.T) {
+	w := newSelfHeal(t, nil, failingIncidentList{})
+	if !w.hasOpenIncident(context.Background(), "proj1") {
+		t.Fatal("List error: hasOpenIncident = false, want true (do not open)")
+	}
+	if w.incidentListFailures == 0 {
+		t.Fatal("List error was swallowed: incidentListFailures = 0")
+	}
+}
+
 func newSelfHeal(_ *testing.T, diag IncidentDiagnoser, repo persistence.ProposalRepository) *SelfHealWorker {
 	return &SelfHealWorker{
 		Proposals: repo, Metrics: &fakeMetrics{}, Diagnose: diag, Interval: 1,

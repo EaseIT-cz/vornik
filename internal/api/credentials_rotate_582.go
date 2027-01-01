@@ -164,7 +164,7 @@ func isCurrentAdminKeyInFile(content []byte, key string) bool {
 // The recipient is parsed before anything is generated (§6.3 F5).
 func parseRotateRequest(r *http.Request) (rotateRequest, hpke.PublicKey, string, string) {
 	var req rotateRequest
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, defaultJSONBodyLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return req, nil, "BAD_BODY", "the body must be {credential, mode, recipient}"

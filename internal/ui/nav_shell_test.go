@@ -142,7 +142,7 @@ func TestShellOffsetCSSDefined(t *testing.T) {
 	}
 	// Rail-only offset (3.5rem); the contextual panel is a hover flyout that
 	// overlays content rather than reserving width.
-	if !strings.Contains(head, "padding-left: 3.5rem") {
+	if !strings.Contains(head, "padding-left: calc(3.5rem + env(safe-area-inset-left))") {
 		t.Error("shell offset padding-left missing")
 	}
 }

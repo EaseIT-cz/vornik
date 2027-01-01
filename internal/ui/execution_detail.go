@@ -219,7 +219,7 @@ func (s *Server) ExecutionDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Execution = exec
 		data.Title = "Execution: " + executionID
-		if s.executionQualityRepo != nil && isTerminalExecutionForQuality(exec.Status) {
+		if s.executionQualityRepo != nil && exec.Status.IsTerminal() {
 			score, scoreErr := s.executionQualityRepo.GetByExecution(ctx, exec.ID)
 			switch {
 			case scoreErr == nil && score != nil:
@@ -401,15 +401,6 @@ func (s *Server) ExecutionDetail(w http.ResponseWriter, r *http.Request) {
 		data.Execution = scrubbedExecution(data.Execution, view, s.resultViewFor(r)) // #496: the result too
 	}
 	s.render(w, "execution.html", data)
-}
-
-func isTerminalExecutionForQuality(status persistence.ExecutionStatus) bool {
-	switch status {
-	case persistence.ExecutionStatusCompleted, persistence.ExecutionStatusFailed, persistence.ExecutionStatusCancelled:
-		return true
-	default:
-		return false
-	}
 }
 
 // parseHallucinationSignalsForUI decodes the JSONB blob carried

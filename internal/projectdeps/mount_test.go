@@ -24,7 +24,7 @@ func TestMountVolumeSpecIsReadOnlyAndSharedLabel(t *testing.T) {
 
 func TestInjectEnvGivesImportsScriptsAndSiteWiring(t *testing.T) {
 	m := Mount{Ecosystem: EcosystemPip, HostPath: "/host/pip-abc"}
-	env := InjectEnv([]Mount{m}, "/usr/local/bin:/usr/bin")
+	env := InjectEnv([]Mount{m}, map[string]string{"PATH": "/usr/local/bin:/usr/bin"})
 
 	sep := string(os.PathListSeparator)
 	root := ContainerDepsRoot + "/pip"
@@ -52,18 +52,23 @@ func TestInjectEnvWithNoMountsInjectsNothing(t *testing.T) {
 	// not an empty variable, not a path that does not exist. An env var
 	// pointing at a missing directory works until an ecosystem decides it
 	// is an error.
-	if env := InjectEnv(nil, "/usr/bin"); env != nil {
+	if env := InjectEnv(nil, map[string]string{"PATH": "/usr/bin"}); env != nil {
 		t.Fatalf("InjectEnv(nil) = %v, want nil", env)
 	}
-	if env := InjectEnv([]Mount{}, "/usr/bin"); env != nil {
+	if env := InjectEnv([]Mount{}, map[string]string{"PATH": "/usr/bin"}); env != nil {
 		t.Fatalf("InjectEnv([]) = %v, want nil", env)
 	}
 }
 
-func TestInjectEnvWithAnEmptyExistingPath(t *testing.T) {
-	env := InjectEnv([]Mount{{Ecosystem: EcosystemPip, HostPath: "/host/pip-abc"}}, "")
-	if got, want := env["PATH"], ContainerDepsRoot+"/pip/"+ScriptDir; got != want {
-		t.Fatalf("PATH = %q, want %q with no trailing separator", got, want)
+// GitHub #1265: a PATH of the packages' scripts alone replaces the image's, and
+// the agent's entrypoint then finds no command. No PATH leaves the image's.
+func TestInjectEnvWithoutAPathSetsNone(t *testing.T) {
+	env := InjectEnv([]Mount{{Ecosystem: EcosystemPip, HostPath: "/host/pip-abc"}}, nil)
+	if got, set := env["PATH"]; set {
+		t.Fatalf("PATH = %q, want it left to the image", got)
+	}
+	if env["PYTHONPATH"] == "" {
+		t.Fatal("PYTHONPATH missing: the packages must still import")
 	}
 }
 
@@ -85,10 +90,9 @@ func TestWriteSiteCustomiseWritesTheAddsitedirShim(t *testing.T) {
 }
 
 func TestInjectEnvSkipsEcosystemsWithNoInjection(t *testing.T) {
-	// npm and go materialise into the same cache but need their own
-	// variables; until they do, a mount of one must not silently produce
-	// pip's PYTHONPATH.
-	if env := InjectEnv([]Mount{{Ecosystem: EcosystemNPM, HostPath: "/host/npm-abc"}}, "/usr/bin"); len(env) != 0 {
+	// npm is not provisioned; a mount of it must not silently produce pip's
+	// PYTHONPATH.
+	if env := InjectEnv([]Mount{{Ecosystem: EcosystemNPM, HostPath: "/host/npm-abc"}}, map[string]string{"PATH": "/usr/bin"}); len(env) != 0 {
 		t.Fatalf("InjectEnv(npm) = %v, want no pip variables", env)
 	}
 }

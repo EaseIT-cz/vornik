@@ -121,7 +121,7 @@ func TestHeaderAuth_ReceivedSPFPassAdmitsStrict(t *testing.T) {
 	v := HeaderAuthVerifier{Policy: AuthPolicyStrict}
 	if err := v.Verify(context.Background(), ParsedMessage{
 		From:        "alice@example.com",
-		ReceivedSPF: []string{"Pass (mailfrom: alice@example.com) client-ip=1.2.3.4"},
+		ReceivedSPF: []string{"Pass (mailfrom) identity=mailfrom; client-ip=1.2.3.4; envelope-from=alice@example.com"},
 	}); err != nil {
 		t.Errorf("Received-SPF pass must satisfy strict, got %v", err)
 	}

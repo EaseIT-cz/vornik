@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/steering"
+	"vornik.io/vornik/internal/taskanswer"
 	"vornik.io/vornik/internal/taskcancel"
 )
 
 // handleSteerCallback owns the `steer:*` callback namespace — the button
 // taps on a recovery-steering / approval prompt (rendered by the steering
 // notifier). Actions:
-//   - c       payload "<taskID>:<optionIndex>" — a decision-checkpoint choice
+//   - c       payload "<taskID>:<optionIndex>[:<questionTag>]" — a
+//     decision-checkpoint choice (steering.ParseChoice)
 //   - approve payload "<taskID>" — approve an AWAITING_APPROVAL task
 //   - reject   payload "<taskID>" — reject (cancel) an AWAITING_APPROVAL task
 //
@@ -29,21 +30,14 @@ func (b *Bot) handleSteerCallback(ctx context.Context, chatID, userID int64, cal
 		return b.answerCallbackQuery(ctx, callbackID, "Task control isn't available.", false)
 	}
 
-	// payload for "c" is "<taskID>:<index>"; task ids contain no colon, so
-	// split on the LAST colon. approve/reject carry the bare task id.
-	taskID := payload
-	optIdx := -1
+	taskID := payload // approve/reject carry the bare task id
+	var choice steering.Choice
 	if action == "c" {
-		i := strings.LastIndex(payload, ":")
-		if i < 0 {
+		var ok bool
+		if choice, ok = steering.ParseChoice(payload); !ok {
 			return b.answerCallbackQuery(ctx, callbackID, "This button is malformed.", false)
 		}
-		taskID = payload[:i]
-		n, err := strconv.Atoi(payload[i+1:])
-		if err != nil {
-			return b.answerCallbackQuery(ctx, callbackID, "This button is malformed.", false)
-		}
-		optIdx = n
+		taskID = choice.TaskID
 	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -62,11 +56,11 @@ func (b *Bot) handleSteerCallback(ctx context.Context, chatID, userID int64, cal
 
 	switch action {
 	case "c":
-		return b.steerChoice(ctx, chatID, userID, callbackID, msgID, task, optIdx)
+		return b.steerChoice(ctx, chatID, userID, callbackID, msgID, task, choice)
 	case "approve":
-		return b.steerApprove(ctx, chatID, callbackID, msgID, task)
+		return b.steerApprove(ctx, chatID, userID, callbackID, msgID, task)
 	case "reject":
-		return b.steerReject(ctx, chatID, callbackID, msgID, task)
+		return b.steerReject(ctx, chatID, userID, callbackID, msgID, task)
 	default:
 		return b.answerCallbackQuery(ctx, callbackID, "Unknown steering action.", false)
 	}
@@ -75,14 +69,20 @@ func (b *Bot) handleSteerCallback(ctx context.Context, chatID, userID int64, cal
 // steerChoice records a decision-checkpoint option tap as a checkpoint answer
 // and resumes the task — mirroring routeReplyToTask's answer branch — then
 // edits the prompt to "✓ Recorded: <label>".
-func (b *Bot) steerChoice(ctx context.Context, chatID, userID int64, callbackID string, msgID int64, task *persistence.Task, optIdx int) error {
+func (b *Bot) steerChoice(ctx context.Context, chatID, userID int64, callbackID string, msgID int64, task *persistence.Task, choice steering.Choice) error {
 	if b.taskMessageRepo == nil || task.OpenCheckpointID == nil {
 		return b.answerCallbackQuery(ctx, callbackID, "This decision was already handled.", false)
 	}
 	checkpointID := *task.OpenCheckpointID
+	if !choice.IsFor(checkpointID) {
+		return b.answerCallbackQuery(ctx, callbackID, steering.OlderQuestion, true)
+	}
 	cp, err := b.taskMessageRepo.GetOpenCheckpoint(ctx, task.ID)
 	if err != nil || cp == nil || len(cp.Metadata) == 0 {
 		return b.answerCallbackQuery(ctx, callbackID, "This decision was already handled.", false)
+	}
+	if !steering.ChatAnswerable(cp.Metadata) {
+		return b.answerCallbackQuery(ctx, callbackID, "This decision has to be made in the web UI.", true)
 	}
 	var meta struct {
 		Options []struct {
@@ -90,16 +90,16 @@ func (b *Bot) steerChoice(ctx context.Context, chatID, userID int64, callbackID 
 			Label string `json:"label"`
 		} `json:"options"`
 	}
-	if err := json.Unmarshal(cp.Metadata, &meta); err != nil || optIdx < 0 || optIdx >= len(meta.Options) {
+	if err := json.Unmarshal(cp.Metadata, &meta); err != nil || choice.Option >= len(meta.Options) {
 		return b.answerCallbackQuery(ctx, callbackID, "This button is from an older prompt.", false)
 	}
 	// Map THIS channel's 0-based callback index to the option id here, on the
 	// adapter, and hand the primitive an id. The numbering conventions (0-based
 	// wire, 1-based rendered text) never meet in shared code, so there is no
 	// off-by-one to get wrong in steering.Answerer.
-	opt := meta.Options[optIdx]
+	opt := meta.Options[choice.Option]
 
-	res, err := steering.NewAnswerer(b.taskMessageRepo, b.taskRepo, b.rescheduler).
+	res, err := steering.NewAnswerer(b.taskMessageRepo, b.taskRepo, b.rescheduler, b.taskTeardown).
 		Answer(ctx, steering.AnswerRequest{
 			TaskID:       task.ID,
 			CheckpointID: checkpointID,
@@ -123,12 +123,12 @@ func (b *Bot) steerChoice(ctx context.Context, chatID, userID int64, callbackID 
 		b.markSteerRecorded(ctx, chatID, msgID, "✓ Recorded: "+res.RecordedLabel)
 		return b.answerCallbackQuery(ctx, callbackID, "This decision was already handled.", false)
 	}
-	b.markSteerRecorded(ctx, chatID, msgID, "✓ Recorded: "+res.RecordedLabel)
-	return b.answerCallbackQuery(ctx, callbackID, "Recorded: "+res.RecordedLabel, false)
+	b.markSteerRecorded(ctx, chatID, msgID, res.Recorded())
+	return b.answerCallbackQuery(ctx, callbackID, strings.TrimPrefix(res.Recorded(), "✓ "), false)
 }
 
 // steerApprove resumes an AWAITING_APPROVAL task.
-func (b *Bot) steerApprove(ctx context.Context, chatID int64, callbackID string, msgID int64, task *persistence.Task) error {
+func (b *Bot) steerApprove(ctx context.Context, chatID, userID int64, callbackID string, msgID int64, task *persistence.Task) error {
 	ok, err := b.taskRepo.TransitionConditional(ctx, task.ID,
 		[]persistence.TaskStatus{persistence.TaskStatusAwaitingApproval},
 		persistence.TaskStatusQueued,
@@ -139,6 +139,7 @@ func (b *Bot) steerApprove(ctx context.Context, chatID int64, callbackID string,
 	if !ok {
 		return b.answerStaleSteer(ctx, chatID, callbackID, msgID, task.ID)
 	}
+	b.recordDecision(ctx, task, "approved", userID)
 	if b.rescheduler != nil {
 		b.rescheduler.Wake()
 	}
@@ -148,7 +149,7 @@ func (b *Bot) steerApprove(ctx context.Context, chatID int64, callbackID string,
 
 // steerReject cancels an AWAITING_APPROVAL task (and cascades to its children
 // when the canceller is wired).
-func (b *Bot) steerReject(ctx context.Context, chatID int64, callbackID string, msgID int64, task *persistence.Task) error {
+func (b *Bot) steerReject(ctx context.Context, chatID, userID int64, callbackID string, msgID int64, task *persistence.Task) error {
 	// Through the cancel primitive (05-scheduler §4.11, GitHub #304): once the
 	// row moved, the parent is unblocked and the children are cancelled. The
 	// lease is cleared by the write itself (a CANCELLED row holds none, §4.9).
@@ -160,6 +161,7 @@ func (b *Bot) steerReject(ctx context.Context, chatID int64, callbackID string, 
 	if !outcome.Transitioned {
 		return b.answerStaleSteer(ctx, chatID, callbackID, msgID, task.ID)
 	}
+	b.recordDecision(ctx, task, "rejected", userID)
 	if outcome.TeardownErr != nil {
 		b.logger.Error().Err(outcome.TeardownErr).Str("task_id", task.ID).
 			Msg("steer reject: container did not stop — it may still be running")
@@ -174,6 +176,18 @@ func (b *Bot) steerReject(ctx context.Context, chatID int64, callbackID string, 
 	}
 	b.markSteerRecorded(ctx, chatID, msgID, "✗ Rejected — task cancelled.")
 	return b.answerCallbackQuery(ctx, callbackID, "Rejected.", false)
+}
+
+// recordDecision writes who approved or rejected a task with a button, as the
+// console and the API do (GitHub #1505: a button left no record).
+func (b *Bot) recordDecision(ctx context.Context, task *persistence.Task, did string, userID int64) {
+	if b.taskMessageRepo == nil {
+		return
+	}
+	author := fmt.Sprintf("tg:%d", userID)
+	if err := taskanswer.RecordDecision(ctx, b.taskMessageRepo, taskanswer.Decision{TaskID: task.ID, Did: did, From: task.Status, Author: author}); err != nil {
+		b.logger.Error().Err(err).Str("task_id", task.ID).Str("author", author).Msg(did + " with a button: done, but its record could not be written")
+	}
 }
 
 // markSteerRecorded edits the original prompt to a terminal "recorded" line

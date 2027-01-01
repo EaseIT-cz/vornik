@@ -47,8 +47,8 @@ type Metrics struct {
 	ContainerOOMKillsTotal *prometheus.CounterVec
 
 	// OrphanSweepTotal counts the orphan sweep's outcomes per container
-	// (GitHub #569 R4): removed_exited, removed_runaway, kept_live,
-	// kept_unknown, kept_lookup_failed.
+	// (GitHub #569 R4): removed_exited, removed_runaway,
+	// removed_never_started, kept_live, kept_unknown, kept_lookup_failed.
 	OrphanSweepTotal *prometheus.CounterVec
 
 	registry prometheus.Registerer

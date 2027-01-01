@@ -9,12 +9,12 @@ import (
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 )
 
-// Review R6 / plan §7g: the SQLite branch must open with synchronous=FULL so
-// the apply journal's PREPARED row is durable before the first file write.
-// Before 2026-09-13 the DSN set only WAL, busy_timeout and foreign_keys,
-// leaving synchronous at the driver default (NORMAL under WAL) — this test
-// fails against that DSN.
-func TestSQLiteOpensWithSynchronousFull(t *testing.T) {
+// The daemon opens SQLite with synchronous=NORMAL: a commit does not fsync
+// under the write lock (GitHub #1349), and a checkpoint still does, so a power
+// loss cannot damage the file. It was FULL from 2026-09-13 (review R6 / plan
+// §7g) for the apply journal, which now syncs its own commits
+// (sqlite.TestFlushedWrites1349).
+func TestSQLiteOpensWithSynchronousNormal(t *testing.T) {
 	ctx := sqlitetest.Context(t)
 	b, err := Open(ctx, config.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "d.db")})
 	if err != nil {
@@ -25,8 +25,15 @@ func TestSQLiteOpensWithSynchronousFull(t *testing.T) {
 	if !rep.OK {
 		t.Fatalf("sqlite backend must report a durable commit contract, got %+v", rep)
 	}
-	if rep.Driver != "sqlite" {
-		t.Fatalf("driver = %q", rep.Driver)
+	if rep.Driver != "sqlite" || rep.Detail != "sqlite synchronous=NORMAL" {
+		t.Fatalf("report = %+v", rep)
+	}
+	if _, err := b.DB.ExecContext(ctx, `PRAGMA synchronous = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	b.DB.SetMaxOpenConns(1) // the connection just changed
+	if rep := b.ProbeDurability(ctx); rep.OK {
+		t.Fatalf("synchronous=OFF must be refused, got %+v", rep)
 	}
 }
 

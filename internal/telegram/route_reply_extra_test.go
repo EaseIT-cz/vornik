@@ -55,7 +55,7 @@ func TestRouteReplyToTask_NoRepoReturnsFallthrough(t *testing.T) {
 	b := newBareTestBot(t, BotConfig{Token: "t"})
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Text: "x"},
-		"task-1", "p1")
+		"task-1")
 	if err != nil {
 		t.Errorf("err: got %v, want nil", err)
 	}
@@ -93,7 +93,7 @@ func TestRouteReplyToTask_AnswerCheckpointWithChoiceMatch(t *testing.T) {
 
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Username: "alice", Text: "yes"},
-		"task-1", "p1")
+		"task-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestRouteReplyToTask_AwaitingExternalDirectiveTransitions(t *testing.T) {
 
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Text: "course correction"},
-		"task-1", "p1")
+		"task-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRouteReplyToTask_TaskRepoGetErrorFallsThrough(t *testing.T) {
 
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Text: "x"},
-		"task-1", "p1")
+		"task-1")
 	if err != nil {
 		t.Errorf("err: got %v, want nil (fallthrough swallows)", err)
 	}
@@ -181,7 +181,7 @@ func TestRouteReplyToTask_InsertErrorReportsToOperator(t *testing.T) {
 
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 1, Text: "feedback"},
-		"task-1", "p1")
+		"task-1")
 	if !handled {
 		t.Error("insert error: handled should still be true (we claim the message)")
 	}
@@ -214,7 +214,7 @@ func TestRouteReplyToTask_AnonymousAuthorFallsBackToUserID(t *testing.T) {
 
 	handled, err := b.routeReplyToTask(context.Background(),
 		&Message{ChatID: 1, UserID: 42, Username: "" /* no username */, Text: "directive"},
-		"task-1", "p1")
+		"task-1")
 	if err != nil {
 		t.Fatalf("routeReplyToTask: %v", err)
 	}

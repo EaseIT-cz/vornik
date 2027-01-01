@@ -34,3 +34,23 @@ func TestTurnQueue369_AtMostThreeWaitPerChat(t *testing.T) {
 		t.Fatal("a slot freed by a started turn was not reused")
 	}
 }
+
+// GitHub #1542: the metrics page is open by default and named every sender by
+// Telegram id.
+func TestMetrics_NoTelegramUserID(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg).MessagesReceived.Inc()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "user_id" {
+					t.Errorf("%s has the label user_id", f.GetName())
+				}
+			}
+		}
+	}
+}

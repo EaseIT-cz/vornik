@@ -8,7 +8,6 @@ package api
 // uses, or a "<swarm>/<role>" key that matches no role.
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -31,12 +30,9 @@ func (h *DoctorHandlers) checkModelTiers(tiers, roles map[string]config.ModelCho
 		return c
 	}
 	reg := registry.New()
-	if err := reg.Load(h.configDir); err != nil {
-		var ve *registry.ValidationError
-		if !errors.As(err, &ve) {
-			c.Status, c.Message = "WARNING", fmt.Sprintf("registry load failed: %v", err)
-			return c
-		}
+	if _, err := reg.LoadUsable(h.configDir); err != nil {
+		c.Status, c.Message = "WARNING", fmt.Sprintf("registry load failed: %v", err)
+		return c
 	}
 
 	used := map[string]int{} // tier -> roles naming it

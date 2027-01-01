@@ -26,6 +26,10 @@ import (
 	"vornik.io/vornik/internal/integrations/dialguard"
 )
 
+// Tests replace these two (GitHub #1666); nothing else may.
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+var dialAddr = (&net.Dialer{}).DialContext
+
 // IsPrivateIP reports whether ip is one an SSRF guard must refuse. It is
 // dialguard.IsBlockedIP, the daemon's one list (GitHub #505: this package kept
 // its own and missed 0.0.0.0/8, broadcast, Alibaba Cloud's metadata address
@@ -57,7 +61,7 @@ func publicIPsForHost(ctx context.Context, host string) ([]net.IP, error) {
 		}
 		return []net.IP{ip}, nil
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	addrs, err := lookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve host %q: %w", host, err)
 	}
@@ -103,10 +107,9 @@ func dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{}
 	var lastErr error
 	for _, ip := range ips {
-		conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, derr := dialAddr(ctx, network, net.JoinHostPort(ip.String(), port))
 		if derr == nil {
 			return conn, nil
 		}

@@ -40,7 +40,14 @@ func runRouteNoFit(t *testing.T, outputs ...string) (*MockTaskRepo, *MockRuntime
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), "t-parent")
 		return task != nil && task.Status == persistence.TaskStatusFailed
-	}, 2*time.Second, 10*time.Millisecond, "a no-fit route must fail the parent")
+	}, 30*time.Second, 10*time.Millisecond, "a no-fit route must fail the parent")
+	// The notice goes out after the status is written: a slow runner read the
+	// status first and found no notice (CI 52002033932, 2026-12-26).
+	assert.Eventually(t, func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return len(rec.calls) > 0
+	}, 30*time.Second, 10*time.Millisecond, "the failure must be told")
 	return tr, rt, rec
 }
 
@@ -127,7 +134,7 @@ func TestRouteNoFit_CandidateNamedNoneDelegates_641(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), "t-parent")
 		return task != nil && task.Status == persistence.TaskStatusWaitingForChildren
-	}, 2*time.Second, 10*time.Millisecond, "a candidate named none is delegated to, not read as no-fit")
+	}, 30*time.Second, 10*time.Millisecond, "a candidate named none is delegated to, not read as no-fit")
 	children, err := tr.GetChildren(context.Background(), "t-parent")
 	require.NoError(t, err)
 	require.Len(t, children, 1)

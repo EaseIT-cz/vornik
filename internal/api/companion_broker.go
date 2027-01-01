@@ -63,6 +63,11 @@ var brokerProjectTools = map[string]bool{
 	// the gate refuses both to every other key.
 	"subscribe":   true,
 	"unsubscribe": true,
+	// GitHub #1155: the key's own approved schedules; an agent admin key is
+	// refused by the gate.
+	"propose_schedule": true,
+	"list_schedules":   true,
+	"remove_schedule":  true,
 }
 
 // companionTaskTools are refused for a delegate_disabled (memory-only) key.
@@ -81,6 +86,10 @@ var companionTaskTools = map[string]bool{
 	"cancel":         true,
 	"list":           true,
 	"catalog":        true,
+	// GitHub #1155: a schedule delegates.
+	"propose_schedule": true,
+	"list_schedules":   true,
+	"remove_schedule":  true,
 }
 
 // Result long-poll bounds (design §6).
@@ -133,6 +142,9 @@ func (s *Server) gateCompanionTool(key *persistence.APIKey, tool string) error {
 	}
 	if companionSubscriptionTools[tool] && !key.AgentAdmin {
 		return errSubscribeNeedsAgentAdmin(tool) // GitHub #1115 stage 3
+	}
+	if companionScheduleTools[tool] && (key.AgentAdmin || !s.isBrokerProjectKey(key)) {
+		return errScheduleKeyKind(tool, key.AgentAdmin) // GitHub #1155
 	}
 	// GitHub #119 item 6 (LLD 22): an agent-admin key's memory is never the
 	// agent's memory. Refused by the key's kind, not left to its home
@@ -299,9 +311,11 @@ func (s *Server) companionBrokerDelegate(ctx context.Context, key *persistence.A
 			return out, nil
 		}
 	}
-	if err := s.checkCompanionKeyBudget(ctx, key); err != nil {
+	release, err := s.checkCompanionKeyBudget(ctx, key, project.ID, "")
+	if err != nil {
 		return "", err
 	}
+	defer release()
 
 	taskType := args.TaskType
 	if taskType == "" {
@@ -600,19 +614,22 @@ func KeySpendUSD(ctx context.Context, usage persistence.TaskLLMUsageRepository, 
 	return usage.SumCostByAPIKey(ctx, key.ID, time.Time{}, time.Time{})
 }
 
-// checkCompanionKeyBudget is the per-key lifetime budget gate (LLD 21
-// Bundle 4), shared by the ordinary and the broker delegate paths.
-func (s *Server) checkCompanionKeyBudget(ctx context.Context, key *persistence.APIKey) error {
-	over, spent, err := s.keySpendOverCap(ctx, key)
+// checkCompanionKeyBudget is the per-key budget gate of a delegation (LLD 21
+// Bundle 4), shared by the ordinary, the broker, the scheduled and the
+// hand-over paths: keyMayStart for them. The caller defers release, so the key
+// starts nothing else until the task it is about to create is stored.
+func (s *Server) checkCompanionKeyBudget(ctx context.Context, key *persistence.APIKey, projectID, idempotencyKey string) (release func(), err error) {
+	release, refusal, err := s.keyMayStart(ctx, key, projectID, idempotencyKey)
 	if err != nil {
 		s.logger.Warn().Err(err).Str("api_key_id", key.ID).
 			Msg("companion delegate: budget-cap spend lookup failed; allowing (project budget gate still applies)")
-		return nil
+		return release, nil
 	}
-	if over {
-		return fmt.Errorf("BUDGET_EXCEEDED: key budget cap $%.4f reached (spent $%.4f); delegate refused", *key.BudgetCapUSD, spent)
+	if refusal != "" {
+		release()
+		return func() {}, fmt.Errorf("BUDGET_EXCEEDED: %s; delegate refused", refusal)
 	}
-	return nil
+	return release, nil
 }
 
 // ---- result / status ------------------------------------------------------
@@ -766,7 +783,7 @@ func (s *Server) companionBrokerResult(ctx context.Context, task *persistence.Ta
 			"expects_reply": wf != nil && wf.Broker != nil && wf.Broker.Egress.ExpectsReply, // GitHub #1126
 		},
 	}
-	s.completedArtifactRun(ctx, task, out)
+	completedArtifactRun(task, s.endedRun(ctx, task), out)
 	egress := out["egress"].(map[string]any)
 	if task.Status != persistence.TaskStatusCompleted {
 		if class := classifyBrokerFailure(task); class != "" {

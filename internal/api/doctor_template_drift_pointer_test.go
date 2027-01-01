@@ -58,7 +58,7 @@ func TestTemplateDriftPointer_EveryCheckIsClassified(t *testing.T) {
 	seen := 0
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || (fn.Name.Name != "RunDoctor" && fn.Name.Name != "RunReportReadOnly") {
+		if !ok || (fn.Name.Name != "fullReport" && fn.Name.Name != "RunReportReadOnly") {
 			continue
 		}
 		ast.Inspect(fn, func(n ast.Node) bool {
@@ -107,7 +107,10 @@ func TestTemplateDriftPointer_RegistryNamesMatchWhatTheChecksEmit(t *testing.T) 
 		"checkDispatcherRole":        h.checkDispatcherRole(false).Name,
 		"checkRoleLibrary":           h.checkRoleLibrary().Name,
 		"checkRoleOutputCap":         h.checkRoleOutputCap().Name,
+		"checkRoleThinkingCap":       h.checkRoleThinkingCap().Name,
 		"checkMCPRoleUnreachable":    h.checkMCPRoleUnreachable(false).Name,
+		"checkProjectToolList":       h.checkProjectToolList().Name,
+		"checkForgeFeatures":         h.checkForgeFeatures().Name,
 	}
 	for method, name := range doctorCheckConfigPointer {
 		if name == "" {
@@ -136,7 +139,7 @@ func TestDoctor_EachNamedCheckHasOneImplementation(t *testing.T) {
 	}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || (fn.Name.Name != "RunDoctor" && fn.Name.Name != "RunReportReadOnly") {
+		if !ok || (fn.Name.Name != "fullReport" && fn.Name.Name != "RunReportReadOnly") {
 			continue
 		}
 		byName := map[string][]string{}
@@ -174,7 +177,7 @@ func TestDoctor_ReadOnlyChecksAreAllInTheFullReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := map[string]map[string]bool{"RunDoctor": {}, "RunReportReadOnly": {}}
+	calls := map[string]map[string]bool{"fullReport": {}, "RunReportReadOnly": {}}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || calls[fn.Name.Name] == nil {
@@ -189,21 +192,21 @@ func TestDoctor_ReadOnlyChecksAreAllInTheFullReport(t *testing.T) {
 			return true
 		})
 	}
-	if len(calls["RunReportReadOnly"]) < 20 || len(calls["RunDoctor"]) < 40 {
+	if len(calls["RunReportReadOnly"]) < 20 || len(calls["fullReport"]) < 40 {
 		t.Fatalf("found %d read-only and %d full check calls; the guard is not looking at the right functions",
-			len(calls["RunReportReadOnly"]), len(calls["RunDoctor"]))
+			len(calls["RunReportReadOnly"]), len(calls["fullReport"]))
 	}
 	var missing []string
 	for c := range calls["RunReportReadOnly"] {
-		if !calls["RunDoctor"][c] {
+		if !calls["fullReport"][c] {
 			missing = append(missing, c)
 		}
 	}
 	sort.Strings(missing)
 	if len(missing) > 0 {
-		t.Errorf("RunReportReadOnly calls %v, which RunDoctor (vornikctl doctor, the UI) never runs", missing)
+		t.Errorf("RunReportReadOnly calls %v, which fullReport (vornikctl doctor, the UI, the gauge) never runs", missing)
 	}
-	if !calls["RunDoctor"]["checkLegacyImageNames"] {
+	if !calls["fullReport"]["checkLegacyImageNames"] {
 		t.Error("the full doctor report must run checkLegacyImageNames")
 	}
 }
@@ -248,13 +251,13 @@ func TestDoctor_OnlyTwoFunctionsBuildAReport(t *testing.T) {
 			})
 		}
 	}
-	want := map[string]bool{"doctor_handlers.go:RunDoctor": true, "doctor_handlers.go:RunReportReadOnly": true}
+	want := map[string]bool{"doctor_handlers.go:fullReport": true, "doctor_handlers.go:RunReportReadOnly": true}
 	if scanned < 50 {
 		t.Fatalf("scanned %d files; the guard is not looking at this package", scanned)
 	}
 	for b := range builders {
 		if !want[b] {
-			t.Errorf("%s appends doctor checks: a third report builder; wire it into the containment test or fold it into RunDoctor", b)
+			t.Errorf("%s appends doctor checks: a third report builder; wire it into the containment test or fold it into fullReport", b)
 		}
 	}
 	for b := range want {

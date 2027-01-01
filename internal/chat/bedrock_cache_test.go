@@ -16,7 +16,7 @@ func TestOpenAIMessagesToBedrockWithCache_NilStrategyNoMarker(t *testing.T) {
 		{Role: "system", Content: "system text"},
 		{Role: "user", Content: "hi"},
 	}
-	system, _, err := openAIMessagesToBedrockWithCache(msgs, nil, cacheCapableModel)
+	system, _, err := openAIMessagesToBedrockWithCache(msgs, nil, cacheCapableModel, false)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestOpenAIMessagesToBedrockWithCache_OffStrategyNoMarker(t *testing.T) {
 		{Role: "system", Content: "system text"},
 		{Role: "user", Content: "hi"},
 	}
-	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeOff}, cacheCapableModel)
+	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeOff}, cacheCapableModel, false)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestOpenAIMessagesToBedrockWithCache_AutoInsertsMarker(t *testing.T) {
 		{Role: "system", Content: "you are an assistant"},
 		{Role: "user", Content: "hi"},
 	}
-	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, cacheCapableModel)
+	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, cacheCapableModel, false)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -58,36 +58,12 @@ func TestOpenAIMessagesToBedrockWithCache_AutoInsertsMarker(t *testing.T) {
 	}
 }
 
-func TestOpenAIMessagesToBedrockWithCache_PrefixRespectsFlag(t *testing.T) {
-	// CachePrefix=false on system message → no marker even under prefix mode.
-	msgs := []Message{
-		{Role: "system", Content: "system text"},
-		{Role: "user", Content: "hi"},
-	}
-	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModePrefix}, cacheCapableModel)
-	if err != nil {
-		t.Fatalf("convert: %v", err)
-	}
-	if hasSystemCachePoint(system) {
-		t.Error("prefix mode without CachePrefix must not insert marker")
-	}
-	// Same input with the flag set → marker.
-	msgs[0].CachePrefix = true
-	system, _, err = openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModePrefix}, cacheCapableModel)
-	if err != nil {
-		t.Fatalf("convert: %v", err)
-	}
-	if !hasSystemCachePoint(system) {
-		t.Error("prefix mode with CachePrefix on system message must insert marker")
-	}
-}
-
 func TestOpenAIMessagesToBedrockWithCache_NoSystemNoMarker(t *testing.T) {
 	// No system message → no marker even under auto.
 	msgs := []Message{
 		{Role: "user", Content: "hi"},
 	}
-	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, cacheCapableModel)
+	system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, cacheCapableModel, false)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -109,7 +85,7 @@ func TestOpenAIMessagesToBedrockWithCache_UnsupportedModelNoMarker(t *testing.T)
 		{Role: "user", Content: "review this"},
 	}
 	for _, model := range []string{"zai.glm-5", "moonshotai.kimi-k2.5", "qwen.qwen3-235b", "deepseek.r1", ""} {
-		system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, model)
+		system, _, err := openAIMessagesToBedrockWithCache(msgs, &CacheStrategy{Mode: CacheModeAuto}, model, false)
 		if err != nil {
 			t.Fatalf("convert(%q): %v", model, err)
 		}

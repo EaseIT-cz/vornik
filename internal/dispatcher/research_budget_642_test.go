@@ -28,7 +28,7 @@ func TestResearchBudget_FifthCallRefused_642(t *testing.T) {
 	}
 	// Other MCP tools are not research and stay unlimited.
 	for i := 0; i < 10; i++ {
-		if _, refused := g.check("mcp__pagedrop__pagedrop_list", "{}"); refused {
+		if _, refused := g.check("mcp__pages__pages_list", "{}"); refused {
 			t.Fatal("a non-research MCP tool must not be counted")
 		}
 	}
@@ -55,7 +55,7 @@ func TestResearchToolMatch_642(t *testing.T) {
 		"mcp__x__browse":                           true,
 		"mcp__consult__vornik_architecture":        true,
 		"mcp__scraper__ical_events":                false,
-		"mcp__pagedrop__pagedrop_search":           false,
+		"mcp__pages__pages_search":                 false,
 		"mcp__atlassian__searchJiraIssuesUsingJql": false,
 		"memory_search":                            false,
 	} {

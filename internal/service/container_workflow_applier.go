@@ -15,6 +15,7 @@ import (
 
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/safepath"
 	"vornik.io/vornik/internal/workflowapply"
 )
@@ -153,14 +154,19 @@ func newWorkflowApplier(
 	deployedConfigDir string,
 	logger *zerolog.Logger,
 	writerGate any,
+	reg *registry.Registry,
 ) *workflowapply.Applier {
 	if proposals == nil || deployedConfigDir == "" {
 		return nil
 	}
+	cfg := workflowapply.ApplierConfig{Logger: logger, LeaderGate: writerGate}
+	if reg != nil {
+		cfg.CheckChange = reg.CheckWorkflowRoles
+	}
 	return workflowapply.NewApplier(
 		proposals, newFSWorkflowWriter(deployedConfigDir),
 		&configReloadAdapter{reloader: reloader},
-		workflowapply.ApplierConfig{Logger: logger, LeaderGate: writerGate},
+		cfg,
 	)
 }
 

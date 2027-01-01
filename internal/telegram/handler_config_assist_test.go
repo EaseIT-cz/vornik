@@ -24,7 +24,10 @@ type stubTgAssistant struct {
 	mu                           sync.Mutex
 	calls                        int
 	projectID, intent, accountID string
+	closed                       bool // config_assistant.chat_entrypoint is off
 }
+
+func (s *stubTgAssistant) Open() bool { return !s.closed }
 
 func (s *stubTgAssistant) ProposeFromChat(_ context.Context, projectID, intent, accountID string) string {
 	s.mu.Lock()
@@ -81,7 +84,7 @@ func (f erroringResolver) Resolve(_ context.Context, channel, externalID string)
 // implementations.
 func TestConfigCommand_RefusesWithExactlyOneProjectRegistered(t *testing.T) {
 	a := &stubTgAssistant{}
-	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1"}}, nil, nil)
+	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1", Projects: []string{"*"}}}, nil, nil)
 
 	// Exactly one project exists, and the chat has not chosen it.
 	b.activeProjects = map[int64]string{}
@@ -159,7 +162,7 @@ func TestConfigCommand_RefusesWhileResolutionIsUnavailable(t *testing.T) {
 // ledger cannot say who asked.
 func TestConfigCommand_ServesALinkedSender(t *testing.T) {
 	a := &stubTgAssistant{}
-	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1"}}, nil, nil)
+	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1", Projects: []string{"*"}}}, nil, nil)
 	b.activeProjects = map[int64]string{100: "assistant"}
 
 	reply := b.handleConfigCommand(context.Background(), 100, 42, []string{"/config", "raise", "the", "retry", "budget"})
@@ -183,7 +186,7 @@ func TestConfigCommand_ServesALinkedSender(t *testing.T) {
 // engine run.
 func TestConfigCommand_BareAndUnwired(t *testing.T) {
 	a := &stubTgAssistant{}
-	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1"}}, nil, nil)
+	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1", Projects: []string{"*"}}}, nil, nil)
 	b.activeProjects = map[int64]string{100: "assistant"}
 
 	if reply := b.handleConfigCommand(context.Background(), 100, 42, []string{"/config"}); !strings.Contains(reply, "what you want changed") {
@@ -196,6 +199,19 @@ func TestConfigCommand_BareAndUnwired(t *testing.T) {
 	unwired := &Bot{logger: zerolog.Nop()}
 	if reply := unwired.handleConfigCommand(context.Background(), 100, 42, []string{"/config", "do", "something"}); !strings.Contains(reply, "isn't enabled") {
 		t.Errorf("a deployment without the assistant does not say so: %q", reply)
+	}
+}
+
+// GitHub #1486: closed by a reload, the wired door says so and runs nothing.
+func TestConfigCommand_Closed1486(t *testing.T) {
+	a := &stubTgAssistant{closed: true}
+	b := assistBot(t, a, map[string]*authz.Principal{"telegram:42": {UserID: "u1", Projects: []string{"*"}}}, nil, nil)
+	b.activeProjects = map[int64]string{100: "assistant"}
+	if reply := b.handleConfigCommand(context.Background(), 100, 42, []string{"/config", "do", "something"}); !strings.Contains(reply, "isn't enabled") {
+		t.Errorf("a closed door answers %q", reply)
+	}
+	if calls, _, _, _ := a.seen(); calls != 0 {
+		t.Error("a closed door reached the assistant")
 	}
 }
 

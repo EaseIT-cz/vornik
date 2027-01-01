@@ -163,8 +163,10 @@ case "$(rfield "$d" '.message // ""')" in
   *) bad "repeated caps: message does not begin 'Output cap:': $(rfield "$d" '.message // ""')" ;;
 esac
 expect "repeated caps: diagnostics.error=output_cap" eq "$(rfield "$d" '.diagnostics.error // ""')" output_cap
-expect "repeated caps: bounded at 3 calls (2 nudges), got $(calls_of "$d")" eq "$(calls_of "$d")" 3
-expect "repeated caps: usage.output_cap_hits=3" eq "$(rfield "$d" '.usage.output_cap_hits // 0')" 3
+# GitHub #1252: one retry, not two. In the incident hour a second retry saved
+# one step in 29 and each cost a full cap of output.
+expect "repeated caps: one retry, then fail, got $(calls_of "$d") calls" eq "$(calls_of "$d")" 2
+expect "repeated caps: usage.output_cap_hits=2" eq "$(rfield "$d" '.usage.output_cap_hits // 0')" 2
 rm -rf "$d"
 
 # --- 4b. The failure names the model, the fallback and the cap's source ------
@@ -228,7 +230,8 @@ rm -rf "$d"
 # A prompt-token-budget step gets a bounded number of finalization turns, after
 # which it COMPLETES on the last assistant text. Capped turns used to count, so
 # re-ask + two caps exhausted the sequence and the step completed on the first
-# turn's prose — the incident's shape on another path (review finding 2).
+# turn's prose — the incident's shape on another path (review finding 2). Since
+# GitHub #1252 the second cap fails the step, so one capped turn is given back.
 d="$(mktemp -d)"
 schema_task='{"taskId":"t7","projectId":"p","swarm":{"swarmId":"s","role":"critic"},
   "workflow":{"workflowId":"review-design","stepId":"critique","executionId":"x7"},
@@ -238,14 +241,127 @@ schema_task='{"taskId":"t7","projectId":"p","swarm":{"swarmId":"s","role":"criti
     "permissions":{"delegationAllowed":false,"allowedTools":["file_read"]}}}'
 r_text "Let me think about the verdict first." > "$d/resp-1.json"
 r_capped > "$d/resp-2.json"
-r_capped > "$d/resp-3.json"
-r_text '{"verdict":"needs work"}' > "$d/resp-4.json"
+r_text '{"verdict":"needs work"}' > "$d/resp-3.json"
 saved_task="$task"; task="$schema_task"
 RUN_CASE_BUDGET=50 run_case "$d"
 task="$saved_task"
 expect "budget finalization: a finalization turn was entered" grep -q 'prompt-token budget finalization' "$d/main.log"
 expect "budget finalization: the step ends on the real answer, not '$(rfield "$d" '.message // ""')'" \
   eq "$(rfield "$d" '.verdict // ""')" "needs work"
+rm -rf "$d"
+
+# --- 8. The one retry asks for less thinking ----------------------------------
+# GitHub #1252, task_20261223233114_4c1658d2fa8c3a9b: every retry repeated the
+# request with the same thinking level and was cut off the same way. When the
+# whole limit went to thinking, the retry goes one level lower, for the rest of
+# the step (the ladder of configassist's lowerReasoning, #922).
+effort() { jq -r '.reasoning_effort // "unset"' "$1/calls/req-$2.json"; }
+for row in 'max high' 'xhigh high' 'high medium' 'medium low' 'low none' 'off none' ' low'; do
+  level="${row%% *}"; want="${row#* }"
+  first="${level:-unset}"; [ "$level" != off ] || first=none
+  d="$(mktemp -d)"
+  r_capped > "$d/resp-1.json"
+  r_call c2 file_write "$(write_args artifacts/out/findings.md 'ok')" > "$d/resp-2.json"
+  r_text "done" > "$d/resp-3.json"
+  VORNIK_LLM_REASONING="$level" VORNIK_LLM_REASONING_BUDGET_TOKENS=2048 run_case "$d"
+  expect "less thinking: level '$level' starts as $first" eq "$(effort "$d" 1)" "$first"
+  expect "less thinking: level '$level' is retried at $want, got $(effort "$d" 2)" eq "$(effort "$d" 2)" "$want"
+  expect "less thinking: level '$level' stays at $want for the rest of the step" eq "$(effort "$d" 3)" "$want"
+  budget=2048; [ "$want" != none ] || budget=null
+  expect "less thinking: level '$level' is retried with thinking cap $budget" \
+    eq "$(jq -r '.reasoning_budget_tokens' "$d/calls/req-2.json")" "$budget"
+  expect "less thinking: level '$level' completes" eq "$(cat "$d/rc")" 0
+  rm -rf "$d"
+done
+# A reply cut off inside its thinking block, or holding only whitespace, has no
+# visible text either: the nudge and the level read one rule.
+for body in $'<think>first I weigh the' $' \n\t' $'<thinking>a</thinking>\n<think>b'; do
+  d="$(mktemp -d)"
+  r_text "$body" length "$MAXT" > "$d/resp-1.json"
+  r_text "done" > "$d/resp-2.json"
+  VORNIK_LLM_REASONING=high run_case "$d"
+  expect "less thinking: $(printf %q "$body") is no visible text, retried at medium" eq "$(effort "$d" 2)" medium
+  expect "less thinking: $(printf %q "$body") is named as spent on reasoning" req_mentions "$d" 2 'spent on reasoning'
+  rm -rf "$d"
+done
+d="$(mktemp -d)"
+r_text '<think>short</think>The findings are: 1. the' length "$MAXT" > "$d/resp-1.json"
+r_text "done" > "$d/resp-2.json"
+VORNIK_LLM_REASONING=high run_case "$d"
+expect "less thinking: text after a closed thinking block keeps the level" eq "$(effort "$d" 2)" high
+rm -rf "$d"
+# Control: visible text or a cut-off tool call means the ANSWER was too long.
+d="$(mktemp -d)"
+r_call c1 file_write '{"path":"artifacts/out/x.md","content":"half a fi' length "$MAXT" > "$d/resp-1.json"
+r_text "done" > "$d/resp-2.json"
+VORNIK_LLM_REASONING=high run_case "$d"
+expect "less thinking: a cut-off tool call keeps the level" eq "$(effort "$d" 2)" high
+rm -rf "$d"
+d="$(mktemp -d)"
+r_text "The findings are: 1. the" length "$MAXT" > "$d/resp-1.json"
+r_text "done" > "$d/resp-2.json"
+VORNIK_LLM_REASONING=high run_case "$d"
+expect "less thinking: a cut-off text keeps the level" eq "$(effort "$d" 2)" high
+rm -rf "$d"
+
+# --- 9. The failure says when something lowered the limit --------------------
+# GitHub #1252: 32768 was requested and every reply stopped at exactly 16384.
+d="$(mktemp -d)"
+r_text "" length 2048 > "$d/resp-1.json"
+run_case "$d"
+case "$(rfield "$d" '.message // ""')" in
+  *"asked for $MAXT output tokens and was cut off at 2048"*"the route's cap, the model's own limit or a full context window"*) ok "lowered limit: the failure says what was asked and what it got" ;;
+  *) bad "lowered limit: $(rfield "$d" '.message // ""')" ;;
+esac
+rm -rf "$d"
+d="$(mktemp -d)"
+r_capped > "$d/resp-1.json"
+run_case "$d"
+case "$(rfield "$d" '.message // ""')" in
+  *"asked for $MAXT output tokens"*) bad "limit reached as asked: claims it was lowered" ;;
+  *) ok "limit reached as asked: no claim that it was lowered" ;;
+esac
+rm -rf "$d"
+
+# --- 10. A completed turn between two cut-offs starts the count again --------
+# Review of GitHub #1252: with one count per step, this sequence completed
+# before the change and failed at the third call after it.
+d="$(mktemp -d)"
+r_capped > "$d/resp-1.json"
+r_call c2 file_read '{"path":"in.md"}' > "$d/resp-2.json"
+r_capped > "$d/resp-3.json"
+r_call c4 file_write "$(write_args artifacts/out/findings.md 'ok')" > "$d/resp-4.json"
+r_text "done" > "$d/resp-5.json"
+run_case "$d"
+expect "alternating: two cut-offs with a completed turn between complete (rc=$(cat "$d/rc"))" eq "$(cat "$d/rc")" 0
+expect "alternating: the file was written" test -f "$d/ws/artifacts/out/findings.md"
+expect "alternating: usage.output_cap_hits counts both" eq "$(rfield "$d" '.usage.output_cap_hits // 0')" 2
+rm -rf "$d"
+# ... and the third in the step fails it, so a model that alternates is bounded.
+d="$(mktemp -d)"
+for n in 1 3 5; do r_capped > "$d/resp-$n.json"; done
+for n in 2 4 6; do r_call "c$n" file_read '{"path":"in.md"}' > "$d/resp-$n.json"; done
+run_case "$d"
+expect "alternating: the third cut-off fails the step" eq "$(rfield "$d" '.diagnostics.error // ""')" output_cap
+expect "alternating: bounded at 5 calls, got $(calls_of "$d")" eq "$(calls_of "$d")" 5
+rm -rf "$d"
+
+# --- 11. The project's money runs out at the last answer ----------------------
+# 2026-12-26: the budget stop came before the look at the response, so it threw
+# away a finished answer; the daemon now fails a step that stopped there.
+priced() { jq -c '.usage.provider_cost_usd = 0.08'; }
+d="$(mktemp -d)"
+r_call c1 file_read '{"path":"in.md"}' | priced > "$d/resp-1.json"
+r_text "The work is done." | priced > "$d/resp-2.json"
+VORNIK_BUDGET_DAILY_REMAINING_USD=0.2 run_case "$d"
+expect "money: the finished answer is the result" eq "$(rfield "$d" '.message // ""')" "The work is done."
+expect "money: a finished step did not stop at the budget" eq "$(rfield "$d" '.agentOutcome // ""')" ""
+rm -rf "$d"
+d="$(mktemp -d)"
+for n in 1 2 3; do r_call "c$n" file_read '{"path":"in.md"}' | priced > "$d/resp-$n.json"; done
+VORNIK_BUDGET_DAILY_REMAINING_USD=0.2 run_case "$d"
+expect "money: unfinished work stops before the next call" eq "$(calls_of "$d")" 2
+expect "money: and says so" eq "$(rfield "$d" '.agentOutcome // ""')" budget_tripwire
 rm -rf "$d"
 
 if [ "$fail" = "0" ]; then echo "PASS: a capped response is never the step's answer"; else exit 1; fi

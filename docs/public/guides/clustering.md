@@ -1,13 +1,13 @@
 ---
 sources:
     - path: docs/operator/clustering.md
-      sha256: 8cfeb628b598920732972e1626e04ac0666d6822cc3f4112ce3ea73b5ae1dde9
+      sha256: d6fdb6f1a22f13bb0c0684c690d58270508ea4f684346d9c15e4c1517999809d
 ---
 # Clustering and the DMZ Webhook Relay
 
 !!! abstract "Enterprise Edition"
 
-    Clustering is part of the **Enterprise Edition** — a proprietary overlay on the open-source core. The `vornikctl cluster` verbs ship in the Enterprise binary only; the Community build has no cluster subcommand. See [Editions](../editions.md) for the full Community vs Enterprise matrix.
+    Clustering is part of the **Enterprise Edition** — a proprietary overlay on the open-source core. `vornikctl cluster status` answers only against an Enterprise daemon. See [Editions](../editions.md) for the full Community vs Enterprise matrix.
 
 vornik runs as a single all-in-one daemon by default, and that is the right
 shape for almost every deployment. When you need to scale execution
@@ -28,15 +28,16 @@ Split into roles for one of two reasons:
 
 - **Scale the worker tier.** Run several `worker` nodes behind a shared
   PostgreSQL and object store so heavy task execution doesn't compete with
-  UI/API traffic. Background singletons (schedulers, pruners) stay single-owner
-  automatically via database leases.
+  UI/API traffic. Read [what the nodes must share](#what-the-nodes-must-share)
+  first: more than one worker needs more than the database. Jobs that must run
+  once, such as reminders and clean-up, are done by one node at a time.
 - **Isolate webhook ingress.** Put a `webhook` node in an untrusted network
   segment. The box exposed to the public internet holds no database handle and
   no model or broker credentials — it verifies each webhook signature and
   forwards the verified event inward over mutual-TLS.
 
-Everything behind the public edge still shares **one** database and **one**
-object store. Clustering scales compute and shrinks the blast radius; it is not
+Everything behind the public edge still shares **one** database, **one**
+object store and **one** set of project folders. Clustering scales compute and shrinks the blast radius; it is not
 a multi-region or sharding feature.
 
 ---
@@ -74,11 +75,13 @@ flowchart LR
 
     subgraph trusted["Trusted network"]
         ui["ui node(s)<br/>profile: ui"]
-        wk["worker node(s)<br/>profile: worker<br/>relay ingress listener"]
+        wk["worker node(s)<br/>profile: worker, serve_ui: true<br/>relay ingress listener"]
         pg[(Database<br/>+ object store)]
     end
 
-    users[Operators / browsers] --> ui
+    users[Operators / browsers] --> lb[Load balancer]
+    lb -->|"/"| ui
+    lb -->|"/api, task, project and admin pages"| wk
     prov -->|"POST /api/v1/webhooks/…"| wh
     wh -->|"verified event over mTLS"| wk
     wh -.->|"by-proxy heartbeat over mTLS"| wk
@@ -90,6 +93,100 @@ The webhook node verifies the provider signature at the public edge, then
 forwards the verified payload over mutual-TLS to the job tier, which re-creates
 the task. Because the DMZ node holds no database, it reports its liveness
 **by proxy** over the same secured channel.
+
+### One address for the console
+
+A `ui` node has no API and runs no task. The live pages, set-up, the project
+wizard and assistant keys call `/api/`, and only a worker can pause, resume or
+retry a task. A task's files and a project's folder are on the worker's disk, and the MCP and
+administration pages show the connections and checks of the node that serves them. So give the browser
+one address and route by path:
+
+| Path | Node |
+|---|---|
+| `/api`, `/v1`, `/a2a`, `/.well-known/agent.json` | worker |
+| `/ui/tasks`, `/ui/executions`, `/ui/artifacts`, `/ui/projects`, `/ui/mcp`, `/ui/admin` | worker, with `node.serve_ui: true` |
+| everything else (`/ui`, `/auth`) | ui |
+
+A sign-in is valid on every node, because sessions are in the database. The
+ingress of the Helm chart has these routes. With the compose file, put a reverse
+proxy in front, or open the console of the worker.
+
+---
+
+## How an agent reaches the model and its tools
+
+Agents run in containers that the worker starts with its own Podman. On Kubernetes too: they live inside the worker's
+pod, which is privileged for that reason, and are not pods of their own.
+
+An agent talks only to the daemon of its worker, with a key made for its task. The daemon passes model calls, MCP
+tool calls and calls to your APIs on and adds the real credentials, which the agent never gets.
+
+| `network` of the role | The way to the daemon | Internet |
+|---|---|---|
+| `daemon-only` | A Unix socket (`server.unix_socket`), mounted into the agent's container | None |
+| `egress` | TCP, `host.containers.internal:8080`, which is the worker | Yes |
+
+The Helm chart and the compose file set both up. A Kubernetes network policy sees the worker's pod, not a single
+agent: a rule on it applies to the daemon and all its agents.
+
+---
+
+## What the nodes must share
+
+Two nodes with `run_workers` are one installation only when they see the same things. Vornik does not
+copy files between nodes.
+
+| What | How | Without it |
+|---|---|---|
+| Database | One PostgreSQL. Connect to it directly, or through a pooler in session mode: a pooler in transaction mode breaks the messages between nodes | The nodes do not know of each other |
+| Task files (artifacts) | `storage.backend: s3` on every node, or one shared directory as `storage.artifacts_path` | A file that one node stored is missing on the other |
+| Configuration: projects, swarms, workflows and the files with secrets | The same directory on every node, or the same files installed on each | A node runs a project as its own files say, or does not know it |
+| Project folders (`runtime.project_workspace_path`) | A shared directory, at the same path on every worker | Each worker keeps its own copy of a project's folder. A task does not see what an earlier task wrote on the other node |
+| Rate limits | `api.rate_limit.backend: postgres` | Each node counts for itself, so the limit is multiplied by the number of nodes |
+
+**Project folders are the hard one.** Two workers on one shared project folder are not tested yet. Until they are,
+run one worker, or use several only for projects that keep nothing in their folder. Several `ui` and
+`webhook` nodes need no project folder. `vornikctl doctor` warns when more than one node runs tasks
+(`project_folders_shared`). When all workers mount the same folder, set
+`runtime.project_workspace_shared: true` to say so. The Helm chart starts one worker.
+
+`scheduler.max_concurrent_tasks` counts per node: two workers with 4 run up to 8 tasks. The limit of
+a project counts over all nodes.
+
+---
+
+## When a node fails
+
+Each running task belongs to one node for a limited time, its lease (`scheduler.lease_timeout`, 5
+minutes by default), which the node renews while it works.
+
+| What happens | What the cluster does | How long |
+|---|---|---|
+| A node dies, hangs or loses the database | Another worker starts its tasks again. This uses one of a task's attempts | The rest of the lease, then up to 2.5 minutes. Measured with a lease of 30 seconds: 2.5 to 3 minutes. With the default lease, count on up to 7.5 minutes |
+| The node comes back or wakes up | It sees that its tasks have a new owner, stops its agents and writes nothing | At its next renewal, or before its next step |
+| A node is stopped and started again | It goes on with its tasks where they stopped | At its start |
+| A node is stopped and does not come back | Another worker goes on with its tasks | One lease after the stop, at least 2 minutes |
+| The node that does the single jobs dies: Telegram, e-mail, reminders, missions, schedules, clean-up | Another worker takes each job over | About a minute |
+| Someone cancels a task that another node runs | That node stops the agent | Up to 10 seconds |
+
+A step that was interrupted runs again. What it had already done outside Vornik, such as a message
+sent or a record created, can then happen twice, as after a crash of a single node.
+
+---
+
+## What a cluster does not do
+
+- **No second copy of the database.** When PostgreSQL is away, every node waits. Its availability is
+  yours to provide.
+- **Approving a step, pausing, resuming and retrying need a worker.** A `ui` node runs no tasks and refuses to
+  pause or resume one that a worker started. See [One address for the console](#one-address-for-the-console).
+- **Change the configuration on one node.** Only the node that holds the `config_writer` lease saves
+  changes; the others refuse and say so. `vornikctl cluster status` names it.
+- **A `webhook` node relays project webhooks only** (`/api/v1/webhooks/…`). It answers 404 to GitHub App and
+  Slack events. Point those at a node that runs workers. A Community build does not start as a `webhook` node.
+- **Slack and GitHub can get two answers.** They send an event again when the first answer is slow. Each node remembers only
+  the events that it saw, so send each provider's webhooks to one node.
 
 ---
 
@@ -230,7 +327,7 @@ relay settings are coherent with the resolved role:
 vornikctl doctor feature cluster
 ```
 
-Once nodes are running, inspect the fleet from any node with API access:
+Once nodes are running, inspect the fleet from any node with an operator's key (one in `admin.allowed_keys`; a project's key is refused):
 
 ```bash
 vornikctl cluster status          # live nodes, singleton ownership, version skew

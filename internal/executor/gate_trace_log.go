@@ -39,7 +39,7 @@ func (e *Executor) logGateTrace(
 			"matched":   entry.Matched,
 		}
 		if entry.Found {
-			e["observed"] = entry.Observed
+			e["observed"] = loggedValue(entry.Observed)
 			e["wanted"] = entry.Wanted
 		} else if entry.Err == "" {
 			e["observed_missing"] = true
@@ -63,6 +63,23 @@ func (e *Executor) logGateTrace(
 		Str("next_step", nextStepID).
 		Int("gate_count", len(trace.Entries)).
 		Interface("gates", entries).
-		Str("raw_preview", fmt.Sprint(trace.RawPreview)).
+		Int("raw_preview_bytes", len(trace.RawPreview)).
 		Msg(msg)
+}
+
+// loggedValue is a gate's observed value for the log. A verdict is a short
+// word, number or flag and is shown; a longer text is the step's own output,
+// which can hold personal data that no erasure reaches in a log, so only its
+// size is (GitHub #1542). The step's result is in its outcome row.
+func loggedValue(v any) any {
+	switch v := v.(type) {
+	case nil, bool, float64, int:
+		return v
+	case string:
+		if len(v) <= 40 {
+			return v
+		}
+		return fmt.Sprintf("(text of %d bytes)", len(v))
+	}
+	return fmt.Sprintf("(%T)", v)
 }

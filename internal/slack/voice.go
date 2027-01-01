@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"vornik.io/vornik/internal/conversation"
+	"vornik.io/vornik/internal/httpx/urlhost"
 	"vornik.io/vornik/internal/voice"
 )
 
@@ -134,7 +135,7 @@ type slackFile struct {
 	Size               int64  `json:"size"`
 	// Shares tells us WHERE the file was posted — the message ts and, when
 	// the file was shared as a thread reply, the thread_ts. file_shared events
-	// carry neither, so this is how the image path recovers the conversation
+	// carry neither, so this is how the file gate recovers the conversation
 	// context it needs to apply the same engagement gate as text messages
 	// (2026-08-01: the bot described an image posted in an unrelated thread).
 	Shares *slackFileShares `json:"shares,omitempty"`
@@ -254,6 +255,7 @@ func (c *Channel) fetchSlackFileMeta(ctx context.Context, inst *installation, fi
 //     handleMessageEvent's pattern so audio doesn't sidestep the
 //     v1 gate.
 //  2. files.info to resolve the file's download URL + MIME.
+//     A recording that is not addressed to us stops here (#1465).
 //  3. fetch the binary bytes (bot-token-authorised GET).
 //  4. STTProvider.Transcribe.
 //  5. build a ChannelMessage with Text = transcript, voice.* tags
@@ -307,6 +309,11 @@ func (c *Channel) handleFileSharedEvent(ctx context.Context, p eventPayload, ins
 	if c.voice.STT == nil {
 		c.logger.Debug().Str("team_id", p.TeamID).Str("file_id", meta.ID).
 			Msg("slack: audio file_shared but no STT wired; dropping")
+		return
+	}
+	if !c.recordingIsForUs(ctx, p, inst, meta) {
+		c.logger.Debug().Str("event_id", p.EventID).Str("file_id", meta.ID).Str("channel", ev.Channel).
+			Msg("slack: recording not addressed to us (no mention, not an engaged thread); dropping")
 		return
 	}
 	downloadURL := meta.URLPrivateDownload
@@ -393,6 +400,25 @@ func (c *Channel) handleFileSharedEvent(ctx context.Context, p eventPayload, ins
 		return
 	}
 	c.receive(ctx, recv, msg, "file_shared")
+}
+
+// recordingIsForUs asks for a recording what is asked for a picture, before
+// anything is fetched or transcribed (GitHub #1465). A recording in a thread of
+// other people is also ours when its own message mentions us.
+func (c *Channel) recordingIsForUs(ctx context.Context, p eventPayload, inst *installation, meta *slackFile) bool {
+	if _, ours := c.fileEngagement(ctx, p, inst, meta); ours {
+		return true
+	}
+	ts, threadTs, _ := meta.shareIn(p.Event.Channel)
+	if threadTs == "" {
+		return false
+	}
+	text, err := c.threadMessageText(ctx, inst, p.Event.Channel, threadTs, ts)
+	if err != nil {
+		c.logger.Debug().Err(err).Str("file_id", meta.ID).Msg("slack: file gate: thread message fetch failed; dropping")
+		return false
+	}
+	return textMentionsBot(text, p.botUserID())
 }
 
 // uploadAudioParams bundles the inputs to a Slack files.upload_v2
@@ -535,12 +561,12 @@ func (c *Channel) postExternalUpload(ctx context.Context, uploadURL, fileName st
 	reqUp, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
 	if err != nil {
 		_ = pr.Close()
-		return err
+		return urlhost.RedactError(err)
 	}
 	reqUp.Header.Set("Content-Type", writer.FormDataContentType())
 	respUp, err := c.httpClient.Do(reqUp)
 	if err != nil {
-		return fmt.Errorf("slack channel: upload POST: %w", err)
+		return fmt.Errorf("slack channel: upload POST: %w", urlhost.RedactError(err)) // the address is the permission to upload (#1404)
 	}
 	bodyUp, _ := io.ReadAll(io.LimitReader(respUp.Body, maxOutboundResponseBytes))
 	_ = respUp.Body.Close()

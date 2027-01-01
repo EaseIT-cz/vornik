@@ -49,3 +49,11 @@ func StepUsageID(taskID, executionID, stepID, role string) string {
 	}
 	return "tu_" + taskID + "_" + executionID + "_" + stepID + "_" + role
 }
+
+// FreshPromptTokens takes the cached part out of a prompt count that includes
+// it: a report from an agent image older than GitHub #1236, which received the
+// whole input as prompt_tokens and passed it on. Priced as it stands, the
+// cached part is charged twice.
+func FreshPromptTokens(whole, cacheCreation, cacheRead int64) int64 {
+	return max(whole-max(cacheCreation, 0)-max(cacheRead, 0), 0)
+}

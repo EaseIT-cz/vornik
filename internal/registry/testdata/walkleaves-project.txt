@@ -16,6 +16,7 @@ autonomy.pollInterval
 autonomy.evaluate_timeout
 autonomy.preCheck
 autonomy.preCheckWorkflowMinDuration
+autonomy.preCheckAlertAfter
 autonomy.contextFilePath
 autonomy.feeds
 autonomy.userContextFilePath
@@ -24,6 +25,10 @@ autonomy.mode
 autonomy.backlogFilePath
 autonomy.cronTaskType
 autonomy.workflow_id
+missions.workflows
+missions.call_projects
+missions.max_open_tasks
+missions.max_draft_rounds
 permissions.secrets
 permissions.allowedTools
 permissions.api_providers
@@ -100,6 +105,7 @@ forge.github.repo
 forge.gitlab.base_url
 forge.gitlab.token_env
 forge.gitlab.allowed_cidrs
+forge.gitlab.labels_on_open
 forge.mention_handle
 forge.auto_review_on_push
 forge.review_draft_prs
@@ -127,6 +133,7 @@ forge.issues.close_batches_enabled
 forge.issues.max_close_proposals_per_run
 forge.issues.customer_lines_enabled
 forge.issues.max_customer_lines_per_run
+forge.issues.open_change_requests
 forge.issues.max_reads_per_run
 forge.issues.dry_run
 forge.canary.floor_detections
@@ -176,9 +183,12 @@ memory.write_channels
 memory.provenance_clone
 memory.provenance_branch
 memory.mirror_paths
+memory.mirror_marked_files
 memory.shared_with_namespace
 firewall.mode
 taint_lineage.mode
+taint_lineage.judge_model
+taint_lineage.include_subtasks
 verifiers
 trading.mode
 trading.killSwitch
@@ -242,6 +252,7 @@ lifecycle.archivedAt
 lifecycle.scheduledDeleteAt
 lifecycle.reason
 lifecycle.archivedBy
+lifecycle.restrictedDeletionConfirmedBy
 backlogDeposits.maxPerTask
 narrator.chat_push
 narrator.no_narration

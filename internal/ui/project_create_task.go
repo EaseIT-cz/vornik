@@ -72,7 +72,7 @@ type ProjectCreateTaskFormData struct {
 // the project's default. Archived projects render the form with a
 // blocking banner — submitting will be rejected by Submit too.
 func (s *Server) ProjectCreateTaskForm(w http.ResponseWriter, r *http.Request, projectID string) {
-	data := s.buildCreateTaskFormData(projectID)
+	data := s.buildCreateTaskFormData(r, projectID)
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -95,7 +95,7 @@ func (s *Server) ProjectCreateTaskForm(w http.ResponseWriter, r *http.Request, p
 // success 303-redirects to the new task's detail page. On any
 // failure the form re-renders with the operator's input preserved.
 func (s *Server) ProjectCreateTaskSubmit(w http.ResponseWriter, r *http.Request, projectID string) {
-	data := s.buildCreateTaskFormData(projectID)
+	data := s.buildCreateTaskFormData(r, projectID)
 	if data.Error != "" {
 		w.WriteHeader(http.StatusNotFound)
 		s.render(w, "project_create_task.html", data)
@@ -121,6 +121,12 @@ func (s *Server) ProjectCreateTaskSubmit(w http.ResponseWriter, r *http.Request,
 	// validation failure shows what the operator typed.
 	data.Prompt = strings.TrimSpace(r.FormValue("prompt"))
 	data.WorkflowID = strings.TrimSpace(r.FormValue("workflowId"))
+	// The list may leave a workflow out that this project can run. Who names it
+	// anyway may use it, unless another project owns it (GitHub #1401).
+	if containsString(compatibleWorkflowsFor(s.projectReg, s.projectReg.GetProject(projectID)), data.WorkflowID) &&
+		!s.ownedElsewhere(r, kindWorkflow, data.WorkflowID) {
+		data.CompatibleWorkflows = appendOptionIfMissing(data.CompatibleWorkflows, data.WorkflowID)
+	}
 	data.TaskType = strings.TrimSpace(r.FormValue("taskType"))
 	if data.TaskType == "" {
 		data.TaskType = defaultTaskType
@@ -189,7 +195,7 @@ func (s *Server) ProjectCreateTaskSubmit(w http.ResponseWriter, r *http.Request,
 		Prompt:     data.Prompt,
 		Priority:   data.Priority,
 		WorkflowID: data.WorkflowID,
-		GoalOrigin: persistence.TaskGoalOriginUI,
+		GoalOrigin: persistence.TypedGoalOrigin(persistence.TaskGoalOriginUI, api.IsAdminClassRequest(r, s.isAdminKeyForSurface)),
 		// The session user is the task's principal (GitHub #482): memory
 		// verification trusts a USER task only with an attributable
 		// operator. An admin-key UI request without a session user records
@@ -232,7 +238,7 @@ func (s *Server) ProjectCreateTaskSubmit(w http.ResponseWriter, r *http.Request,
 // menu, the project's defaults. Returns a struct with .Error set
 // when the project / registry is missing; callers should
 // short-circuit on that.
-func (s *Server) buildCreateTaskFormData(projectID string) ProjectCreateTaskFormData {
+func (s *Server) buildCreateTaskFormData(r *http.Request, projectID string) ProjectCreateTaskFormData {
 	data := ProjectCreateTaskFormData{
 		Title:       "New task: " + projectID,
 		CurrentPage: "projects",
@@ -249,7 +255,7 @@ func (s *Server) buildCreateTaskFormData(projectID string) ProjectCreateTaskForm
 	}
 	data.DefaultWorkflowID = project.DefaultWorkflowID
 	data.DefaultPriority = project.DefaultPriority
-	data.CompatibleWorkflows = compatibleWorkflowsFor(s.projectReg, project)
+	data.CompatibleWorkflows = s.offered(r, kindWorkflow, compatibleWorkflowsFor(s.projectReg, project))
 	return data
 }
 

@@ -174,10 +174,7 @@ func (h *DoctorHandlers) auditFeatureEnable(ctx context.Context, r *http.Request
 	if h.server == nil || h.server.adminAuditRepo == nil {
 		return
 	}
-	principal := apiKeyPrincipalFromContext(r.Context())
-	if principal == "" {
-		principal = "anonymous-admin"
-	}
+	principal := adminRecordName(r.Context())
 	after, _ := json.Marshal(map[string]any{
 		"feature_id": featureID,
 		"ok":         ok,

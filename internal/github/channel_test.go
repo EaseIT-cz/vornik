@@ -794,7 +794,7 @@ func TestHandleWebhook_IssueComment_DisallowedSender_Discards(t *testing.T) {
 }
 
 // TestHandleWebhook_IssueComment_NoReceiver_Logs — if no Receiver
-// is bound, the message is dropped without panic.
+// is bound, the message is refused without panic (GitHub #1593).
 func TestHandleWebhook_IssueComment_NoReceiver_Logs(t *testing.T) {
 	ch, _ := New(validConfig())
 	// No Receiver bound.
@@ -810,8 +810,8 @@ func TestHandleWebhook_IssueComment_NoReceiver_Logs(t *testing.T) {
 	w := httptest.NewRecorder()
 	ch.HandleWebhook(w, r)
 	ch.waitInFlight()
-	if w.Code != http.StatusOK {
-		t.Errorf("Code = %d, want 200", w.Code)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("Code = %d, want 503", w.Code)
 	}
 }
 

@@ -459,7 +459,13 @@ func (c *Config) Validate() error {
 	if err := c.validateInstanceRole(); err != nil {
 		return err
 	}
+	if err := c.validateModelReasoning(); err != nil {
+		return err
+	}
 	if err := c.validateModelSampling(); err != nil {
+		return err
+	}
+	if err := c.validateChatEndpoints(); err != nil {
 		return err
 	}
 	if err := c.Companion.OAuth.validate(); err != nil {
@@ -481,6 +487,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.validateAgentAdminPrivateAPIHosts(); err != nil {
+		return err
+	}
+	if err := c.AgentAdmin.validatePreviews(); err != nil {
 		return err
 	}
 	if err := c.validateHosting(); err != nil {
@@ -589,7 +598,7 @@ func (c *Config) Validate() error {
 		channel, externalID, ok := strings.Cut(entry, ":")
 		if !ok || channel == "" || externalID == "" || entry != b ||
 			channel != strings.TrimSpace(channel) || externalID != strings.TrimSpace(externalID) {
-			return fmt.Errorf("auth.bootstrap_admins entry %q must be \"channel:external_id\" with no surrounding whitespace (e.g. \"google:vadim@vornik.io\")", b)
+			return fmt.Errorf("auth.bootstrap_admins entry %q must be \"channel:external_id\" with no surrounding whitespace (e.g. \"github:12345678\")", b)
 		}
 		if channel == "github" {
 			id, err := strconv.ParseInt(externalID, 10, 64)
@@ -672,10 +681,18 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("memory.prompt_injection_scan must be one of off|detect|quarantine, got %q", c.Memory.PromptInjectionScan)
 	}
+	switch c.Runtime.AgentImageUpdate {
+	case "", "auto", AgentImageUpdateOff:
+	default:
+		return fmt.Errorf("runtime.agent_image_update must be auto or off, got %q", c.Runtime.AgentImageUpdate)
+	}
 	for _, sp := range c.Memory.PublicSourcePrefixes {
 		if !persistence.ValidSourcePrefix(sp) {
 			return fmt.Errorf("memory.public_source_prefixes: %q must be path segments of [A-Za-z0-9._-], each ending in /, with no . or .. segment", sp)
 		}
+	}
+	if n := c.Memory.SearchCandidatesPerArm; n != 0 && (n < 20 || n > 200) {
+		return fmt.Errorf("memory.search_candidates_per_arm (%d) must be 0 (default 20) or 20 to 200", n)
 	}
 	if err := c.Memory.RetrievalRouting.Validate(); err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/persistence"
@@ -70,27 +71,29 @@ type taskBefore struct {
 	status  persistence.TaskStatus
 	source  persistence.TaskCreationSource
 	project string
+	mission bool // the task carries a mission's id (GitHub #1230)
 }
 
 // readTaskBefore reads id's status, source and project on x before a
 // transition. found is false for a missing row.
 func readTaskBefore(ctx context.Context, x DBTX, id string) (b taskBefore, found bool, err error) {
-	var source sql.NullString
-	err = x.QueryRowContext(ctx, `SELECT status, creation_source, project_id FROM tasks WHERE id = ?`, id).
-		Scan(&b.status, &source, &b.project)
+	var source, mission sql.NullString
+	err = x.QueryRowContext(ctx, `SELECT status, creation_source, project_id, mission_id FROM tasks WHERE id = ?`, id).
+		Scan(&b.status, &source, &b.project, &mission)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, false, nil
 	}
-	b.source = persistence.TaskCreationSource(source.String)
+	b.source, b.mission = persistence.TaskCreationSource(source.String), mission.Valid
 	return b, err == nil, err
 }
 
 // transitionTask runs write, a status change of task id to `to`, and writes
 // the change's events (sections C.3 and C.4) in the same transaction. write
-// reports whether it changed the row. A target that writes no event runs
+// reports whether it changed the row. A task of a mission also writes the
+// mission's event there (missions design 10.5). A target that writes no event runs
 // write alone, as before.
 func (r *TaskRepository) transitionTask(ctx context.Context, id string, to persistence.TaskStatus, write func(x DBTX) (bool, error)) (bool, error) {
-	if !companionevents.TaskStatusMayEmit(to) {
+	if !companionevents.TaskStatusMayEmit(to) && !persistence.MissionTaskMayEmit(to) {
 		return write(r.db)
 	}
 	var changed bool
@@ -101,6 +104,13 @@ func (r *TaskRepository) transitionTask(ctx context.Context, id string, to persi
 		}
 		if changed, err = write(x); err != nil || !changed || !found {
 			return err
+		}
+		// Before the companion events, whose lock is the transaction's last.
+		if before.mission {
+			now := time.Now().UTC()
+			if err := persistence.RecordMissionTaskEvent(ctx, x, id, before.status, to, now, sqliteTime(now)); err != nil {
+				return err
+			}
 		}
 		return recordEvents(ctx, x, companionevents.TaskTransitionEvents(id, before.project, before.source, before.status, to)...)
 	})

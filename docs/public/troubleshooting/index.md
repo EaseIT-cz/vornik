@@ -1,7 +1,7 @@
 ---
 sources:
     - path: https://docs.vornik.io
-      sha256: 183d357b7279890955886130809b83faf15331c147f3522b363d0b130f887f71
+      sha256: a8e195afa18dcebe5b1e1cc6d1e5a2aaa2f05bf454f88ba415b50c1dec37cd42
 ---
 # Troubleshooting
 
@@ -44,6 +44,10 @@ daemon's log, never in the response. The checks:
   and restart.
 - **`retention_sweeper`** and **`relay_upstream`**: present only when those
   features run.
+
+A load balancer or a Kubernetes probe should ask `/readyz?for=traffic`. It leaves
+`chat_provider` out, because the console, approvals and the API work without the
+model. The Helm chart asks this.
 
 A daemon that has not turned chat on has no `chat_provider` check, so a fresh
 install reads `ready` before you set up chat.
@@ -167,8 +171,8 @@ Nothing can run them. Check, in order:
 2. **The concurrency limit.** Vornik runs a bounded number of tasks at once;
    when that many are `RUNNING`, new ones wait. This is expected: let them
    finish, or raise the limit in your config.
-3. **The agent image.** A task cannot start without its image. Pull it by
-   hand to confirm it exists.
+3. **The agent image.** A task cannot start without its image.
+   `vornikctl doctor --fix` installs the one of your release.
 
 ### Tasks show RUNNING or LEASED, but nothing happens
 
@@ -192,6 +196,22 @@ vornikctl execution inspect <execution-id>
 
 The usual causes: a missing container image, a mount path that does not
 exist, or a permission problem in the container runtime.
+
+### A step went around in circles, or used all its tool calls
+
+A model can read the same files again and again. When reading and searching keeps
+returning what the step has already seen at least twice, with nothing changed in
+between, Vornik says so in the result from the 5th such call. At the 20th it takes the
+tools away and asks for the answer. The step's outcome is then `degenerate_loop`. A step
+that uses its whole tool-call budget is also asked for its answer; its outcome is
+`iteration_exhausted`.
+
+In both cases a step that must write a file (`require_output_glob`) and has not gets up
+to two more turns in which it can only write that file.
+
+If one role ends this way often, give it a smaller question, name the files it needs in
+the prompt, or give the role a stronger model. Raise its tool-call budget only for
+`iteration_exhausted`; it does not help a step that circles.
 
 ### Resume a failed task part-way
 
@@ -239,11 +259,19 @@ podman images          # what you already have locally
 ### Permission or user-mapping errors
 
 Rootless errors that mention `newuidmap`, `newgidmap` or a "pause process"
-usually mean the user-namespace mapping needs a refresh:
+usually mean the user-namespace mapping needs a refresh. The command for it
+**stops every container of your user**, other programs' containers too. Look at
+what is running first:
 
 ```bash
-podman system migrate
+podman ps --all          # paused containers show only with --all
+podman system migrate    # stops all of them
 ```
+
+Vornik runs this command by itself only when a container start fails with a
+"pause process" error and no container of your user is live. Otherwise the
+step fails, and its error says that the command was not run and why. When
+`podman ps` fails too, Vornik does not run it: run it yourself.
 
 If that does not help, check that your user has subordinate UID and GID
 ranges. As a last resort, the runtime settings can run agents in the host
@@ -297,6 +325,27 @@ database than the one now running (a downgrade). Run a matching or newer
 build, or restore from a backup. Take a backup before every upgrade; the
 [vornikctl reference](../reference/vornikctl.md) has the backup and restore
 commands.
+
+### The first start after an upgrade takes long
+
+The first start of a new version upgrades the database. That usually takes a
+second. A large database can take minutes: 100,000 tasks and 500,000 live events
+took 24 seconds on PostgreSQL. From 2027.1.0 the log shows `database upgrade
+started`, `still running` every 15 seconds with the step, and `finished`. The
+daemon asks systemd for more time while it upgrades, so `TimeoutStartSec` does
+not cut it off. A unit without `Type=notify` has no such limit.
+
+**Wait for it. If it was cut off anyway, start the same version again.** On
+PostgreSQL a migration that was cut off leaves nothing behind, and the next
+start goes on with it. On SQLite each step is either undone or repeated. Go back
+to the old version only with the backup from before the upgrade: PostgreSQL
+refuses an older version once the first migration is in.
+
+On SQLite a `vornikctl` command that opens the database upgrades it when it runs
+before the new daemon. It then says so. When the upgrade took longer than the
+command may run, the command asks you to run it again. Start the daemon first to
+avoid that. Two programs cannot upgrade one SQLite file at once: the second waits
+5 seconds for each step and then reports `database is locked`; run it again.
 
 ## Configuration drift after editing in the UI
 

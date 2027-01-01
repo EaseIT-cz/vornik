@@ -117,7 +117,7 @@ func TestAgentAdmin_UpdateProjectMetadataRefusesDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(f.cfgDir, "configs", "projects", "hermes--news.yaml")
-	edited := append(append([]byte{}, st.ProjectYAML["projects/hermes--news.yaml"]...), []byte("\n# concurrent operator edit\n")...)
+	edited := append(append([]byte{}, st.Sources["projects/hermes--news.yaml"]...), []byte("\n# concurrent operator edit\n")...)
 	if err := os.WriteFile(path, edited, 0o600); err != nil {
 		t.Fatal(err)
 	}

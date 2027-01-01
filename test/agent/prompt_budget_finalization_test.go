@@ -31,6 +31,12 @@ import (
 
 const budgetFinalJSON = `{"research":{"written":true,"summary":"findings"},"produced_files":[]}`
 
+// call is one scripted tool call.
+type call struct {
+	tool string
+	args map[string]any
+}
+
 type fakeReq struct {
 	body     []byte
 	tools    int
@@ -52,6 +58,9 @@ type fakeLLM struct {
 	onRequest func(n int, req fakeReq) // optional inspection hook
 	task      string                   // task.json override (default: researcher, run_shell only)
 	prelude   string                   // shell state to leave behind before main() (warm-mode tests)
+	calls     func(round int) []call   // the tool calls of round N, instead of toolCmd's run_shell
+	files     map[string]string        // workspace files that exist before the step
+	declines  int                      // answer this many file_write turns in prose
 	tb        testing.TB
 }
 
@@ -128,6 +137,9 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"function": map[string]any{"name": "run_shell", "arguments": string(args)},
 			}},
 		}
+	case fr.tools == 1 && onlyTool(req.Tools) == "file_write" && f.declines > 0:
+		f.declines--
+		msg = map[string]any{"role": "assistant", "content": "I would rather keep reading."}
 	case fr.tools == 1 && onlyTool(req.Tools) == "file_write":
 		// The budget finalization's write turn: write the declared file.
 		finish = "tool_calls"
@@ -141,6 +153,18 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"function": map[string]any{"name": "file_write", "arguments": string(args)},
 			}},
 		}
+	case fr.tools > 0 && f.calls != nil && (f.stopAfter == 0 || toolRounds < f.stopAfter):
+		finish = "tool_calls"
+		var list []any
+		for i, c := range f.calls(toolRounds + 1) {
+			args, _ := json.Marshal(c.args)
+			list = append(list, map[string]any{
+				"id":       "call_" + roundTag(toolRounds+1) + "_" + roundTag(i+1),
+				"type":     "function",
+				"function": map[string]any{"name": c.tool, "arguments": string(args)},
+			})
+		}
+		msg = map[string]any{"role": "assistant", "content": "", "tool_calls": list}
 	case fr.tools > 0 && (f.stopAfter == 0 || toolRounds < f.stopAfter):
 		finish = "tool_calls"
 		args, _ := json.Marshal(map[string]string{"command": f.toolCmd(toolRounds + 1)})
@@ -252,6 +276,15 @@ func runBudgetEntrypoint(t *testing.T, f *fakeLLM, env ...string) budgetRun {
 	}
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	for name, body := range f.files {
+		path := filepath.Join(ws, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	task := f.task
 	if task == "" {

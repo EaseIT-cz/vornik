@@ -214,13 +214,19 @@ func (r *BrokerActionRepository) Reject(ctx context.Context, actionID, approver 
 		approver, sqliteTime(now), actionID)
 }
 
-// ClaimForExecution implements persistence.BrokerActionRepository.
+// ClaimForExecution implements persistence.BrokerActionRepository. The claim
+// is on disk before it is answered: the caller sends next, and a claim lost to
+// a power cut would send the approved action twice. True with an error is a
+// claim that may not be on disk: the row is executing, and nothing may be sent.
 func (r *BrokerActionRepository) ClaimForExecution(ctx context.Context, actionID string, now time.Time) (bool, error) {
 	n, err := r.transitionMany(ctx, persistence.BrokerActionExecuting, `
 		UPDATE broker_actions SET status = 'executing', executed_at = ?
 		WHERE action_id = ? AND status = 'approved' AND expires_at > ?
 		RETURNING action_id, project_id`, sqliteTime(now), actionID, sqliteTime(now))
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, flushCommits(ctx, r.db)
 }
 
 // Finish implements persistence.BrokerActionRepository.

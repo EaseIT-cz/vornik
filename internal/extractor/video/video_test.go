@@ -168,6 +168,50 @@ func TestExtract_FrameFailureDegradesHonestly(t *testing.T) {
 	}
 }
 
+// Issue #1648: a frame that cannot be read must not shift later
+// frames earlier; offsets come from the frame's own number, and
+// the unreadable count is reported.
+func TestExtract_UnreadableFrameKeepsLaterOffsets(t *testing.T) {
+	bins := sandboxtest.New(t, func(spec sandboxtool.Spec, _ map[string][]byte, out string) error {
+		switch spec.Entrypoint {
+		case "ffprobe":
+			return os.WriteFile(filepath.Join(out, "probe.json"), []byte(probeJSON), 0o600)
+		case "ffmpeg":
+			// Three wanted frames, second missing (unreadable).
+			for _, i := range []int{1, 3} {
+				name := fmt.Sprintf("frame-%03d.jpg", i)
+				if err := os.WriteFile(filepath.Join(out, name), []byte(fmt.Sprintf("JPEGDATA%d", i)), 0o600); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("unexpected tool %s", spec.Entrypoint)
+	})
+	e := NewWithOptions(bins, 3, 40) // 120s/3 = 40s interval
+
+	res, err := e.Extract(context.Background(), srcFile(t))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if got := res.Metadata.Extra["frames_sampled"]; got != "2" {
+		t.Errorf("frames_sampled = %q, want 2", got)
+	}
+	if got := res.Metadata.Extra["frames_unreadable"]; got != "1" {
+		t.Errorf("frames_unreadable = %q, want 1", got)
+	}
+	manifest := res.Sections[1].Content
+	if !strings.Contains(manifest, "files/frame-003.jpg — approximately 1m20s") {
+		t.Errorf("frame-003 must be at 2*interval (1m20s), not 1*interval:\n%s", manifest)
+	}
+	if strings.Contains(manifest, "files/frame-003.jpg — approximately 40s") {
+		t.Errorf("frame-003 reported at wrong (positional) offset:\n%s", manifest)
+	}
+	if !strings.Contains(manifest, "1 frame could not be read") {
+		t.Errorf("manifest must say how many frames could not be read:\n%s", manifest)
+	}
+}
+
 // Both runs are the fixed video shape: feature video, the input copied from
 // its path under a fixed name, outputs written to /out, no user text in argv.
 func TestExtract_RunsProbeAndFramesInTheSandbox(t *testing.T) {

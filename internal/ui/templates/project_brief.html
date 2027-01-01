@@ -7,12 +7,12 @@
 
     <main id="main" tabindex="-1" class="flex-1 max-w-3xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
         <div class="space-y-6">
-            <div class="flex items-start justify-between gap-3">
-                <div>
+            <div class="flex items-start justify-between flex-wrap gap-3">
+                <div class="min-w-0">
                     <h1 class="text-xl font-semibold text-gray-100">
                         {{if .HasExisting}}Edit project brief{{else}}Create project brief{{end}}
                     </h1>
-                    <p class="text-xs text-gray-500 font-mono mt-1">{{.ProjectID}}{{if .BriefPath}} · {{.BriefPath}}{{end}}</p>
+                    <p class="text-xs text-gray-500 font-mono mt-1 break-all">{{.ProjectID}}{{if .BriefPath}} · {{.BriefPath}}{{end}}</p>
                 </div>
                 <a href="/ui/projects/{{.ProjectID}}/config/form" class="flex items-center gap-1 text-gray-500 hover:text-gray-300 text-sm transition-colors">
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
@@ -34,6 +34,7 @@
             </p>
 
             <form method="POST" action="/ui/projects/{{.ProjectID}}/brief" class="space-y-6">
+                <input type="hidden" name="base_version" value="{{.BaseVersion}}">
 
                 <!-- Frontmatter + preamble -->
                 <section class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
@@ -121,10 +122,10 @@
 
                 <div class="flex items-center justify-end gap-3">
                     <a href="/ui/projects/{{.ProjectID}}/config/form" class="px-4 py-2 rounded-md bg-dark-700 text-gray-300 hover:bg-dark-600 text-sm font-medium">Cancel</a>
-                    <button type="submit" class="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-brand-600 text-white hover:bg-brand-500 text-sm font-medium">
+                    {{if .MayEdit}}<button type="submit" class="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-brand-600 text-white hover:bg-brand-500 text-sm font-medium">
                         <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>
                         {{if .HasExisting}}Save brief{{else}}Create brief{{end}}
-                    </button>
+                    </button>{{else}}<p class="text-xs text-gray-400">Only an administrator can save the brief.</p>{{end}}
                 </div>
             </form>
         </div>

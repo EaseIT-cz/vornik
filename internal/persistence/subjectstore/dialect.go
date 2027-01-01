@@ -18,6 +18,8 @@
 package subjectstore
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -47,6 +49,8 @@ type Dialect struct {
 	// SQLite ChannelSessionRepository is a stub (sessions live in process
 	// memory), so a channel_sessions link there names a row that does not exist.
 	ChannelSessions bool
+	// Reminders reports whether the driver has dispatcher_reminders (Postgres).
+	Reminders bool
 	// TraceCache reports whether the driver has the blackbox_trace_cache table
 	// an erasure evicts (Postgres, migration 68). False on SQLite, which has no
 	// such table; there EvictAssembledTraces reports "not applicable".
@@ -62,6 +66,18 @@ type Dialect struct {
 	// NullSafeEq is the NULL-safe equality operator; empty means
 	// IS NOT DISTINCT FROM. SQLite sets IS.
 	NullSafeEq string
+	// Flush puts every commit so far on disk (SQLite, GitHub #1349). Nil on
+	// Postgres, whose commit is on disk already.
+	Flush func(ctx context.Context, db *sql.DB) error
+}
+
+// flushed ends a write that must survive a power loss: what records an
+// erasure as done, and what restricts or removes a person's data.
+func (r *Repository) flushed(ctx context.Context, err error) error {
+	if err != nil || r.d.Flush == nil {
+		return err
+	}
+	return r.d.Flush(ctx, r.db)
 }
 
 func (d Dialect) mapErr(err error) error {

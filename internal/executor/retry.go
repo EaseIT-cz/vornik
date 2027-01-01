@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/stepoutcome"
+	"vornik.io/vornik/internal/textutil"
 )
 
 // shapeRetryMaxAttempts caps how many corrective re-runs we'll do on a
@@ -70,6 +71,31 @@ const outputContractRetryHint = "\n\n[CORRECTION: your previous attempt failed i
 	"and only then finish. Do not change your JSON output to work around this; the file itself is " +
 	"what the step is checked on.]"
 
+// csvRetryHint is the corrective suffix for a require_csv refusal (GitHub
+// #1372): the JSON was fine and the file is there, but not as declared.
+const csvRetryHint = "\n\n[CORRECTION: your previous attempt failed its CSV CONTRACT: %s. " +
+	"Your JSON was accepted; the problem is in the file. Correct the file at the path named above. " +
+	"Keep every line that was in it before the job, with its values, and put back what is gone; take out a line that this job added when you cannot put it right. Every line has all the columns in the declared order. " +
+	"Put double quotes around a value that contains a comma, a quote or a line break, and write a quote inside it twice. " +
+	"No value begins with = + - or @: choose another sentence where you copied one, and reword your own text. " +
+	"When the file has copied sentences that are checked, only pages opened in this run count: open the page of each line that is new or newly checked again with web_fetch. " +
+	"The files already hold what your previous attempt changed: your summary names what the whole job added and took off, not only this run. Read the file again before you finish.]"
+
+// delegationRetryHint is the corrective suffix for a refused delegatedTasks
+// (GitHub #1428).
+const delegationRetryHint = "\n\n[CORRECTION: your previous answer was refused: %s. No task was created. " +
+	"Answer again without what was refused: do the work yourself in this step and leave delegatedTasks out, or, " +
+	"when only a prompt is missing, give every entry a complete one. Say in your message what is left undone.]"
+
+// reviewContractRetryHint is the corrective suffix for a review whose opening
+// is not as required (GitHub #1628). The JSON hint told the model to write no
+// markdown, about a review that is a markdown file.
+const reviewContractRetryHint = "\n\n[CORRECTION: the opening of your previous review was refused: %s " +
+	"Your review was written and your JSON was accepted; only the opening of the file is wrong. " +
+	"That file is not kept: write the whole review again and correct what is named above. " +
+	"Keep the opening short: one short line for each action, and the reasons and evidence in the findings below it. " +
+	"Join or leave out the least important actions when they do not fit.]"
+
 const plausibilityRetryHint = "\n\n[CORRECTION: your previous attempt failed plausibility validation: %s. " +
 	"Your JSON shape was correct but the field values were inconsistent or empty where they shouldn't be. " +
 	"Re-answer with values that match each other (e.g. if approved:false, populate feedback with the specific issue) " +
@@ -91,16 +117,21 @@ const plausibilityRetryHint = "\n\n[CORRECTION: your previous attempt failed pla
 // re-run on the work already done.
 const priorAttemptAnchor = "\n\nYour previous attempt's content (re-format it into the JSON shape above; do NOT abandon prior decisions or substantive findings):\n<<<PRIOR_ATTEMPT\n%s\n>>>PRIOR_ATTEMPT"
 
+// priorAnswerAnchor is the same for an answer whose JSON was accepted: its
+// values, or a file, were refused (GitHub #1629).
+const priorAnswerAnchor = "\n\nYour previous answer (keep its decisions and findings, and change only what was refused above):\n<<<PRIOR_ATTEMPT\n%s\n>>>PRIOR_ATTEMPT"
+
 // priorAttemptMaxChars caps how much of the prior message is fed back
 // into the corrective hint. Long enough to preserve a typical risk-
 // officer reasoning chain; short enough to keep the next-attempt
 // prompt under the gateway's request size envelope.
 const priorAttemptMaxChars = 4000
 
-const (
-	shapeRetrySuppressPressureRatio = 0.85
-	infraRetrySuppressPressureRatio = 0.95
-)
+// shapeRetrySuppressPressureRatio is the share of the input window above which
+// a refused answer is not asked for again. A step that failed by itself has no
+// such limit: it hands back no usage to read, and a skipped repeat would keep a
+// timed-out step from its backup model (GitHub #1677).
+const shapeRetrySuppressPressureRatio = 0.85
 
 type retryUsageEnvelope struct {
 	Usage struct {
@@ -829,7 +860,7 @@ func (e *Executor) executeAgentStepWithInfraRetry(
 			e.emitStepStarted(ctx, execution.ID, stepIDForAttempt, step.Role, "", attempt)
 		}
 
-		cid, result, err := e.executeAgentStep(ctx, task, execution, plan, stepIDForAttempt, step, timeout, opts)
+		cid, result, err := e.executeAgentStep(ctx, task, execution, plan, stepIDForAttempt, step, timeout, e.withEarlierTries(ctx, execution.ID, stepIDForAttempt, opts))
 		if err == nil {
 			if attempt > 1 {
 				e.logger.Info().
@@ -871,16 +902,6 @@ func (e *Executor) executeAgentStepWithInfraRetry(
 			// `retry.on` names; it can only ever widen, so nothing that
 			// retried before this was configurable stops retrying now.
 			return cid, result, err
-		}
-		if high, reason := retryPromptPressureHigh(result, infraRetrySuppressPressureRatio); high {
-			e.logger.Warn().
-				Str("execution_id", execution.ID).
-				Str("step", stepIDForAttempt).
-				Int("attempt", attempt).
-				Str("reason", reason).
-				Str("error", truncateForPrompt(err.Error(), 200)).
-				Msg("infra retry: cost-aware retry suppression")
-			return cid, result, costAwareRetrySuppressedError("infra retry", reason, err)
 		}
 		// Timeout-class failures each cost a full per-call timeout (~120s)
 		// and rarely recover on retry, so cap them well below the general
@@ -979,6 +1000,9 @@ const (
 	shapeFailureJSON                            // bad JSON / missing required keys / unparseable plan
 	shapeFailurePlausibility                    // shape OK but field values inconsistent or empty
 	shapeFailureOutputContract                  // JSON fine; a declared output FILE was never written
+	shapeFailureCSV                             // JSON fine; a require_csv file is not as declared
+	shapeFailureDelegation                      // JSON fine; its delegatedTasks are refused
+	shapeFailureReview                          // JSON fine; the review file's opening is not as required
 )
 
 // classifyShapeFailure returns the kind of shape failure (if any)
@@ -1029,6 +1053,12 @@ func classifyShapeFailure(err error) shapeFailureKind {
 	// ordering discipline as plausibility being first.
 	case strings.Contains(msg, "output contract for step"):
 		return shapeFailureOutputContract
+	case strings.Contains(msg, "CSV contract for step"):
+		return shapeFailureCSV
+	case strings.Contains(msg, "review contract for step"):
+		return shapeFailureReview
+	case strings.Contains(msg, "schema violation: "+delegationRefusedMarker):
+		return shapeFailureDelegation
 	case strings.Contains(msg, "schema violation:"):
 		return shapeFailureJSON
 	case strings.Contains(msg, "is missing required keys"):
@@ -1056,7 +1086,7 @@ func truncateForPrompt(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…(truncated)"
+	return textutil.TruncateBytes(s, max) + "…(truncated)"
 }
 
 // missingKeysRegex matches the missing-keys clause emitted by
@@ -1140,8 +1170,19 @@ func buildShapeRetryHint(err error, kind shapeFailureKind, priorResult []byte, r
 		template = plausibilityRetryHint
 	case shapeFailureOutputContract:
 		template = outputContractRetryHint
+	case shapeFailureCSV:
+		template = csvRetryHint
+	case shapeFailureDelegation:
+		template = delegationRetryHint
+	case shapeFailureReview:
+		template = reviewContractRetryHint
 	}
-	hint := fmt.Sprintf(template, truncateForPrompt(err.Error(), 400))
+	limit := 400
+	if kind == shapeFailureCSV || kind == shapeFailureReview {
+		limit = 1000 // it names lines, and how to get them back; or the format
+	}
+	// Without the container log that follows the reason: it corrects nothing.
+	hint := fmt.Sprintf(template, truncateForPrompt(errorBeforeLogTail(err.Error()), limit))
 
 	// Structured missing-keys + rendered-schema clauses only apply
 	// to JSON-shape failures. Plausibility failures had valid
@@ -1160,8 +1201,14 @@ func buildShapeRetryHint(err error, kind shapeFailureKind, priorResult []byte, r
 		}
 	}
 
-	if priorMsg := extractPriorMessage(priorResult); priorMsg != "" {
-		hint = hint + fmt.Sprintf(priorAttemptAnchor, priorMsg)
+	// Not after a refused delegation: the prior message may be the plan. Not
+	// after a refused review: the anchor asks for a JSON shape.
+	if priorMsg := extractPriorMessage(priorResult); priorMsg != "" && kind != shapeFailureDelegation && kind != shapeFailureReview {
+		anchor := priorAnswerAnchor
+		if kind == shapeFailureJSON {
+			anchor = priorAttemptAnchor
+		}
+		hint += fmt.Sprintf(anchor, priorMsg)
 	}
 
 	// Role-specific addendum from swarm YAML — captures

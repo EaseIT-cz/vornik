@@ -52,9 +52,9 @@ func TestProjectAllowed(t *testing.T) {
 		allowed   []string
 		want      bool
 	}{
-		// "No restriction" shapes (dev mode, wildcard users).
-		{"nil allow list = no restriction", "anything", nil, true},
-		{"empty allow list = no restriction", "anything", []string{}, true},
+		// #1412: "every project" must be said; a forgotten list is none.
+		{"nil allow list = none", "anything", nil, false},
+		{"empty allow list = none", "anything", []string{}, false},
 		{"wildcard entry matches any id", "assistant", []string{"*"}, true},
 		{"wildcard with other entries still wildcards", "something", []string{"snake", "*"}, true},
 
@@ -126,9 +126,9 @@ func TestResolveProjectAllowed(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:     "nil allowed list passes explicit through",
+			name:     "nil allowed list — error (#1412)",
 			explicit: "anything",
-			wantID:   "anything",
+			wantErr:  true,
 		},
 		{
 			name:    "wildcard user resolves active transparently",

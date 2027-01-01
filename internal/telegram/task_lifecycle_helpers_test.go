@@ -1,7 +1,5 @@
-// Package telegram: tests for the per-bot taskNotifTracker (in-memory
-// chat-message → task map) and the pure JSON helpers
-// (matchChoiceFromText, taskTitleFromPayload, renderInbox,
-// handleInbox). All exercised in isolation — no network, no DB.
+// Package telegram: tests for the pure JSON helpers (taskTitleFromPayload,
+// renderInbox, handleInbox). All exercised in isolation — no network, no DB.
 package telegram
 
 import (
@@ -9,83 +7,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
+	"vornik.io/vornik/internal/chatview"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/mocks"
 )
-
-// --- taskNotifTracker -------------------------------------------------
-
-func TestTaskNotifTracker_RememberLookupCycle(t *testing.T) {
-	tr := newTaskNotifTracker()
-	tr.remember(1001, 42, "task-1", "proj-1")
-	taskID, projID, ok := tr.lookup(1001, 42)
-	if !ok || taskID != "task-1" || projID != "proj-1" {
-		t.Errorf("lookup: got (%q, %q, %v), want (task-1, proj-1, true)", taskID, projID, ok)
-	}
-}
-
-func TestTaskNotifTracker_LookupMissing(t *testing.T) {
-	tr := newTaskNotifTracker()
-	if _, _, ok := tr.lookup(999, 1); ok {
-		t.Errorf("expected lookup of unknown key to return ok=false")
-	}
-}
-
-func TestTaskNotifTracker_OverwritesSameKey(t *testing.T) {
-	tr := newTaskNotifTracker()
-	tr.remember(1, 1, "task-a", "p1")
-	tr.remember(1, 1, "task-b", "p1")
-	taskID, _, _ := tr.lookup(1, 1)
-	if taskID != "task-b" {
-		t.Errorf("overwrite: got %q, want task-b", taskID)
-	}
-}
-
-func TestTaskNotifTracker_PruneOldEntries(t *testing.T) {
-	tr := newTaskNotifTracker()
-	// Inject a stale entry directly.
-	tr.entries[taskNotifKey{ChatID: 99, MessageID: 99}] = taskNotifEntry{
-		TaskID:    "old-task",
-		ProjectID: "p1",
-		SentAt:    time.Now().Add(-8 * 24 * time.Hour),
-	}
-	// remember triggers prune.
-	tr.remember(1, 1, "fresh-task", "p1")
-	if _, _, ok := tr.lookup(99, 99); ok {
-		t.Errorf("stale entry should have been pruned")
-	}
-}
-
-// --- matchChoiceFromText ---------------------------------------------
-
-func TestMatchChoiceFromText(t *testing.T) {
-	cases := []struct {
-		name string
-		meta string
-		text string
-		want string
-	}{
-		{"nil-meta", "", "anything", ""},
-		{"invalid-json", "{not-json", "anything", ""},
-		{"empty-options", `{"options":[]}`, "yes", ""},
-		{"id-match", `{"options":[{"id":"yes","label":"Yes, ship it"},{"id":"no","label":"Block"}]}`, "yes", "yes"},
-		{"label-match-case-insensitive", `{"options":[{"id":"yes","label":"Yes, ship it"}]}`, "yes, ship it", "yes"},
-		{"contains-id", `{"options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]}`, "let's go with b", "b"},
-		{"empty-text", `{"options":[{"id":"x","label":"X"}]}`, "", ""},
-		{"whitespace-only-text", `{"options":[{"id":"x","label":"X"}]}`, "   ", ""},
-		{"no-match", `{"options":[{"id":"a","label":"Alpha"}]}`, "completely different", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := matchChoiceFromText([]byte(tc.meta), tc.text)
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
 
 // --- taskTitleFromPayload --------------------------------------------
 
@@ -106,7 +32,7 @@ func TestTaskTitleFromPayload(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := taskTitleFromPayload([]byte(tc.payload), tc.max)
+			got := taskTitleFromPayload([]byte(tc.payload), tc.max, chatview.View(true, nil))
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
@@ -114,112 +40,11 @@ func TestTaskTitleFromPayload(t *testing.T) {
 	}
 }
 
-// --- additional tests imported from coverage-follow-up Z --------------
-
-func TestTaskNotifTracker_RememberAndLookup(t *testing.T) {
-	tr := newTaskNotifTracker()
-	tr.remember(42, 1001, "task-1", "proj-1")
-	gotTask, gotProj, ok := tr.lookup(42, 1001)
-	if !ok {
-		t.Fatal("lookup after remember: ok=false")
-	}
-	if gotTask != "task-1" || gotProj != "proj-1" {
-		t.Errorf("lookup: got %q/%q, want task-1/proj-1", gotTask, gotProj)
-	}
-}
-
-func TestTaskNotifTracker_LookupMisses(t *testing.T) {
-	tr := newTaskNotifTracker()
-	tr.remember(42, 1001, "task-1", "proj-1")
-	if _, _, ok := tr.lookup(42, 9999); ok {
-		t.Error("lookup of unknown msg-id: ok=true, want false")
-	}
-	if _, _, ok := tr.lookup(99, 1001); ok {
-		t.Error("lookup with wrong chat: ok=true, want false")
-	}
-}
-
-// Prune is normally driven through remember (called at the end). We
-// can drive it directly by lying about the SentAt of an entry that's
-// older than 7 days.
-func TestTaskNotifTracker_PruneDropsAgedEntries(t *testing.T) {
-	tr := newTaskNotifTracker()
-	tr.entries[taskNotifKey{ChatID: 1, MessageID: 1}] = taskNotifEntry{
-		TaskID: "old", SentAt: time.Now().Add(-30 * 24 * time.Hour),
-	}
-	tr.entries[taskNotifKey{ChatID: 1, MessageID: 2}] = taskNotifEntry{
-		TaskID: "fresh", SentAt: time.Now(),
-	}
-	// remember fires prune. The fresh entry survives.
-	tr.remember(1, 3, "another-fresh", "p")
-	if _, _, ok := tr.lookup(1, 1); ok {
-		t.Error("aged entry survived prune")
-	}
-	if _, _, ok := tr.lookup(1, 2); !ok {
-		t.Error("fresh entry pruned by mistake")
-	}
-}
-
-// --- matchChoiceFromText -------------------------------------------------
-
-func TestMatchChoiceFromText_MatchesByID(t *testing.T) {
-	meta := []byte(`{"options":[{"id":"yes","label":"Yes go"},{"id":"no","label":"Cancel"}]}`)
-	if got := matchChoiceFromText(meta, "yes"); got != "yes" {
-		t.Errorf("got %q, want yes", got)
-	}
-}
-
-func TestMatchChoiceFromText_MatchesByLabel(t *testing.T) {
-	meta := []byte(`{"options":[{"id":"approve","label":"Yes go"},{"id":"reject","label":"Cancel"}]}`)
-	if got := matchChoiceFromText(meta, "Cancel"); got != "reject" {
-		t.Errorf("got %q, want reject", got)
-	}
-}
-
-func TestMatchChoiceFromText_LooseSubstring(t *testing.T) {
-	meta := []byte(`{"options":[{"id":"yes","label":"Yes go"}]}`)
-	if got := matchChoiceFromText(meta, "go with yes please"); got != "yes" {
-		t.Errorf("got %q, want yes (loose match)", got)
-	}
-}
-
-func TestMatchChoiceFromText_NoMatch(t *testing.T) {
-	meta := []byte(`{"options":[{"id":"yes","label":"Yes"}]}`)
-	if got := matchChoiceFromText(meta, "totally unrelated"); got != "" {
-		t.Errorf("got %q, want empty", got)
-	}
-}
-
-func TestMatchChoiceFromText_EmptyMeta(t *testing.T) {
-	if got := matchChoiceFromText(nil, "yes"); got != "" {
-		t.Errorf("nil meta: got %q, want empty", got)
-	}
-	if got := matchChoiceFromText([]byte(`{}`), "yes"); got != "" {
-		t.Errorf("no-options meta: got %q, want empty", got)
-	}
-}
-
-func TestMatchChoiceFromText_EmptyText(t *testing.T) {
-	meta := []byte(`{"options":[{"id":"yes"}]}`)
-	if got := matchChoiceFromText(meta, ""); got != "" {
-		t.Errorf("empty text: got %q, want empty", got)
-	}
-	if got := matchChoiceFromText(meta, "   "); got != "" {
-		t.Errorf("whitespace text: got %q, want empty", got)
-	}
-}
-
-func TestMatchChoiceFromText_MalformedMeta(t *testing.T) {
-	if got := matchChoiceFromText([]byte("not json"), "yes"); got != "" {
-		t.Errorf("malformed meta: got %q, want empty", got)
-	}
-}
-
 // --- taskTitleFromPayload ------------------------------------------------
 
 func TestTaskTitleFromPayload_HappyPath(t *testing.T) {
 	payload := []byte(`{"context":{"prompt":"Migrate auth to JWT"}}`)
-	if got := taskTitleFromPayload(payload, 80); got != "Migrate auth to JWT" {
+	if got := taskTitleFromPayload(payload, 80, chatview.View(true, nil)); got != "Migrate auth to JWT" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -227,7 +52,7 @@ func TestTaskTitleFromPayload_HappyPath(t *testing.T) {
 func TestTaskTitleFromPayload_TruncatesLong(t *testing.T) {
 	long := strings.Repeat("a", 100)
 	payload, _ := json.Marshal(map[string]any{"context": map[string]string{"prompt": long}})
-	got := taskTitleFromPayload(payload, 30)
+	got := taskTitleFromPayload(payload, 30, chatview.View(true, nil))
 	if len(got) != 30 {
 		t.Errorf("len = %d, want 30", len(got))
 	}
@@ -237,16 +62,16 @@ func TestTaskTitleFromPayload_TruncatesLong(t *testing.T) {
 }
 
 func TestTaskTitleFromPayload_EmptyOrMissing(t *testing.T) {
-	if got := taskTitleFromPayload(nil, 80); got != "" {
+	if got := taskTitleFromPayload(nil, 80, chatview.View(true, nil)); got != "" {
 		t.Errorf("nil payload: got %q", got)
 	}
-	if got := taskTitleFromPayload([]byte("not json"), 80); got != "" {
+	if got := taskTitleFromPayload([]byte("not json"), 80, chatview.View(true, nil)); got != "" {
 		t.Errorf("invalid: got %q", got)
 	}
-	if got := taskTitleFromPayload([]byte(`{}`), 80); got != "" {
+	if got := taskTitleFromPayload([]byte(`{}`), 80, chatview.View(true, nil)); got != "" {
 		t.Errorf("empty payload: got %q", got)
 	}
-	if got := taskTitleFromPayload([]byte(`{"context":{"prompt":"   "}}`), 80); got != "" {
+	if got := taskTitleFromPayload([]byte(`{"context":{"prompt":"   "}}`), 80, chatview.View(true, nil)); got != "" {
 		t.Errorf("whitespace prompt: got %q", got)
 	}
 }
@@ -255,7 +80,7 @@ func TestTaskTitleFromPayload_EmptyOrMissing(t *testing.T) {
 
 func TestRenderInbox_NoTaskRepo(t *testing.T) {
 	b := newBareTestBot(t, BotConfig{Token: "t"})
-	out, err := b.renderInbox(context.Background(), 0)
+	out, err := b.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("renderInbox: %v", err)
 	}
@@ -273,7 +98,7 @@ func TestRenderInbox_EmptyList(t *testing.T) {
 	b := newBareTestBot(t, BotConfig{Token: "t"})
 	WithTaskRepository(repo)(b)
 
-	out, err := b.renderInbox(context.Background(), 0)
+	out, err := b.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("renderInbox: %v", err)
 	}
@@ -299,8 +124,9 @@ func TestRenderInbox_PopulatedList(t *testing.T) {
 	}
 	b := newBareTestBot(t, BotConfig{Token: "t"})
 	WithTaskRepository(repo)(b)
+	b.SetTaskTextScrubber(scrubber497(t))
 
-	out, err := b.renderInbox(context.Background(), 0)
+	out, err := b.renderInbox(context.Background(), 0, 0)
 	if err != nil {
 		t.Fatalf("renderInbox: %v", err)
 	}
@@ -328,4 +154,23 @@ func TestHandleInbox_DelegatesToRenderInbox(t *testing.T) {
 	if !strings.Contains(got, "Inbox unavailable") {
 		t.Errorf("expected delegation to renderInbox; got %q", got)
 	}
+}
+
+// memTaskMessages is the record of messages about tasks, in memory.
+type memTaskMessages map[string]persistence.TaskChatMessage
+
+func (m memTaskMessages) Remember(_ context.Context, r persistence.TaskChatMessage) error {
+	m[r.Channel+"|"+r.Chat+"|"+r.MessageID] = r
+	return nil
+}
+
+func (m memTaskMessages) Get(_ context.Context, channel, chat, messageID string) (*persistence.TaskChatMessage, error) {
+	if r, ok := m[channel+"|"+chat+"|"+messageID]; ok {
+		return &r, nil
+	}
+	return nil, persistence.ErrNotFound
+}
+
+func (m memTaskMessages) LastInThread(context.Context, string, string, string) (*persistence.TaskChatMessage, error) {
+	return nil, persistence.ErrNotFound
 }

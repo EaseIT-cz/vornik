@@ -10,7 +10,7 @@ import (
 func metadataState() *State {
 	source := []byte("projectId: hermes--news\ndisplayName: Original\ndescription: Original purpose\n# retain\nbudget:\n  monthly_hard_usd: 2\n")
 	return &State{Namespace: "hermes", Projects: map[string]*ProjectState{"hermes--news": {ID: "hermes--news"}},
-		FileHashes: map[string]string{"projects/hermes--news.yaml": HashContent(source)}, ProjectYAML: map[string][]byte{"projects/hermes--news.yaml": source}}
+		FileHashes: map[string]string{"projects/hermes--news.yaml": HashContent(source)}, Sources: map[string][]byte{"projects/hermes--news.yaml": source}}
 }
 
 // Issue #67: metadata changes are inert and preserve native sibling fields,
@@ -48,24 +48,24 @@ func TestUpdateProjectMetadataRefusals(t *testing.T) {
 			path := "projects/hermes--news.yaml"
 			switch mode {
 			case "missing":
-				delete(st.ProjectYAML, path)
+				delete(st.Sources, path)
 			case "hash mismatch":
 				st.FileHashes[path] = "wrong"
 			case "malformed":
-				st.ProjectYAML[path] = []byte("x: [")
+				st.Sources[path] = []byte("x: [")
 			case "sequence":
-				st.ProjectYAML[path] = []byte("- item")
+				st.Sources[path] = []byte("- item")
 			case "empty":
-				st.ProjectYAML[path] = nil
+				st.Sources[path] = nil
 			case "multiple docs":
-				st.ProjectYAML[path] = []byte("projectId: hermes--news\n---\nother: value")
+				st.Sources[path] = []byte("projectId: hermes--news\n---\nother: value")
 			case "anchor":
-				st.ProjectYAML[path] = []byte("projectId: hermes--news\ndescription: &shared Original\ndisplayName: *shared\n")
+				st.Sources[path] = []byte("projectId: hermes--news\ndescription: &shared Original\ndisplayName: *shared\n")
 			case "locked":
 				st.Locked = map[string]bool{lockProject("hermes--news"): true}
 			}
 			if mode == "malformed" || mode == "sequence" || mode == "empty" || mode == "multiple docs" || mode == "anchor" {
-				st.FileHashes[path] = HashContent(st.ProjectYAML[path])
+				st.FileHashes[path] = HashContent(st.Sources[path])
 			}
 			c, err := (&Renderer{}).Render(st, VerbUpdateProject, json.RawMessage(`{"project":"news","purpose":"Updated"}`))
 			if err != nil || c.Class != Refused {

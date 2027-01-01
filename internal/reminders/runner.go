@@ -118,8 +118,12 @@ type Config struct {
 	// default workflow handles it). Empty defaults to "research", or the
 	// VORNIK_REMINDERS_TASK_TYPE override, resolved at New time.
 	DefaultTaskType string
+	// Releaser releases reminders whose task ended without a notice
+	// (GitHub #1258). nil disables the check. See SetReleaser.
+	Releaser EndedTaskReleaser
 	// FiringGrace is how long a row may sit in 'firing' before
-	// sweepStuckFiring reclaims it. Zero defaults to
+	// sweepStuckFiring reclaims it, and how long after a task's end its
+	// reminder still waits for the task's own notice. Zero defaults to
 	// DefaultFiringGrace (or the VORNIK_REMINDERS_FIRING_GRACE
 	// override) at New time.
 	FiringGrace time.Duration
@@ -248,6 +252,15 @@ func (r *Runner) SetCreator(creator TaskCreator) {
 	r.cfg.Creator = creator
 }
 
+// SetReleaser attaches the check for reminders whose task ended without a
+// notice, for the same reason and at the same point as SetCreator.
+func (r *Runner) SetReleaser(rel EndedTaskReleaser) {
+	if r == nil {
+		return
+	}
+	r.cfg.Releaser = rel
+}
+
 // Kick forces an out-of-band sweep. Used after a fresh insert
 // when the reminder is due immediately ("remind me in 30
 // seconds"). Idempotent — overlapping calls collapse.
@@ -285,6 +298,11 @@ func (r *Runner) tickOnce(ctx context.Context) {
 	r.tickCount++
 	if r.tickCount%sweepEveryNTicks == 0 {
 		r.sweepStuckFiring(ctx)
+		if r.cfg.Releaser != nil {
+			// The grace leaves time for the task's own notice, and for the
+			// scheduler to queue a run again that the watchdog failed.
+			r.cfg.Releaser.ReleaseEnded(ctx, r.cfg.Clock().Add(-r.cfg.FiringGrace), r.cfg.BatchSize)
+		}
 	}
 
 	due, err := r.cfg.Repo.LeaseDue(ctx, r.cfg.Clock(), r.cfg.BatchSize)
@@ -297,6 +315,11 @@ func (r *Runner) tickOnce(ctx context.Context) {
 	}
 	r.cfg.Logger.Info().Int("count", len(due)).Msg("reminders: delivering due batch")
 	for _, rem := range due {
+		if ctx.Err() != nil {
+			// The daemon is stopping. The sweep retries the rest: their send
+			// has not started.
+			return
+		}
 		if rem == nil {
 			continue
 		}
@@ -317,11 +340,15 @@ func (r *Runner) tickOnce(ctx context.Context) {
 // same cron/bound logic as finalize (§4.1/§4.2's re-arm path);
 // one-shot rows count as one failed attempt (scheduled-reminders design
 // §11 R4: a text row retries until its third failure, then expires; a
-// task-kind row expires at once). A broken one-shot row therefore ends
+// task-kind row whose result was going out expires at once), except a text row whose send had started:
+// it may have arrived, so it expires without another send (§12). A broken one-shot row therefore ends
 // 'expired' with its error, where reminders_undelivered reports it, instead
 // of being re-flagged forever. ReclaimStuckFiring never returns
 // 'awaiting_task' rows, so a genuinely long-running task is never
-// touched here.
+// touched here; ReleaseEnded handles those whose task has ended.
+//
+// A task-kind row whose task was not recorded gets it now (§17): the
+// idempotency key is the same, so a task that was made is found again.
 func (r *Runner) sweepStuckFiring(ctx context.Context) {
 	cutoff := r.cfg.Clock().Add(-r.cfg.FiringGrace)
 	stuck, err := r.cfg.Repo.ReclaimStuckFiring(ctx, cutoff, r.cfg.BatchSize)
@@ -338,7 +365,16 @@ func (r *Runner) sweepStuckFiring(ctx context.Context) {
 			continue
 		}
 		metricFiringReclaimed.Inc()
+		if spawnInterrupted(rem) {
+			r.deliverTask(ctx, rem)
+			continue
+		}
 		if !rem.IsRecurring() {
+			if rem.LastError == persistence.ReminderSendStarted {
+				// §12: it may have arrived. Say so, and do not send it twice.
+				r.expire(ctx, rem, sendInterrupted)
+				continue
+			}
 			// §11 R4: one failed attempt; a task-kind row expires (R2).
 			r.failAttempt(ctx, rem, "reclaimed: stuck in firing after crash")
 			continue
@@ -366,6 +402,27 @@ func (r *Runner) sweepStuckFiring(ctx context.Context) {
 	}
 }
 
+// sendInterrupted is the error of a one-shot text reminder that the daemon was
+// sending when it stopped (§12, GitHub #1354).
+const sendInterrupted = "Vornik stopped while it was sending this reminder: it may or may not have arrived, and it was not sent again"
+
+// spawnInterrupted reports whether a stuck firing row stopped before its task
+// was recorded, not while a finished task's result went out: then its last task
+// is not delivered yet. A repeating row whose earlier result was lost looks the
+// same as the second and is re-armed; making a task twice is the worse mistake.
+func spawnInterrupted(rem *persistence.Reminder) bool {
+	return rem.IsTaskKind() && rem.LastTaskID == rem.LastDeliveredTaskID
+}
+
+// recordTimeout bounds the write of a delivery's outcome.
+const recordTimeout = 10 * time.Second
+
+// recordCtx is for writing down what has already happened: a daemon that is
+// asked to stop during a send must still record the send's outcome.
+func recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+}
+
 // retryAfter is the wait before attempts 2 and 3 of a failed text send
 // (scheduled-reminders design §11 R1, GitHub #861): three attempts in all.
 var retryAfter = []time.Duration{time.Minute, 5 * time.Minute}
@@ -387,11 +444,17 @@ func (r *Runner) failAttempt(ctx context.Context, rem *persistence.Reminder, err
 			Kind: persistence.ReminderAttemptRetry, At: now.Add(retryAfter[rem.ErrorCount])})
 		return
 	}
+	r.giveUp(ctx, rem, errorMessage)
+}
+
+// giveUp ends this occurrence with its error: a one-shot reminder expires, a
+// recurring one waits for its next time, or expires when it has none.
+func (r *Runner) giveUp(ctx context.Context, rem *persistence.Reminder, errorMessage string) {
 	if !rem.IsRecurring() {
 		r.expire(ctx, rem, errorMessage)
 		return
 	}
-	next, err := NextFireAt(rem.CronExpr, now)
+	next, err := NextFireAt(rem.CronExpr, r.cfg.Clock())
 	if err != nil || (rem.RecurrenceUntil != nil && next.After(*rem.RecurrenceUntil)) {
 		r.expire(ctx, rem, errorMessage)
 		return
@@ -405,6 +468,8 @@ func (r *Runner) expire(ctx context.Context, rem *persistence.Reminder, errorMes
 }
 
 func (r *Runner) markAttempt(ctx context.Context, rem *persistence.Reminder, errorMessage string, o persistence.ReminderAttemptOutcome) {
+	ctx, cancel := recordCtx(ctx)
+	defer cancel()
 	if err := r.cfg.Repo.MarkAttemptFailed(ctx, rem.ID, errorMessage, o); err != nil {
 		r.cfg.Logger.Warn().Err(err).Str("reminder_id", rem.ID).Str("outcome", string(o.Kind)).
 			Msg("reminders: recording a failed delivery attempt failed")
@@ -430,10 +495,24 @@ func (r *Runner) deliver(ctx context.Context, rem *persistence.Reminder) {
 			Msg("reminders: channel not configured")
 		return
 	}
+	if !personMayRead(ch, rem) {
+		r.refuseAccess(ctx, rem)
+		return
+	}
 	msg := conversation.ChannelMessage{
-		SessionID: rem.ChannelRef,
-		Text:      reminderBodyWithMarker(rem),
-		Timestamp: r.cfg.Clock(),
+		SessionID:       rem.ChannelRef,
+		Text:            reminderBodyWithMarker(rem),
+		Timestamp:       r.cfg.Clock(),
+		ChannelSpecific: addressTo(rem),
+	}
+	if !rem.IsRecurring() {
+		// A recurring row is never sent again by the sweep, so it needs no note.
+		if err := r.cfg.Repo.MarkSendStarted(ctx, rem.ID); err != nil {
+			// Cancelled since the lease, or the database is away: do not send.
+			// The sweep retries a row that is still firing.
+			r.cfg.Logger.Warn().Err(err).Str("reminder_id", rem.ID).Msg("reminders: not sent, the start could not be recorded")
+			return
+		}
 	}
 	// Art 50: the reminder text is composed by the set_reminder tool (LLM), so
 	// it takes the shared disclosure path (GitHub #342).
@@ -475,6 +554,14 @@ func (r *Runner) deliverTask(ctx context.Context, rem *persistence.Reminder) {
 		r.cfg.Logger.Warn().Str("reminder_id", rem.ID).Msg("reminders: no task creator wired — delivery attempt failed")
 		return
 	}
+	// Before the task is made: it is paid from the project's budget. A channel
+	// that is not there is the completion notifier's to report.
+	if r.cfg.Resolver != nil {
+		if ch := conversation.ResolveForSession(r.cfg.Resolver, rem.Channel, rem.ChannelRef); ch != nil && !personMayRead(ch, rem) {
+			r.refuseAccess(ctx, rem)
+			return
+		}
+	}
 	// Idempotency: rem.ID + fire slot. A re-leased slot returns the same task.
 	idem := rem.ID + ":" + strconv.FormatInt(rem.FireAt.Unix(), 10)
 	taskID, err := r.cfg.Creator.CreateScheduledTask(ctx, ScheduledTaskParams{
@@ -484,6 +571,12 @@ func (r *Runner) deliverTask(ctx context.Context, rem *persistence.Reminder) {
 		IdempotencyKey: idem,
 		ReminderID:     rem.ID,
 	})
+	if err != nil && ctx.Err() != nil {
+		// The daemon is stopping. The row stays firing, and the sweep makes the
+		// task after the next start (§17).
+		r.cfg.Logger.Info().Err(err).Str("reminder_id", rem.ID).Msg("reminders: stopped before the task was made; it is made after the next start")
+		return
+	}
 	if err != nil {
 		r.failAttempt(ctx, rem, "task creation failed: "+err.Error())
 		r.cfg.Logger.Warn().Err(err).Str("reminder_id", rem.ID).Msg("reminders: task-kind spawn failed")
@@ -506,7 +599,9 @@ func (r *Runner) deliverTask(ctx context.Context, rem *persistence.Reminder) {
 		// If bounded and past the bound, leave nextFireAt nil so the row
 		// terminalizes at delivery (FinalizeDelivery terminal=true).
 	}
-	if err := r.cfg.Repo.MarkTaskSpawned(ctx, rem.ID, taskID, nextFireAt); err != nil {
+	recCtx, cancel := recordCtx(ctx)
+	defer cancel()
+	if err := r.cfg.Repo.MarkTaskSpawned(recCtx, rem.ID, taskID, nextFireAt); err != nil {
 		r.cfg.Logger.Warn().Err(err).Str("reminder_id", rem.ID).Msg("reminders: mark_task_spawned failed after task create")
 		return
 	}
@@ -534,6 +629,8 @@ func (r *Runner) auditTask(ctx context.Context, rem *persistence.Reminder, taskI
 // exceeds RecurrenceUntil — go terminal so the bounded loop
 // finally collapses.
 func (r *Runner) finalize(ctx context.Context, rem *persistence.Reminder) error {
+	ctx, cancel := recordCtx(ctx)
+	defer cancel()
 	if !rem.IsRecurring() {
 		return r.cfg.Repo.MarkFired(ctx, rem.ID)
 	}

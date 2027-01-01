@@ -13,6 +13,8 @@ test -n "${GPG_PRIVATE_KEY:-}" || { echo '::error::GPG_PRIVATE_KEY is required';
 . "$(dirname "${BASH_SOURCE[0]}")/ci-full-run.sh"
 
 sha=$(git rev-parse HEAD)
+# A release comes from main (#1781).
+bash "$(dirname "${BASH_SOURCE[0]}")/release-on-main.sh" "$sha"
 runs="$RUNNER_TEMP/release-ci-runs"
 ci_full_run_ids "$GITHUB_REPOSITORY" "$sha" "$runs" \
   || { echo '::error::Cannot reach the GitHub API to verify CI for this commit; the release is NOT known to be unverified, only unverifiable. Re-run.'; exit 1; }

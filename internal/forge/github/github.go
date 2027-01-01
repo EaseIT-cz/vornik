@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/forgereview"
 	ghapp "vornik.io/vornik/internal/github"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 )
 
 func init() {
+	forge.Describe(forge.ProviderGitHub, (*Provider)(nil))
 	forge.Register(forge.ProviderGitHub, func(cfg forge.Config) (forge.ForgeProvider, error) {
 		p, err := New(cfg.GitHub)
 		if err != nil {
@@ -277,6 +280,35 @@ func (p *Provider) FetchDiff(ctx context.Context, repo string, number int) ([]by
 	return body, nil
 }
 
+// HeadSHA returns the pull request's current head commit (forge.HeadReader,
+// GitHub #1161).
+func (p *Provider) HeadSHA(ctx context.Context, repo string, number int) (string, error) {
+	tok, err := p.token(ctx)
+	if err != nil {
+		return "", err
+	}
+	req, err := p.newReq(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/pulls/%d", p.apiBaseURL, repo, number), nil, tok)
+	if err != nil {
+		return "", err
+	}
+	resp, body, err := p.do(req)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", forge.NewStatusError("forge/github: read pull request", resp.StatusCode, resp.Header, excerpt(body))
+	}
+	var pr struct {
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &pr); err != nil {
+		return "", fmt.Errorf("forge/github: parse pull request: %w", err)
+	}
+	return pr.Head.SHA, nil
+}
+
 // CompareDiff returns the diff between base and head via GitHub's compare API.
 //
 // GitHub answers 404 when either ref is unknown and 404/422 when the two are
@@ -330,7 +362,8 @@ func (p *Provider) OpenChangeRequest(ctx context.Context, s forge.ChangeRequestS
 		return "", fmt.Errorf("forge/github: repo %q is not owner/name", s.Repo)
 	}
 
-	// Idempotency: an OPEN PR for this head short-circuits (retry-safe: a
+	// Idempotency: an OPEN PR for this head and base (one from the same head
+	// into another branch is a different request, #1174) short-circuits (retry-safe: a
 	// duplicate webhook or a re-run within the same issue returns the same PR
 	// rather than erroring on a duplicate-PR 422).
 	//
@@ -342,7 +375,7 @@ func (p *Provider) OpenChangeRequest(ctx context.Context, s forge.ChangeRequestS
 	// user-closed PR #18 on every re-run of issue #17, so the pipeline COMPLETED
 	// pointing at a closed PR and never surfaced the new work (incident
 	// 2026-06-13). Query open-only AND re-check state defensively.
-	listURL := fmt.Sprintf("%s/repos/%s/pulls?state=open&head=%s:%s", p.apiBaseURL, s.Repo, owner, s.Head)
+	listURL := fmt.Sprintf("%s/repos/%s/pulls?state=open&head=%s&base=%s", p.apiBaseURL, s.Repo, neturl.QueryEscape(owner+":"+s.Head), neturl.QueryEscape(s.Base))
 	listReq, err := p.newReq(ctx, http.MethodGet, listURL, nil, tok)
 	if err != nil {
 		return "", err
@@ -645,7 +678,7 @@ func repoOwner(fullName string) string {
 func excerpt(b []byte) string {
 	s := string(b)
 	if len(s) > errBodyExcerpt {
-		return s[:errBodyExcerpt] + "..."
+		return textutil.TruncateBytes(s, errBodyExcerpt) + "..."
 	}
 	return s
 }

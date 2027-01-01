@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // The GDPR §5.1 free-text backstop (GitHub #345): find stored memory chunks
@@ -128,10 +131,11 @@ func subjectTextSearchFor(table string) string {
 	switch table {
 	case TextTableChatAuditLog:
 		return `
-SELECT a.id, a.project_id, a.user_message, a.response, CAST(a.ts AS TEXT),
+SELECT a.id, a.project_id, a.user_message, a.response || ' ' || a.tool_calls_json, CAST(a.ts AS TEXT),
        ` + linkColumnsSQL(table, "a.id") + `
   FROM chat_audit_log a
- WHERE (` + subjectTextLike("a.user_message") + ` OR ` + subjectTextLike("a.response") + `)
+ WHERE (` + subjectTextLike("a.user_message") + ` OR ` + subjectTextLike("a.response") + `
+        OR ` + subjectTextLike("a.tool_calls_json") + ` OR REPLACE(LOWER(a.tool_calls_json), '\\', '\') LIKE '%' || CAST($6 AS TEXT) || '%' ESCAPE '\')
    AND (CAST($3 AS TEXT) = '' OR a.project_id = CAST($3 AS TEXT))
    AND (CAST($4 AS TEXT) = '' OR a.id = CAST($4 AS TEXT))
    AND ` + LinkedRowNotRestrictedSQL(table, "a.id") + `
@@ -203,6 +207,39 @@ SELECT c.id, c.project_id, c.content, '', CAST(c.created_at AS TEXT),
 // the escaping into SQL.
 func escapeLikeTerm(s string) string { return EscapeLike(s) }
 
+// jsonEscapedTerm is the term as a model that escapes non-ASCII letters
+// writes it in a tool call's arguments ("zo\u00eb"), in lower case. The
+// arguments are JSON inside JSON, so the stored text doubles the backslash;
+// the statement reads two as one.
+func jsonEscapedTerm(term string) string {
+	var b strings.Builder
+	for _, r := range utf16.Encode([]rune(strings.ToLower(term))) {
+		if r < 0x80 {
+			b.WriteByte(byte(r))
+		} else {
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
+var jsonRuneEscapes = regexp.MustCompile(`(?i)(?:\\+u[0-9a-f]{4})+`)
+
+// unescapeJSONRunes makes escaped letters readable, for the snippet.
+func unescapeJSONRunes(s string) string {
+	return jsonRuneEscapes.ReplaceAllStringFunc(s, func(m string) string {
+		var units []uint16
+		for _, h := range strings.FieldsFunc(strings.ToLower(m), func(r rune) bool { return r == '\\' || r == 'u' }) {
+			u, err := strconv.ParseUint(h, 16, 16)
+			if err != nil {
+				return m
+			}
+			units = append(units, uint16(u))
+		}
+		return string(utf16.Decode(units))
+	})
+}
+
 // FindMentions implements SubjectTextSearch.
 func (s *SQLSubjectTextSearch) FindMentions(ctx context.Context, q SubjectTextQuery) ([]SubjectTextMention, error) {
 	if s == nil || s.db == nil {
@@ -227,8 +264,11 @@ func (s *SQLSubjectTextSearch) FindMentions(ctx context.Context, q SubjectTextQu
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsearchedTable, q.Table)
 	}
-	rows, err := s.db.QueryContext(ctx, subjectTextSearchFor(table),
-		q.SubjectID, escapeLikeTerm(term), q.ProjectID, rowID, limit)
+	args := []any{q.SubjectID, escapeLikeTerm(term), q.ProjectID, rowID, limit}
+	if table == TextTableChatAuditLog {
+		args = append(args, escapeLikeTerm(jsonEscapedTerm(term)))
+	}
+	rows, err := s.db.QueryContext(ctx, subjectTextSearchFor(table), args...)
 	if err != nil {
 		return nil, fmt.Errorf("subject text search: %w", err)
 	}
@@ -249,6 +289,9 @@ func (s *SQLSubjectTextSearch) FindMentions(ctx context.Context, q SubjectTextQu
 		// term is in (the SQL OR cannot say which, review 691f F5).
 		if second != "" && !strings.Contains(strings.ToLower(m.Content), strings.ToLower(term)) {
 			m.Content = second
+			if table == TextTableChatAuditLog && !strings.Contains(strings.ToLower(second), strings.ToLower(term)) {
+				m.Content = unescapeJSONRunes(second)
+			}
 		}
 		out = append(out, m)
 	}

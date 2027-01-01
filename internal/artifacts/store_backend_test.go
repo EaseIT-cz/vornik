@@ -228,13 +228,13 @@ func TestDelete_GoesThroughBackend(t *testing.T) {
 	require.Error(t, err, "Retrieve must fail after Delete")
 }
 
-// TestDeriveKey_StripsBasePath covers the back-compat path: legacy
+// TestLocate_KeyIsThePathBelowTheBase covers the back-compat path: legacy
 // DB rows store an absolute path under basePath; the backend needs
 // a relative key. Uses a real tempdir so New() doesn't fall back
 // to ./artifacts on a non-creatable path.
-func TestDeriveKey_StripsBasePath(t *testing.T) {
+func TestLocate_KeyIsThePathBelowTheBase(t *testing.T) {
 	tmp := t.TempDir()
-	s, err := New(WithBasePath(tmp))
+	s, err := New(WithBasePath(tmp), WithBackend(newRecordingBackend()))
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -247,7 +247,9 @@ func TestDeriveKey_StripsBasePath(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, s.deriveKey(tc.in))
+			loc, err := s.locate("p", tc.in)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, loc.key)
 		})
 	}
 }

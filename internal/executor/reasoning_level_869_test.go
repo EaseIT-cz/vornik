@@ -57,3 +57,38 @@ func TestApplyTokenLimits_FollowsThePassedModel_869(t *testing.T) {
 		t.Fatalf("env = %v, want reasoning low and max tokens 4096 from the passed model", env)
 	}
 }
+
+// GitHub #1259: the thinking cap resolves as the level does (the role's, else
+// the effective model's, so a fallback takes its own model's), and level off
+// has nothing to cap.
+func TestApplyTokenLimits_InjectsTheThinkingCap_1259(t *testing.T) {
+	e := &Executor{config: &Config{ModelLimits: map[string]ModelLimit{
+		"qwen4":    {Reasoning: "xhigh", ReasoningBudgetTokens: 2048},
+		"fallback": {Reasoning: "max"},
+		"quiet":    {Reasoning: "off", ReasoningBudgetTokens: 2048},
+		"cap-only": {ReasoningBudgetTokens: 4096},
+	}}}
+	for _, tc := range []struct {
+		name, model           string
+		role                  registry.SwarmRole
+		wantLevel, wantBudget string
+	}{
+		{"the model's", "qwen4", registry.SwarmRole{}, "xhigh", "2048"},
+		{"the role's wins", "qwen4", registry.SwarmRole{Reasoning: "low", ReasoningBudgetTokens: 512}, "low", "512"},
+		{"each on its own", "qwen4", registry.SwarmRole{Reasoning: "low"}, "low", "2048"},
+		{"the fallback takes its own model's", "fallback", registry.SwarmRole{Model: "qwen4", ModelFallback: "fallback"}, "max", ""},
+		{"off has no cap", "quiet", registry.SwarmRole{}, "off", ""},
+		{"a role's off drops the model's cap", "qwen4", registry.SwarmRole{Reasoning: "off"}, "off", ""},
+		{"a cap alone is passed", "cap-only", registry.SwarmRole{}, "", "4096"},
+		{"nothing set", "unlisted", registry.SwarmRole{}, "", ""},
+	} {
+		env := map[string]string{}
+		e.applyTokenLimits(env, tc.model, &persistence.Task{}, &tc.role)
+		if env["VORNIK_LLM_REASONING"] != tc.wantLevel || env["VORNIK_LLM_REASONING_BUDGET_TOKENS"] != tc.wantBudget {
+			t.Errorf("%s: level %q cap %q, want %q %q", tc.name, env["VORNIK_LLM_REASONING"], env["VORNIK_LLM_REASONING_BUDGET_TOKENS"], tc.wantLevel, tc.wantBudget)
+		}
+		if _, set := env["VORNIK_LLM_REASONING_BUDGET_TOKENS"]; set && tc.wantBudget == "" {
+			t.Errorf("%s: an absent cap must not be written", tc.name)
+		}
+	}
+}

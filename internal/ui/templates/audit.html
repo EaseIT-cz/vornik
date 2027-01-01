@@ -44,7 +44,7 @@
                     </div>
                     <div class="text-xs text-gray-300 font-mono truncate" title="{{.ToolInput}}">{{.ToolInput}}</div>
                     <div class="flex items-center gap-2 mt-1.5 text-xs text-gray-500">
-                        <span class="font-mono">{{.CreatedAt.Format "01-02 15:04"}}</span>
+                        <span class="font-mono">{{.CreatedAt.Format "01-02 15:04 MST"}}</span>
                         <span>·</span>
                         <span class="text-gray-400">{{.ProjectID}}</span>
                         <span>·</span>
@@ -56,7 +56,7 @@
             {{else}}
             <div class="md:hidden glass rounded-xl border border-dark-700 px-5 py-12 text-center">
                 <svg class="h-8 w-8 text-gray-600 mx-auto mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                <p class="text-gray-500 text-sm">No audit entries found.</p>
+                <p class="text-gray-500 text-sm">{{if .EntriesPaginator.HasPrev}}No audit entries on this page.{{else}}No audit entries found.{{end}}</p>
             </div>
             {{end}}
 
@@ -88,7 +88,7 @@
                         <tbody class="divide-y divide-dark-700/40">
                             {{range .Entries}}
                             <tr class="hover:bg-dark-700/40 transition-colors group">
-                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.CreatedAt.Format "01-02 15:04:05"}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.CreatedAt.Format "01-02 15:04:05 MST"}}</td>
                                 <td class="px-4 py-2 whitespace-nowrap">
                                     {{/* Pill itself truncates so a hallucinated
                                          JSON-as-tool-name doesn't push the rest
@@ -123,10 +123,13 @@
                 {{else}}
                 <div class="px-5 py-12 text-center">
                     <svg class="h-8 w-8 text-gray-600 mx-auto mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                    <p class="text-gray-500 text-sm">No audit entries found.</p>
+                    <p class="text-gray-500 text-sm">{{if .EntriesPaginator.HasPrev}}No audit entries on this page.{{else}}No audit entries found.{{end}}</p>
                 </div>
                 {{end}}
             </div>
+            {{/* Below the cards and the table, so a phone has it too. A first page
+                 with no rows needs no pager. */}}
+            {{if or .Entries .EntriesPaginator.HasPrev}}{{template "pagination" .EntriesPaginator}}{{end}}
             </div><!-- #audit-content -->
 
             <div class="space-y-3">
@@ -144,7 +147,7 @@
                         <div class="flex items-center gap-2 mb-1">
                             <span class="px-2 py-0.5 text-xs font-mono rounded-md font-medium {{if eq .Status "accepted"}}bg-emerald-900/50 text-emerald-700 dark:text-emerald-300{{else if eq .Status "duplicate"}}bg-amber-900/50 text-amber-700 dark:text-amber-300{{else}}bg-red-900/50 text-red-700 dark:text-red-300{{end}}">{{.Status}}</span>
                             <span class="text-xs text-gray-300 font-mono">{{.Source}}</span>
-                            <span class="text-xs text-gray-500 ml-auto font-mono">{{.CreatedAt.Format "01-02 15:04"}}</span>
+                            <span class="text-xs text-gray-500 ml-auto font-mono">{{.CreatedAt.Format "01-02 15:04 MST"}}</span>
                         </div>
                         <div class="text-xs text-gray-400 font-mono truncate" title="{{.PayloadHash}}">{{.EventID}}</div>
                         <div class="flex items-center gap-2 mt-1 text-xs text-gray-500">
@@ -172,7 +175,7 @@
                             <tbody class="divide-y divide-dark-700/40">
                                 {{range .WebhookEvents}}
                                 <tr class="hover:bg-dark-700/40 transition-colors">
-                                    <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.CreatedAt.Format "01-02 15:04:05"}}</td>
+                                    <td class="px-4 py-2 whitespace-nowrap text-xs text-gray-500 font-mono">{{.CreatedAt.Format "01-02 15:04:05 MST"}}</td>
                                     <td class="px-4 py-2 whitespace-nowrap">
                                         <span class="px-2 py-0.5 text-xs font-mono rounded-md font-medium {{if eq .Status "accepted"}}bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-700/30{{else if eq .Status "duplicate"}}bg-amber-900/50 text-amber-700 dark:text-amber-300 ring-1 ring-amber-700/30{{else}}bg-red-900/50 text-red-700 dark:text-red-300 ring-1 ring-red-700/30{{end}}">{{.Status}}</span>
                                     </td>
@@ -188,10 +191,11 @@
                     </div>
                     {{else}}
                     <div class="px-5 py-10 text-center">
-                        <p class="text-gray-500 text-sm">No webhook events found.</p>
+                        <p class="text-gray-500 text-sm">{{if .WebhookPaginator.HasPrev}}No webhook events on this page.{{else}}No webhook events found.{{end}}</p>
                     </div>
                     {{end}}
                 </div>
+                {{if or .WebhookEvents .WebhookPaginator.HasPrev}}{{template "pagination" .WebhookPaginator}}{{end}}
             </div>
         </div>
     </main>

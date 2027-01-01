@@ -76,28 +76,6 @@ func TestStatusIcon(t *testing.T) {
 	}
 }
 
-// TestIsTerminalTaskStatus_CLI mirrors the scheduler's same
-// predicate but at the cli layer. Lock the three-state contract
-// (COMPLETED, FAILED, CANCELLED) and reject everything else —
-// the eval runner's polling loop relies on this to know when to
-// stop waiting.
-func TestIsTerminalTaskStatus_CLI(t *testing.T) {
-	for _, terminal := range []string{"COMPLETED", "FAILED", "CANCELLED"} {
-		if !isTerminalTaskStatus(terminal) {
-			t.Errorf("%s must be terminal", terminal)
-		}
-	}
-	for _, active := range []string{
-		"QUEUED", "LEASED", "RUNNING", "PENDING",
-		"WAITING_FOR_CHILDREN", "AWAITING_INPUT",
-		"", "completed", // case sensitive
-	} {
-		if isTerminalTaskStatus(active) {
-			t.Errorf("%s must NOT be terminal", active)
-		}
-	}
-}
-
 // TestPresetDisplayName covers the linear-scan extractor used by
 // the --list output. Sliding through three shapes: a clean
 // quoted value, an unquoted value, and a missing key.

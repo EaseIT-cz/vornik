@@ -47,7 +47,7 @@ func (s stubChildLister) GetChildren(_ context.Context, parentTaskID string) ([]
 
 type stubReminderFileResolver struct{ sender ReminderFileSender }
 
-func (r stubReminderFileResolver) ResolveReminderFileSender(_, _ string) ReminderFileSender {
+func (r stubReminderFileResolver) ResolveReminderFileSender(_, _, _ string) ReminderFileSender {
 	return r.sender
 }
 
@@ -91,6 +91,46 @@ func TestCompletionNotifierDeliversAndFinalizes(t *testing.T) {
 	}
 	if repo.finalizedTerminal {
 		t.Error("recurring reminder must finalize with terminal=false")
+	}
+}
+
+// refusingFileSender refuses the files named in it, as the mail channel refuses
+// one over the attachment limit.
+type refusingFileSender struct {
+	captureReminderFileSender
+	refuse map[string]bool
+}
+
+func (s *refusingFileSender) SendArtifactFile(ctx context.Context, name string, content io.Reader, caption string) error {
+	if s.refuse[name] {
+		return errors.New("over the attachment limit")
+	}
+	return s.captureReminderFileSender.SendArtifactFile(ctx, name, content, caption)
+}
+
+// #1277, found reading the guide 2026-12-24: the first file that could not be
+// sent held back every later one.
+func TestCompletionNotifier1277_ARefusedFileDoesNotHoldBackTheOthers(t *testing.T) {
+	repo := newStubRepo()
+	repo.claim = &persistence.Reminder{ID: "rem_two", Kind: persistence.ReminderKindTask, Channel: "email", ChannelRef: "thread", Content: "report"}
+	ch := &stubChannel{}
+	artifacts := &mocks.MockArtifactRepository{ListFunc: func(context.Context, persistence.ArtifactFilter) ([]*persistence.Artifact, error) {
+		return []*persistence.Artifact{
+			{ID: "a_big", Name: "big.pdf", ArtifactClass: persistence.ArtifactClassOutput},
+			{ID: "a_small", Name: "small.pdf", ArtifactClass: persistence.ArtifactClassOutput},
+		}, nil
+	}}
+	files := &refusingFileSender{refuse: map[string]bool{"big.pdf": true}}
+	n := NewCompletionNotifier(repo, &stubResolver{channels: map[string]conversation.Channel{"email": ch}}, nil, zerolog.Nop(), time.Now,
+		WithArtifactDelivery(artifacts, stubReminderArtifactReader{"a_big": []byte("b"), "a_small": []byte("s")},
+			stubReminderFileResolver{sender: files}, stubChildLister(nil)))
+	n.NotifyTaskCompleted(context.Background(), &persistence.Task{ID: "task_two"}, true, "done")
+
+	if len(files.names) != 1 || files.names[0] != "small.pdf" {
+		t.Fatalf("delivered %v, want small.pdf", files.names)
+	}
+	if len(ch.sent) != 1 || !strings.Contains(ch.sent[0], "big.pdf") {
+		t.Fatalf("the update does not name the missing file: %+v", ch.sent)
 	}
 }
 

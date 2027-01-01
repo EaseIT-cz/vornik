@@ -67,6 +67,46 @@ SET structured = EXCLUDED.structured,
 	return nil
 }
 
+// SetKey implements persistence.OperatorProfileRepository.
+func (r *OperatorProfileRepository) SetKey(ctx context.Context, operatorID, key, value string) error {
+	if operatorID == "" || key == "" {
+		return fmt.Errorf("operator_profile: operator_id and key required")
+	}
+	q := `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES ($1, jsonb_build_object($2::text, $3::text), '', NOW(), NOW())
+ON CONFLICT (operator_id) DO UPDATE
+SET structured = operator_profile.structured || EXCLUDED.structured, updated_at = NOW()
+WHERE jsonb_typeof(operator_profile.structured) = 'object'`
+	args := []any{operatorID, key, value}
+	switch {
+	case key == "notes":
+		q = `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES ($1, '{}', $2, NOW(), NOW())
+ON CONFLICT (operator_id) DO UPDATE SET notes = EXCLUDED.notes, updated_at = NOW()`
+		args = []any{operatorID, value}
+	case value == "":
+		q = `
+INSERT INTO operator_profile (operator_id, structured, notes, created_at, updated_at)
+VALUES ($1, '{}', '', NOW(), NOW())
+ON CONFLICT (operator_id) DO UPDATE
+SET structured = operator_profile.structured - $2::text, updated_at = NOW()
+WHERE jsonb_typeof(operator_profile.structured) = 'object'`
+		args = []any{operatorID, key}
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("operator_profile: set key: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("operator_profile: set key: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("operator_profile: set key: the stored profile is not a JSON object")
+	}
+	return nil
+}
+
 // Delete removes the profile. Idempotent — no error when the
 // row doesn't exist.
 func (r *OperatorProfileRepository) Delete(ctx context.Context, operatorID string) error {

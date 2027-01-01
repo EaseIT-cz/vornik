@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/companionevents"
+	"vornik.io/vornik/internal/httpx/urlhost"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -40,8 +41,8 @@ type SubscriptionConfig struct {
 	// bearer.
 	Secret func(name string) (string, bool)
 	// OnResult counts vornik_companion_subscription_push_total: kind is the
-	// event kind or "none" for a gap; result delivered, failed, refused or
-	// gap. Optional.
+	// event kind, "none" for a gap or "skipped" for events the key may not
+	// see; result delivered, failed, refused, gap or store_failed. Optional.
 	OnResult func(kind, result string)
 	// Now is the clock; default time.Now.
 	Now func() time.Time
@@ -50,6 +51,10 @@ type SubscriptionConfig struct {
 	// subscriber promptly). The event writers live in many packages, so a
 	// poll of one indexed id replaces a kick from each. Default 5 s.
 	Poll time.Duration
+	// Leader says whether this node serves the subscriptions. Every node polls
+	// the events, so in a cluster each sent every event (GitHub #1539). Nil:
+	// it is alone.
+	Leader func() bool
 }
 
 const defaultEventPoll = 5 * time.Second
@@ -78,7 +83,7 @@ func (sc *SubscriptionConfig) result(kind, result string) {
 // subscriptionPass serves every active subscription once.
 func (p *Pusher) subscriptionPass(ctx context.Context) {
 	sc := p.cfg.Subscriptions
-	if sc == nil || sc.Subs == nil || sc.Events == nil || sc.Key == nil {
+	if sc == nil || sc.Subs == nil || sc.Events == nil || sc.Key == nil || (sc.Leader != nil && !sc.Leader()) {
 		return
 	}
 	subs, err := sc.Subs.ListByState(ctx, persistence.CompanionSubscriptionActive)
@@ -128,12 +133,17 @@ func (p *Pusher) serveSubscription(ctx context.Context, sc *SubscriptionConfig, 
 		return
 	}
 	s := &subscriptionServe{p: p, sc: sc, sub: sub, key: key, log: log,
-		allowed: p.cfg.Allowed(key.ProjectID), token: p.subscriptionToken(sc, sub, key), cursor: sub.Cursor}
+		allowed: p.cfg.Allowed(key.ProjectID), cursor: sub.Cursor}
 	if s.cursor < floor && !s.sendGap(ctx, floor) {
 		return
 	}
 	s.sendEvents(ctx)
 }
+
+// kindSkipped counts a failed cursor write past events the key may not see:
+// they are of several kinds and none was sent, so it is neither an event kind
+// nor a gap's "none" (GitHub #1175 C3-F6).
+const kindSkipped = "skipped"
 
 // subscriptionServe is one subscription's state during one pass.
 type subscriptionServe struct {
@@ -143,8 +153,19 @@ type subscriptionServe struct {
 	key     *persistence.APIKey
 	log     zerolog.Logger
 	allowed []netip.Prefix
-	token   string
+	token   *string // resolved at the pass's first send
 	cursor  int64
+}
+
+// post sends one body. The credential is resolved once a pass, and only when
+// there is something to send, so a credential that is not sent is logged then
+// and not at every poll.
+func (s *subscriptionServe) post(ctx context.Context, body []byte) error {
+	if s.token == nil {
+		t := s.p.subscriptionToken(s.sc, s.sub, s.key)
+		s.token = &t
+	}
+	return s.p.postWithRetry(ctx, s.sub.URL, *s.token, body, s.allowed)
 }
 
 // fail counts a failed send, marks the subscription failing, and disables
@@ -194,7 +215,7 @@ func (s *subscriptionServe) advance(ctx context.Context, to int64, kind string) 
 func (s *subscriptionServe) sendGap(ctx context.Context, floor int64) bool {
 	body, _ := json.Marshal(map[string]any{"kind": "gap", "state": "events_lost",
 		"from_event_id": s.cursor + 1, "to_event_id": floor})
-	if err := s.p.postWithRetry(ctx, s.sub.URL, s.token, body, s.allowed); err != nil {
+	if err := s.post(ctx, body); err != nil {
 		s.fail(ctx, "none", err)
 		return false
 	}
@@ -223,7 +244,7 @@ func (s *subscriptionServe) sendEvents(ctx context.Context) {
 			continue
 		}
 		if skipTo != 0 {
-			if !s.advance(ctx, skipTo, "none") {
+			if !s.advance(ctx, skipTo, kindSkipped) {
 				return
 			}
 			skipTo = 0
@@ -233,7 +254,7 @@ func (s *subscriptionServe) sendEvents(ctx context.Context) {
 		}
 	}
 	if skipTo != 0 {
-		s.advance(ctx, skipTo, "none")
+		s.advance(ctx, skipTo, kindSkipped)
 	}
 }
 
@@ -245,7 +266,7 @@ func (s *subscriptionServe) sendEvent(ctx context.Context, ev persistence.Compan
 		fields["project_id"] = ev.ProjectID
 	}
 	body, _ := json.Marshal(fields)
-	if err := s.p.postWithRetry(ctx, s.sub.URL, s.token, body, s.allowed); err != nil {
+	if err := s.post(ctx, body); err != nil {
 		s.fail(ctx, ev.Kind, err)
 		return false
 	}
@@ -271,7 +292,8 @@ func (p *Pusher) postWithRetry(ctx context.Context, url, token string, body []by
 // subscriptionToken resolves the subscription's bearer at send time: a
 // plain token as stored, or the namespace credential token_from names. A
 // credential of another namespace, unset, or not a valid header value
-// sends no bearer.
+// sends no bearer; nor does an http address approved before 2027.1.0, except
+// a private one (MaySendBearer, GitHub #1759).
 func (p *Pusher) subscriptionToken(sc *SubscriptionConfig, sub persistence.CompanionSubscription, key *persistence.APIKey) string {
 	if sub.TokenFrom == "" {
 		return ""
@@ -283,6 +305,11 @@ func (p *Pusher) subscriptionToken(sc *SubscriptionConfig, sub persistence.Compa
 	}
 	if !ok || ns != key.AgentNamespace {
 		warn("companion subscriptions: the credential is not the key's namespace's; sending no bearer")
+		return ""
+	}
+	if !MaySendBearer(sub.URL) {
+		p.cfg.Logger.Warn().Int64("subscription_id", sub.ID).Str("class", "not_https").Str("host", urlhost.Of(sub.URL)).
+			Str("token_from", sub.TokenFrom).Msg("companion subscriptions: the URL is not https; sending no bearer, subscribe again with an https address")
 		return ""
 	}
 	if sc.Secret == nil {

@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
@@ -23,6 +25,11 @@ type SetupPageData struct {
 	// the dispatcher project's chat once the dispatcher is pinned.
 	DispatcherProjectID string
 	ProjectOptions      []SetupProjectOption
+	// ChatSaved: an unfinished setup saved the model, and the daemon has not
+	// restarted with it yet. The steps after it are open (GitHub #1354).
+	ChatSaved bool
+	// Resumed: the model fields hold what was entered in an unfinished setup.
+	Resumed bool
 	// Prefill carries the current chat config so completed setup stays
 	// editable without exposing env-placeholder secrets.
 	Prefill       onboarding.ChatConfigProposal
@@ -33,6 +40,15 @@ type SetupPageData struct {
 	// under, for the page's shell fallback (GitHub #1162).
 	RestartCommand string
 	LogsCommand    string
+	// The "Connect AI apps" step (GitHub #1164): the address apps reach, the
+	// connector address once app sign-in is on, and whether people sign in
+	// with their own account (Enterprise) or approve with a companion key.
+	AppsPublicURL    string
+	AppsConnectorURL string
+	AppsAccounts     bool
+	// AppsEntrySet: config.yaml already says what an app may do; the step
+	// keeps it.
+	AppsEntrySet bool
 }
 
 type SetupProjectOption struct {
@@ -65,9 +81,18 @@ func (s *Server) Setup(w http.ResponseWriter, r *http.Request) {
 		MemoryPrefill: s.setupMemoryPrefill(),
 	}
 	data.ChatConfigured, data.MemoryConfigured, data.DispatcherConfigured = s.setupStepState()
+	s.resumeSetup(r, &data)
 	if cfg := s.onboardingDetector.Config; cfg != nil {
 		data.DispatcherProjectID = s.sayHelloProjectID(strings.TrimSpace(cfg.Telegram.DispatcherProjectID))
+		if base := strings.TrimRight(strings.TrimSpace(cfg.Server.PublicBaseURL), "/"); strings.HasPrefix(base, "https://") {
+			data.AppsPublicURL = base
+		}
+		data.AppsEntrySet = cfg.Companion.OAuth.MemberDefault != nil
+		if o := cfg.Companion.OAuth; o.Enabled {
+			data.AppsConnectorURL = strings.TrimRight(strings.TrimSpace(o.PublicURL), "/") + "/api/v1/mcp/companion"
+		}
 	}
+	data.AppsAccounts = s.oauthAccounts != nil && s.oauthAccounts()
 	cmds := detectUnit() // GitHub #1162: the unit this daemon runs under
 	data.RestartCommand, data.LogsCommand = cmds.Restart, cmds.Logs
 	data.ProjectOptions = s.setupProjectOptions()
@@ -88,6 +113,44 @@ var detectUnit = svcunit.Detect
 // Detect reports FreshInstall=true with reason "config unavailable".
 func (s *Server) setupStatus(r *http.Request) onboarding.Status {
 	return s.onboardingDetector.Detect(r.Context())
+}
+
+// processStart tells a model that was saved for the next start from one that a
+// start has already passed over, because somebody took it out of the config.
+var processStart = time.Now()
+
+// resumeSetup fills the form from the setup this operator has not finished
+// (GitHub #1354), where the running config does not already have the answer.
+// The session never holds a key (GitHub #1232), so that is entered again.
+func (s *Server) resumeSetup(r *http.Request, data *SetupPageData) {
+	if s.onboardingDetector.Sessions == nil {
+		return
+	}
+	sess, err := onboarding.OpenSession(r.Context(), s.onboardingDetector.Sessions, api.SetupOwner(r, s.singleTenantOperatorID))
+	if err != nil {
+		s.logger.Warn().Err(err).Msg("setup: the unfinished setup could not be read; the form starts empty")
+		return
+	}
+	if sess == nil {
+		return
+	}
+	data.ChatSaved = !data.ChatConfigured && sess.CurrentStep == onboarding.StepChatSaved && sess.UpdatedAt.After(processStart)
+	// The row keeps the last proposal, of the model step or the memory step.
+	var chat onboarding.ChatConfigProposal
+	if json.Unmarshal(sess.ProposedConfig, &chat) == nil && chat.Endpoint != "" && !data.ChatConfigured {
+		// A key found on this machine belongs to the address it came with.
+		if chat.Endpoint == data.Prefill.Endpoint {
+			chat.APIKey = data.Prefill.APIKey
+		}
+		data.Prefill, data.Resumed = chat, true
+	}
+	var mem onboarding.MemoryConfigProposal
+	if json.Unmarshal(sess.ProposedConfig, &mem) == nil && (mem.EmbeddingEndpoint != "" || mem.KeywordOnly) && !data.MemoryPrefill.Enabled {
+		if mem.EmbeddingEndpoint == data.MemoryPrefill.EmbeddingEndpoint {
+			mem.EmbeddingAPIKey = data.MemoryPrefill.EmbeddingAPIKey
+		}
+		data.MemoryPrefill = mem
+	}
 }
 
 // setupPrefill loads current chat config so the form can be edited after a

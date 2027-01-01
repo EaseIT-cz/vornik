@@ -11,8 +11,7 @@ import (
 // applyStepTimeoutBudget couples a step's wall-clock to the same complexity
 // factor as its iteration budget (https://docs.vornik.io).
 // It runs BEFORE the counterfactual cap so "override only lowers" holds against
-// the scaled value, and exempts warm-pool roles (which run on their static
-// iteration budget — scaling their time down would cause spurious timeouts).
+// the scaled value.
 
 func budgetCfg() toolbudget.Config {
 	return toolbudget.Config{
@@ -32,15 +31,6 @@ func TestApplyStepTimeoutBudget_ScalesEphemeralRole(t *testing.T) {
 	}
 	if got := applyStepTimeoutBudget(45*time.Minute, role, "standard", false, budgetCfg()); got != 22*time.Minute+30*time.Second {
 		t.Errorf("standard = %s; want 22m30s", got)
-	}
-}
-
-func TestApplyStepTimeoutBudget_WarmRoleExempt(t *testing.T) {
-	role := &registry.SwarmRole{Name: "lead", RuntimePolicy: "warm"}
-	// Warm roles keep BOTH budgets static — no timeout scaling even when
-	// the feature is enabled and the tier would downscale.
-	if got := applyStepTimeoutBudget(45*time.Minute, role, "trivial", false, budgetCfg()); got != 45*time.Minute {
-		t.Errorf("warm role = %s; want native 45m (exempt)", got)
 	}
 }
 

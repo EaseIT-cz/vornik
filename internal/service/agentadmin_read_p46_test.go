@@ -46,7 +46,7 @@ func TestAgentAdmin_SetupShowsCredentialsAndAPIs(t *testing.T) {
 	}
 	res := f.do(agentadmin.VerbRequestCredential, agentadmin.RequestCredentialInput{Project: "finance", Name: "FIO", Purpose: "x", Kind: "secret"})
 	slot, _ := f.c.repos.ApproverDevices.GetRequest(ctx, requestIDOf(res))
-	if err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
+	if _, err := f.svc.enterCredential(ctx, f.device, *slot, slot.RenderedSHA256, []byte(credCanary)); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.bg.Wait()

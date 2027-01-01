@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/config"
@@ -43,20 +44,22 @@ import (
 // integrations.Registry itself.
 var integrationsRegistryFunc = integrations.Registry
 
-// integrationsCaller resolves the integrations.Caller for r — the ONE
-// scope-resolution helper shared by the catalog GET and every write POST
-// (design §6), so they cannot drift from each other or from Save's own
-// authorization check. An unscoped request (admin session, auth-disabled
-// install, or an unscoped API key — api.RequestScopedProjects' `ok=false`)
-// is all-access; a scoped request (project-scoped session or API key,
-// including an awaiting-access session stamped with the no-access
-// sentinel project) is limited to exactly its allow-set.
-func integrationsCaller(r *http.Request) integrations.Caller {
-	scoped, ok := api.RequestScopedProjects(r)
-	if !ok {
+// integrationsCaller resolves the integrations.Caller for r: the ONE helper
+// shared by the catalog GET and every write POST (design §6), so they cannot
+// drift from each other or from Save's own authorization check. Only an
+// administrator (api.IsAdminClassRequest) sets up what serves the whole
+// daemon. Everyone else has the projects they may use: a caller without a
+// project list, such as a member of every project ("*") or a managed
+// instance's owner, has all of them, and is still no administrator (GitHub
+// #1712: they were one here).
+func (s *Server) integrationsCaller(r *http.Request) integrations.Caller {
+	if api.IsAdminClassRequest(r, s.isAdminKeyForSurface) {
 		return integrations.Caller{IsAdmin: true}
 	}
-	return integrations.Caller{ScopedProjectIDs: scoped}
+	if scoped, ok := api.RequestScopedProjects(r); ok {
+		return integrations.Caller{ScopedProjectIDs: scoped}
+	}
+	return integrations.Caller{ScopedProjectIDs: s.allProjectIDs()}
 }
 
 // integrationsDialGuard builds the shared SSRF guard every Prober dials
@@ -368,10 +371,7 @@ func (s *Server) integrationTile(k integrations.IntegrationKind, projectID strin
 // (/ui/fixit/{kind}/{id}) reads project via r.URL.Query().Get("project")
 // exactly like every other /ui/fixit and /ui/integrations handler.
 func integrationFixItHref(kindID, projectID string) string {
-	if projectID == "" {
-		return "/ui/fixit/red_integration/" + kindID
-	}
-	return "/ui/fixit/red_integration/" + kindID + "?project=" + url.QueryEscape(projectID)
+	return fixItHref("red_integration", kindID, projectID)
 }
 
 // IntegrationsCatalog handles GET /integrations. Scope-filtered (design
@@ -385,7 +385,7 @@ func (s *Server) IntegrationsCatalog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 	data := IntegrationsCatalogData{
 		Title:       "Integrations",
 		CurrentPage: "integrations",
@@ -610,7 +610,7 @@ func (s *Server) IntegrationForm(w http.ResponseWriter, r *http.Request, kindID 
 		http.NotFound(w, r)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 
 	if kind.Scope == integrations.ScopeDaemon && !caller.IsAdmin {
 		http.Error(w, "admin scope required", http.StatusForbidden)
@@ -700,7 +700,7 @@ func (s *Server) IntegrationProbe(w http.ResponseWriter, r *http.Request, kindID
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 	projectID := strings.TrimSpace(r.FormValue("project"))
 	if !caller.Authorized(kind.Scope, projectID) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -710,10 +710,31 @@ func (s *Server) IntegrationProbe(w http.ResponseWriter, r *http.Request, kindID
 		http.Error(w, "integration not probeable", http.StatusServiceUnavailable)
 		return
 	}
+	if !s.probeAllowed(w, r) {
+		return
+	}
 	cand := integrations.CandidateConfig{Kind: kind.ID, ProjectID: projectID, Values: candidateValuesFromForm(kind, r)}
 	result := kind.Prober.Probe(r.Context(), cand)
 	s.integrationsMetrics.RecordProbe(kind.ID, string(result.Outcome))
 	s.render(w, "integrations_probe.html", IntegrationResultVM{Result: result})
+}
+
+// probesPerWindow is how often one caller may test a connection in a
+// probeWindow (GitHub #1769): enough to correct a typing error, too few to try
+// a list of passwords.
+const (
+	probesPerWindow = 10
+	probeWindow     = time.Minute
+)
+
+// probeAllowed counts one connection test for the caller, or answers 429. The
+// handlers that test a connection share the count: probe, save and recheck.
+func (s *Server) probeAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if s.probeLimiter.allow(api.RequestPrincipal(r.Context()), time.Now()) {
+		return true
+	}
+	http.Error(w, fmt.Sprintf("the connection was not tested: at most %d tests a minute; try again in a minute", probesPerWindow), http.StatusTooManyRequests)
+	return false
 }
 
 // --- POST /integrations/{kind}/save — write path (design §5.4) ---
@@ -742,7 +763,7 @@ func (s *Server) IntegrationSave(w http.ResponseWriter, r *http.Request, kindID 
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 	projectID := strings.TrimSpace(r.FormValue("project"))
 	// Fast-fail 403 before touching Save at all — Save re-checks the exact
 	// same caller.Authorized internally (design §6: the UI must not be able
@@ -758,12 +779,18 @@ func (s *Server) IntegrationSave(w http.ResponseWriter, r *http.Request, kindID 
 		return
 	}
 
+	if !s.probeAllowed(w, r) {
+		return
+	}
 	cand := integrations.CandidateConfig{Kind: kind.ID, ProjectID: projectID, Values: candidateValuesFromForm(kind, r)}
 	deps := integrations.SaveDeps{
 		ConfigDir:      configDir,
 		Reloader:       s.integrationsReloader(),
 		ReloadStatus:   s.integrationsReloadStatus(),
 		ProjectSecrets: s.projectSecretWriter(r),
+	}
+	for _, p := range s.projectReg.ListProjects() { // configDir is empty without a registry
+		deps.ProjectIDs = append(deps.ProjectIDs, p.ID)
 	}
 	result, err := integrations.Save(r.Context(), kind, target, cand, caller, deps)
 	// Save's step 1 is itself a Prober.Probe call the hub makes (the
@@ -875,7 +902,7 @@ func (s *Server) IntegrationRecheck(w http.ResponseWriter, r *http.Request, kind
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 	projectID := strings.TrimSpace(r.FormValue("project"))
 	if !caller.Authorized(kind.Scope, projectID) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -883,6 +910,9 @@ func (s *Server) IntegrationRecheck(w http.ResponseWriter, r *http.Request, kind
 	}
 	if kind.Prober == nil {
 		http.Error(w, "integration not probeable", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.probeAllowed(w, r) {
 		return
 	}
 	cand := integrations.CandidateConfig{Kind: kind.ID, ProjectID: projectID, Values: s.currentIntegrationValues(kind.ID, projectID)}
@@ -900,6 +930,14 @@ type IntegrationAssistVM struct {
 	DocHint string
 }
 
+// The helper's limits (GitHub #1739). The page itself sends no question, so
+// only a script meets the first one.
+const (
+	assistMaxQuestionChars = 500
+	assistCallsPerWindow   = 10
+	assistWindow           = time.Minute
+)
+
 // IntegrationAssist handles the per-field "where do I find this?" helper.
 // A dedicated, narrow handler rather than a new buildAssistantPrompt kind:
 // that dispatch is grounded on a *registry.Project (brief, sibling roster,
@@ -907,7 +945,8 @@ type IntegrationAssistVM struct {
 // — forcing a nil-project shim through project-authoring's budget-guard +
 // JSON envelope would be a worse fit than a small, self-contained handler
 // calling the same AssistantLLM.Complete seam directly (see the task
-// report). Degrades to the field's static DocHint when assistantLLM is nil
+// report). Each caller has a question limit, and a project's hard budget
+// limit stops the call and counts its cost (design §5.6). Degrades to the field's static DocHint when assistantLLM is nil
 // or the call errors (design §5.6).
 func (s *Server) IntegrationAssist(w http.ResponseWriter, r *http.Request, kindID string) {
 	if r.Method != http.MethodPost {
@@ -923,7 +962,7 @@ func (s *Server) IntegrationAssist(w http.ResponseWriter, r *http.Request, kindI
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	caller := integrationsCaller(r)
+	caller := s.integrationsCaller(r)
 	projectID := strings.TrimSpace(r.FormValue("project"))
 	if !caller.Authorized(kind.Scope, projectID) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -947,6 +986,24 @@ func (s *Server) IntegrationAssist(w http.ResponseWriter, r *http.Request, kindI
 		return
 	}
 	question := strings.TrimSpace(r.FormValue("question"))
+	if utf8.RuneCountInString(question) > assistMaxQuestionChars {
+		http.Error(w, fmt.Sprintf("the question is too long: at most %d characters", assistMaxQuestionChars), http.StatusBadRequest)
+		return
+	}
+	if !s.assistLimiter.allow(api.RequestPrincipal(r.Context()), time.Now()) {
+		http.Error(w, fmt.Sprintf("the assistant was not asked: at most %d questions a minute; try again in a minute", assistCallsPerWindow), http.StatusTooManyRequests)
+		return
+	}
+	var proj *registry.Project
+	if kind.Scope == integrations.ScopeProject && s.projectReg != nil {
+		proj = s.projectReg.GetProject(projectID)
+	}
+	if proj != nil {
+		if blocked, reason := s.assistantBudgetBlocked(r.Context(), proj); blocked {
+			http.Error(w, "the assistant was not asked: "+reason, http.StatusTooManyRequests)
+			return
+		}
+	}
 	if question == "" {
 		question = fmt.Sprintf("Where do I find the %q credential for %s?", field.Label, kind.DisplayName)
 	}
@@ -961,6 +1018,9 @@ func (s *Server) IntegrationAssist(w http.ResponseWriter, r *http.Request, kindI
 	if err != nil || result == nil {
 		s.render(w, "integrations_assist.html", IntegrationAssistVM{DocHint: field.DocHint})
 		return
+	}
+	if proj != nil {
+		s.recordAssistantUsage(r.Context(), proj, assistantResultModel(s.assistantDefaultModel, result), result)
 	}
 	s.render(w, "integrations_assist.html", IntegrationAssistVM{Answer: result.Text, DocHint: field.DocHint})
 }

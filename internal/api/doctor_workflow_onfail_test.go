@@ -194,6 +194,60 @@ func TestScanWorkflowOnFail_OptionalSystemStepExempt_1052(t *testing.T) {
 	}
 }
 
+// GitHub #1075 (section 1): the companion review workflows' `measure`
+// (text.readability) step routed on_fail to the plain `done` terminal,
+// exactly like on_success, so a failed measurement ended COMPLETED
+// indistinguishably from a measured review. The #1052 declaredOptional
+// exemption hides that shape from the doctor, so this test asserts the
+// shipped files directly: measure.on_fail must route to a distinct
+// COMPLETED terminal marked recovery:true with an explicit message, and
+// the doctor must still report no findings.
+func TestCompanionMeasureFailureLandsOnRecoveryTerminal_1075(t *testing.T) {
+	want := map[string]string{
+		"companion-architectural-review.md": "Architectural review",
+		"companion-doc-review.md":           "Doc review",
+	}
+	for file, display := range want {
+		b, err := os.ReadFile(filepath.Join("../../configs/workflows", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wf, err := registry.ParseWorkflowMarkdown(b, file)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", file, err)
+		}
+		measure, ok := wf.Steps["measure"]
+		if !ok {
+			t.Fatalf("%s: no measure step", file)
+		}
+		if measure.Type != "system" || measure.Handler != "text.readability" {
+			t.Errorf("%s: measure = %+v, want system text.readability", file, measure)
+		}
+		if measure.OnSuccess != "done" {
+			t.Errorf("%s: measure.on_success = %q, want %q", file, measure.OnSuccess, "done")
+		}
+		if measure.OnFail == "" || measure.OnFail == "done" {
+			t.Fatalf("%s: measure.on_fail = %q, want a distinct recovery terminal, not the success terminal", file, measure.OnFail)
+		}
+		term, ok := wf.Terminals[measure.OnFail]
+		if !ok {
+			t.Fatalf("%s: measure.on_fail %q is not a terminal", file, measure.OnFail)
+		}
+		if !strings.EqualFold(term.Status, "COMPLETED") {
+			t.Errorf("%s: terminal %q status = %q, want COMPLETED", file, measure.OnFail, term.Status)
+		}
+		if !term.Recovery {
+			t.Errorf("%s: terminal %q recovery = false, want true", file, measure.OnFail)
+		}
+		if term.Message == "" || !strings.Contains(term.Message, display) || !strings.Contains(term.Message, "readability") {
+			t.Errorf("%s: terminal %q message = %q, want it to name %q and the missing readability measurement", file, measure.OnFail, term.Message, display)
+		}
+		if got := scanWorkflowOnFail(wf); len(got) != 0 {
+			t.Errorf("%s: scanWorkflowOnFail = %v, want no findings", file, got)
+		}
+	}
+}
+
 // GitHub #1052: a transitive finding names the step's own on_fail target and
 // the terminal it reaches, not only the terminal.
 func TestScanWorkflowOnFail_NamesTheOwnTarget_1052(t *testing.T) {

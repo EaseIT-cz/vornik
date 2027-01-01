@@ -1,12 +1,15 @@
 package email
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/conversation"
 )
@@ -356,6 +359,8 @@ func TestPoller_DropsAndMarksOversizedMessage(t *testing.T) {
 func TestPoller_AllowlistRejectsUnlistedSender(t *testing.T) {
 	cfg := validConfig()
 	cfg.SenderAllowlist = []string{"trusted.com"}
+	var logged syncBuffer1542
+	cfg.Logger = zerolog.New(&logged)
 	imap := newFakeIMAP([]RawMessage{
 		{UID: "2", Body: sampleEmail("c@d", "stranger@evil.test", "spam", "buy now")},
 	})
@@ -373,6 +378,28 @@ func TestPoller_AllowlistRejectsUnlistedSender(t *testing.T) {
 	}
 	cancel()
 	<-errCh
+	// GitHub #1542: the log named the sender's address.
+	if out := logged.String(); strings.Contains(out, "stranger") || !strings.Contains(out, `"from_domain":"evil.test"`) {
+		t.Errorf("the refusal must log the sender's domain and not the address: %s", out)
+	}
+}
+
+// syncBuffer1542 is a log the poller writes while the test reads.
+type syncBuffer1542 struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer1542) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer1542) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func TestPoller_AllowlistAdmitsFullAddress(t *testing.T) {
@@ -824,7 +851,8 @@ func TestListSessions_PopulatedAfterPoll(t *testing.T) {
 func TestListSessions_MultipleMessagesSameThreadCollapse(t *testing.T) {
 	cfg := validConfig()
 	imap := newFakeIMAP([]RawMessage{
-		{UID: "300", Body: sampleEmail("root-X", "alice@ext.test", "Topic X", "first")},
+		// bob was addressed, so bob joins the thread (GitHub #1750).
+		{UID: "300", Body: bytes.Replace(sampleEmail("root-X", "alice@ext.test", "Topic X", "first"), []byte("To: vornik@test"), []byte("To: vornik@test, bob@ext.test"), 1)},
 	}, []RawMessage{
 		{UID: "301", Body: sampleEmailThread("reply-X1", "bob@ext.test", "Re: Topic X", "second", "root-X", "root-X")},
 	})

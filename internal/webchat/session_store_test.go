@@ -354,4 +354,8 @@ func (f *fakeChannelSessionRepo) SaveIfVersion(ctx context.Context, kind, sessio
 	return f.fence.Bump(kind, sessionID), true, nil
 }
 
+func (*fakeChannelSessionRepo) Rename(context.Context, string, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeChannelSessionRepo) Fenced() bool { return true }

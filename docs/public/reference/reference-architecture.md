@@ -1,13 +1,13 @@
 ---
 sources:
     - path: internal/service/container_scheduler.go
-      sha256: 1812c2469f463a66cc91bad3b77479a7871456bca8eb08455d0343695db8fa5a
+      sha256: ebf4613170ee2381d26a404ff9e373b5d9b264105518dbf0d05aaae19529c1db
     - path: internal/service/memory_adapter.go
-      sha256: a712d684277e5a741ec6b27381824e2d47fa20ef2f2418e29195ce66683bfbe5
+      sha256: dab934cbf2556c50724c833982db1cc44b15d988168433cf6c475bbd043ce5f1
     - path: internal/memory/reranker.go
-      sha256: 88e93ebb3925fd546e7d93be65ab66367d278ef2e685d748d6d0804f0b367d5a
+      sha256: 4d9ef4aff3f8fed81621532a969c3e45fa2aec12a133763a0d9633fca6ecc490
     - path: internal/config/config.go
-      sha256: 8c724f0d9b1e48e8e7edaabe452b90b10dd7d4841a07d302a5cd5baeb52e68e1
+      sha256: b20fc03eb51477c2ce8ea315888dd86ecb7c00a9e2d4828e97dbbde1c96b2134
 ---
 # Reference architecture
 
@@ -72,9 +72,10 @@ SELECT extversion FROM pg_extension WHERE extname = 'vector';
 ```
 
 **Reference:** pgvector present; migrations applied to the current head; the
-embedding column's dimension matching the configured embedding model. A dimension
-mismatch fails **every** insert, so it presents as a total memory outage rather than
-as degraded quality.
+embedding column's dimension matching the configured embedding model. With a
+mismatch no vector can be stored: from 2027.1.0 setup asks a model documented to shorten for the column's width and refuses any other, and one set by hand
+leaves memory on keyword search, with one error in the log and new notes waiting for
+vectors. Before that, every vector insert failed.
 
 **The database name carries no meaning.** Installs are routinely named for their
 history rather than their role, and a name that reads like a test database is
@@ -90,7 +91,7 @@ vornik reads configuration from **two separate places**:
 
 |                     | What it holds                                              | Reloadable          |
 | ------------------- | ---------------------------------------------------------- | ------------------- |
-| `config.yaml`       | daemon-wide settings: database, server, subsystem toggles   | **No** — restart    |
+| `config.yaml`       | daemon-wide settings: database, server, subsystem toggles   | **Mostly no** — restart; a few keys reload |
 | the **registry tree** | `projects/`, `swarms/`, `workflows/`                      | Yes — `config reload` |
 
 **A file in the registry tree that this binary cannot read leaves its project
@@ -159,7 +160,8 @@ finding even though the daemon starts happily.
 
 **`adaptiveCandidateWorkflows` has a sharp edge:** when the list is empty or missing,
 an adaptive route's selection is *silently ignored* and the workflow terminates
-without spawning a child task. Present-but-empty behaves differently from absent.
+without spawning a child task. An empty list and a missing one behave the same. With
+one entry the daemon starts that workflow without asking a model.
 
 **Reference swarm role:**
 
@@ -265,7 +267,8 @@ SELECT role, count(*) FROM task_llm_usage WHERE role ILIKE '%rerank%' GROUP BY r
 
 **Reference:** if `reranker.enabled` is true, the log says ACTIVE **and** the ledger
 accumulates reranker rows once context-assembly recall runs. Enabled-plus-zero-rows
-is a **defect**.
+is a **defect**, unless no context-assembly recall has run yet: an install that only
+serves interactive recalls has no such rows.
 
 Scored-sufficiency widening is **reranker-gated** — it cannot activate without a live
 reranker, so an enabled sufficiency block on an inert reranker is doing nothing. It is gated on what each round DID, not on configuration: a round whose rerank degraded (timed out, failed, refused by `chat.optional_work`) carries RRF scores, so it ends the widening rather than feeding the relevance floor (correction 2026-09-26).
@@ -316,6 +319,10 @@ skill access).
 **Reference when enabled:** every key scoped to one project with the narrowest
 capabilities its job needs. **Never print or log a key.**
 
+**Schedules a key left behind.** A key of a broker project can have schedules: unattended
+runs that a person approved on the paired phone. Every run checks the key again, so
+revoking the key ends them. The phone's *Scheduled runs* page lists them.
+
 **Browser sessions.** Enterprise signs people in through an identity provider.
 Community can trade an API key for a bounded browser session
 (`auth.session.credential_exchange`, off by default) — the session records which
@@ -343,7 +350,8 @@ regardless of which one you consider primary.
 ### Multi-node
 
 Node roles let one deployment span hosts. Background workers are leader-elected, so
-adding a node does not duplicate their work.
+adding a node does not duplicate their work. More than one worker also needs shared
+folders: see [what the nodes must share](../guides/clustering.md#what-the-nodes-must-share).
 
 **Reference:** a single-node install reporting its cluster feature as *degraded* is
 **expected**, not a finding — the feature is describing an absent capability, not a
@@ -506,23 +514,23 @@ failing test is a hope, so a row without one is not allowed: the
 `TestTrustZoneRegister_EveryInvariantNamesALiveTest` law reads this table and fails
 the build if a named test is renamed or deleted, or if the count below drifts.
 
-**13 invariants stated, 13 pinned by at least one test (34 test references)**: 9 hold as stated, 4 hold only for the
+**13 invariants stated, 13 pinned by at least one test (32 test references)**: 9 hold as stated, 4 hold only for the
 scope given in the row (**SCOPED**), and 0 have a known gap that is being fixed
 (**GAP**). A pinned test proves the part it asserts. It does not prove the whole
 sentence, and the status column says where those differ.
 
 | ID | Invariant | Pinned by | Status |
 |---|---|---|---|
-| TZ-1 | Provider and connector credentials stay in the daemon. An agent run holds only its per-task key, plus any named secrets the operator explicitly grants its project. | `TestInjectPerTaskKey_OverridesVORNIK_LLM_API_KEY`; `TestInjectPerTaskKey_MintErrorRefusesStart`; `TestInjectWarmProjectKey_MintFailureRefuses`; `TestExecuteAgentStep_MintFailureNeverStartsContainer`; `TestExecuteWarmAgentStep_MintFailureNeverStartsWarm` | **HOLDS** (scope: with the per-task key minter wired, as in every production build, a failed mint refuses the step instead of falling back to a static key) |
-| TZ-2 | An agent on a daemon-only role reaches only the daemon socket routes on the agent allowlist; every other path is a 404. | `TestAgentSocketRoutes_AllowlistIsExact`; `TestAgentSocketAllowlist_CoversEveryAgentImageCall`; `TestUnixSocket_AdminAPIRouteRefused` | **SCOPED**: daemon-only roles. An egress role reaches the TCP API with its project-scoped key, and no route allowlist applies there |
-| TZ-3 | Agent sandboxes never reach artifact storage directly, only through the daemon's artifact routes. No daemon-owned host path (data dir, artifact store, secrets, config) is mounted into an agent; the runtime mounts exactly the declared per-execution set. | `TestTrustZone_AgentMountsAreExactlyTheDeclaredSet`; `TestW35_StagingRefusesAnotherProjectsArtifact`; `TestConfineTaskInputArtifacts_CallerPathsAreSelectorsAmongOwnRows`; `TestStageInputArtifacts_CrossProjectEntryPerProducer`; `TestCreateTask_InputFiles_RefusesAnotherProjectsArtifactID`; `TestExecuteWorkflowAttempt_TaskInputPathsAreConfinedToNamedRows`; `TestPersistArtifacts_SymlinkSwapAfterListingIsNotFollowed` | **HOLDS** (scope: an agent run can be handed its own project's stored artifacts, never another project's or a temp file; what a run leaves as output is read only from beneath its own workspace, so it cannot be another project's file) |
+| TZ-1 | Provider and connector credentials stay in the daemon. An agent run holds only its per-task key, plus any named secrets the operator explicitly grants its project. | `TestInjectPerTaskKey_OverridesVORNIK_LLM_API_KEY`; `TestInjectPerTaskKey_MintErrorRefusesStart`; `TestExecuteAgentStep_MintFailureNeverStartsContainer` | **HOLDS** (scope: with the per-task key minter wired, as in every production build, a failed mint refuses the step instead of falling back to a static key) |
+| TZ-2 | An agent on a daemon-only role reaches only the daemon socket routes on the agent allowlist; every other path is a 404. | `TestAgentSocketRoutes_AllowlistIsExact`; `TestAgentSocketAllowlist_CoversEveryAgentImageCall`; `TestUnixSocket_AdminAPIRouteRefused` | **SCOPED**: daemon-only roles. An egress role reaches the TCP API with its project-scoped key. With API authentication on, that key opens only the same agent routes and gets a 403 elsewhere; the tests named here do not pin that part |
+| TZ-3 | Agent sandboxes never reach artifact storage directly, only through the daemon's artifact routes. No daemon-owned host path (data dir, artifact store, secrets, config) is mounted into an agent; the runtime mounts exactly the declared per-execution set. | `TestTrustZone_AgentMountsAreExactlyTheDeclaredSet`; `TestW35_StagingRefusesAnotherProjectsArtifact`; `TestConfineTaskInputArtifacts_CallerPathsAreSelectorsAmongOwnRows`; `TestStageInputArtifacts_CrossProjectEntryPerProducer`; `TestCreateTask_InputFiles_RefusesAnotherProjectsArtifactID`; `TestExecuteWorkflowAttempt_TaskInputPathsAreConfinedToNamedRows`; `TestPersistArtifacts_SymlinkSwapAfterListingIsNotFollowed` | **HOLDS** (scope: an agent run can be handed its own project's stored artifacts, never another project's or a temp file; the `files` of a `call_project` step are first copied into the called project, after both projects' allowlists, and are then its own; what a run leaves as output is read only from beneath its own workspace, so it cannot be another project's file) |
 | TZ-4 | Every model call an agent makes goes through the daemon's `/api/v1` proxy. | `TestBuildPreImageArgsDaemonOnlySocket`; `TestCheckAgentLLMTopology` | **SCOPED**: enforced for daemon-only and `none` roles, which have no other route. For egress roles it is unenforced configuration: `vornikctl doctor` (`agent_llm_topology`) reports a direct route as an ERROR but blocks nothing, and no test fails on one |
 | TZ-5 | A zero-egress role has no network device. A daemon-only role without a configured socket stays at `--network none` (fails closed), and an invalid default network falls back to daemon-only. | `TestBuildPreImageArgsDaemonOnlyFailClosed`; `TestWithDefaultNetworkInvalidFallsClosed` | **HOLDS** (an unset `runtime.default_network` means egress; zero egress is opt-in) |
 | TZ-6 | A per-task key works only for its own project: the model proxy refuses a cross-project task. | `TestChatCompletions_RejectsCrossProjectTaskID` | **HOLDS** |
 | TZ-7 | An agent's tool calls go through the daemon, which enforces the role's tool allowlist. | `TestMCPEgress_AllowedToolsEnforcedDaemonSide`; `TestServer_CallMCPTool_RoleAllowlistBlocksOutOfScopeTool` | **HOLDS** |
 | TZ-8 | The daemon spawns processes only through its one spawn package, from a closed set of programs, with argv the daemon builds. | `TestSpawnLaw_DaemonCodeImportsOSExecOnlyWhereTheDesignPlacesIt`; `TestSpawnLaw_OnlyNamedPackagesImportSpawn` | **HOLDS** |
 | TZ-9 | An agent container runs only the pinned agent image, from a closed flag grammar (no `--privileged`, `--cap-add`, `--device`), with every capability dropped and no new privileges. | `TestPodmanAgent_RefusesFlagsOutsideTheGrammar`; `TestPodmanAgent_RefusesAnImageThatIsNotThePinnedAgentImage`; `TestBuildPreImageArgsSetsHardeningFlags` | **HOLDS** |
-| TZ-10 | An agent cannot write the project's git state: `.git` is mounted read-only, and warm containers mount no project directory. | `TestS6Law_GitDirMountIsReadOnly`; `TestS6_WarmContainerMountsNoProjectDirectory` | **SCOPED**: covers writes; the read-only `.git` lets an agent read every branch of its own project, by design |
+| TZ-10 | An agent cannot write the project's git state: `.git` is mounted read-only, and no container is reused for another task. | `TestS6Law_GitDirMountIsReadOnly`; `TestWarmRole_EachTaskHasItsOwnContainer_1362` | **SCOPED**: covers writes; the read-only `.git` lets an agent read every branch of its own project, by design |
 | TZ-11 | Every outbound message to a person goes through the AI-disclosure path (EU AI Act Art 50). | `TestArt50Law_EveryOutboundSendGoesThroughTheDisclosurePath`; `TestArt50Law_CatchesAPlantedBypass` | **SCOPED**: the law checks sends through the named send methods in the packages it lists, by position rather than data flow |
 | TZ-12 | Admin routes require the admin gate. | `TestAdminHandlersRequireAdminGate` | **HOLDS** |
 | TZ-13 | Credentials entered for agent connections are stored encrypted, under a key file only the daemon's user can read. | `TestStore_CiphertextIsNotThePlaintext`; `TestLoadOrCreateKey_CreatesOnce0600` | **HOLDS** (scope: the credential store; `secrets/*.env` files are plaintext under file permissions) |

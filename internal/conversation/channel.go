@@ -18,7 +18,9 @@ package conversation
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"runtime/debug"
 	"time"
 )
 
@@ -127,6 +129,21 @@ const ChannelSpecificSender = "sender"
 // subject-borne instructions went missing before (incident 2026-07-28).
 const ChannelSpecificSubject = "subject"
 
+// ChannelSpecificTaskID and ChannelSpecificProjectID name the task an outbound
+// notice asks about, so a channel with native replies can route a reply to that
+// notice back to the task (GitHub #1321). Other channels ignore them.
+const (
+	ChannelSpecificTaskID    = "task_id"
+	ChannelSpecificProjectID = "project_id"
+	// ChannelSpecificCheckpointID names the question, so that a reply to an
+	// older one does not answer the open one (GitHub #1326).
+	ChannelSpecificCheckpointID = "checkpoint_id"
+)
+
+// ChannelSpecificTextOnly marks an outbound message that is never read aloud:
+// it holds a value to copy (GitHub #1383).
+const ChannelSpecificTextOnly = "text_only"
+
 // SelfIdentifyingChannel is implemented by channels that know their own
 // outbound identity on the platform — the address or handle that the bot's
 // own messages appear under in a conversation.
@@ -214,6 +231,17 @@ type ChannelMessage struct {
 	// Text is the message body. UTF-8. May be empty for
 	// attachment-only messages.
 	Text string
+
+	// Typed: the speaker wrote all of Text in this chat, as text. The channel
+	// sets it; false means "no" or "not known": a forwarded message, a
+	// quotation, a file's caption, a transcript. Only typed words may steer a
+	// mission (GitHub #1378).
+	Typed bool
+
+	// Quoted is the message this one replies to and About the task it is about,
+	// nil when not known (GitHub #1382).
+	Quoted *Quoted
+	About  *AboutTask
 
 	// Attachments lists files associated with the message. Each
 	// Channel implementation knows how to fetch attachment
@@ -389,6 +417,22 @@ var ErrSpeakerUnknown = constError("conversation: speaker not known on this chan
 // declines this one: the work took longer than a turn allows, so a retry is a
 // deterministic re-timeout (outcome-quality LLD §S5 #5, GitHub #142).
 var ErrTurnDeadline = constError("conversation: the chat turn ran out its time limit")
+
+// ErrTurnPanicked is wrapped by the error of a turn that a program fault ended.
+var ErrTurnPanicked = constError("conversation: a program fault ended the chat turn")
+
+// Guarded runs fn and returns a panic in it as an error with the stack, for the
+// log. A channel handles its messages in goroutines that nothing else recovers:
+// one panic would end the daemon for every project, and a message that is
+// fetched again would end it at every start (GitHub #1635).
+func Guarded(fn func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%w: %v\n%s", ErrTurnPanicked, p, debug.Stack())
+		}
+	}()
+	return fn()
+}
 
 // constError lets us define package-level error sentinels
 // without pulling errors.New into the package scope; matches

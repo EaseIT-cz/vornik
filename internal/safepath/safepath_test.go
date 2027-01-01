@@ -174,3 +174,35 @@ func TestAssertUnder_BrokenSymlinkEdge(t *testing.T) {
 		t.Fatalf("empty base must disable the check: %v", err)
 	}
 }
+
+// GitHub #1594: a link in one project's folder that leads to another project's
+// files stays under the folder of all projects, so JoinUnder let it pass.
+func TestJoinProject_RefusesALinkToAnotherProject_1594(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "b/uploads"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../b/uploads", filepath.Join(root, "a", "uploads")); err != nil {
+		t.Fatal(err)
+	}
+	for _, elems := range [][]string{{"uploads"}, {"uploads", "new.txt"}, {"..", "b", "uploads"}} {
+		if got, err := JoinProject(root, "a", elems...); err == nil {
+			t.Errorf("JoinProject(a, %v) = %q, want an error", elems, got)
+		}
+	}
+	for _, id := range []string{"", "..", "a/../b"} {
+		if got, err := JoinProject(root, id, "x"); err == nil {
+			t.Errorf("JoinProject(%q) = %q, want an error", id, got)
+		}
+	}
+	if _, err := JoinProject(root, "b", "uploads", "new.txt"); err != nil {
+		t.Errorf("a project's own file: %v", err)
+	}
+	for _, rel := range []string{"a", "a/", "/a/x", "a/uploads/x", "a/../b/x"} {
+		if got, err := JoinProjectRel(root, rel); err == nil {
+			t.Errorf("JoinProjectRel(%q) = %q, want an error", rel, got)
+		}
+	}
+}

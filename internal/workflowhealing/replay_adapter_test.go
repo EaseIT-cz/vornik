@@ -269,23 +269,6 @@ func TestReplayAdapter_StampWarningIsNotFatal(t *testing.T) {
 	}
 }
 
-func TestIsTerminalStatus(t *testing.T) {
-	terminal := []persistence.TaskStatus{
-		persistence.TaskStatusCompleted, persistence.TaskStatusFailed,
-		persistence.TaskStatusCancelled, persistence.TaskStatusClosed,
-	}
-	for _, s := range terminal {
-		if !isTerminalStatus(s) {
-			t.Errorf("isTerminalStatus(%q) = false, want true", s)
-		}
-	}
-	for _, s := range []persistence.TaskStatus{persistence.TaskStatusRunning, persistence.TaskStatusQueued, persistence.TaskStatusPending} {
-		if isTerminalStatus(s) {
-			t.Errorf("isTerminalStatus(%q) = true, want false", s)
-		}
-	}
-}
-
 // ---- item 4: real-regression integration -------------------------------
 
 // TestRunTrial_Replay_RealAdapter_RegressionFailsScorecard wires the REAL

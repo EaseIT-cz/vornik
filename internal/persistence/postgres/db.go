@@ -102,10 +102,11 @@ type DB struct {
 
 // Connect opens a connection to PostgreSQL and verifies connectivity.
 func Connect(ctx context.Context, cfg Config) (*DB, error) {
-	db, err := sql.Open("postgres", cfg.DSN())
+	connector, err := newConnector(cfg.DSN())
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	db := sql.OpenDB(connector)
 
 	// Configure connection pool
 	db.SetMaxOpenConns(cfg.MaxOpenConns)

@@ -48,7 +48,7 @@ func (h *DoctorHandlers) checkConfigTemplateDrift() DoctorCheck {
 	if r.Baseline == configdrift.BaselineAbsent {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: fmt.Sprintf(
 			"no template baseline under %s/.templates — the manifest-driven installer (make install-config-assets, "+
-				"scripts/config-deploy.sh) records one; packaged and quickstart installs do not run it yet, so this "+
+				"scripts/config-deploy.sh) records one, as the quickstart and the packages do; without it this "+
 				"check cannot say whether the deployed configs predate their templates", h.configDir)}
 	}
 	acks, aerr := configdrift.ReadAcks(h.configDir)

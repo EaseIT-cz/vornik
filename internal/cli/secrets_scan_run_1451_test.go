@@ -3,7 +3,7 @@ package cli
 // GitHub #1451: `vornikctl secrets scan-history` ended after ten minutes with
 // "context deadline exceeded", printed no counts, and with --apply left no
 // admin_audit row for the rows it had already rewritten. These tests run the
-// whole run (all six stores, record, report) on SQLite; the Postgres half is
+// whole run (all stores, record, report) on SQLite; the Postgres half is
 // secrets_scan_run_1451_integration_test.go.
 
 import (
@@ -208,7 +208,7 @@ func TestScanHistory1451_FailedApplyKeepsItsRecord(t *testing.T) {
 	if err := json.Unmarshal(r.out.Bytes(), &out); err != nil {
 		t.Fatalf("stdout is no JSON: %v\n%s", err, r.out)
 	}
-	if !out.Incomplete || out.RowsRedacted != 2 || len(out.NotScanned) != 6 {
+	if !out.Incomplete || out.RowsRedacted != 2 || len(out.NotScanned) != 8 {
 		t.Errorf("report: %+v", out)
 	}
 }

@@ -22,6 +22,8 @@ type fakeDistillLLM struct {
 	content string
 }
 
+func (fakeDistillLLM) Model() string { return "distiller" }
+
 func (f fakeDistillLLM) Complete(_ context.Context, _ []chat.Message) (*chat.ChatResponse, error) {
 	resp := &chat.ChatResponse{}
 	resp.Choices = append(resp.Choices, struct {

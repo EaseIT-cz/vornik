@@ -681,4 +681,43 @@ run_updater --yes --no-build --no-db-image
 [ "$(order)" = "sidecars stop deploy start " ] || fail "--no-db-image must skip the check too, got: $(order)"
 echo 'update: a database step that cannot run stops the update before the service — OK'
 
+# ---------------------------------------------------------------------------
+# 15. GitHub #1797 (2026-12-31, found at review): step 4b asked the new
+#     binary's doctor and threw one of its rows away: the roles that the new
+#     version stops from creating tasks. The row is shown before anything
+#     changes, and never refuses the update. config_class_compat still does.
+# ---------------------------------------------------------------------------
+offline_doctor() { # STATUS of config_class_compat, STATUS of workflow_swarm_compat
+  cat > "$WORK/offline.json" <<JSON
+{"checks": [
+  {"name": "config_class_compat", "status": "$1", "message": "class-message", "items": ["class-item"]},
+  {"name": "workflow_swarm_compat", "status": "$2", "message": "2 role(s) may not delegate", "items": ["swarm a: role lead", "swarm b: role planner"]}
+]}
+JSON
+}
+cat > "$REPO/.bin/vornikctl" <<CTL
+#!/usr/bin/env bash
+case "\$*" in
+  "doctor --help") echo "  --offline  check without the daemon" ;;
+  "doctor --offline --json") cat "$WORK/offline.json"; exit 1 ;;
+esac
+CTL
+offline_doctor ok warn
+run_updater --yes --no-build
+for text in '2 role(s) may not delegate' 'swarm a: role lead' 'swarm b: role planner'; do
+  grep -qF "$text" "$WORK/out" || fail "#1797: step 4b must show the doctor's workflow_swarm_compat row, missing: $text"
+done
+awk '/swarm b: role planner/{r=NR} /Waiting for readiness/{w=NR} END{exit !(r && w && r < w)}' "$WORK/out" || \
+  fail "#1797: the roles must be named before the cutover"
+grep -q 'Upgrade complete' "$WORK/out" || fail "#1797: a role that may not delegate must not refuse the update"
+offline_doctor ok ok
+run_updater --yes --no-build
+grep -q 'may not delegate' "$WORK/out" && fail "#1797: a row that is ok must not be shown"
+offline_doctor fail warn
+run_updater --yes --no-build
+grep -q 'NOTHING SWAPPED' "$WORK/out" || fail "config_class_compat must still refuse the update"
+grep -q 'swarm a: role lead' "$WORK/out" || fail "#1797: a refused update must name the roles too"
+grep -q 'Upgrade complete' "$WORK/out" && fail "a refused update must not complete"
+echo 'update: roles that may not delegate are named before the cutover — OK'
+
 echo 'update_test.sh: PASS'

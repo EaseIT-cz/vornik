@@ -36,25 +36,31 @@ func CompanionGuidance() string { return strings.TrimSpace(companionGuidance) }
 // companion text; any other key not on a broker project the companion text
 // (a memory-only key included: the text's self-gate drops the delegation
 // rules); a broker-project key nothing, because a broker serves one request
-// and its vornik-broker skill already says how.
+// and its vornik-broker skill already says how. The built-in skill index comes
+// last, and only for a key that may call skill_get (GitHub #1794): an agent
+// admin key's home is a broker project, where the gate refuses it.
 func (s *Server) initializeInstructions(key *persistence.APIKey) string {
-	if s.agentAdminOffered(key) {
-		return companionInstructionsWithIndex(true)
-	}
-	if s.isBrokerProjectKey(key) {
+	agentAdmin := s.agentAdminOffered(key)
+	if !agentAdmin && s.isBrokerProjectKey(key) {
 		return ""
 	}
-	return companionInstructionsWithIndex(false)
+	if s.gateCompanionTool(key, "skill_get") != nil {
+		return companionInstructions(agentAdmin)
+	}
+	return companionInstructionsWithIndex(agentAdmin)
 }
 
-// companionInstructionsWithIndex is the text for a non-broker key: for an
-// agent admin the admin guidance and the scoping sentence first, then the
-// companion text, then the built-in skill index (GitHub #1198; companion
-// RAG-first guidance design §12.2 item 2).
-func companionInstructionsWithIndex(agentAdmin bool) string {
-	text := CompanionGuidance() + "\n\n" + builtinSkillIndex(agentAdmin)
+// companionInstructions is the text without the skill index: for an agent
+// admin the admin guidance and the scoping sentence, then the companion text.
+func companionInstructions(agentAdmin bool) string {
 	if agentAdmin {
-		return agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + text
+		return agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + CompanionGuidance()
 	}
-	return text
+	return CompanionGuidance()
+}
+
+// companionInstructionsWithIndex adds the built-in skill index (GitHub #1198;
+// companion RAG-first guidance design §12.2 item 2, §12.6).
+func companionInstructionsWithIndex(agentAdmin bool) string {
+	return companionInstructions(agentAdmin) + "\n\n" + builtinSkillIndex(agentAdmin)
 }

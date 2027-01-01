@@ -114,11 +114,13 @@ func TestQuestions720_TheJudgesAnswerIsNoQuestionToThePerson(t *testing.T) {
 		return a, nil
 	}
 	m := w.start(StartParams{Charter: limitedCharter})
-	w.model.then(ask("Oak or pine?"))
+	// Both are scripted first: an answered question wakes the mission at once, and
+	// on a slow host the same scan takes that turn too (Community release of
+	// 2027-01-01).
+	w.model.then(ask("Oak or pine?"), ask("The oak desk is 30% off. Watch it?"))
 	w.scan()
-	require.Equal(t, persistence.MissionActive, w.get(m.ID).Status)
-	w.model.then(ask("The oak desk is 30% off. Watch it?"))
 	w.scan()
+	require.Empty(t, answers, "the judge answered the first question")
 	require.Equal(t, persistence.MissionWaitingOperator, w.get(m.ID).Status)
 }
 

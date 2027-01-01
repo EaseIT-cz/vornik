@@ -1,6 +1,7 @@
 package onboarding
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -77,10 +78,16 @@ type ChatValidatorInterface interface {
 type ChatValidator struct {
 	factory chatClientFactory
 	timeout time.Duration
+	// answer bounds the model's one-token answer; zero means timeout.
+	answer time.Duration
 }
 
 // setupProbeTimeout bounds one chat setup probe request.
 const setupProbeTimeout = 10 * time.Second
+
+// setupAnswerTimeout bounds a model's first answer: a local server loads the
+// model from disk for it (GitHub #1796). setup.js waits longer than this.
+const setupAnswerTimeout = 3 * time.Minute
 
 // setupProbeHTTPClient is the client every setup probe dials through
 // (GitHub #502; 18-security-and-tenancy.md, "Amendment 2026-10-22 (#502)",
@@ -93,15 +100,16 @@ func setupProbeHTTPClient(timeout time.Duration) *http.Client {
 }
 
 // NewChatValidator returns a validator that builds real *chat.Client
-// instances with a 10s timeout per check, dialling through
-// setupProbeHTTPClient.
+// instances, dialling through setupProbeHTTPClient: 10s for the model list,
+// setupAnswerTimeout for the model's answer.
 func NewChatValidator() ChatValidator {
 	return ChatValidator{
 		factory: func(endpoint, apiKey, model string) chatReachable {
 			return chat.NewClient(endpoint, apiKey, model,
-				chat.WithTimeout(setupProbeTimeout), chat.WithHTTPClient(setupProbeHTTPClient(setupProbeTimeout)))
+				chat.WithTimeout(setupAnswerTimeout), chat.WithHTTPClient(setupProbeHTTPClient(setupAnswerTimeout)))
 		},
-		timeout: 10 * time.Second,
+		timeout: setupProbeTimeout,
+		answer:  setupAnswerTimeout,
 	}
 }
 
@@ -223,7 +231,7 @@ func (v ChatValidator) Validate(ctx context.Context, p ChatConfigProposal) ChatV
 	}
 
 	// --- PingCompletion check (the authoritative gate) ---
-	if failure := pingCheck(ctx, client, v.timeout); failure != nil {
+	if failure := pingCheck(ctx, client, cmp.Or(v.answer, v.timeout)); failure != nil {
 		result.Failures = append(result.Failures, *failure)
 		return result
 	}
@@ -241,8 +249,8 @@ func pingCheck(ctx context.Context, client chatReachable, timeout time.Duration)
 			return &CheckFailure{
 				Name:        "timeout",
 				Severity:    "blocking",
-				Message:     "model invocation did not complete within the validation timeout",
-				Remediation: "Check network latency or raise the chat timeout.",
+				Message:     "the model did not answer in time",
+				Remediation: "A model on your own computer is first loaded into memory, which can take minutes: try again, or choose a smaller model. For a provider, check the network.",
 			}
 		}
 		return &CheckFailure{

@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strings"
 
-	"vornik.io/vornik/internal/dispatcher"
 	"vornik.io/vornik/internal/report"
 	"vornik.io/vornik/internal/version"
 )
@@ -54,12 +53,6 @@ type problemReportBuilder struct {
 // it must come from data the daemon ALREADY holds in memory or in the database —
 // never from executing a program.
 
-// BuildProblemReport implements dispatcher.ProblemReportBuilder.
-//
-// Returns the review URL and the anonymised body. It does NOT submit: the body goes to a
-// PUBLIC repository and anonymisation cannot prove the user's own words are free of a
-// customer name, so the human presses submit. Same gate as the CLI and the
-// report-problem skill.
 // Edition implements dispatcher.ProblemReportBuilder. The chat tool needs it so
 // the bundle guidance never names `vornikctl support-report` — an Enterprise-only
 // command — to a Community reporter.
@@ -70,7 +63,38 @@ func (b *problemReportBuilder) Edition() string {
 	return b.edition
 }
 
+// BuildProblemReport is the bug report behind the companion verb: the review URL and
+// the anonymised body. Like BuildReport it does NOT submit: the body goes to a PUBLIC
+// repository and anonymisation cannot prove the user's own words are free of a customer
+// name, so the human presses submit. Same gate as the CLI and the report-problem skill.
 func (b *problemReportBuilder) BuildProblemReport(ctx context.Context, symptom string) (string, string, error) {
+	body, _, err := b.anonymised(symptom)
+	if err != nil {
+		return "", "", err
+	}
+	return report.IssueURL(report.Title(b.edition, "problem report from chat"), body), body, nil
+}
+
+// BuildReport implements dispatcher.ProblemReportBuilder (GitHub #1819).
+func (b *problemReportBuilder) BuildReport(_ context.Context, kind, text string) (report.Draft, error) {
+	body, own, err := b.anonymised(text)
+	if err != nil {
+		return report.Draft{}, err
+	}
+	title := "problem report from chat"
+	if kind == report.KindFeature {
+		title = "feature request from chat"
+		body = fmt.Sprintf("%s\n\n_From a chat with Vornik %s (%s)._\n", own, b.version, report.EditionLabel(b.edition))
+	}
+	return report.Draft{
+		IssueURL:  report.FormURL(kind, report.Title(b.edition, title), b.version, body),
+		SearchURL: report.SearchURL(own),
+		Body:      body,
+	}, nil
+}
+
+// anonymised is the report body, and the person's words alone, both public-safe.
+func (b *problemReportBuilder) anonymised(symptom string) (body, own string, err error) {
 	if b == nil {
 		return "", "", fmt.Errorf("problem reporting not configured")
 	}
@@ -86,7 +110,7 @@ func (b *problemReportBuilder) BuildProblemReport(ctx context.Context, symptom s
 		return "", "", fmt.Errorf("resolve hostname for redaction: %w", err)
 	}
 
-	body, err := report.AnonymizeBody(report.BodyInput{
+	body, err = report.AnonymizeBody(report.BodyInput{
 		Version:   b.version,
 		Edition:   b.edition,
 		BuildDate: b.buildDate,
@@ -104,27 +128,20 @@ func (b *problemReportBuilder) BuildProblemReport(ctx context.Context, symptom s
 		// created one, nothing was sent anywhere".
 		return "", "", err
 	}
-	// The edition tag goes in the title so a maintainer can tell CE from EE in the issue
-	// LIST — the base title stays a fixed string, as the CLI's does.
-	return report.IssueURL(report.Title(b.edition, "problem report from chat"), body), body, nil
+	own, err = report.AnonymizeText(strings.TrimSpace(symptom), host)
+	return body, own, err
 }
 
 // problemReportBuilder returns the bug-report seam for the dispatcher.
 //
-// The version falls back to version.Default rather than disabling the tool.
+// The version falls back to version.Default rather than disabling the tool: an imprecise
+// version is worth more than no report.
 //
-// CORRECTION 2026-07-30: an earlier revision of this comment claimed nothing in the
-// daemon calls Container.SetVersion. That was wrong — service.Run calls it with the
-// ldflag-injected main.Version. What was actually empty was the injection: the binary had
-// been built with only -X main.Edition, so main.Version kept version.Default and the UI
-// reported 2026.4.5. Fixed by building through the Makefile, which stamps
-// -X main.Version from `git describe`.
-//
-// The fallback stays regardless, because it is the honest answer for a build that really
-// has no git metadata (the archive case `vornikctl report` already handles the same way).
-// A report naming an imprecise version is worth far more than no report — but it must not
-// be the normal path, and it no longer is.
-func (c *Container) problemReportBuilder() dispatcher.ProblemReportBuilder {
+// CORRECTION 2027-01-01 (GitHub #1819): the one report a person made from chat
+// (2026-11-26) said "unstamped" and "unknown" on a stamped build. This runs while the
+// container is built, and service.Run called SetVersion only afterwards. WithBuild
+// (e982259f0, in 2027.1.0) hands both values over before that.
+func (c *Container) problemReportBuilder() *problemReportBuilder {
 	if c == nil {
 		return nil
 	}

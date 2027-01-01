@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -24,6 +25,11 @@ var maxWait = 60 * time.Second
 
 // pause is the time between two tries.
 var pause = time.Second
+
+// ErrAnswerLost is what the pool returns for a statement that was sent and whose
+// connection the server closed before it answered: it may have been committed
+// (GitHub #1805). ConnectionLost is true for it, so Repeat and Insert handle it.
+var ErrAnswerLost = fmt.Errorf("the database closed the connection before it answered; the statement may have run: %w", io.ErrUnexpectedEOF)
 
 // ConnectionLost reports whether err says that the connection to the server
 // broke or could not be made. The statement may have been committed all the

@@ -64,7 +64,9 @@ STORES AND COLUMNS. tool_audit_log (tool_input, tool_output); chat_audit_log
 (user_message, response, tool_calls_json, hallucination_signals_json, chat_id,
 user_id); task_messages (content, metadata, author_id); execution_step_outcomes
 (hallucination_signals); intent_verdicts (tool_args, llm_reason: the safety
-checks of tool calls); chat_system_prompts and step_prompts (body, re-keyed).
+checks of tool calls); chat_system_prompts and step_prompts (body, re-keyed);
+project_skills and project_skill_versions (every text of a knowledge skill and
+of its archived versions: REPORTED, never changed, see below).
 Each column gets the rule its live write-time
 seam applies today: metadata is walked as JSON without the entropy class;
 tool_args is walked as JSON with the entropy class kept; in both, a value under a secret-named key ("password", "apiKey", ...) is replaced whole
@@ -74,6 +76,15 @@ token-like run at a cut edge (rule cut_token, heuristic). For chat_audit_log,
 task_messages, execution_step_outcomes and intent_verdicts the report gives, per column, how many rows held a value
 (examined) and how many matched, so "clean" never stands for "not looked at".
 --project filters task_messages through its task.
+
+SAVED SKILLS ARE REPORTED ONLY. --apply does not change them: an approval is
+bound to the exact text of the skill. The report names the skill's id, its
+version and the column. --rules and --sample do not apply: it uses the check
+that refuses a new skill with a secret. Replace the secret where it was issued,
+then have an assistant retire the skill (skill_reject) or propose it again
+without the secret. The old text stays stored, retired or archived, and the
+next scan reports it again. --since compares the last change of a skill, and
+the time a version was archived.
 
 Other operational tables are NOT scanned: webhook_events stores only a payload
 HASH, task_llm_usage stores token COUNTS, and artifacts are redacted at write
@@ -197,6 +208,10 @@ type scanHistoryResult struct {
 	// and rows where it matched. Every column is present, zeros included.
 	ExaminedByColumn map[string]int `json:"examined_by_column,omitempty"`
 	MatchedByColumn  map[string]int `json:"matched_by_column,omitempty"`
+	// ReportOnly marks a store that is never rewritten; Found then names each
+	// place that matched, never the value (GitHub #1773).
+	ReportOnly bool     `json:"report_only,omitempty"`
+	Found      []string `json:"found,omitempty"`
 	// columns orders the per-column report.
 	columns []string
 }

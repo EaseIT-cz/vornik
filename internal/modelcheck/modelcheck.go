@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -51,7 +52,10 @@ type Checker struct {
 	// RouteOf names the router route that serves a model, "" when none. It
 	// keys the cache and explains a failure; it never refuses on its own.
 	RouteOf func(model string) string
-	now     func() time.Time
+	// Spend records each paid check; it belongs to no project. A pass from the
+	// cache reaches no model and records nothing.
+	Spend llmspend.Recorder
+	now   func() time.Time
 
 	mu     sync.Mutex
 	passes map[string]time.Time
@@ -120,7 +124,10 @@ func (c *Checker) probe(ctx context.Context, model, route string) Result {
 	}
 	ctx, cancel := context.WithTimeout(chat.WithoutModelFallback(ctx), Timeout)
 	defer cancel()
-	resp, err := c.Provider.WithModel(model).CompleteWithTools(ctx, probeMessages, []chat.Tool{probeTool})
+	resp, err := c.Provider.WithModel(model).CompleteWithTools(chat.WithCallSite(ctx, "model.check"), probeMessages, []chat.Tool{probeTool})
+	// Before judging the answer: it is paid also when it refuses the model
+	// (GitHub #1801).
+	c.Spend.Record(context.WithoutCancel(ctx), chat.LedgerInput(resp, model))
 	if err != nil {
 		if route == "" {
 			return Result{Reason: fmt.Sprintf("no route serves %s: %v", model, err)}

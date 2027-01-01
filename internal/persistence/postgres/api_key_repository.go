@@ -47,11 +47,11 @@ func decodeAllowedWorkflows(raw sql.NullString) []string {
 		return nil
 	}
 	var out []string
-	if err := json.Unmarshal([]byte(raw.String), &out); err != nil {
-		// Corrupt JSON in the column would indicate hand-editing;
-		// surface as no-scope so the request fails closed (the
-		// project-level allowlist still applies).
-		return []string{}
+	if err := json.Unmarshal([]byte(raw.String), &out); err != nil || out == nil {
+		// No writer here stores this, so somebody edited the column. An
+		// empty list would not fail closed: a delegation reads it as
+		// every workflow (GitHub #1780).
+		return []string{persistence.UnreadableKeyList}
 	}
 	return out
 }
@@ -132,7 +132,8 @@ func (r *APIKeyRepository) CreateRotated(ctx context.Context, fresh *persistence
 		if err := createAPIKey(ctx, q, fresh); err != nil {
 			return err
 		}
-		return mapDBError(persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(n int) string { return "$" + strconv.Itoa(n) }))
+		return mapDBError(persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(n int) string { return "$" + strconv.Itoa(n) },
+			`payload->'companion'->>'api_key_id'`)) // as idx_tasks_companion_api_key has it
 	})
 }
 

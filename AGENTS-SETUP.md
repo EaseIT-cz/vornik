@@ -614,4 +614,4 @@ timer: `deployments/podman/UPDATING.md`.
 **Ground rule 1 still applies:** the cutover restarts the service (interrupting
 any running task); the script warns first unless you pass `--yes`.
 
-<!-- summary-reviewed-through: 2027.1.0 -->
+<!-- summary-reviewed-through: 2027.1.1 -->

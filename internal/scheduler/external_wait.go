@@ -189,10 +189,14 @@ const closureGracePeriod = 14 * 24 * time.Hour
 // closed_by='system_after_grace_period'.
 //
 // The database picks COMPLETED tasks that carry a closure_request
-// and have not changed within the grace window (limit 500). For
-// each, fetch the most recent request, check that it is older than
-// the window, and auto-close. A closed task leaves the set, so a
-// larger backlog drains over the next scans.
+// and have not changed within the grace window. For each, fetch
+// the most recent request, check that it is older than the window,
+// and auto-close. The scan pages through the result (500 at a time,
+// advancing Offset by the rows returned) in the drivers' stable
+// newest-first order: an examined-but-unclosable task stays in the
+// set, so a single 500-row page would head-of-line block older
+// eligible tasks forever (GitHub #1809). Tasks closed in this scan leave the
+// set, so a later page can pass over as many; the next scan takes those.
 func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 	if m.taskRepo == nil || m.persistRepo == nil || m.msgRepo == nil {
 		return
@@ -210,68 +214,76 @@ func (m *ExternalWaitMonitor) scanClosureGrace(ctx context.Context) {
 	// tasks filled the page, whether or not they proposed to close, and a
 	// proposal on an older task was never closed.
 	closureRequest := persistence.TaskMessageKindClosureRequest
-	tasks, err := m.taskRepo.List(ctx, persistence.TaskFilter{
-		Status:         &completed,
-		UpdatedBefore:  &cutoff,
-		HasMessageKind: &closureRequest,
-		PageSize:       500,
-	})
-	if err != nil {
-		m.logger.Warn().Err(err).Msg("closure_grace: list COMPLETED failed")
-		return
-	}
-	for _, t := range tasks {
-		// SQL-level filter already excluded tasks updated within
-		// the grace window — no in-memory re-check needed.
-		msgs, err := m.msgRepo.List(ctx, persistence.TaskMessageFilter{
-			TaskID:       t.ID,
-			MessageKinds: []string{persistence.TaskMessageKindClosureRequest},
-			// The latest request only (GitHub #464): the oldest five read
-			// the fifth oldest as "latest" once a task had six.
-			Limit:  1,
-			Newest: true,
+	offset := 0
+	for {
+		tasks, err := m.taskRepo.List(ctx, persistence.TaskFilter{
+			Status:         &completed,
+			UpdatedBefore:  &cutoff,
+			HasMessageKind: &closureRequest,
+			PageSize:       500,
+			Offset:         offset,
 		})
-		if err != nil || len(msgs) == 0 {
-			continue
+		if err != nil {
+			m.logger.Warn().Err(err).Msg("closure_grace: list COMPLETED failed")
+			return
 		}
-		// Most recent closure_request — check it's older than
-		// the grace window AND nothing operator-actioned has
-		// happened since (a directive after closure_request
-		// would have re-queued, status wouldn't still be
-		// COMPLETED — but verify defensively).
-		latest := msgs[len(msgs)-1]
-		if latest.CreatedAt.After(cutoff) {
-			continue
-		}
-		closer := persistence.TaskClosedByGracePeriod
-		ok, err := m.persistRepo.TransitionConditional(ctx, t.ID,
-			[]persistence.TaskStatus{persistence.TaskStatusCompleted},
-			persistence.TaskStatusClosed,
-			persistence.TransitionOpts{
-				ClosedBy:       &closer,
-				SetClosedAtNow: true,
+		for _, t := range tasks {
+			// SQL-level filter already excluded tasks updated within
+			// the grace window — no in-memory re-check needed.
+			msgs, err := m.msgRepo.List(ctx, persistence.TaskMessageFilter{
+				TaskID:       t.ID,
+				MessageKinds: []string{persistence.TaskMessageKindClosureRequest},
+				// The latest request only (GitHub #464): the oldest five read
+				// the fifth oldest as "latest" once a task had six.
+				Limit:  1,
+				Newest: true,
 			})
-		if err != nil || !ok {
-			continue
+			if err != nil || len(msgs) == 0 {
+				continue
+			}
+			// Most recent closure_request — check it's older than
+			// the grace window AND nothing operator-actioned has
+			// happened since (a directive after closure_request
+			// would have re-queued, status wouldn't still be
+			// COMPLETED — but verify defensively).
+			latest := msgs[len(msgs)-1]
+			if latest.CreatedAt.After(cutoff) {
+				continue
+			}
+			closer := persistence.TaskClosedByGracePeriod
+			ok, err := m.persistRepo.TransitionConditional(ctx, t.ID,
+				[]persistence.TaskStatus{persistence.TaskStatusCompleted},
+				persistence.TaskStatusClosed,
+				persistence.TransitionOpts{
+					ClosedBy:       &closer,
+					SetClosedAtNow: true,
+				})
+			if err != nil || !ok {
+				continue
+			}
+			// Audit message recording the auto-close.
+			meta, _ := json.Marshal(map[string]any{
+				"kind":     "task_closed",
+				"closedBy": closer,
+				"reason":   "closure_request grace period elapsed",
+			})
+			_ = m.msgRepo.Insert(ctx, &persistence.TaskMessage{
+				TaskID:      t.ID,
+				AuthorKind:  persistence.TaskMessageAuthorSystem,
+				MessageKind: persistence.TaskMessageKindSystem,
+				Content:     "auto-closed after 14d grace period",
+				Metadata:    meta,
+				CreatedAt:   time.Now().UTC(),
+			})
+			m.logger.Info().
+				Str("task_id", t.ID).
+				Time("closure_request_at", latest.CreatedAt).
+				Msg("closure_grace: auto-closed task after 14d grace period")
 		}
-		// Audit message recording the auto-close.
-		meta, _ := json.Marshal(map[string]any{
-			"kind":     "task_closed",
-			"closedBy": closer,
-			"reason":   "closure_request grace period elapsed",
-		})
-		_ = m.msgRepo.Insert(ctx, &persistence.TaskMessage{
-			TaskID:      t.ID,
-			AuthorKind:  persistence.TaskMessageAuthorSystem,
-			MessageKind: persistence.TaskMessageKindSystem,
-			Content:     "auto-closed after 14d grace period",
-			Metadata:    meta,
-			CreatedAt:   time.Now().UTC(),
-		})
-		m.logger.Info().
-			Str("task_id", t.ID).
-			Time("closure_request_at", latest.CreatedAt).
-			Msg("closure_grace: auto-closed task after 14d grace period")
+		if len(tasks) < 500 {
+			return
+		}
+		offset += len(tasks)
 	}
 }
 

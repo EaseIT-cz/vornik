@@ -13,7 +13,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"vornik.io/vornik/internal/chat"
@@ -64,20 +63,5 @@ func (a *ChatClientAssistant) Complete(ctx context.Context, model, system, user 
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	})
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("ChatClientAssistant: LLM returned no choices")
-	}
-	return &AssistantResult{
-		Text:                resp.Choices[0].Message.Content,
-		Model:               resp.Model,
-		PromptTokens:        resp.Usage.PromptTokens,
-		CompletionTokens:    resp.Usage.CompletionTokens,
-		CacheCreationTokens: resp.Usage.CacheCreationTokens,
-		CacheReadTokens:     resp.Usage.CacheReadTokens,
-		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
-		Recipient:           resp.Recipient,
-	}, nil
+	return assistantResult(resp, err, "ChatClientAssistant")
 }

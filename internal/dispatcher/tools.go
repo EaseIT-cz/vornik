@@ -297,6 +297,8 @@ type ToolExecutor struct {
 	// execution, unblocks a waiting parent and cascades to children
 	// (05-scheduler.md §4.11, GitHub #300). Nil means the write only.
 	taskTeardown taskcancel.Teardown
+	// taskHints stores what adjust_task passes to a task (GitHub #1818).
+	taskHints TaskHints
 	// problemReports backs report_problem. Nil omits the tool from the
 	// catalogue rather than exposing one that always fails.
 	problemReports ProblemReportBuilder
@@ -521,9 +523,11 @@ func (te *ToolExecutor) execute(ctx context.Context, tc chat.ToolCall, activePro
 	case "create_task":
 		return te.createTask(ctx, args, activeProject, allowedProjects, chatID)
 	case "get_task_status":
-		return te.withCredentialNote(ctx, te.getTaskStatus(ctx, args, allowedProjects), args, chatID)
+		return te.withCredentialNote(ctx, te.withUnreadChange(ctx, te.getTaskStatus(ctx, args, allowedProjects), args, allowedProjects), args, chatID)
 	case "wait_for_task":
-		return te.withCredentialNote(ctx, te.waitForTask(ctx, args, allowedProjects), args, chatID)
+		return te.withCredentialNote(ctx, te.withUnreadChange(ctx, te.waitForTask(ctx, args, allowedProjects), args, allowedProjects), args, chatID)
+	case adjustTaskName:
+		return te.adjustTask(ctx, args, allowedProjects)
 	case "cancel_task":
 		return te.cancelTask(ctx, args, allowedProjects)
 	case "retry_task":
@@ -2371,15 +2375,17 @@ func DispatcherTools() []chat.Tool {
 			Type: "function",
 			Function: chat.ToolFunction{
 				Name: "report_problem",
-				Description: "File a bug report about Vornik itself — a crash, an error, a feature " +
-					"misbehaving, something that used to work. Use this when the user is reporting a " +
-					"problem WITH VORNIK, not when a task of theirs failed for its own reasons. " +
+				Description: "Prepare links for feedback about Vornik itself. kind bug: a crash, an error, a feature " +
+					"misbehaving, something that used to work. kind feature: something the user wishes Vornik could do. " +
+					"kind fix: the user wants to send a code change. Use this for feedback on " +
+					"VORNIK, not when a task of theirs failed for its own reasons. " +
 					"Returns a link the user must open and submit themselves; it does NOT submit " +
 					"anything, because the report goes to a public repository and the user has to see " +
 					"it first. Tell them the link is theirs to send.",
 				Parameters: json.RawMessage(`{"type":"object","properties":{` +
-					`"summary":{"type":"string","description":"What went wrong, in the user's own words. Include what they were doing and what happened instead. Hostnames, file paths, IP addresses, emails and credentials are stripped automatically."}` +
-					`},"required":["summary"]}`),
+					`"kind":{"type":"string","enum":["bug","feature","fix"],"description":"bug when left out"},` +
+					`"summary":{"type":"string","description":"For bug and feature: what went wrong or what is missing, in the user's own words. Include what they were doing and what happened instead. Hostnames, file paths, IP addresses, emails and credentials are stripped automatically."}` +
+					`}}`),
 			},
 		},
 		{
@@ -2462,8 +2468,27 @@ func DispatcherTools() []chat.Tool {
 		{
 			Type: "function",
 			Function: chat.ToolFunction{
+				Name: adjustTaskName,
+				Description: "Pass a change, correction or addition that the user asks for to a task that exists: running, queued or waiting. " +
+					"Use it whenever the user wants work in progress done differently (\"also check Y\", \"make it shorter\", \"only 4 stars\"); never cancel the task or create a second one for that. " +
+					"The user's own message of this turn is passed on, word for word; you do not write the text. " +
+					"If that message does not say the change by itself (\"yes, do that\"), ask the user to write the change first. " +
+					"The answer says which step gets the change or why none does: tell the user exactly that. " +
+					"For a task that has ended it keeps the change, and retry_task then runs the task again with it.",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"task_id":{"type":"string","description":"ID of the task to change"}
+					},
+					"required":["task_id"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: chat.ToolFunction{
 				Name: "cancel_task",
-				Description: "Cancel a running or queued task. DESTRUCTIVE: the first call only asks for confirmation " +
+				Description: "Cancel a running or queued task, only when the user says that it should stop. To change what it does, use adjust_task. DESTRUCTIVE: the first call only asks for confirmation " +
 					"and returns the exact phrase the user must type; relay it, wait for the user to type it, then call again for the same task.",
 				Parameters: json.RawMessage(`{
 					"type":"object",
@@ -2479,7 +2504,7 @@ func DispatcherTools() []chat.Tool {
 			Function: chat.ToolFunction{
 				Name: "retry_task",
 				Description: "Run a failed, cancelled or completed task again with the same instructions (resets it to QUEUED). DESTRUCTIVE: re-runs the task and spends additional budget. " +
-					"For changed instructions use create_task instead, with the whole instruction in its prompt. " +
+					"To run it again with a change, call adjust_task with the user's change first; for other work use create_task. " +
 					"The first call only asks for confirmation and returns the exact phrase the user must type; relay it, wait for the user to type it, then call again for the same task.",
 				Parameters: json.RawMessage(`{
 					"type":"object",

@@ -115,7 +115,7 @@ func (s *Server) AdminBlackBoxOverrides(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	rows, err := s.healingOverrideRepo.List(ctx, 200)
-	if err != nil {
+	if err != nil && !postgresOnlyUnsupported(err) {
 		s.logger.Warn().Err(err).Msg("override list failed")
 	} else {
 		now := time.Now().UTC()
@@ -282,9 +282,7 @@ func (s *Server) AdminBlackBoxOverrideDelete(w http.ResponseWriter, r *http.Requ
 // the form values preserved and an action_error banner. Keeps the
 // form-error UX consistent across save + delete.
 func (s *Server) redirectOverrides(w http.ResponseWriter, r *http.Request, msg, project, workflow, class string) {
-	if len(msg) > 200 {
-		msg = msg[:200]
-	}
+	msg = capRedirectNotice(msg)
 	// Form values travel as plain params (they only pre-fill fields);
 	// the banner is signed, so a link cannot plant its own text.
 	page := "/ui/admin/blackbox/overrides"

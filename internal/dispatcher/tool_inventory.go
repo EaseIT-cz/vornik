@@ -87,6 +87,7 @@ func (a *Agent) inventoryBacking() map[string]toolBacking {
 		"create_task":     {"TaskRepository", te != nil && te.taskRepo != nil},
 		"get_task_status": {"TaskRepository", te != nil && te.taskRepo != nil},
 		"wait_for_task":   {"TaskRepository", te != nil && te.taskRepo != nil && a.watchFunc != nil},
+		"adjust_task":     {"TaskHints", te != nil && te.taskRepo != nil && te.taskHints != nil},
 		"cancel_task":     {"TaskRepository", te != nil && te.taskRepo != nil},
 		"retry_task":      {"TaskRepository", te != nil && te.taskRepo != nil},
 		"list_executions": {"ExecutionRepository", te != nil && te.execRepo != nil},

@@ -384,6 +384,7 @@ type Executor struct {
 	// §E1): a bounded LLM pass over a completed task that may propose a
 	// draft skill. Nil disables distillation.
 	distillerLLM   chat.Provider
+	distillerSpend llmspend.Recorder
 	distillLimiter skillDistillLimiter
 	// llmUsageRepo READS the ledger for budget env injection; spend BILLS the
 	// step. Two jobs, two fields.
@@ -963,6 +964,9 @@ func WithToolAuditRepository(repo persistence.ToolAuditRepository) Option {
 func WithSystemHandlers(reg *SystemHandlerRegistry) Option {
 	return func(e *Executor) {
 		e.systemHandlers = reg
+		if e.metrics != nil {
+			e.metrics.SetSystemHandlers(reg)
+		}
 	}
 }
 
@@ -1620,10 +1624,12 @@ func WithExecutionInjectedSkillRepository(repo persistence.ExecutionInjectedSkil
 }
 
 // WithSkillDistiller wires the LLM provider that powers the server-side
-// skill distiller (E1). Nil disables distillation.
-func WithSkillDistiller(llm chat.Provider) Option {
+// skill distiller (E1), and the recorder that bills its calls. A nil llm
+// disables distillation.
+func WithSkillDistiller(llm chat.Provider, spend llmspend.Recorder) Option {
 	return func(e *Executor) {
 		e.distillerLLM = llm
+		e.distillerSpend = spend
 	}
 }
 
@@ -1874,8 +1880,14 @@ func NewWithOptions(runtime RuntimeManager, execRepo ExecutionRepository, artifa
 	// order WithPricing / WithPrometheusRegistry were supplied in, so model
 	// labels are bucketed from the first metric — including outcome counters
 	// that fire before any LLM-usage call.
-	if e.pricing != nil {
-		e.metrics.SetModelCatalog(e.pricing)
+	if e.metrics != nil {
+		if e.pricing != nil {
+			e.metrics.SetModelCatalog(e.pricing)
+		}
+		// Re-sync regardless of option order: WithSystemHandlers may have
+		// run before WithMetrics / WithPrometheusRegistry created the
+		// metrics instance (GitHub #1784).
+		e.metrics.SetSystemHandlers(e.systemHandlers)
 	}
 
 	return e

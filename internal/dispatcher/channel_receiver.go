@@ -370,6 +370,10 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 	if sic, ok := r.Channel.(conversation.SelfIdentifyingChannel); ok {
 		channelIdentity = sic.SelfIdentity()
 	}
+	personText := ""
+	if msg.Typed && operatorID != "" {
+		personText = conversation.OwnWords(msg)
+	}
 	req := Request{
 		ChatID:               sess.ChatID,
 		ChannelIdentity:      channelIdentity,
@@ -385,6 +389,7 @@ func (r *ChannelReceiver) receive(ctx context.Context, msg conversation.ChannelM
 		OriginatingChannel:   r.Channel.Name(),
 		OriginatingSessionID: msg.SessionID,
 		OperatorID:           operatorID,
+		PersonText:           personText,
 		OperatorView:         r.OperatorView != nil && r.OperatorView(ctx, msg),
 		TaskPrincipal:        r.taskPrincipal(ctx, msg),
 		AuditUser:            r.auditUser(ctx, msg),

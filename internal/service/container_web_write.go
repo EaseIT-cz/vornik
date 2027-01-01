@@ -9,6 +9,7 @@ import (
 
 	"vornik.io/vornik/internal/dispatcher"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/ui"
 )
 
@@ -43,7 +44,15 @@ func (c *Container) webWriteComponents() (persistence.WebWriteRepo, *dispatcher.
 	if c.mcpManager == nil || c.DB == nil {
 		return nil, nil
 	}
-	c.webWriteRepo = persistence.NewWebWriteRepo(c.DB)
+	if c.Config != nil && c.Config.Database.Driver == "sqlite" {
+		// The web_write_actions table exists only on Postgres
+		// (GitHub #1783). A stub returning the typed unsupported
+		// sentinel lets the console degrade silently instead of
+		// logging a "no such table" warning on every page view.
+		c.webWriteRepo = sqlite.NewWebWriteRepository(c.DB)
+	} else {
+		c.webWriteRepo = persistence.NewWebWriteRepo(c.DB)
+	}
 	c.webWriteTokenStore = dispatcher.NewWebWriteTokenStore()
 	return c.webWriteRepo, c.webWriteTokenStore
 }

@@ -43,6 +43,9 @@ propose (draft) → operator approves → active → injected into roles → mat
    that holds a password, key or token is refused and not stored (since
    2027.1.0); the answer names the field and the kind of secret. Write a
    placeholder such as `<token>` or a variable such as `$TOKEN` instead.
+   `vornikctl secrets scan-history` reports skills stored earlier that hold one
+   (since 2027.1.1, PostgreSQL only). It does not change them: replace the secret
+   where it was issued, then retire the skill.
 
 2. **Approve.** An operator approves or rejects each draft. Approving
    activates it; rejecting retires it. Nothing activates automatically,

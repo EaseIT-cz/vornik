@@ -513,7 +513,7 @@ func (s *Server) runChatTurn(ctx context.Context, cancel func(), release func(),
 	receiver := s.chatReceiver(conv, store, in)
 	inbound := conversation.ChannelMessage{
 		Source: channel.Name(), SessionID: in.historyKey, SpeakerID: in.sessionID,
-		Text: in.prompt, Timestamp: time.Now(),
+		Text: in.prompt, Typed: true, Timestamp: time.Now(),
 	}
 	if err := receiver.Receive(ctx, inbound); err != nil {
 		// The raw error can carry an upstream body, an endpoint or a key

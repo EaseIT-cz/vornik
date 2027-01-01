@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: e1c4cf559a0333ed14d6db10ce27d774511f544c0591990734be29034683f781
+      sha256: d77cb6024d87b91faa04432cc660ea55af376183a3e46ca097a4f0c9d0971b87
 ---
 # Release Notes
 
@@ -14,6 +14,50 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     so upgrades generally require no config changes. Always take a backup
     before upgrading. A few releases ask you to restart the daemon to pick up
     new behavior; those are called out below.
+
+---
+
+## 2027.1.1 — Coanda
+
+The first weekly fix release. It has fixes only: no new settings, no database migration.
+
+### Upgrade requirements
+
+None. If a project has a spending limit, check that it leaves room for the newly counted calls (below).
+
+If your database is on another machine and `database.sslmode` is `verify-ca` or `verify-full`, run `vornikctl backup` once after the upgrade: it now checks the certificate too.
+
+### Fixes
+
+- **Backup and restore use the encryption you set for the database.** `vornikctl backup` and `restore` ignored `database.sslmode`: they checked no certificate and went on unencrypted when the server offered no encryption. This matters only when the database is on another machine. Until you upgrade, set `PGSSLMODE` to the same value before you run them. For `verify-ca` and `verify-full`, also set `PGSSLROOTCERT` to the file with the certificates you trust.
+- **Setup waits for a local model to load.** "Test connection" and the first hello now give a model 3 minutes to answer, up from 10 seconds, and say that it may still be loading. A large model on your own computer is no longer reported as silent.
+- **Five more kinds of model call are in the cost records:** autonomy's decisions, learning from finished tasks, second opinions on chat actions, diagnoses, and reminders written as text. They count towards a project's spending limit, so a project can reach it sooner. Only autonomy's decisions stop at a hard limit; the other four go on.
+- **Model calls whose answer Vornik could not use are in the cost records too:** generating a swarm or workflow, AI Assist, the project setup wizard, the fix-it doctor and the explanation of a failed task. Where the call belongs to a project, it counts towards that project's limit.
+- **A fix-it chat counts towards the spending limit of the project it is about.** Before, it stopped at that limit but never added to it. A chat about the whole installation counts towards none.
+- **Also recorded now:** checks that a model answers, help for a connection of the whole installation, and the rewrite of a shared record in an erasure. They count towards no project's limit. An administrator sees them on the spend page.
+- **The updater names roles that can no longer create tasks.** When the new version stops a role from creating tasks, the updater says so before it changes anything, and goes on. This works for updates that start from 2027.1.1 or later. After an update from an older version, run `vornikctl doctor`.
+- **Assistants that administer Vornik are no longer told to read skills they may not open.**
+- **An assistant that runs in a loop cannot flood your phone.** At most 20 of its setup requests wait for you at a time. The next one is refused, with a note to answer the waiting ones first.
+- **You can change running work from the chat.** Say what should be different, and your message goes to the task; its next step follows it. The chat no longer cancels the task or starts a second one for that. If the last step is already running, it says so and asks whether to run the task again afterwards. Type the change: voice messages, forwarded messages and e-mails are not passed on.
+- **Feedback about Vornik from the chat.** Ask the bot to report a bug, to ask for a feature, or how to send a fix. It gives you links to the public repository, with your words anonymised and a search for similar reports. Nothing is sent until you press submit on GitHub. The report names the version that runs.
+- **A password or sign-in from your phone is no longer lost when Vornik is busy.** If the change you approved just before was still being applied, Vornik answered "Not stored" and you had to start again. It now waits up to 10 seconds for that change.
+- **A mission no longer stops because its summary was too long.** It asks the model once more with the reason, and only then counts a failure.
+- **An answer that breaks off is no longer taken for a whole one.** When the connection to Claude, Amazon Bedrock or a server with the Responses API closes in the middle of an answer, Vornik asks again, and the tool calls of the broken answer do not run. An answer that the provider stops for its content does not run tools either.
+- **A database record is no longer stored twice.** When PostgreSQL saved a record and closed the connection before it confirmed, for example during a restart, Vornik sent it again.
+- **Restore no longer waits for ever for a database that does not answer.** After 15 seconds `vornikctl restore` stops, names the address and says that nothing was changed.
+- **Your phone shows hidden characters on the whole approval page.** Invisible characters and characters that turn text around are now written out in every text there, also in the reasons, the error of a failed change and the preview. Before, only some of the texts did that.
+- **A pending task can be retried through the API**, as in the console. It answered "invalid state".
+- **Finished tasks are closed after their 14 days also behind 500 others that must still wait.**
+- **Long error messages in the console no longer make an address that the browser refuses.** They are cut at 200 bytes, never in the middle of a character.
+- **Fewer false warnings in the log:** on SQLite about features that need PostgreSQL, and about a missing price for a built-in step such as `text.readability`, which costs nothing.
+- **A key whose workflow list you clear can read the files of its work.** Before, it could start every workflow and read no file. If you cleared a list before this version, clear it once more.
+- **A replaced key keeps the spend of its oldest tasks**, so its spending limit does not start lower.
+- **The scan of old records for secrets looks at saved skills too.** `vornikctl secrets scan-history` names the skill and its version. It changes nothing there.
+- **Fewer false issues from `vornikctl doctor`.** On a new install it no longer counts Vornik's own prices, or the permissions of the settings file that the installer wrote, as issues. Two points for you to decide are still listed: the network of the agents, and how long records are kept. Its warning about a spending limit now counts the day and the month in the project's own time zone, as the limit does.
+
+### The name
+
+Henri Coandă (1886–1972), an engineer from Bucharest, described in the 1930s how a jet of air or water clings to a curved surface beside it: the Coandă effect. He also said that his ducted-fan aircraft of 1910 flew. Historians doubt it. Some aircraft use the effect for more lift on a short runway. Bucharest's international airport has carried his name since 2004.
 
 ---
 

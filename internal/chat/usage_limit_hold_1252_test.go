@@ -152,11 +152,12 @@ func TestBedrock1252_AReplyOfOnlyThinkingCountsItsTokensAsReasoning(t *testing.T
 			Value: bedrocktypes.Message{Content: blocks}}, "m", bedrocktypes.StopReasonMaxTokens, usage, "")
 	}
 	streamed := func(deltas ...bedrocktypes.ContentBlockDelta) *ChatResponse {
-		events := make(bedrockEvents1236, len(deltas)+1)
+		events := make(bedrockEvents1236, len(deltas)+2)
 		for i, d := range deltas {
 			events <- &bedrocktypes.ConverseStreamOutputMemberContentBlockDelta{Value: bedrocktypes.ContentBlockDeltaEvent{
 				ContentBlockIndex: aws.Int32(int32(i)), Delta: d}} //nolint:gosec // a test index
 		}
+		events <- &bedrocktypes.ConverseStreamOutputMemberMessageStop{Value: bedrocktypes.MessageStopEvent{StopReason: bedrocktypes.StopReasonMaxTokens}}
 		events <- &bedrocktypes.ConverseStreamOutputMemberMetadata{Value: bedrocktypes.ConverseStreamMetadataEvent{Usage: usage}}
 		close(events)
 		resp, err := readBedrockStream(bedrockruntime.NewConverseStreamEventStream(

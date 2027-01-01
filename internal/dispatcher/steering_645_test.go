@@ -60,7 +60,7 @@ func TestSteering_JoinsAtNextStep_645(t *testing.T) {
 	inbox := NewSteerInbox()
 	p := &steerProbeProvider{before: func(call int) {
 		if call == 0 {
-			inbox.Offer("use the other project", nil)
+			inbox.Offer("use the other project", "", nil)
 		}
 	}}
 	a := NewAgent(p, nil, nil, nil, nil, WithMaxIterations(5))
@@ -88,7 +88,7 @@ func TestSteering_AtFinalAnswerContinues_645(t *testing.T) {
 	inbox := NewSteerInbox()
 	p := &steerProbeProvider{before: func(call int) {
 		if call == 1 {
-			inbox.Offer("and also check Brno", nil)
+			inbox.Offer("and also check Brno", "", nil)
 		}
 	}}
 	a := NewAgent(p, nil, nil, nil, nil, WithMaxIterations(5))
@@ -103,14 +103,14 @@ func TestSteering_AtFinalAnswerContinues_645(t *testing.T) {
 
 func TestSteerInbox_CloseReturnsLeftovers_645(t *testing.T) {
 	in := NewSteerInbox()
-	in.Offer("a", "ref-a")
+	in.Offer("a", "", "ref-a")
 	_ = in.Drain()
-	in.Offer("b", "ref-b")
+	in.Offer("b", "", "ref-b")
 	left := in.Close(false)
 	if len(left) != 1 || left[0] != "ref-b" {
 		t.Fatalf("leftovers = %v, want the undrained one", left)
 	}
-	if in.Offer("c", "ref-c") {
+	if in.Offer("c", "", "ref-c") {
 		t.Fatal("an offer after Close must be refused")
 	}
 }
@@ -119,10 +119,10 @@ func TestSteerInbox_CloseReturnsLeftovers_645(t *testing.T) {
 // handed back; an answered one is not (review cd48 F2).
 func TestSteerInbox_FailureRequeuesUnanswered_645(t *testing.T) {
 	in := NewSteerInbox()
-	in.Offer("answered", "ref-1")
+	in.Offer("answered", "", "ref-1")
 	_ = in.Drain()
 	in.markAnswered()
-	in.Offer("read, not answered", "ref-2")
+	in.Offer("read, not answered", "", "ref-2")
 	_ = in.Drain()
 	left := in.Close(true)
 	if len(left) != 1 || left[0] != "ref-2" {
@@ -136,7 +136,7 @@ func TestSteering_NotDrainedAtCap_645(t *testing.T) {
 	inbox := NewSteerInbox()
 	p := &steerProbeProvider{before: func(call int) {
 		if call == 1 {
-			inbox.Offer("late", "ref-late")
+			inbox.Offer("late", "", "ref-late")
 		}
 	}}
 	a := NewAgent(p, nil, nil, nil, nil, WithMaxIterations(2))
@@ -155,7 +155,7 @@ func TestSteering_StreamMarker_645(t *testing.T) {
 	inbox := NewSteerInbox()
 	p := &steerProbeProvider{before: func(call int) {
 		if call == 1 {
-			inbox.Offer("one more thing", nil)
+			inbox.Offer("one more thing", "", nil)
 		}
 	}}
 	var streamed string

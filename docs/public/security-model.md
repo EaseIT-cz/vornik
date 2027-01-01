@@ -286,6 +286,12 @@ flowchart TB
   answers it: on Telegram from anybody with access to the project, in Slack only from the person
   who started the task. Budget and untrusted-input questions stay in the web UI, and so does every
   question that is withheld because of a data-subject restriction (Art 18), for replies and buttons.
+- **A change to running work is the person's own typed words.** The chat's model only names the
+  task; the daemon takes the text from what the person typed in that turn. So a page, a mail or a
+  tool result that the model read cannot write an instruction into a task. Forwarded messages, files, voice
+  messages, e-mails and GitHub comments are refused, and so is a text that looks like it holds a secret. The
+  task must be in a project that the person may use. A manipulated model could still choose
+  another of their tasks; the chat names the task that got the change. Pasted text cannot be told from typed text.
 - **Missions are off by default, and only the operator steers them**
   (`missions.enabled`). A mission runs a model again and again with nobody
   watching. Reading, starting, editing, answering, pausing and stopping one takes
@@ -1179,7 +1185,8 @@ outside counts for the caller. An MCP tool counts as a read only when
 - **A knowledge skill that holds a secret is refused** (since 2027.1.0), whether an
   assistant proposes it or Vornik drafts it from a finished task. The check covers every
   text of the skill, and the refusal names the field and the kind of secret, never the
-  value. **Does not cover:** skills stored before; a labelled password that starts with
+  value. **Does not cover:** skills stored before (since 2027.1.1 `vornikctl secrets
+  scan-history` reports them); a labelled password that starts with
   `$` or `//`, or is written like a call, such as `name(value)`; an installation with
   secret scanning switched off.
 - Results are validated before redaction, so redaction cannot corrupt a
@@ -1196,6 +1203,9 @@ outside counts for the caller. An MCP tool counts as a read only when
   secret scanning switched off; the doctor check `redaction_seams` says so.
 - `vornikctl secrets scan-history` rescans stored history (tool audit, step
   prompts, transcripts, task messages, safety checks of tool calls). With `--apply` it redacts what it finds.
+  Since 2027.1.1 it also reads saved skills and their archived versions. It reports
+  the skill's id, version and field, and never changes the skill, because an approval is
+  bound to the exact text: replace the secret where it was issued, then retire the skill.
   Such a run is recorded in the audit trail, also when it is stopped early or fails;
   the record then says that it is incomplete. **Does not cover:** a run that is
   killed at once (`kill -9`, or a second Ctrl-C).
@@ -1464,8 +1474,14 @@ outside counts for the caller. An MCP tool counts as a read only when
   reads, watches and cancels tasks of its listed workflows only; a task of
   another workflow is answered like one that does not exist (since 2027.1.0;
   before, only starting a task and reading its files were bounded). A key
-  without a list covers every task of its project, whoever started it. The list
-  does not narrow what the key's memory permission reads.
+  without a list covers every task of its project, whoever started it, and the
+  files of those tasks. The list does not narrow what the key's memory
+  permission reads.
+  - Since 2027.1.1, clearing a list (`vornikctl key update
+    --set-workflows=''`) also lets the key read files. A list cleared with an
+    earlier version still keeps files closed until you clear it again.
+  - A stored list that Vornik cannot read allows no workflow. Before 2027.1.1
+    such a key could start every workflow of its project.
 
   A memory key can be minted without any task tools.
 
@@ -1818,4 +1834,4 @@ outside counts for the caller. An MCP tool counts as a read only when
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2027.1.0 -->
+<!-- summary-reviewed-through: 2027.1.1 -->

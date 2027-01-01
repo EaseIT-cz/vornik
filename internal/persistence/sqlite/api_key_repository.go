@@ -38,8 +38,8 @@ func decodeAllowedWorkflows(raw sql.NullString) []string {
 		return nil
 	}
 	var out []string
-	if err := json.Unmarshal([]byte(raw.String), &out); err != nil {
-		return []string{}
+	if err := json.Unmarshal([]byte(raw.String), &out); err != nil || out == nil {
+		return []string{persistence.UnreadableKeyList} // see the postgres helper
 	}
 	return out
 }
@@ -114,7 +114,9 @@ func (r *APIKeyRepository) CreateRotated(ctx context.Context, fresh *persistence
 		if err := createAPIKey(ctx, q, fresh); err != nil {
 			return err
 		}
-		return persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(int) string { return "?" })
+		return persistence.MoveKeyReferences(ctx, q, fresh.ID, priorID, func(int) string { return "?" },
+			// A payload that is no JSON would fail the statement, and the rotation.
+			`CASE WHEN json_valid(payload) THEN json_extract(payload, '$.companion.api_key_id') END`)
 	}))
 }
 

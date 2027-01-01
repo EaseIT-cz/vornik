@@ -264,6 +264,14 @@ your own description mentions a customer or a system you would rather not name â
 so you read it on GitHub and press submit yourself. The same rule applies to
 `vornikctl report` on the host.
 
+The report names the version and build that run. Beside it you get a link that
+searches for similar public reports; its words come from your description.
+
+Ask for a feature in the same way ("I wish vornik could â€¦"). To send a fix, ask how:
+the bot gives you the contribution guide and the page that opens a pull request.
+The bot may offer a report by itself when a failure looks like vornik's own
+fault. All links go to the public repository, on every edition.
+
 ---
 
 ## Email
@@ -468,6 +476,23 @@ or the part of it you marked. A reply to a task's question answers it. Reply to
 the notice that a task finished or failed to talk about the result: vornik knows
 which task you mean, and nothing runs again by itself. To run it again, use
 `/retry` with the task's id, or ask vornik, which asks you to confirm.
+
+### Changing work that is already running
+
+Say what should be different ("also check Vienna", "only direct flights"). vornik
+passes your message to the task word for word, and the next step that uses a model follows
+it. A step that is already running does not see it, and vornik tells you which
+step will. When the last step is already running, vornik asks whether to let it
+finish and then run the task again with your change. It starts no second run by
+itself, and it cancels a task only when you ask for that.
+
+- Only what you type in the chat counts: in Telegram, Slack or the web chat. A
+  forwarded message, a voice message, a caption, an e-mail or a GitHub comment is
+  not passed on.
+- Your whole message goes to the task, so send the change as a message of its own.
+- A message that looks like it holds a password or key is refused, and so is one
+  over 4,096 bytes.
+- One step reads the change, not every step after it.
 
 For tuning the model behavior and safety controls that sit behind every reply,
 see [Workflows and LLM controls](workflows-and-llm-controls.md).

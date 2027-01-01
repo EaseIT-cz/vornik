@@ -152,12 +152,13 @@ func (s *Server) CreateReminderFromText(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	parser := reminders.NewLLMParser(s.chatProvider)
+	parser := reminders.NewLLMParser(s.chatProvider, s.reminderSpend)
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	intent, err := parser.Parse(ctx, reminders.ParserInput{
 		Text:             req.Text,
+		ProjectID:        req.ProjectID,
 		OperatorTimezone: req.OperatorTimezone,
 	})
 	switch {

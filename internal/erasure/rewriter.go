@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // The generative step of Art 17 shared-row redaction.
@@ -38,12 +39,16 @@ type Rewriter struct {
 	// Model is recorded against the request. A generative decision about someone's
 	// personal data must be attributable to something more specific than "an LLM".
 	Model string
+	// Spend records the cost of each call: model, tokens and price, never a
+	// text, a record's id or a person. It names no project, whose members would
+	// otherwise see on their spend page that somebody was erased.
+	Spend llmspend.Recorder
 }
 
 // NewRewriter builds a Rewriter. Returns an error rather than a half-built value,
 // because a nil provider would surface as a deferral on every chunk of a live
 // erasure — a failure that looks like a policy decision.
-func NewRewriter(p completer, model string) (*Rewriter, error) {
+func NewRewriter(p completer, model string, spend llmspend.Recorder) (*Rewriter, error) {
 	if p == nil {
 		return nil, errors.New("erasure: redaction rewriter needs a chat provider")
 	}
@@ -51,7 +56,7 @@ func NewRewriter(p completer, model string) (*Rewriter, error) {
 		return nil, errors.New("erasure: redaction rewriter needs a model name to record " +
 			"against the request — an unattributable rewrite of someone's personal data is not auditable")
 	}
-	return &Rewriter{Provider: p, Model: model}, nil
+	return &Rewriter{Provider: p, Model: model, Spend: spend}, nil
 }
 
 // ModelVersion identifies what produced a rewrite.
@@ -108,10 +113,13 @@ func (r *Rewriter) RewriteWithout(ctx context.Context, content string, identifie
 		"RECORD (rewrite this, preserving all other people's data):\n---\n%s\n---",
 		"- "+strings.Join(live, "\n- "), content)
 
-	resp, err := r.Provider.Complete(ctx, []chat.Message{
+	resp, err := r.Provider.Complete(chat.WithCallSite(ctx, "erasure.rewrite"), []chat.Message{
 		{Role: "system", Content: redactionSystemPrompt},
 		{Role: "user", Content: user},
 	})
+	// Before judging the answer: a rewrite that is thrown away is paid too
+	// (GitHub #1801).
+	r.Spend.Record(context.WithoutCancel(ctx), chat.LedgerInput(resp, r.Model))
 	if err != nil {
 		return "", fmt.Errorf("erasure: redaction rewrite failed: %w", err)
 	}

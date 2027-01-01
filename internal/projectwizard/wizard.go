@@ -434,19 +434,22 @@ func (w *Wizard) Converse(ctx context.Context, sessionID, operatorID, userMessag
 
 	client := pickModel(w.Chat, w.Model)
 	resp, err := client.Complete(schemaCtx, msgs)
+	envelope, replyErr := replyEnvelope(resp)
+	// Before judging the answer: it is paid also when it cannot be used
+	// (GitHub #1801). The role is what the model proposed on THIS call, whether
+	// or not arbitration accepts it; an unreadable answer is the wizard's.
+	role := RoleProjectWizard
+	if envelope != nil && envelope.Tier == 3 && envelope.Bundle != nil {
+		role = RoleAutomationComposer
+	}
+	w.recordUsage(ctx, resp, session.ID, role, nil)
 	if err != nil {
 		w.Metrics.recordTurn(tierLabelUnknown, turnOutcomeLLMError)
 		return nil, fmt.Errorf("projectwizard: chat: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
+	if replyErr != nil {
 		w.Metrics.recordTurn(tierLabelUnknown, turnOutcomeLLMError)
-		return nil, errors.New("projectwizard: empty chat response")
-	}
-	rawContent := resp.Choices[0].Message.Content
-	envelope, err := parseEnvelope(rawContent)
-	if err != nil {
-		w.Metrics.recordTurn(tierLabelUnknown, turnOutcomeLLMError)
-		return nil, fmt.Errorf("projectwizard: parse envelope: %w", err)
+		return nil, replyErr
 	}
 
 	// Tier arbitration (design §5.1): refuses/downgrades tier-3 output
@@ -455,26 +458,11 @@ func (w *Wizard) Converse(ctx context.Context, sessionID, operatorID, userMessag
 	// downgrade-in-place of the offending envelope — it is replaced
 	// wholesale, never persisted).
 	//
-	// Usage/cost rows are recorded HERE (one per actual LLM call this
-	// turn — 1, or 2 when the corrective retry fired) rather than once
-	// at the end, so a retry's extra spend is never silently dropped
-	// from the composer's cost dashboards (design §5.8's stated
-	// concern that tier-3 turns are the expensive ones). The original
-	// call's role reflects what was actually asked of the model THIS
-	// call, independent of whether arbitration went on to accept it.
-	originalWasTier3 := envelope.Tier == 3 && envelope.Bundle != nil
-	arbitratedEnvelope, retryResp, arbErr := w.arbitrateTier3(schemaCtx, client, msgs, session, transcript, userMessage, envelope)
+	// It records the re-prompt's own cost (design §5.8).
+	arbitratedEnvelope, arbErr := w.arbitrateTier3(schemaCtx, client, msgs, session, transcript, userMessage, envelope)
 	if arbErr != nil {
 		w.Metrics.recordTurn(tierLabelUnknown, turnOutcomeLLMError)
 		return nil, fmt.Errorf("projectwizard: tier arbitration: %w", arbErr)
-	}
-	originalRole := RoleProjectWizard
-	if originalWasTier3 {
-		originalRole = RoleAutomationComposer
-	}
-	w.recordUsage(ctx, resp, session.ID, originalRole, nil)
-	if retryResp != nil {
-		w.recordUsage(ctx, retryResp, session.ID, RoleAutomationComposer, nil)
 	}
 	envelope = arbitratedEnvelope
 
@@ -698,6 +686,18 @@ const (
 	RoleAutomationComposer = "automation_composer"
 )
 
+// replyEnvelope reads the envelope of a reply.
+func replyEnvelope(resp *chat.ChatResponse) (*Envelope, error) {
+	if resp == nil || len(resp.Choices) == 0 {
+		return nil, errors.New("projectwizard: empty chat response")
+	}
+	envelope, err := parseEnvelope(resp.Choices[0].Message.Content)
+	if err != nil {
+		return nil, fmt.Errorf("projectwizard: parse envelope: %w", err)
+	}
+	return envelope, nil
+}
+
 func (w *Wizard) recordUsage(ctx context.Context, resp *chat.ChatResponse, sessionID, role string, _ []byte) {
 	if w == nil || resp == nil {
 		return
@@ -713,7 +713,7 @@ func (w *Wizard) recordUsage(ctx context.Context, resp *chat.ChatResponse, sessi
 	// ProjectID stays empty: the wizard runs BEFORE a project exists, so there is
 	// nothing to attribute to. RoleOverride because the wizard bills under a
 	// per-turn role.
-	w.Spend.Record(ctx, llmspend.Input{
+	w.Spend.Record(context.WithoutCancel(ctx), llmspend.Input{
 		Model:               firstNonEmpty(resp.Model, w.Model),
 		PromptTokens:        prompt,
 		CompletionTokens:    completion,

@@ -112,7 +112,7 @@ func (s *Server) artifactAuthorization(ctx context.Context, keyID string, a arti
 	if wf == nil {
 		return nil, errArtifactUnavailable
 	}
-	if key.AllowedWorkflows != nil && len(key.AllowedWorkflows) == 0 { // LLD 15 §11: an empty list reads no files
+	if key.AllowedWorkflows != nil && len(key.AllowedWorkflows) == 0 { // LLD 15 §11: a [] stored before #1780 is not widened here; clearing a list now stores NULL
 		return nil, errArtifactUnavailable
 	}
 	if key.AgentAdmin {

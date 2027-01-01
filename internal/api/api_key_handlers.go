@@ -525,7 +525,15 @@ func (s *Server) UpdateAPIKeyAllowedWorkflows(w http.ResponseWriter, r *http.Req
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErr)
 		return
 	}
-	if err := s.apiKeyRepo.UpdateAllowedWorkflows(r.Context(), keyID, allowed); err != nil {
+	if current.AgentAdmin && len(allowed) > 0 { // as its grant; clearing an older list stays possible
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "an agent admin key carries no workflow list")
+		return
+	}
+	stored := allowed
+	if len(stored) == 0 {
+		stored = nil // NULL: every workflow, files included (GitHub #1780)
+	}
+	if err := s.apiKeyRepo.UpdateAllowedWorkflows(r.Context(), keyID, stored); err != nil {
 		s.logger.Warn().Err(err).Str("project", projectID).Str("key", keyID).
 			Msg("api-key: update allowed_workflows failed")
 		respondError(w, http.StatusInternalServerError, "DB_ERROR",

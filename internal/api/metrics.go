@@ -424,8 +424,9 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 var errStatusWriterNoHijack = errors.New("api metrics: wrapped ResponseWriter does not support Hijack")
 
 // normalizePath collapses dynamic path segments to reduce label cardinality.
-// Known patterns are replaced by canonical forms; all others are returned as-is
-// (truncated to 80 chars as a safety net).
+// Known prefixes are replaced by canonical forms; every later segment is a
+// known route word or {id}, and an unhandled path is metriclabel.Other
+// (GitHub #1810: no raw segment reaches a label or a log line).
 //
 // Examples:
 //
@@ -436,47 +437,22 @@ var errStatusWriterNoHijack = errors.New("api metrics: wrapped ResponseWriter do
 //	/api/v1/executions/exec-abc123                           → /api/v1/executions/{id}
 //	/api/v1/executions/exec-abc123/pause                     → /api/v1/executions/{id}/pause
 func normalizePath(path string) string {
-	// Strip trailing slash for matching
 	p := strings.TrimRight(path, "/")
-
-	if after, ok := stripPrefix(p, "/api/v1/projects/"); ok {
-		// Find next segment boundary
-		slash := strings.Index(after, "/")
-		if slash < 0 {
-			return "/api/v1/projects/{id}"
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" ||
+		(parts[2] != "projects" && parts[2] != "executions") || parts[3] == "" {
+		return metriclabel.Other
+	}
+	parts[3] = "{id}"
+	// Collapse every later segment: a known word stays, anything else is
+	// an id. Copying a segment verbatim would leak a raw id into
+	// /metrics (GitHub #1810).
+	for i := 4; i < len(parts); i++ {
+		if !routeWords[parts[i]] {
+			parts[i] = "{id}"
 		}
-		rest := after[slash:]
-		// /api/v1/projects/{id}/tasks/{id}/action
-		if after2, ok2 := stripPrefix(rest, "/tasks/"); ok2 {
-			slash2 := strings.Index(after2, "/")
-			if slash2 < 0 {
-				return "/api/v1/projects/{id}/tasks/{id}"
-			}
-			return "/api/v1/projects/{id}/tasks/{id}" + after2[slash2:]
-		}
-		// /api/v1/projects/{id}/tasks or /api/v1/projects/{id}/executions
-		return "/api/v1/projects/{id}" + rest
 	}
-
-	if after, ok := stripPrefix(p, "/api/v1/executions/"); ok {
-		slash := strings.Index(after, "/")
-		if slash < 0 {
-			return "/api/v1/executions/{id}"
-		}
-		return "/api/v1/executions/{id}" + after[slash:]
-	}
-
-	if len(p) > 80 {
-		return p[:80]
-	}
-	return p
-}
-
-func stripPrefix(s, prefix string) (string, bool) {
-	if strings.HasPrefix(s, prefix) {
-		return s[len(prefix):], true
-	}
-	return "", false
+	return "/" + strings.Join(parts, "/")
 }
 
 // RecordMCPResultGuard records one ingress scan of an MCP tool result.

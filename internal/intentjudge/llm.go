@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // ResponseCachePurposeLLMRefiner is the purpose tag used as the
@@ -48,6 +49,10 @@ type LLMRefiner struct {
 	// reasoning model — it's pattern-matching tool intent
 	// against risk rubric).
 	Provider chat.Provider
+
+	// Spend records each paid call for the project of the tool call. A hit in
+	// Cache reaches no provider and records nothing.
+	Spend llmspend.Recorder
 
 	// Model overrides the router default for refiner calls.
 	// Empty leaves the router's default in place. Recommended:
@@ -105,7 +110,9 @@ type llmResponse struct {
 // (nil, err) on any transport or parsing failure — callers
 // persist only successful refinements (the heuristic verdict
 // is what stayed authoritative for the tool-call decision).
-func (r *LLMRefiner) Refine(ctx context.Context, tool, argsJSON string, heuristic Verdict) (*Verdict, error) {
+//
+// projectID is who pays for the call.
+func (r *LLMRefiner) Refine(ctx context.Context, projectID, tool, argsJSON string, heuristic Verdict) (*Verdict, error) {
 	if r == nil || r.Provider == nil {
 		return nil, fmt.Errorf("llmrefiner: not configured")
 	}
@@ -168,7 +175,12 @@ in the reasoning field.`,
 	}
 	if !cacheHit {
 		start := time.Now()
-		resp, err := provider.Complete(callCtx, messages)
+		resp, err := provider.Complete(chat.WithCallSite(callCtx, "intent.judge"), messages)
+		// Before judging the answer: it is paid also when it cannot be used
+		// (GitHub #1795).
+		usage := chat.LedgerInput(resp, provider.Model())
+		usage.ProjectID = projectID
+		r.Spend.Record(context.WithoutCancel(ctx), usage)
 		if err != nil {
 			return nil, fmt.Errorf("llmrefiner: chat call: %w", err)
 		}
@@ -183,6 +195,25 @@ in the reasoning field.`,
 	// prompt telling them not to. Strip the fence so we don't
 	// fail to parse perfectly-good output.
 	content = stripJSONFence(content)
+	refined, err := verdictFrom(content, tool, heuristic)
+	if err != nil {
+		return nil, err
+	}
+	refined.LatencyMs = elapsed.Milliseconds()
+	// Cache only fully-validated responses so a malformed reply
+	// doesn't poison the cache. The stored content is the parse-
+	// ready string (post fence-strip) so cache hits skip both the
+	// network round-trip AND the fence stripping. Put errors are
+	// swallowed — same broken-cache discipline as Get.
+	if r.Cache != nil && !cacheHit {
+		_ = r.Cache.Put(callCtx, cacheKey, cacheModel, ResponseCachePurposeLLMRefiner, content, promptTok, completionTok)
+	}
+	return refined, nil
+}
+
+// verdictFrom reads the model's JSON answer and refuses one outside the
+// known risks and recommendations.
+func verdictFrom(content, tool string, heuristic Verdict) (*Verdict, error) {
 	var parsed llmResponse
 	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
 		return nil, fmt.Errorf("llmrefiner: parse response %q: %w", content, err)
@@ -196,7 +227,6 @@ in the reasoning field.`,
 		Recommendation: Recommendation(strings.ToLower(parsed.Recommendation)),
 		Reasoning:      parsed.Reasoning,
 		Tier:           TierLLM,
-		LatencyMs:      elapsed.Milliseconds(),
 	}
 	// Reject obviously-malformed outputs rather than silently
 	// downgrade to the typed-zero values. The caller treats an
@@ -210,14 +240,6 @@ in the reasoning field.`,
 		// ok
 	default:
 		return nil, fmt.Errorf("llmrefiner: invalid recommendation %q", parsed.Recommendation)
-	}
-	// Cache only fully-validated responses so a malformed reply
-	// doesn't poison the cache. The stored content is the parse-
-	// ready string (post fence-strip) so cache hits skip both the
-	// network round-trip AND the fence stripping. Put errors are
-	// swallowed — same broken-cache discipline as Get.
-	if r.Cache != nil && !cacheHit {
-		_ = r.Cache.Put(callCtx, cacheKey, cacheModel, ResponseCachePurposeLLMRefiner, content, promptTok, completionTok)
 	}
 	return &refined, nil
 }

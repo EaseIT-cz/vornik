@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 )
 
 // GitHub #1193: the Postgres half of TestKeyRotation1193_CarriesWhatTheKeyHeld
@@ -108,4 +109,13 @@ func census1193(t *testing.T, columns []string) {
 		}
 	}
 	t.Logf("examined %d columns, %d of them name a key", len(columns), named)
+}
+
+// GitHub #1822: the Postgres half of TestKeyRotation1822_MovesTheSpendOfTheOldestTasks.
+func TestIntegrationKeyRotation1822(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunKeyRotationOldTasksSuite(t, NewAPIKeyRepository(db.DB), NewTaskRepository(db.DB), NewTaskLLMUsageRepository(db.DB), func(q string, args ...any) error {
+		_, err := db.ExecContext(context.Background(), q, args...)
+		return err
+	})
 }

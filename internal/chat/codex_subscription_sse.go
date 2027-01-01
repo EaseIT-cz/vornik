@@ -43,6 +43,8 @@ func parseCodexResponsesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		}
 		inflightCalls []ToolCall
 		truncated     bool
+		filtered      bool // stopped for its content
+		ended         bool // a terminal event, or [DONE], came
 	)
 
 	// applyFinalResponse copies usage and id from the terminal event's response
@@ -113,8 +115,9 @@ func parseCodexResponsesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		currentEvent = ""
 
 		// event=[DONE] terminator is sometimes sent for backward
-		// compat with Chat Completions clients. Treat as no-op.
+		// compat with Chat Completions clients.
 		if strings.TrimSpace(dataJSON) == "[DONE]" {
+			ended = true
 			return nil
 		}
 		// Some frames carry the event type inside the JSON payload
@@ -183,15 +186,20 @@ func parseCodexResponsesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		case "response.completed":
 			// The completed event carries the final response object
 			// including usage. Re-parse to extract token counts.
+			ended = true
 			applyFinalResponse(envelope.Response)
 
 		case "response.incomplete":
 			// 2026-10-03 (LLD 09 s8.4; Enterprise tracker issue #100): generation stopped early.
 			// max_output_tokens is the output cap, reported as "length" so
-			// the agent refuses the partial text as an answer. Other
-			// reasons (e.g. content_filter) keep stop/tool_calls.
-			if reason := applyFinalResponse(envelope.Response); reason == "max_output_tokens" {
+			// the agent refuses the partial text as an answer.
+			// content_filter keeps its name; its calls are not run.
+			ended = true
+			switch applyFinalResponse(envelope.Response) {
+			case "max_output_tokens":
 				truncated = true
+			case "content_filter":
+				filtered = true
 			}
 
 		case "response.error":
@@ -237,16 +245,25 @@ func parseCodexResponsesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		return nil, err
 	}
 
+	// response.failed, or nothing at all, is not the end of an answer.
+	if !ended {
+		return nil, errStreamCut()
+	}
+
 	// Assemble the single-choice response in our shape. The HTTP
 	// client and claude-cli client both use this exact one-choice
 	// wrapper, so downstream code is happy.
-	msg := Message{Role: "assistant", Content: textBuf.String(), ToolCalls: inflightCalls}
+	finish := chooseFinishReason(len(inflightCalls) > 0, truncated)
+	if filtered {
+		finish = "content_filter"
+	}
+	msg := Message{Role: "assistant", Content: textBuf.String(), ToolCalls: callsToRun(finish, inflightCalls)}
 	resp.Choices = []struct {
 		Index        int     `json:"index"`
 		Message      Message `json:"message"`
 		FinishReason string  `json:"finish_reason"`
 	}{
-		{Index: 0, Message: msg, FinishReason: chooseFinishReason(len(inflightCalls) > 0, truncated)},
+		{Index: 0, Message: msg, FinishReason: finish},
 	}
 	return resp, nil
 }

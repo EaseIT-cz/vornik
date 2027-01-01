@@ -189,8 +189,45 @@ func line(m persistence.MissionMessage, limit int) string {
 	return fmt.Sprintf("#%d, turn %d, %s, %s:\n%s\n\n", m.Seq, m.TurnNo, m.CreatedAt.UTC().Format("2006-01-02 15:04"), m.Kind, text)
 }
 
+// summaryRefusal is a validation refusal of one answer: the text, why it
+// was refused, and its length. It is the only kind retried in the same turn.
+type summaryRefusal struct {
+	text   string
+	reason string
+	chars  int
+}
+
 // summarise asks the mission's own model for a summary. It stores nothing.
+// A summary refused for its length or a missing heading is asked again
+// once in the same turn, with the refused text, reason, length and limit;
+// only when that fails too does the turn count as one refusal. A tool
+// call, no answer or a transport error has no refused text and counts at
+// once, as before.
 func (t *turn) summarise(ctx context.Context, cover []persistence.MissionMessage) (string, error) {
+	summary, refusal, err := t.summariseOnce(ctx, cover, "")
+	if err != nil || refusal == nil {
+		return summary, err
+	}
+	summary, refusal, err = t.summariseOnce(ctx, cover, refusalNote(*refusal))
+	if err != nil {
+		return "", err
+	}
+	if refusal != nil {
+		return "", errors.New(refusal.reason)
+	}
+	return summary, nil
+}
+
+// refusalNote tells the model what its last summary was refused for, so
+// the second ask shortens that text instead of starting over blind.
+func refusalNote(r summaryRefusal) string {
+	return fmt.Sprintf("\n\nYour previous summary was refused: %s. Its length is %d characters; the limit is %d characters (aim for at most %d). Write a shorter summary of the same material, with all six headings. Keep every instruction under \"What the operator said\" in the operator's words.\n\nThe refused summary:\n%s",
+		r.reason, r.chars, maxSummaryChars, askedSummaryChars, untrusted.WrapLabeled("refused_summary", r.text))
+}
+
+// summariseOnce makes one summary call. A validation refusal comes back
+// as the second value; every other failure as the error.
+func (t *turn) summariseOnce(ctx context.Context, cover []persistence.MissionMessage, note string) (string, *summaryRefusal, error) {
 	var b strings.Builder
 	for _, m := range cover {
 		b.WriteString(line(m, summaryReadChars))
@@ -199,6 +236,7 @@ func (t *turn) summarise(ctx context.Context, cover []persistence.MissionMessage
 	if t.m.Summary != "" {
 		ask = "The old summary:\n" + untrusted.WrapLabeled("mission_summary", t.m.Summary) + "\n\n" + ask
 	}
+	ask += note
 	var answer *chat.Message
 	res := t.s.Turn(ctx, dispatcher.Request{
 		Project: t.m.ProjectID, AllowedProjects: []string{t.m.ProjectID}, LeadSystemPrompt: summaryPrompt(t.m.Charter),
@@ -216,24 +254,24 @@ func (t *turn) summarise(ctx context.Context, cover []persistence.MissionMessage
 		},
 	})
 	if res.Err != nil && !dispatcher.IsTurnLimit(res.Err) {
-		return "", res.Err
+		return "", nil, res.Err
 	}
 	if answer == nil {
-		return "", errors.New("the model gave no answer")
+		return "", nil, errors.New("the model gave no answer")
 	}
 	if len(answer.ToolCalls) > 0 {
-		return "", errors.New("the model called a tool instead of writing the summary")
+		return "", nil, errors.New("the model called a tool instead of writing the summary")
 	}
 	summary := strings.TrimSpace(t.s.clean(answer.Content))
 	if n := utf8.RuneCountInString(summary); n > maxSummaryChars {
-		return "", fmt.Errorf("the summary has %d characters, over %d", n, maxSummaryChars)
+		return "", &summaryRefusal{text: summary, reason: fmt.Sprintf("the summary has %d characters, over %d", n, maxSummaryChars), chars: n}, nil
 	}
 	for _, h := range summaryHeadings {
 		if !hasHeading(summary, h) {
-			return "", fmt.Errorf("the summary has no heading %q", h)
+			return "", &summaryRefusal{text: summary, reason: fmt.Sprintf("the summary has no heading %q", h), chars: utf8.RuneCountInString(summary)}, nil
 		}
 	}
-	return summary, nil
+	return summary, nil, nil
 }
 
 // hasHeading reports whether a line starts with the heading, whatever its

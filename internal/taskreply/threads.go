@@ -3,7 +3,6 @@ package taskreply
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/chatorigin"
@@ -83,7 +82,7 @@ func (t *Threads) Take(ctx context.Context, ch conversation.Channel, msg convers
 // returns what to say; "" when it is no answer.
 func (t *Threads) answer(ctx context.Context, ch conversation.Channel, msg conversation.ChannelMessage, task *persistence.Task,
 	notice *persistence.TaskChatMessage, ours, inThread bool) string {
-	text := ownWords(msg)
+	text := conversation.OwnWords(msg)
 	speaker := ch.Name() + ":" + msg.SpeakerID
 	mayAnswer := ours && msg.SpeakerID != "" && chatorigin.StartedBy(ctx, task, t.Tasks, t.Audit, speaker)
 	older := notice.CheckpointID != *task.OpenCheckpointID
@@ -115,14 +114,4 @@ func (t *Threads) say(ctx context.Context, ch conversation.Channel, msg conversa
 	if _, err := conversation.SendDisclosed(ctx, t.Disclosure, ch, conversation.ChannelMessage{Source: ch.Name(), SessionID: msg.SessionID, Text: text}, false); err != nil {
 		t.Notices.Log.Warn().Err(err).Str("channel", ch.Name()).Msg("taskreply: a reply to a person could not be sent")
 	}
-}
-
-// ownWords is the text without the mention of the assistant that starts it in a
-// shared channel, and with the characters as typed.
-func ownWords(msg conversation.ChannelMessage) string {
-	text := strings.TrimSpace(msg.Text)
-	if bot := msg.ChannelSpecific[conversation.ChannelSpecificBotUserID]; bot != "" {
-		text = strings.TrimSpace(strings.TrimPrefix(text, "<@"+bot+">"))
-	}
-	return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(text)
 }

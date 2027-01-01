@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1256,6 +1257,107 @@ func TestServer_RetryTask_Success_CompletedTask(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"status":"QUEUED"`)
 	assert.Equal(t, 2, releaseOpts.Attempt)
+}
+
+// TestServer_RetryTask_Success_PendingTask — regression for GitHub #1813.
+// The console requeued a PENDING task via taskcancel.Retry; the REST
+// pre-check rejected it with 400 before the shared primitive was reached,
+// although RequeueTerminalTask already accepts PENDING.
+func TestServer_RetryTask_Success_PendingTask(t *testing.T) {
+	now := time.Now()
+	requeued := false
+	taskRepo := &mocks.MockTaskRepository{
+		GetFunc: func(context.Context, string) (*persistence.Task, error) {
+			return &persistence.Task{
+				ID:        "task-1",
+				ProjectID: "project-1",
+				Status:    persistence.TaskStatusPending,
+				Priority:  50,
+				Attempt:   1,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}, nil
+		},
+		RequeueTerminalTaskFunc: func(_ context.Context, taskID string, attempt, _ int) (bool, error) {
+			assert.Equal(t, "task-1", taskID)
+			assert.Equal(t, 2, attempt)
+			requeued = true
+			return true, nil
+		},
+	}
+
+	server := NewServer(
+		WithLogger(zerolog.Nop()),
+		WithTaskRepository(taskRepo),
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/projects/project-1/tasks/task-1/retry", nil)
+	rec := httptest.NewRecorder()
+
+	server.RetryTask(rec, req)
+
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"status":"QUEUED"`)
+	assert.Contains(t, rec.Body.String(), `"attempt":2`)
+	assert.True(t, requeued, "PENDING retry must reach RequeueTerminalTask")
+}
+
+// TestServer_RetryTask_ConcurrentPendingRetry — GitHub #1813. Two
+// simultaneous retries of one PENDING task must start it once: the
+// atomic RequeueTerminalTask write admits the first and reports
+// moved=false to the second, which the handler surfaces as 409.
+func TestServer_RetryTask_ConcurrentPendingRetry(t *testing.T) {
+	now := time.Now()
+	var mu sync.Mutex
+	moved := false
+	taskRepo := &mocks.MockTaskRepository{
+		GetFunc: func(context.Context, string) (*persistence.Task, error) {
+			return &persistence.Task{
+				ID:        "task-1",
+				ProjectID: "project-1",
+				Status:    persistence.TaskStatusPending,
+				Priority:  50,
+				Attempt:   1,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}, nil
+		},
+		RequeueTerminalTaskFunc: func(context.Context, string, int, int) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if moved {
+				return false, nil
+			}
+			moved = true
+			return true, nil
+		},
+	}
+
+	server := NewServer(
+		WithLogger(zerolog.Nop()),
+		WithTaskRepository(taskRepo),
+	)
+
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/projects/project-1/tasks/task-1/retry", nil)
+			rec := httptest.NewRecorder()
+			server.RetryTask(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+
+	got := map[int]int{}
+	for code := range codes {
+		got[code]++
+	}
+	assert.Equal(t, map[int]int{http.StatusAccepted: 1, http.StatusConflict: 1}, got)
 }
 
 func TestServer_RetryTask_InvalidState_RunningTask(t *testing.T) {

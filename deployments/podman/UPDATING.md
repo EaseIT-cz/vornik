@@ -143,6 +143,12 @@ updater, which has no gate: read that release's box yourself.
    check has to run from the NEW binary, here, and not at step 6.
 
    Step 6's `doctor` runs AFTER the swap. It diagnoses; it cannot prevent.
+
+   Since 2027.1.1 this step also shows the warning of `workflow_swarm_compat`:
+   the roles that are asked for subtasks and that the new version does not let
+   create them, now or from a release it names. The update goes on. An update
+   runs the updater of the version it leaves, so an update from 2027.1.0 or
+   older does not show it: run `vornikctl doctor` after such an update.
 4b2. **Database image check** (since 2027.1.0) — pulls the database image and
    reads the compose file, before anything stops. If the image cannot be moved,
    the update ends here and says what to set. `--no-db-image` skips it.

@@ -115,7 +115,9 @@ func (s *Server) AdminCPC(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		rows, err := s.crossProjectCallRepo.List(ctx, filter)
 		if err != nil {
-			s.logger.Warn().Err(err).Msg("admin cpc list failed")
+			if !postgresOnlyUnsupported(err) {
+				s.logger.Warn().Err(err).Msg("admin cpc list failed")
+			}
 			data.Error = "Failed to list cross-project calls: " + err.Error()
 		} else {
 			data.Rows = make([]AdminCPCRow, 0, len(rows))

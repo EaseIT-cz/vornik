@@ -1,6 +1,9 @@
 package conversation
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // What a message replies to (GitHub #1382;
 // task-lifecycle-conversational-design.md section 20). Both parts stay beside
@@ -71,4 +74,14 @@ type TaskReplies interface {
 	// answer to a question. Otherwise the assistant gets the message, and the
 	// task it is about, nil for none.
 	Take(ctx context.Context, ch Channel, msg ChannelMessage) (*AboutTask, bool)
+}
+
+// OwnWords is the text without the mention of the assistant that starts it in a
+// shared channel, and with the characters as typed.
+func OwnWords(msg ChannelMessage) string {
+	text := strings.TrimSpace(msg.Text)
+	if bot := msg.ChannelSpecific[ChannelSpecificBotUserID]; bot != "" {
+		text = strings.TrimSpace(strings.TrimPrefix(text, "<@"+bot+">"))
+	}
+	return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(text)
 }

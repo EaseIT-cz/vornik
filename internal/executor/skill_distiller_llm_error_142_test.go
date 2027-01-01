@@ -25,6 +25,8 @@ type failingDistillLLM struct {
 	resp *chat.ChatResponse
 }
 
+func (failingDistillLLM) Model() string { return "distiller" }
+
 func (f failingDistillLLM) Complete(context.Context, []chat.Message) (*chat.ChatResponse, error) {
 	return f.resp, f.err
 }

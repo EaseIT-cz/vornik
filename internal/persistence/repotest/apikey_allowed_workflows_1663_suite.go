@@ -15,7 +15,11 @@ import (
 // #1663: every caller was tested against a fake, so neither query ever ran.
 //
 // nil and an empty list differ on purpose: nil means every workflow.
-func RunAPIKeyAllowedWorkflowsSuite(t *testing.T, repo persistence.APIKeyRepository) {
+//
+// storeRaw writes the column as it is. A stored list nobody can read allows no
+// workflow (GitHub #1780): it read as an empty list, which a delegation takes
+// for every workflow.
+func RunAPIKeyAllowedWorkflowsSuite(t *testing.T, repo persistence.APIKeyRepository, storeRaw func(keyID, raw string) error) {
 	t.Helper()
 	ctx := context.Background()
 	mk := func() *persistence.APIKey {
@@ -37,6 +41,12 @@ func RunAPIKeyAllowedWorkflowsSuite(t *testing.T, repo persistence.APIKeyReposit
 		}
 		if got := read(other); got != nil {
 			t.Errorf("another key was limited too: %#v", got)
+		}
+	}
+	for _, raw := range []string{`not json`, `["review"`, `["review", 1]`, `{}`, `null`, ``} {
+		wantOK(t, "storeRaw", storeRaw(key.ID, raw))
+		if got := read(key); !slices.Equal(got, []string{persistence.UnreadableKeyList}) {
+			t.Errorf("SECURITY: the stored list %q reads as %#v, want one that names no workflow", raw, got)
 		}
 	}
 	if err := repo.UpdateAllowedWorkflows(ctx, uniqueID("absent"), []string{"review"}); !errors.Is(err, persistence.ErrAPIKeyNotFound) {

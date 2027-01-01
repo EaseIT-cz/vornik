@@ -18,6 +18,7 @@ Vornik is the safety harness around it:
 - **The assistant never sees a credential.** When a service needs a password, token or sign-in, the assistant asks Vornik for it. You enter the value, or sign in, **on your own phone**, and Vornik stores it where the assistant cannot read it.
 - **A REST API whose sign-in expires works too.** Services such as Withings and Google's health APIs issue OAuth 2.0 tokens that expire within hours. You register an app with the provider and give the assistant its client id. The approval names every host involved: the API, the page where you sign in, and the host the app's client secret is sent to. You enter the client secret and then sign in, both on your phone. Vornik stores the token and renews it before it expires; the assistant never sees either.
 - **A stored credential is checked, not assumed.** After you enter one, the assistant can ask Vornik to test that connection. Vornik makes one read-only request with the credential and tells the assistant only whether the service answered and accepted it, never what the service sent back.
+- **At most 20 setup requests wait at a time.** If 20 approvals are already waiting on your phone, the assistant's next setup request is refused with a note saying how many wait and that you must answer them first. Answering (or letting them expire) frees room again.
 - **Nothing that widens its reach happens without you.** Each of these is an approval request on your phone, worded plainly:
   - connecting a service;
   - every credential;

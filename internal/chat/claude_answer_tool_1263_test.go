@@ -99,7 +99,7 @@ func TestClaude1263_AnUnforcedAnswer(t *testing.T) {
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, tc.sse)
+			_, _ = io.WriteString(w, tc.sse+"event: message_stop\n"+`data: {"type":"message_stop"}`+"\n\n")
 		}))
 		t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
 		for kind, p := range map[string]Provider{

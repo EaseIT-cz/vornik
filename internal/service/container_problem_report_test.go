@@ -121,10 +121,7 @@ func TestContainerProblemReportBuilder_CarriesBuildDate(t *testing.T) {
 	c := &Container{}
 	c.SetBuildDate("2026-08-03T09:14:00Z")
 
-	b, ok := c.problemReportBuilder().(*problemReportBuilder)
-	if !ok {
-		t.Fatal("builder has unexpected type")
-	}
+	b := c.problemReportBuilder()
 	if b.buildDate != "2026-08-03T09:14:00Z" {
 		t.Errorf("buildDate = %q, want the stamped value", b.buildDate)
 	}
@@ -140,11 +137,7 @@ func TestContainerProblemReportBuilder_AvailableWithoutAnExplicitVersion(t *test
 	if got == nil {
 		t.Fatal("builder = nil on a stock container — the tool would never be offered")
 	}
-	b, ok := got.(*problemReportBuilder)
-	if !ok {
-		t.Fatalf("builder has unexpected type %T", got)
-	}
-	if strings.TrimSpace(b.version) == "" {
+	if strings.TrimSpace(got.version) == "" {
 		t.Error("builder carries no version, so the report cannot be acted on")
 	}
 }

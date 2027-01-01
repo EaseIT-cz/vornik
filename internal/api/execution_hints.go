@@ -33,7 +33,7 @@ type ExecutionHintResponse struct {
 }
 
 // MaxHintBytes is the longest hint.
-const MaxHintBytes = 4096
+const MaxHintBytes = persistence.MaxHintBytes
 
 // ExecutionHintCreate handles POST
 // /api/v1/executions/{executionId}/hints. The body carries an

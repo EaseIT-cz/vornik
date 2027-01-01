@@ -24,8 +24,9 @@ func asRoot1410(t *testing.T) *[]chownCall {
 	return withRestoreSeams(t, 0)
 }
 
-// A folder of root's that every system has.
-const rootsFolder = "/usr/share"
+// A folder of root's that every system has. Not /usr/share: on GitHub's own
+// runners everybody may write there (Community release of 2027-01-01).
+const rootsFolder = "/usr/bin"
 
 func TestDataFolder1410_ALinkOutOfTheUsersFolderIsNotFollowed(t *testing.T) {
 	calls := asRoot1410(t)
@@ -119,11 +120,11 @@ func TestRootsLastFolder1410(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string][2]string{
-		dir:                            {base, strings.TrimPrefix(strings.TrimPrefix(resolved, base), "/")},
-		"/":                            {"/", "."},
-		rootsFolder:                    {"/", "usr/share"},
-		"/vornik-not-there/a/b":        {"/", "vornik-not-there/a/b"},
-		"/proc/self/../../usr/share/x": {"/", "usr/share/x"},
+		dir:                          {base, strings.TrimPrefix(strings.TrimPrefix(resolved, base), "/")},
+		"/":                          {"/", "."},
+		rootsFolder:                  {"/", "usr/bin"},
+		"/vornik-not-there/a/b":      {"/", "vornik-not-there/a/b"},
+		"/proc/self/../../usr/bin/x": {"/", "usr/bin/x"},
 	} {
 		base, rel, _, err := rootsLastFolder(path)
 		if rel == "." && want[1] == "" {

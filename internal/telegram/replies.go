@@ -97,18 +97,22 @@ func (b *Bot) replyForModel(ctx context.Context, msg *Message) (*conversation.Qu
 	return &q, msg.About
 }
 
-// steeringText is what a message brings into a running turn.
-func (b *Bot) steeringText(ctx context.Context, msg *Message) string {
-	text := strings.TrimSpace(b.exposure.Scrub(ctx, "telegram", msg.Text))
+// steeringText is what a message brings into a running turn, and the part of it
+// that the person typed: "" when they typed none of it (GitHub #1818).
+func (b *Bot) steeringText(ctx context.Context, msg *Message) (text, typed string) {
+	text = strings.TrimSpace(b.exposure.Scrub(ctx, "telegram", msg.Text))
 	if text == "" {
-		return ""
+		return "", ""
+	}
+	if MessageToChannelMessage(msg).Typed {
+		typed = text
 	}
 	cm := conversation.ChannelMessage{}
 	cm.Quoted, cm.About = b.replyForModel(ctx, msg)
 	if who := groupSender(msg); who != "" {
 		text = "From: " + who + "\n\n" + text
 	}
-	return text + dispatcher.ReplyContext(cm)
+	return text + dispatcher.ReplyContext(cm), typed
 }
 
 // WithTaskNotices wires the record of messages about tasks; nil knows none.

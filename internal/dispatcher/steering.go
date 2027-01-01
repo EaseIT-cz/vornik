@@ -31,22 +31,24 @@ type SteerInbox struct {
 }
 
 type steerItem struct {
-	text string
-	ref  any // the channel's own handle, returned by Close for a leftover
+	text  string
+	typed string // the speaker's own typed words in text; "" when it holds none
+	ref   any    // the channel's own handle, returned by Close for a leftover
 }
 
 // NewSteerInbox returns an open inbox.
 func NewSteerInbox() *SteerInbox { return &SteerInbox{} }
 
 // Offer adds a message; false once the inbox is closed, so the caller takes
-// its normal path.
-func (s *SteerInbox) Offer(text string, ref any) bool {
+// its normal path. typed is the part that the speaker typed, without what the
+// channel added; "" when nothing of it was (GitHub #1818).
+func (s *SteerInbox) Offer(text, typed string, ref any) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	s.pending = append(s.pending, steerItem{text: text, ref: ref})
+	s.pending = append(s.pending, steerItem{text: text, typed: typed, ref: ref})
 	return true
 }
 
@@ -60,6 +62,19 @@ func (s *SteerInbox) Drain() []string {
 	}
 	s.drained = append(s.drained, s.pending...)
 	s.pending = nil
+	return out
+}
+
+// typedWords are the typed words of the messages that the turn has read.
+func (s *SteerInbox) typedWords() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, it := range s.drained {
+		if it.typed != "" {
+			out = append(out, it.typed)
+		}
+	}
 	return out
 }
 

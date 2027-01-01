@@ -557,6 +557,7 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 		reasoningBuf strings.Builder                 // accumulated reasoning_content deltas
 		toolBuilders = map[int32]*streamingToolUse{} // indexed by ContentBlockIndex
 		stopReason   bedrocktypes.StopReason
+		stopped      bool // messageStop came
 	)
 
 	for ev := range stream.Events() {
@@ -624,7 +625,7 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 			_ = e
 
 		case *bedrocktypes.ConverseStreamOutputMemberMessageStop:
-			stopReason = e.Value.StopReason
+			stopReason, stopped = e.Value.StopReason, true
 
 		case *bedrocktypes.ConverseStreamOutputMemberMetadata:
 			applyBedrockUsage(resp, e.Value.Usage)
@@ -633,6 +634,9 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 	}
 	if err := stream.Err(); err != nil {
 		return nil, err
+	}
+	if !stopped {
+		return nil, errStreamCut()
 	}
 
 	// Flush accumulated tool calls in index order — the OpenAI
@@ -669,7 +673,7 @@ func readBedrockStream(stream *bedrockruntime.ConverseStreamEventStream, model s
 			Role:             "assistant",
 			Content:          textBuf.String(),
 			ReasoningContent: reasoningBuf.String(),
-			ToolCalls:        toolCalls,
+			ToolCalls:        callsToRun(bedrockStopReasonToOpenAI(stopReason), toolCalls),
 		},
 		FinishReason: bedrockStopReasonToOpenAI(stopReason),
 	})

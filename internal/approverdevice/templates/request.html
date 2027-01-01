@@ -1,11 +1,11 @@
 {{define "request.html"}}{{template "head" (page "Review" 0)}}
 {{template "nav" ""}}
 <h1>Review</h1>
-{{with .Notice}}<p class="err">{{.}}</p>{{end}}
-{{with .Desc}}<div class="card plain"><p class="summary">{{.Summary}}</p>
-<p class="risk risk-{{.Level}}"><strong>Risk: {{.Level}}</strong></p>
-{{with .Reasons}}<ul class="reasons">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
-{{range .CallerText}}<p class="mut">{{.Label}}, which Vornik did not check: {{shown .Text}}</p>{{end}}</div>{{end}}
+{{with .Notice}}<p class="err">{{shown .}}</p>{{end}}
+{{with .Desc}}<div class="card plain"><p class="summary">{{shown .Summary}}</p>
+<p class="risk risk-{{.Level}}"><strong>Risk: {{shown .Level}}</strong></p>
+{{with .Reasons}}<ul class="reasons">{{range .}}<li>{{shown .}}</li>{{end}}</ul>{{end}}
+{{range .CallerText}}<p class="mut">{{shown .Label}}, which Vornik did not check: {{shown .Text}}</p>{{end}}</div>{{end}}
 {{if .Host}}<div class="card"><p>{{shown .Req.Sentence}}</p>
 {{with .Host.Description}}<p class="mut">In the assistant's own words, which Vornik did not check:</p>
 <p>{{.}}</p>{{end}}
@@ -25,12 +25,12 @@
 <details><summary class="mut">Exactly what you are deciding</summary><pre>{{.Pretty}}</pre></details></div>
 {{if .Pending}}<form method="post" action="/ui/approve/{{.Req.ID}}">
 <input type="hidden" name="rendered_sha256" value="{{.Req.RenderedSHA256}}">
-{{range .Choices}}<button class="ok" type="submit" name="decision" value="{{.Value}}">{{.Label}}</button>
+{{range .Choices}}<button class="ok" type="submit" name="decision" value="{{.Value}}">{{shown .Label}}</button>
 {{end}}</form>
 <p class="mut">Not now: leave this request; nothing changes until you choose.</p>
-{{else if .Withdrawn}}<div class="card"><p class="mut">Vornik withdrew this request{{with .Req.DecidedAt}} at {{whenp .}}{{end}}: {{.Req.WithdrawReason}} Nothing needs deciding.</p></div>
+{{else if .Withdrawn}}<div class="card"><p class="mut">Vornik withdrew this request{{with .Req.DecidedAt}} at {{whenp .}}{{end}}: {{shown .Req.WithdrawReason}} Nothing needs deciding.</p></div>
 {{else if .Expired}}<div class="card"><p class="mut">This request expired.</p></div>
-{{else}}<div class="card"><p class="mut">Already answered: {{with .Req.DecidedChoice}}{{.}}{{else}}{{.Req.Status}}{{end}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}{{with .Req.ApplyError}}. It could not be applied: {{.}}{{end}}.</p></div>{{end}}
+{{else}}<div class="card"><p class="mut">Already answered: {{with .Req.DecidedChoice}}{{.}}{{else}}{{.Req.Status}}{{end}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}{{with .Req.ApplyError}}. It could not be applied: {{shown .}}{{end}}.</p></div>{{end}}
 {{else}}<div class="card"><p>{{shown .Req.Sentence}}</p>
 <details><summary class="mut">Exactly what will change</summary><pre>{{.Pretty}}</pre></details></div>
 {{if and .Pending .Connect}}
@@ -55,36 +55,36 @@
 </form>
 {{with .Grant}}<form method="post" action="/ui/approve/{{$.Req.ID}}" class="card">
 <input type="hidden" name="rendered_sha256" value="{{$.Req.RenderedSHA256}}">
-<p><strong>Approve, and send future {{.Action}} to {{.Key}} without showing you their text</strong>, for
+<p><strong>Approve, and send future {{shown .Action}} to {{shown .Key}} without showing you their text</strong>, for
 <select name="grant_days">{{range .Days}}<option value="{{.}}">{{.}} day{{if ne . 1}}s{{end}}</option>{{end}}</select>,
 at most <select name="grant_uses">{{range .Uses}}<option value="{{.}}">{{.}}</option>{{end}}</select> times.</p>
-<p class="mut">What a future write says will not be shown to you: {{range $i, $f := .Unreviewed}}{{if $i}}, {{end}}{{$f}}{{end}}. Your assistant writes it, and nobody reads it before it is sent. An address may reach several people (a mailing list). You see every write it sends on Standing approvals, once a day, and can pause or revoke it there at any time.</p>
+<p class="mut">What a future write says will not be shown to you: {{range $i, $f := .Unreviewed}}{{if $i}}, {{end}}{{shown $f}}{{end}}. Your assistant writes it, and nobody reads it before it is sent. An address may reach several people (a mailing list). You see every write it sends on Standing approvals, once a day, and can pause or revoke it there at any time.</p>
 <button class="ok" type="submit" name="decision" value="approve_grant">Approve, and approve future writes like this</button>
 </form>{{end}}
-{{else if .Withdrawn}}<div class="card"><p class="mut">Vornik withdrew this request{{with .Req.DecidedAt}} at {{whenp .}}{{end}}: {{.Req.WithdrawReason}} Nothing needs deciding.</p></div>
+{{else if .Withdrawn}}<div class="card"><p class="mut">Vornik withdrew this request{{with .Req.DecidedAt}} at {{whenp .}}{{end}}: {{shown .Req.WithdrawReason}} Nothing needs deciding.</p></div>
 {{else if .Expired}}<div class="card"><p class="mut">This request expired. Your assistant has to ask again.</p></div>
 {{else}}<div class="card"><p class="mut">Already decided: {{.Req.Status}}{{with .Req.DecidedAt}} at {{whenp .}}{{end}}.</p></div>{{end}}{{end}}
 {{template "foot"}}{{end}}
 
 {{define "preview"}}{{with .Preview}}<div class="card"><h2>Preview</h2>
-{{if .Unavailable}}<p class="mut">No preview: {{.Unavailable}}.</p>
+{{if .Unavailable}}<p class="mut">No preview: {{shown .Unavailable}}.</p>
 {{else if .Offer}}<p>Try it once on your data before you decide. Nothing is proposed or sent to your assistant.</p>
-<p class="mut">The text it works on goes to {{range $i, $d := .Destinations}}{{if $i}}, {{end}}{{$d}}{{end}}, the model its roles already use. That host and the services it reads may log or count the requests. It stops at about ${{.CapUSD}} or after {{.Minutes}} minutes. A request has one preview.</p>
+<p class="mut">The text it works on goes to {{range $i, $d := .Destinations}}{{if $i}}, {{end}}{{shown $d}}{{end}}, the model its roles already use. That host and the services it reads may log or count the requests. It stops at about ${{.CapUSD}} or after {{.Minutes}} minutes. A request has one preview.</p>
 <form method="post" action="/ui/approve/{{$.Req.ID}}/preview">
 <input type="hidden" name="rendered_sha256" value="{{$.Req.RenderedSHA256}}">
 <button type="submit">Preview once</button>
 </form>
 {{else if .Running}}<p>Running since {{whenp .StartedAt}}. {{len .Reads}} read{{if ne (len .Reads) 1}}s{{end}} so far. <a class="act" href="/ui/approve/{{$.Req.ID}}">Check again</a></p>
 <p class="mut">You can decide without waiting; the preview then stops.</p>
-{{else if .Gone}}<p class="mut">The preview ended ({{.State}}). Its result is kept for at most a day and not across a restart, and is gone now.</p>
+{{else if .Gone}}<p class="mut">The preview ended ({{shown .State}}). Its result is kept for at most a day and not across a restart, and is gone now.</p>
 {{else}}<p><strong>A one-run sample on your data, on inputs your assistant chose.</strong> It shows what the workflow did, not whether to approve it.</p>
-<p>{{if eq .State "completed"}}It finished.{{else}}It did not finish{{with .Why}}: {{.}}{{end}}.{{end}} It cost about ${{.CostUSD}}.</p>
-<details><summary>Inputs, chosen by your assistant</summary><pre>{{.Inputs}}</pre></details>
+<p>{{if eq .State "completed"}}It finished.{{else}}It did not finish{{with .Why}}: {{shown .}}{{end}}.{{end}} It cost about ${{.CostUSD}}.</p>
+<details><summary>Inputs, chosen by your assistant</summary><pre>{{shown .Inputs}}</pre></details>
 <p><strong>What it read</strong></p>
-{{if .Reads}}<ul>{{range .Reads}}<li><code>{{.Tool}}</code>{{with .Host}} at {{.}}{{end}}: <code>{{.Args}}</code> ({{.Outcome}})</li>{{end}}</ul>{{else}}<p class="mut">Nothing from your connected services.</p>{{end}}
+{{if .Reads}}<ul>{{range .Reads}}<li><code>{{shown .Tool}}</code>{{with .Host}} at {{shown .}}{{end}}: <code>{{shown .Args}}</code> ({{shown .Outcome}})</li>{{end}}</ul>{{else}}<p class="mut">Nothing from your connected services.</p>{{end}}
 {{if .MoreReads}}<p class="mut">And {{.MoreReads}} more.</p>{{end}}
-{{with .Steps}}<p><strong>Steps</strong></p><ul>{{range .}}<li>{{.Name}} ({{.Role}}): {{.Outcome}}</li>{{end}}</ul>{{end}}
+{{with .Steps}}<p><strong>Steps</strong></p><ul>{{range .}}<li>{{shown .Name}} ({{shown .Role}}): {{shown .Outcome}}</li>{{end}}</ul>{{end}}
 <p><strong>What your assistant would have received</strong></p>
-{{if .NoAnswer}}<p class="mut">Nothing: {{.NoAnswer}}.</p>{{else}}<details><summary>Show it. A model wrote this text from what it read; it may be written to persuade you.</summary><pre>{{.Answer}}</pre></details>{{end}}
-{{with .Proposals}}<p><strong>Writes it would have asked you for</strong> (none was filed)</p>{{range .}}<details><summary>{{.Action}} ({{.Status}})</summary><pre>{{.Args}}</pre></details>{{end}}{{end}}
+{{if .NoAnswer}}<p class="mut">Nothing: {{shown .NoAnswer}}.</p>{{else}}<details><summary>Show it. A model wrote this text from what it read; it may be written to persuade you.</summary><pre>{{shown .Answer}}</pre></details>{{end}}
+{{with .Proposals}}<p><strong>Writes it would have asked you for</strong> (none was filed)</p>{{range .}}<details><summary>{{shown .Action}} ({{shown .Status}})</summary><pre>{{shown .Args}}</pre></details>{{end}}{{end}}
 {{end}}</div>{{end}}{{end}}

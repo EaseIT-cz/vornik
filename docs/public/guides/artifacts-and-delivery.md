@@ -3,9 +3,9 @@ sources:
     - path: internal/dispatcher/render_document.go
       sha256: 3b9186ad84783c7cb102a04635ea36f1ecbfb4899fbb897af8f6359e720e4754
     - path: internal/dispatcher/tools.go
-      sha256: aa864101c651adc49d632de034e9ab97ca252be2379ae253180c39bd56ca20eb
+      sha256: 30bb7316fccb81e0dd3eae850af32d65cd15ad4aa75d4cdc02eef0a1c15820e5
     - path: internal/dispatcher/agent.go
-      sha256: 5e23ed509f210632e47c4cce9f9fc56428a4300211ae324b5a6db528857ce049
+      sha256: 39c3985a2add6700762256f48e94bbf29de5851e489a1933fd7def7b06b9777c
     - path: internal/email/channel.go
       sha256: 009ae1cd38f36e3a8797893c830fef7fdbabac3c8d2e08e9c3568739642c2313
     - path: internal/slack/voice.go

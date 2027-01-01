@@ -149,6 +149,7 @@ func (c *Container) initAutonomy() {
 		autonomy.WithLogger(c.Logger),
 		autonomy.WithToolAuditRepository(auditRepo),
 		autonomy.WithLLMUsageRepository(llmUsageRepo),
+		autonomy.WithSpend(c.llmSpend(persistence.TaskLLMUsageSourceAutonomy, "autonomy_lead")),
 		autonomy.WithBudgetReservationRepository(c.repos.BudgetReservations),
 		autonomy.WithSteeringNotifier(c.combinedSteeringNotifier()),
 		autonomy.WithEvaluationRepository(evalRepo),

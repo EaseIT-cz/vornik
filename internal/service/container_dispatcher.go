@@ -101,6 +101,7 @@ func (c *Container) initDispatcher() {
 	if c.repos != nil && c.repos.IntentVerdicts != nil {
 		refiner := &intentjudge.LLMRefiner{
 			Provider:       c.ChatClient,
+			Spend:          c.llmSpend(persistence.TaskLLMUsageSourceIntentJudge, "intent_judge"),
 			Model:          c.Config.Intentjudge.RefinerModel,
 			TimeoutSeconds: 15,
 		}
@@ -346,6 +347,13 @@ func (c *Container) initDispatcher() {
 	// initScheduler, which runs before this.
 	if c.Executor != nil {
 		c.Dispatcher.SetTaskTeardown(c.Executor)
+	}
+
+	if c.repos != nil && c.repos.ExecutionHints != nil && taskRepo != nil {
+		c.Dispatcher.SetTaskHints(chatTaskHints{hints: c.repos.ExecutionHints, tasks: taskRepo, log: c.Logger})
+		if c.TelegramBot != nil {
+			c.TelegramBot.SetUnreadChange(c.Dispatcher.UnreadChange)
+		}
 	}
 
 	// Chat memory-write activation (slices 3+5). The gate is deny-by-default

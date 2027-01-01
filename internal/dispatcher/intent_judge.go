@@ -157,7 +157,7 @@ func (c *intentJudgeConfig) evaluate(
 			// LLM call can't pile up goroutines forever.
 			refineCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			refined, err := c.Refiner.Refine(refineCtx, toolName, storedArgs, heuristic)
+			refined, err := c.Refiner.Refine(refineCtx, projectID, toolName, storedArgs, heuristic)
 			if err != nil {
 				outcome := "refine_" + string(ctxerr.Classify(refineCtx, err))
 				logger.Warn().Err(err).Str("tool", toolName).Str("outcome", outcome).

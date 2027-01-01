@@ -247,7 +247,8 @@ func TestAnthropic1237_AnAnswerSchemaIsOfferedNotForced(t *testing.T) {
 		"event: content_block_delta\n"+
 		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"ok\":true}"}}`+"\n\n"+
 		"event: content_block_stop\n"+
-		`data: {"type":"content_block_stop","index":1}`+"\n\n")
+		`data: {"type":"content_block_stop","index":1}`+"\n\n"+
+		"event: message_stop\n"+`data: {"type":"message_stop"}`+"\n\n")
 	ctx := WithRequestResponseFormatStruct(context.Background(), &ResponseFormat{Type: "json_schema",
 		JSONSchema: &ResponseJSONSchema{Name: "answer", Schema: json.RawMessage(`{"type":"object"}`)}})
 	resp, err := NewAnthropicClient(base, key1237, "claude-opus-5-6").Complete(ctx, []Message{{Role: "user", Content: "hi"}})

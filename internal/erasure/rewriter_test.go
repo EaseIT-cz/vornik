@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // Slice 5c: the generative step. Its output is never trusted — the caller verifies it
@@ -34,14 +35,14 @@ func (f *fakeProvider) Complete(_ context.Context, m []chat.Message) (*chat.Chat
 }
 
 func TestNewRewriter_RefusesAHalfBuiltValue(t *testing.T) {
-	if _, err := NewRewriter(nil, "m"); err == nil {
+	if _, err := NewRewriter(nil, "m", llmspend.Disabled()); err == nil {
 		t.Error("a nil provider must be refused at construction, not surface as a deferral " +
 			"on every chunk of a live erasure")
 	}
-	if _, err := NewRewriter(&fakeProvider{}, "   "); err == nil {
+	if _, err := NewRewriter(&fakeProvider{}, "   ", llmspend.Disabled()); err == nil {
 		t.Error("a rewrite of someone's personal data must be attributable to a named model")
 	}
-	r, err := NewRewriter(&fakeProvider{}, "test-model")
+	r, err := NewRewriter(&fakeProvider{}, "test-model", llmspend.Disabled())
 	if err != nil {
 		t.Fatalf("valid construction failed: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestNewRewriter_RefusesAHalfBuiltValue(t *testing.T) {
 
 func TestRewriteWithout_SendsTheIdentifiersAndTheRecord(t *testing.T) {
 	p := &fakeProvider{reply: "Called the client; Peter joined."}
-	r, _ := NewRewriter(p, "test-model")
+	r, _ := NewRewriter(p, "test-model", llmspend.Disabled())
 
 	got, err := r.RewriteWithout(context.Background(),
 		"Called jane@example.com; Peter joined.", []string{"jane@example.com", "Jane Doe"})
@@ -86,7 +87,7 @@ func TestRewriteWithout_SendsTheIdentifiersAndTheRecord(t *testing.T) {
 // the record, including the other subjects' data it was kept for.
 func TestRewriteWithout_EmptyReplyIsAFailureNotAnEmptyRedaction(t *testing.T) {
 	for _, reply := range []string{"", "   ", "\n\t"} {
-		r, _ := NewRewriter(&fakeProvider{reply: reply}, "m")
+		r, _ := NewRewriter(&fakeProvider{reply: reply}, "m", llmspend.Disabled())
 		if _, err := r.RewriteWithout(context.Background(), "text", []string{"jane@example.com"}); err == nil {
 			t.Errorf("reply %q must be rejected, not written as the record's new content", reply)
 		}
@@ -94,7 +95,7 @@ func TestRewriteWithout_EmptyReplyIsAFailureNotAnEmptyRedaction(t *testing.T) {
 }
 
 func TestRewriteWithout_ProviderErrorPropagates(t *testing.T) {
-	r, _ := NewRewriter(&fakeProvider{err: errors.New("rate limited")}, "m")
+	r, _ := NewRewriter(&fakeProvider{err: errors.New("rate limited")}, "m", llmspend.Disabled())
 	_, err := r.RewriteWithout(context.Background(), "text", []string{"jane@example.com"})
 	if err == nil || !strings.Contains(err.Error(), "rate limited") {
 		t.Fatalf("the provider error must surface, got %v", err)
@@ -105,7 +106,7 @@ func TestRewriteWithout_ProviderErrorPropagates(t *testing.T) {
 // text back — which could then verify clean and be reported as a redaction that never
 // happened. Refuse instead.
 func TestRewriteWithout_RefusesWithNoIdentifiers(t *testing.T) {
-	r, _ := NewRewriter(&fakeProvider{reply: "unchanged"}, "m")
+	r, _ := NewRewriter(&fakeProvider{reply: "unchanged"}, "m", llmspend.Disabled())
 	for _, ids := range [][]string{nil, {}, {""}, {"  "}} {
 		if _, err := r.RewriteWithout(context.Background(), "text", ids); err == nil {
 			t.Errorf("identifiers %q must be refused — echoing the text back and calling it a "+
@@ -115,7 +116,7 @@ func TestRewriteWithout_RefusesWithNoIdentifiers(t *testing.T) {
 }
 
 func TestRewriteWithout_RefusesEmptyRecord(t *testing.T) {
-	r, _ := NewRewriter(&fakeProvider{reply: "x"}, "m")
+	r, _ := NewRewriter(&fakeProvider{reply: "x"}, "m", llmspend.Disabled())
 	if _, err := r.RewriteWithout(context.Background(), "   ", []string{"jane@example.com"}); err == nil {
 		t.Error("an empty record cannot be redacted")
 	}
@@ -125,7 +126,7 @@ func TestRewriteWithout_RefusesEmptyRecord(t *testing.T) {
 // written into the stored record.
 func TestRewriteWithout_StripsACodeFence(t *testing.T) {
 	p := &fakeProvider{reply: "```\nCalled the client; Peter joined.\n```"}
-	r, _ := NewRewriter(p, "m")
+	r, _ := NewRewriter(p, "m", llmspend.Disabled())
 	got, err := r.RewriteWithout(context.Background(), "orig", []string{"jane@example.com"})
 	if err != nil {
 		t.Fatalf("RewriteWithout: %v", err)

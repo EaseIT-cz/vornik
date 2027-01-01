@@ -163,6 +163,7 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: user},
 	})
+	model, cost := e.recordUsage(ctx, task, executionID, resp)
 	if err != nil {
 		return nil, fmt.Errorf("LLM call failed: %w", err)
 	}
@@ -174,18 +175,6 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		return nil, fmt.Errorf("LLM returned empty summary")
 	}
 
-	model := e.Model
-	if resp.Model != "" {
-		// Prefer the response's reported model — when a
-		// fallback fired or the router rerouted, the billed
-		// model differs from what we configured.
-		model = resp.Model
-	}
-	cost := 0.0
-	if e.Pricing != nil && (resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0) {
-		cost = e.Pricing.CostUSDWithCache(model, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.CacheCreationTokens, resp.Usage.CacheReadTokens)
-	}
-
 	pm := &persistence.TaskPostMortem{
 		TaskID:           task.ID,
 		ProjectID:        task.ProjectID,
@@ -193,36 +182,11 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		Model:            model,
 		PromptTokens:     resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
-		CostUSD:          llmspend.EffectiveCost(cost, resp.Usage.ProviderCostUSD),
+		CostUSD:          cost,
 		RecordedAt:       time.Now().UTC(),
 	}
 	if err := e.PostMortems.Record(ctx, pm); err != nil {
 		return nil, fmt.Errorf("persist post-mortem: %w", err)
-	}
-
-	if resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 {
-		taskID := task.ID
-		var execID *string
-		if executionID != "" {
-			execID = &executionID
-		}
-		// CostUSD is passed because it was already computed above and also stored
-		// on the post-mortem row itself; the two must agree.
-		e.Spend.Record(ctx, llmspend.Input{
-			ProjectID:           task.ProjectID,
-			Model:               model,
-			PromptTokens:        resp.Usage.PromptTokens,
-			CompletionTokens:    resp.Usage.CompletionTokens,
-			TaskID:              &taskID,
-			ExecutionID:         execID,
-			StepID:              "post_mortem",
-			CacheCreationTokens: resp.Usage.CacheCreationTokens,
-			CacheReadTokens:     resp.Usage.CacheReadTokens,
-			ProviderCostUSD:     resp.Usage.ProviderCostUSD,
-			Recipient:           resp.Recipient,
-			CostUSD:             &cost,
-			APIKeyID:            task.CreatedByAPIKeyID,
-		})
 	}
 
 	e.Logger.Info().
@@ -233,6 +197,24 @@ func (e *Explainer) Generate(ctx context.Context, taskID string, forceRefresh bo
 		Float64("cost_usd", pm.CostUSD).
 		Msg("postmortem: explainer recorded")
 	return &Result{Cached: false, PostMortem: pm}, nil
+}
+
+// recordUsage bills one reply before anybody judges it: it is paid also when it
+// cannot be used (GitHub #1801). It returns the billed model and the cost,
+// which the post-mortem row stores as well; the two must agree.
+func (e *Explainer) recordUsage(ctx context.Context, task *persistence.Task, executionID string, resp *chat.ChatResponse) (model string, cost float64) {
+	usage := chat.LedgerInput(resp, e.Model)
+	if e.Pricing != nil && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
+		cost = e.Pricing.CostUSDWithCache(usage.Model, usage.PromptTokens, usage.CompletionTokens, usage.CacheCreationTokens, usage.CacheReadTokens)
+	}
+	usage.CostUSD = &cost
+	usage.ProjectID, usage.TaskID, usage.StepID = task.ProjectID, &task.ID, "post_mortem"
+	if executionID != "" {
+		usage.ExecutionID = &executionID
+	}
+	usage.APIKeyID = task.CreatedByAPIKeyID
+	e.Spend.Record(context.WithoutCancel(ctx), usage)
+	return usage.Model, llmspend.EffectiveCost(cost, usage.ProviderCostUSD)
 }
 
 // gatherEvidence assembles the user-message body the LLM sees.

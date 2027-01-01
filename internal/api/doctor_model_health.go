@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/stepoutcome"
 
@@ -676,16 +677,19 @@ func tripReasonSuffix(reason string) string {
 // A model reached and answering nothing still has prompt tokens, so it keeps
 // its 0. The median is taken in Go, the mean of the middle two for an even
 // count (what PERCENTILE_CONT(0.5) returned), so the query is portable and
-// tested on SQLite. A model with no qualifying row has no entry.
+// tested on SQLite. A model with no qualifying row has no entry. A check that a
+// model answers is left out: its answer is a word long by design, and a few of
+// them would call a healthy model degenerate (GitHub #1801).
 func queryModelHealthTokenMedians(ctx context.Context, db *sql.DB, since time.Time) (map[string]int64, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT model, completion_tokens
 		FROM task_llm_usage
 		WHERE recorded_at >= $1 AND model <> ''
 		  AND (prompt_tokens > 0 OR completion_tokens > 0)
+		  AND source <> $3
 		ORDER BY recorded_at DESC
 		LIMIT $2
-	`, since, modelHealthRowCap)
+	`, since, modelHealthRowCap, persistence.TaskLLMUsageSourceModelCheck)
 	if err != nil {
 		return nil, fmt.Errorf("query usage tokens: %w", err)
 	}

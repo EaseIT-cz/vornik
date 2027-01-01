@@ -773,7 +773,7 @@ func buildCalibrationGate(ctx context.Context, cfg *config.Config, cfgPath strin
 		Resolver:  graph.NewResolver(provider, resolverModel, entityRepo, embedFn),
 		Spend: llmspend.New(
 			postgres.NewTaskLLMUsageRepository(db),
-			loadCalibrationPricing(cfgPath),
+			loadCLIPricing(cfgPath),
 			persistence.TaskLLMUsageSourceChatRememberNED,
 			ned.RoleExtractor,
 			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(provider, m) }),
@@ -812,10 +812,10 @@ func buildCalibrationEmbedConfig(cfg *config.Config) memory.Config {
 	return mc
 }
 
-// loadCalibrationPricing loads the pricing table so billed rows carry cost_usd.
+// loadCLIPricing loads the pricing table so billed rows carry cost_usd.
 // Missing/invalid pricing is non-fatal (rows still record with cost 0) — a
 // warning goes to stderr so the operator knows cost figures may be zero.
-func loadCalibrationPricing(configPath string) *pricing.Table {
+func loadCLIPricing(configPath string) *pricing.Table {
 	candidates := make([]string, 0, 4)
 	if env := strings.TrimSpace(os.Getenv("VORNIK_PRICING_PATH")); env != "" {
 		candidates = append(candidates, env)

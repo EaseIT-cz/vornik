@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"compress/gzip"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -250,7 +250,7 @@ func stageDatabaseDump(cfg *config.Config, staging string, export bool) error {
 		return fmt.Errorf("write pgpass: %w", err)
 	}
 	defer cleanup()
-	pgEnv := append(os.Environ(), "PGPASSFILE="+pgpassPath)
+	pgEnv := pgClientEnv(&cfg.Database, pgpassPath)
 	pgArgs := []string{
 		"-h", cfg.Database.Host,
 		"-p", fmt.Sprint(cfg.Database.Port),
@@ -504,7 +504,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("write pgpass: %w", err)
 	}
 	defer cleanup()
-	pgEnv := append(os.Environ(), "PGPASSFILE="+pgpassPath)
+	pgEnv := pgClientEnv(&cfg.Database, pgpassPath)
 	pgArgs := []string{
 		"-h", cfg.Database.Host,
 		"-p", fmt.Sprint(cfg.Database.Port),
@@ -708,11 +708,11 @@ func fileSize(p string) int64 { return archiveutil.FileSize(p) }
 // avoids the awkward "COALESCE around a subquery in a WHERE
 // clause" form.
 func checkTargetEmpty(db *config.DatabaseConfig) error {
-	conn, err := sql.Open("postgres", restoreDSN(db))
+	ctx, conn, fail, done, err := restoreProbe(db)
 	if err != nil {
-		return fmt.Errorf("open target database for non-empty probe: %w", err)
+		return err
 	}
-	defer func() { _ = conn.Close() }()
+	defer done()
 	// Allowlist for defensive table-name interpolation. The two
 	// names are compile-time constants in this function; the
 	// allowlist exists so a future caller can't widen the call
@@ -723,18 +723,18 @@ func checkTargetEmpty(db *config.DatabaseConfig) error {
 			return fmt.Errorf("internal: refusing to probe unknown table %q", table)
 		}
 		var exists bool
-		if err := conn.QueryRow(
+		if err := conn.QueryRowContext(ctx,
 			"SELECT to_regclass('public.' || $1) IS NOT NULL",
 			table,
 		).Scan(&exists); err != nil {
-			return fmt.Errorf("probe %s existence: %w", table, err)
+			return fail("probe "+table+" existence", err)
 		}
 		if !exists {
 			continue
 		}
 		var n int
-		if err := conn.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
-			return fmt.Errorf("probe %s row count: %w", table, err)
+		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+			return fail("probe "+table+" row count", err)
 		}
 		if n > 0 {
 			return fmt.Errorf("refusing restore: target database has %d %s row(s)", n, table)
@@ -755,25 +755,25 @@ func checkTargetEmpty(db *config.DatabaseConfig) error {
 // restore into: no `migrations` rows AND none of the canonical
 // vornik-owned types present.
 func checkTargetSchemaAbsent(db *config.DatabaseConfig) error {
-	conn, err := sql.Open("postgres", restoreDSN(db))
+	ctx, conn, fail, done, err := restoreProbe(db)
 	if err != nil {
-		return fmt.Errorf("open target database for schema probe: %w", err)
+		return err
 	}
-	defer func() { _ = conn.Close() }()
+	defer done()
 
 	// Probe 1: the migrations bookkeeping table. If it exists with
 	// rows, the daemon has applied at least one migration against
 	// this database — the schema is loaded.
 	var migrationsExists bool
-	if err := conn.QueryRow(
+	if err := conn.QueryRowContext(ctx,
 		"SELECT to_regclass('public.migrations') IS NOT NULL",
 	).Scan(&migrationsExists); err != nil {
-		return fmt.Errorf("probe migrations existence: %w", err)
+		return fail("probe migrations existence", err)
 	}
 	if migrationsExists {
 		var n int
-		if err := conn.QueryRow("SELECT COUNT(*) FROM migrations").Scan(&n); err != nil {
-			return fmt.Errorf("probe migrations row count: %w", err)
+		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM migrations").Scan(&n); err != nil {
+			return fail("probe migrations row count", err)
 		}
 		if n > 0 {
 			return fmt.Errorf("refusing restore: target database has %d applied migration(s) — schema already loaded", n)
@@ -789,11 +789,11 @@ func checkTargetSchemaAbsent(db *config.DatabaseConfig) error {
 	vornikTypes := []string{"artifact_class", "task_status", "execution_status"}
 	for _, typ := range vornikTypes {
 		var exists bool
-		if err := conn.QueryRow(
+		if err := conn.QueryRowContext(ctx,
 			"SELECT EXISTS (SELECT 1 FROM pg_type WHERE typname = $1)",
 			typ,
 		).Scan(&exists); err != nil {
-			return fmt.Errorf("probe pg_type %s: %w", typ, err)
+			return fail("probe pg_type "+typ, err)
 		}
 		if exists {
 			return fmt.Errorf("refusing restore: target database already defines vornik type %q", typ)
@@ -1053,6 +1053,48 @@ func fallbackSSLMode(in string) string {
 		return "disable"
 	}
 	return in
+}
+
+// pgClientEnv is the environment of pg_dump and psql. They get the way to the
+// database that the daemon's driver uses. Without it libpq takes "prefer": it
+// checks no certificate and goes on without TLS when the server says it has
+// none, whatever database.sslmode asks for (GitHub #1804).
+func pgClientEnv(db *config.DatabaseConfig, pgpassPath string) []string {
+	env := append(os.Environ(), "PGPASSFILE="+pgpassPath)
+	mode := strings.TrimSpace(db.SSLMode)
+	strict := []string{"require", "verify-ca", "verify-full"} // weakest first
+	if want := slices.Index(strict, mode); want < 0 || slices.Index(strict, os.Getenv("PGSSLMODE")) > want {
+		return env // nothing to enforce, or the environment asks for more
+	}
+	env = append(env, "PGSSLMODE="+mode)
+	// The driver trusts the system's certificates; libpq reads only
+	// ~/.postgresql/root.crt and would refuse a server the daemon accepts.
+	if mode != "require" && os.Getenv("PGSSLROOTCERT") == "" {
+		if roots := systemRootsFile(); roots != "" {
+			env = append(env, "PGSSLROOTCERT="+roots)
+		}
+	}
+	return env
+}
+
+// systemRootsFile is the file from which Go reads the system's certificates
+// (crypto/x509), or "" when there is none.
+func systemRootsFile() string {
+	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
+		return f
+	}
+	for _, f := range []string{
+		"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Alpine
+		"/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL
+		"/etc/ssl/ca-bundle.pem",                            // openSUSE
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // RHEL 7 and later
+		"/etc/ssl/cert.pem",                                 // Alpine, macOS
+	} {
+		if _, err := os.Stat(f); err == nil {
+			return f
+		}
+	}
+	return ""
 }
 
 // writePGPassFile writes a short-lived .pgpass-format file holding the

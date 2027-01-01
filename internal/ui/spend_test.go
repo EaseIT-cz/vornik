@@ -144,8 +144,17 @@ func TestDisplaySource_FriendlyLabels(t *testing.T) {
 		"fix_it_doctor":      "Fix-it doctor",
 		"project_wizard":     "Project setup wizard",
 		"instinct_distiller": "Instinct distiller",
-		"":                   "Unattributed",
-		"future_source":      "future_source",
+		// The five callers of GitHub #1795.
+		"autonomy":        "Autonomy decisions",
+		"skill_distiller": "Learning from completed tasks",
+		"intent_judge":    "Second opinion on chat actions",
+		"diagnose":        "Diagnosis",
+		"reminder_parser": "Reminders written as text",
+		// GitHub #1801.
+		"model_check":     "Checks that a model answers",
+		"erasure_rewrite": "Rewrites for an erasure",
+		"":                "Unattributed",
+		"future_source":   "future_source",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, displaySource(in), "displaySource(%q)", in)

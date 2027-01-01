@@ -988,7 +988,7 @@ func bedrockOutputToChatResponse(out *bedrocktypes.ConverseOutputMemberMessage, 
 			Role:             "assistant",
 			Content:          text.String(),
 			ReasoningContent: reasoning.String(),
-			ToolCalls:        toolCalls,
+			ToolCalls:        callsToRun(bedrockStopReasonToOpenAI(stop), toolCalls),
 		},
 		FinishReason: bedrockStopReasonToOpenAI(stop),
 	})

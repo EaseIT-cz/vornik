@@ -724,6 +724,10 @@ W="$(warn_auth_disabled "$TMP/new.yaml" 2>&1)"
 
 echo "--- shipped host seed is hardened ---"
 SEED="$SCRIPT_DIR/config/vornik.host.yaml"
+# #1825: a 0644 config.yaml was a doctor warning on every new install.
+( umask 022; seed_config_yaml "$SEED" "$TMP/seeded.yaml" ) && [ -n "$(find "$TMP/seeded.yaml" -perm 600)" ] && cmp -s "$SEED" "$TMP/seeded.yaml" \
+  && ok "the seeded config.yaml is readable by its owner only" || bad "the seeded config.yaml is readable by others"
+grep -q 'seed_config_yaml "$DIR/deployments/podman/config/vornik.host.yaml"' "$SCRIPT_DIR/quickstart.sh" && ok "the install seeds config.yaml through it" || bad "the install does not use seed_config_yaml"
 grep -Eq '^  auth_enabled: true' "$SEED" && ok "seed requires an API key" || bad "vornik.host.yaml does not set api.auth_enabled: true"
 grep -Eq '^[[:space:]]+- "\$\{VORNIK_API_KEY\}"' "$SEED" && ok "seed takes the key from VORNIK_API_KEY" || bad "seed does not reference VORNIK_API_KEY"
 grep -Eq '^  writes: "?insecure' "$SEED" && bad "seed enables insecure web writes" || ok "seed leaves web writes off"

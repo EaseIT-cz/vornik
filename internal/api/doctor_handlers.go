@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"vornik.io/vornik/internal/aimark"
+	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/controlplane"
 
 	"vornik.io/vornik/internal/auditredact"
@@ -798,7 +799,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkAgentLLMTopology())
 	report.Checks = append(report.Checks, h.checkAgentDaemonReach())
 	report.Checks = append(report.Checks, h.checkAPISecurityPosture())
-	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx))
+	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx, time.Now()))
 	report.Checks = append(report.Checks, h.checkLeaderLocksHealth())
 	report.Checks = append(report.Checks, h.checkVerificationSources(ctx))
 	report.Checks = append(report.Checks, h.checkModelHealth(ctx))
@@ -945,7 +946,7 @@ func (h *DoctorHandlers) fullReport(ctx context.Context, fix bool) DoctorReport 
 	report.Checks = append(report.Checks, h.checkScraperUnregistered())
 	report.Checks = append(report.Checks, h.checkScraperToken())
 	report.Checks = append(report.Checks, h.checkPushCredentialNotSent(ctx))
-	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx))
+	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx, time.Now()))
 	report.Checks = append(report.Checks, h.checkOrphanWorktrees(ctx, fix))
 	report.Checks = append(report.Checks, h.checkPreservedWork())
 	report.Checks = append(report.Checks, h.checkSecretsPermissions(fix))
@@ -1842,40 +1843,39 @@ func (h *DoctorHandlers) checkAutonomyBudgetGuard() DoctorCheck {
 	}
 }
 
-// checkBudgetUtilisation lists projects at or near their hard cap using
-// live task_llm_usage aggregates. 80% of hard cap triggers a warning —
-// enough lead time to raise the cap or investigate without the cap
-// actually blocking work.
-func (h *DoctorHandlers) checkBudgetUtilisation(ctx context.Context) DoctorCheck {
+// checkBudgetUtilisation lists projects at or near their hard cap. 80% of the
+// cap triggers a warning: enough lead time to raise it or investigate before
+// work is refused. The sums are budget.Spent, the ones the cap itself compares,
+// so both count the day and the month in the project's own time zone (#1821).
+func (h *DoctorHandlers) checkBudgetUtilisation(ctx context.Context, now time.Time) DoctorCheck {
 	name := "budget_utilisation"
 	if h.configDir == "" {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "no config dir; skipping"}
+	}
+	if h.server == nil || h.server.llmUsageRepo == nil {
+		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "the cost ledger is not wired; no project's spend was examined"}
 	}
 	reg := registry.New()
 	if _, err := reg.LoadUsable(h.configDir); err != nil {
 		return DoctorCheck{Name: name, Status: "WARNING", Message: fmt.Sprintf("registry load failed: %v; skipping", err)}
 	}
-	now := time.Now().UTC()
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 
-	var warnings []string
+	var warnings, unread []string
+	examined := 0
 	worst := "OK"
 	for _, p := range reg.ListProjects() {
 		b := p.Budget
 		if b.DailyHardUSD == 0 && b.MonthlyHardUSD == 0 {
 			continue
 		}
-		checkWindow := func(label string, since time.Time, hard float64) {
+		daily, monthly, err := budget.Spent(ctx, h.server.llmUsageRepo, p, now)
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("%s: spend not examined: %v", p.ID, err))
+			continue
+		}
+		examined++
+		checkWindow := func(label string, spend, hard float64) {
 			if hard <= 0 {
-				return
-			}
-			var spend float64
-			err := h.db.QueryRowContext(ctx,
-				`SELECT COALESCE(SUM(cost_usd), 0) FROM task_llm_usage WHERE project_id = $1 AND recorded_at >= $2`,
-				p.ID, since,
-			).Scan(&spend)
-			if err != nil {
 				return
 			}
 			ratio := spend / hard
@@ -1889,18 +1889,26 @@ func (h *DoctorHandlers) checkBudgetUtilisation(ctx context.Context) DoctorCheck
 				}
 			}
 		}
-		checkWindow("daily", dayStart, b.DailyHardUSD)
-		checkWindow("monthly", monthStart, b.MonthlyHardUSD)
+		checkWindow("daily", daily, b.DailyHardUSD)
+		checkWindow("monthly", monthly, b.MonthlyHardUSD)
 	}
-	if len(warnings) == 0 {
-		return DoctorCheck{Name: name, Status: "OK", Message: "no projects near a budget cap"}
+	scope := fmt.Sprintf("%d project(s) with a hard cap examined", examined)
+	if len(unread) > 0 {
+		scope += fmt.Sprintf(", %d could not be read", len(unread))
 	}
-	return DoctorCheck{
-		Name:    name,
-		Status:  worst,
-		Message: fmt.Sprintf("%d project/window(s) at ≥80%% of hard cap", len(warnings)),
-		Items:   warnings,
+	if len(warnings) > 0 {
+		return DoctorCheck{
+			Name:    name,
+			Status:  worst,
+			Message: fmt.Sprintf("%d project/window(s) at ≥80%% of hard cap; %s", len(warnings), scope),
+			Items:   append(warnings, unread...),
+		}
 	}
+	// A ledger that cannot be read is no proof of a low spend.
+	if len(unread) > 0 {
+		return DoctorCheck{Name: name, Status: "WARNING", Message: "no spend near a budget cap was seen, but not all was examined: " + scope, Items: unread}
+	}
+	return DoctorCheck{Name: name, Status: "OK", Message: "no projects near a budget cap; " + scope}
 }
 
 type orphanWorktreeFinding struct {

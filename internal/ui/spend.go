@@ -845,6 +845,20 @@ func displaySource(s string) string {
 		return "Project setup wizard"
 	case "instinct_distiller":
 		return "Instinct distiller"
+	case "autonomy":
+		return "Autonomy decisions"
+	case "skill_distiller":
+		return "Learning from completed tasks"
+	case "intent_judge":
+		return "Second opinion on chat actions"
+	case "diagnose":
+		return "Diagnosis"
+	case "reminder_parser":
+		return "Reminders written as text"
+	case "model_check":
+		return "Checks that a model answers"
+	case "erasure_rewrite":
+		return "Rewrites for an erasure"
 	case "_authoring":
 		// Web-authoring assistant — "AI Assist" buttons on
 		// the swarm / workflow / brief editors. Underscore
@@ -905,6 +919,14 @@ func displayRole(s string) string {
 		return "Instinct Distiller"
 	case "project_wizard":
 		return "Project Setup Wizard"
+	case "autonomy_lead":
+		return "Autonomy Lead"
+	case "skill_distiller":
+		return "Skill Distiller"
+	case "intent_judge":
+		return "Intent Judge"
+	case "reminder_parser":
+		return "Reminder Parser"
 	case "automation_composer":
 		return "Automation Composer"
 	case "dispatcher":

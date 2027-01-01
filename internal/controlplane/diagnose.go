@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/textutil"
 )
@@ -113,7 +114,9 @@ type DiagnoseConfigChange struct {
 
 // Diagnoser runs the single-shot diagnosis.
 type Diagnoser struct {
-	LLM       chat.Provider
+	LLM chat.Provider
+	// Spend records each call for the project that is looked at.
+	Spend     llmspend.Recorder
 	Observe   Observer
 	Proposals persistence.ProposalRepository
 	// HasSecret reports whether a string contains a secret (wired to the
@@ -182,10 +185,15 @@ func (d *Diagnoser) Diagnose(ctx context.Context, focus string, propose bool) (*
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := d.LLM.Complete(ctx, []chat.Message{
+	resp, err := d.LLM.Complete(chat.WithCallSite(ctx, "control-plane.diagnose"), []chat.Message{
 		{Role: "system", Content: diagnoseSystemPrompt},
 		{Role: "user", Content: renderBundle(bundle)},
 	})
+	// Before judging the answer: it is paid also when it cannot be used
+	// (GitHub #1795).
+	usage := chat.LedgerInput(resp, d.LLM.Model())
+	usage.ProjectID = bundle.ProjectID
+	d.Spend.Record(context.WithoutCancel(ctx), usage)
 	if err != nil {
 		return nil, "", fmt.Errorf("diagnose LLM call failed: %w", err)
 	}

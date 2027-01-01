@@ -34,6 +34,7 @@ import (
 	"vornik.io/vornik/internal/apikey"
 	"vornik.io/vornik/internal/authsession"
 	"vornik.io/vornik/internal/metriclabel"
+	"vornik.io/vornik/internal/textutil"
 )
 
 const (
@@ -80,12 +81,15 @@ type dryRunDedup struct {
 // production instances don't cross-contaminate.
 func newDryRunDedup() *dryRunDedup { return new(dryRunDedup) }
 
-// dryRunRouteShape collapses a concrete request path to a canonical
-// route-shaped label, reducing cardinality in the dedup store. Reuses
-// normalizePath from metrics.go which already implements the same pattern
-// for HTTP metrics labels.
+// dryRunRouteShape is the path as the log names it: ids collapsed where
+// normalizePath knows the route, and otherwise the path itself, cut at 80
+// bytes. The operator reads this log to learn which calls would be refused, so
+// "other" would not do (GitHub #1810). dryRunDedup bounds how many are kept.
 func dryRunRouteShape(path string) string {
-	return normalizePath(path)
+	if shape := normalizePath(path); shape != metriclabel.Other {
+		return shape
+	}
+	return textutil.TruncateBytes(strings.TrimRight(path, "/"), 80)
 }
 
 // recordDryRunDenial increments the metric counter and, on the first

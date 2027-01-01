@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -232,6 +233,7 @@ func containsAny(s string, markers []string) bool {
 //     is treated as a cancel.
 //   - context.DeadlineExceeded IS an infra failure — the model was too slow to
 //     answer within the request budget.
+//   - io.ErrUnexpectedEOF IS an infra failure: the answer was cut off.
 //   - a typed *GatewayError / *retryableHTTPError with status 5xx, 429, or
 //     401/403 (auth: infra-shaped and non-transient) is an infra failure;
 //     400/404 (malformed/not-found — retrying won't help and it's not the
@@ -255,7 +257,9 @@ func IsUpstreamInfraError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	// A connection lost in the middle of an answer, also in good order
+	// (errStreamCut): the same outage as curl 52 and 56 above.
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var ge *GatewayError

@@ -129,11 +129,11 @@ func (b *Bot) offerSteer(ctx context.Context, msg *Message) bool {
 		return false
 	}
 	// The same scrub and the same quotation as on the turn path (runLockedTurn).
-	text := b.steeringText(ctx, msg)
+	text, typed := b.steeringText(ctx, msg)
 	if text == "" {
 		return false
 	}
-	taken := turn.inbox.Offer(text, msg)
+	taken := turn.inbox.Offer(text, typed, msg)
 	b.logger.Debug().Int64("chat_id", msg.ChatID).Bool("taken", taken).Msg("telegram: message offered to the running turn")
 	return taken
 }

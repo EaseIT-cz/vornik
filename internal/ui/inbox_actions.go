@@ -188,7 +188,7 @@ func (s *Server) loadPendingWebWrites(r *http.Request) []webWriteCard {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	rows, err := lister.ListPendingByProject(ctx, scopeQueryIDs(r))
-	if err != nil {
+	if err != nil && !postgresOnlyUnsupported(err) {
 		s.logger.Warn().Err(err).Msg("inbox: pending web-write list failed; approval cards suppressed")
 		return nil
 	}

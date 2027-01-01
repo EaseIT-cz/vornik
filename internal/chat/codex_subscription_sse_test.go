@@ -96,7 +96,9 @@ data: [DONE]
 func TestParseCodexResponsesSSE_DataOnlyEnvelopeAndUnterminatedFrame(t *testing.T) {
 	// No event: header, event type comes from JSON payload type field.
 	// Also no trailing blank line so the final frame is flushed at EOF.
-	sseInput := `data: {"type":"response.output_text.delta","delta":"hi"}`
+	sseInput := `data: {"type":"response.output_text.delta","delta":"hi"}
+
+data: {"type":"response.completed","response":{}}`
 
 	resp, err := parseCodexResponsesSSE(strings.NewReader(sseInput), nil)
 	require.NoError(t, err)
@@ -117,6 +119,9 @@ data: not-json
 
 event: response.output_text.delta
 data: {"delta":""}
+
+event: response.completed
+data: {"response":{}}
 
 `
 
@@ -190,6 +195,9 @@ data: {"delta":"{}"}
 event: response.function_call_arguments.done
 data: {}
 
+event: response.completed
+data: {"response":{}}
+
 `
 
 	resp, err := parseCodexResponsesSSE(strings.NewReader(sseInput), nil)
@@ -202,6 +210,9 @@ data: {}
 func TestParseCodexResponsesSSE_DataPrefixLeadingSpaceIsTrimmed(t *testing.T) {
 	sseInput := `event: response.output_text.delta
 data: {"delta":"space-trimmed"}
+
+event: response.completed
+data: {"response":{}}
 
 `
 
@@ -298,12 +309,13 @@ func TestCodexResponsesSSE_IncompleteMaxOutputTokensIsLength(t *testing.T) {
 	assert.Equal(t, "r1", resp.ID)
 }
 
-// A non-cap incomplete reason is not a cut-off (LLD 09 s8.4 amendment 2026-10-07).
-func TestCodexResponsesSSE_IncompleteOtherReasonStaysStop(t *testing.T) {
+// A non-cap incomplete reason is not a cut-off (LLD 09 s8.4 amendment
+// 2026-10-07); it keeps its own name since 2027-01-01 (#1827).
+func TestCodexResponsesSSE_IncompleteContentFilterIsNotLength(t *testing.T) {
 	sse := "event: response.incomplete\n" +
 		`data: {"type":"response.incomplete","response":{"id":"r2","incomplete_details":{"reason":"content_filter"},"usage":{"input_tokens":5,"output_tokens":7}}}` + "\n\n"
 	resp, err := parseCodexResponsesSSE(strings.NewReader(sse), nil)
 	require.NoError(t, err)
-	assert.Equal(t, "stop", resp.Choices[0].FinishReason)
+	assert.Equal(t, "content_filter", resp.Choices[0].FinishReason)
 	assert.Equal(t, 7, resp.Usage.CompletionTokens)
 }

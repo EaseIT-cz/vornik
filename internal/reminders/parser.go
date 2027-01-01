@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // Common parser errors. Wrapped so callers can errors.Is them.
@@ -136,6 +137,10 @@ type ParserInput struct {
 	// operator. Required.
 	Text string
 
+	// ProjectID is who pays for the call; empty when the request names no
+	// project.
+	ProjectID string
+
 	// Now is the wall-clock reference the LLM resolves relative
 	// times against. Zero-value defaults to time.Now().UTC() —
 	// tests pin it for reproducibility.
@@ -160,17 +165,19 @@ type ParserInput struct {
 // on any provider error.
 type LLMParser struct {
 	Provider chat.Provider
+	// Spend records each call for ParserInput.ProjectID.
+	Spend llmspend.Recorder
 }
 
 // NewLLMParser constructs a parser over the supplied chat
 // provider. Returns nil when the provider is nil — callers
 // nil-check and surface "natural-language scheduling disabled"
 // rather than passing the nil parser around.
-func NewLLMParser(p chat.Provider) *LLMParser {
+func NewLLMParser(p chat.Provider, spend llmspend.Recorder) *LLMParser {
 	if p == nil {
 		return nil
 	}
-	return &LLMParser{Provider: p}
+	return &LLMParser{Provider: p, Spend: spend}
 }
 
 // Parse runs the natural-language text through the LLM with the
@@ -199,7 +206,12 @@ func (p *LLMParser) Parse(ctx context.Context, in ParserInput) (*ReminderIntent,
 	}
 
 	prompt := buildParserPrompt(in.Text, now, tz, defaultContent)
-	resp, err := p.Provider.Complete(ctx, []chat.Message{{Role: "user", Content: prompt}})
+	resp, err := p.Provider.Complete(chat.WithCallSite(ctx, "reminders.parser"), []chat.Message{{Role: "user", Content: prompt}})
+	// Before judging the answer: it is paid also when it cannot be used
+	// (GitHub #1795).
+	usage := chat.LedgerInput(resp, p.Provider.Model())
+	usage.ProjectID = in.ProjectID
+	p.Spend.Record(context.WithoutCancel(ctx), usage)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrLLMUnavailable, err)
 	}

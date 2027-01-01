@@ -1046,6 +1046,9 @@ type TaskPostMortemRepository interface {
 	Get(ctx context.Context, taskID string) (*TaskPostMortem, error)
 }
 
+// MaxHintBytes is the longest hint a caller may store.
+const MaxHintBytes = 4096
+
 type ExecutionHintRepository interface {
 	// Insert writes one hint row. Caller stamps the ID via
 	// persistence.GenerateID("hint"); applied_at is left nil

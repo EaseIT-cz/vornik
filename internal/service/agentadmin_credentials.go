@@ -134,7 +134,7 @@ func (s *agentAdminService) storeCredential(ctx context.Context, pl approvalPayl
 	if err != nil {
 		return 0, err
 	}
-	ticket, err := s.c.beginAccountTransition(ctx, persistence.AccountNamespaceScope(pl.Slot.Namespace), "static-credential")
+	ticket, err := s.c.beginAccountTransitionWhenFree(ctx, persistence.AccountNamespaceScope(pl.Slot.Namespace), "static-credential")
 	if err != nil {
 		return 0, err
 	}
@@ -152,6 +152,8 @@ func errorKind(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "timeout"
+	case errors.Is(err, persistence.ErrAccountTransition):
+		return "another change was not finished"
 	default:
 		return fmt.Sprintf("%T", err)
 	}

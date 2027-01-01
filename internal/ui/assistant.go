@@ -64,7 +64,9 @@ type AssistantLLM interface {
 	Complete(ctx context.Context, model, system, user string) (*AssistantResult, error)
 }
 
-// AssistantResult is what an AssistantLLM returns on success.
+// AssistantResult is what an AssistantLLM returns on success,
+// and beside an error when a reply was paid that holds no answer:
+// then only the model and the usage are set.
 // Token counts feed the budget guard + spend logging; Text is
 // what lands in the operator's textarea after Apply.
 type AssistantResult struct {
@@ -215,6 +217,7 @@ func (s *Server) AssistantSuggest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.assistantLLM.Complete(r.Context(), model, system, user)
+	s.recordAssistantUsage(r.Context(), projectID, model, result)
 	if err != nil {
 		writeAssistantJSON(w, http.StatusBadGateway, assistantResponse{
 			Model: model,
@@ -230,13 +233,7 @@ func (s *Server) AssistantSuggest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Record usage so authoring spend lands on the spend
-	// dashboard and feeds the budget guard's next check. Best-
-	// effort: failure to record is logged but doesn't break the
-	// response the operator sees.
 	effectiveModel := assistantResultModel(model, result)
-	s.recordAssistantUsage(r.Context(), proj, effectiveModel, result)
-
 	writeAssistantJSON(w, http.StatusOK, assistantResponse{
 		Suggestion: result.Text,
 		Model:      effectiveModel,
@@ -262,21 +259,26 @@ func (s *Server) assistantBudgetBlocked(ctx context.Context, proj *registry.Proj
 }
 
 // recordAssistantUsage writes a TaskLLMUsage row for the
-// authoring call. Cost is computed via the pricing table when
+// authoring call. Call it before looking at the answer or the
+// error: a reply is paid also when it cannot be used, or when the
+// person has left the page (GitHub #1801). An empty projectID is
+// the installation's own cost. model names the call when the reply
+// does not. Cost is computed via the pricing table when
 // wired; without one, cost is zero (budget guard still trips
 // on a busy project, just not on authoring-only spend).
-func (s *Server) recordAssistantUsage(ctx context.Context, proj *registry.Project, model string, result *AssistantResult) {
-	if s.llmUsageRepo == nil {
+func (s *Server) recordAssistantUsage(ctx context.Context, projectID, model string, result *AssistantResult) {
+	if s.llmUsageRepo == nil || result == nil {
 		return
 	}
+	model = assistantResultModel(model, result)
 	cost := 0.0
 	if s.assistantPricing != nil {
 		cost = s.assistantPricing.CostUSDWithCache(model, result.PromptTokens, result.CompletionTokens, result.CacheCreationTokens, result.CacheReadTokens)
 	}
 	// The row's id was hand-rolled as "auth_"+random; the seam generates it now.
 	// Nothing keys on that prefix (checked), and one id convention beats two.
-	s.assistantSpend.Record(ctx, llmspend.Input{
-		ProjectID:           proj.ID,
+	s.assistantSpend.Record(context.WithoutCancel(ctx), llmspend.Input{
+		ProjectID:           projectID,
 		Model:               model,
 		PromptTokens:        result.PromptTokens,
 		CompletionTokens:    result.CompletionTokens,

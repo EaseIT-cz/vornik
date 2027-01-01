@@ -25,6 +25,28 @@ func (c *Container) beginAccountTransition(ctx context.Context, scope, operation
 	return c.repos.AccountTransitions.Begin(ctx, scope, hex.EncodeToString(owner[:]), operation, time.Now().UTC())
 }
 
+// accountBusyWait is how long a typed value or a sign-in waits for the change before it.
+const accountBusyWait = 10 * time.Second
+
+// beginAccountTransitionWhenFree is beginAccountTransition for a value that a
+// person has typed, or a sign-in they completed, which a refusal loses (design 22 §22.2.16,
+// amendment 2027-01-01, GitHub #1836). It asks again while another change holds
+// the scope and never takes it over.
+func (c *Container) beginAccountTransitionWhenFree(ctx context.Context, scope, operation string) (persistence.AccountTransitionTicket, error) {
+	limit := time.Now().Add(accountBusyWait)
+	for {
+		ticket, err := c.beginAccountTransition(ctx, scope, operation)
+		if !errors.Is(err, persistence.ErrAccountTransition) || time.Now().After(limit) {
+			return ticket, err
+		}
+		select {
+		case <-ctx.Done():
+			return ticket, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // Daemon OAuth publication intentionally pauses every live agent grant. A
 // replica's loaded registry cannot prove the full set of inherited consumers.
 func (c *Container) suspendAllAgentGrants(ctx context.Context) error {
@@ -64,7 +86,7 @@ func (c *Container) publishOAuthAccount(ctx context.Context, tok *persistence.MC
 			return true, err
 		}
 	}
-	ticket, err := c.beginAccountTransition(ctx, scope, "oauth-publication")
+	ticket, err := c.beginAccountTransitionWhenFree(ctx, scope, "oauth-publication")
 	if err != nil {
 		return true, err
 	}

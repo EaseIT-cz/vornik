@@ -12,14 +12,8 @@ import (
 // configs/ tree (the same tree a fresh install ships) and lock in
 // that the three specific findings named in the task brief are gone.
 //
-// Deliberately narrow: each assertion targets only the exact
-// file/role the task fixed. Other pre-existing warnings against
-// OTHER shipped or operator-deployed config (e.g.
-// ibkr-trader-swarm/strategist, companion-example-swarm/analyst) are
-// out of scope here and must keep firing if they still apply
-// elsewhere — this test must not become a blanket "doctor is 100%
-// clean" assertion that breaks the moment an unrelated warning is
-// legitimately added.
+// Each test here names one fixed finding. The whole report over a seeded
+// installation is TestDoctor_SeededInstallReportsNoIssue_1825.
 
 const shippedConfigsDir = "../../configs"
 

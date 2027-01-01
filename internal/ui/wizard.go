@@ -314,6 +314,7 @@ func (s *Server) wizardGenerateSwarm(ctx context.Context, proj *registry.Project
 
 	system := wizardSystemPromptSwarm()
 	result, err := s.assistantLLM.Complete(ctx, model, system, user.String())
+	s.recordAssistantUsage(ctx, proj.ID, model, result)
 	if err != nil {
 		return "", fmt.Errorf("swarm generation LLM call failed: %w", err)
 	}
@@ -339,7 +340,6 @@ func (s *Server) wizardGenerateSwarm(ctx context.Context, proj *registry.Project
 	if err := parsed.Validate(swarmID + ".md"); err != nil {
 		return "", fmt.Errorf("swarm generation: generated SWARM.md fails validation: %v", err)
 	}
-	s.recordAssistantUsage(ctx, proj, model, result)
 	return env.SwarmMD, nil
 }
 
@@ -356,6 +356,7 @@ func (s *Server) wizardGenerateWorkflow(ctx context.Context, proj *registry.Proj
 
 	system := wizardSystemPromptWorkflow()
 	result, err := s.assistantLLM.Complete(ctx, model, system, user.String())
+	s.recordAssistantUsage(ctx, proj.ID, model, result)
 	if err != nil {
 		return "", fmt.Errorf("workflow generation LLM call failed: %w", err)
 	}
@@ -381,7 +382,6 @@ func (s *Server) wizardGenerateWorkflow(ctx context.Context, proj *registry.Proj
 	if err := parsed.Validate(wfID + ".md"); err != nil {
 		return "", fmt.Errorf("workflow generation: generated WORKFLOW.md fails validation: %v", err)
 	}
-	s.recordAssistantUsage(ctx, proj, model, result)
 	return env.WorkflowMD, nil
 }
 

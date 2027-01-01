@@ -82,6 +82,11 @@ type Request struct {
 	// across projects and channels. See appendOperatorProfileBlock.
 	OperatorID string
 
+	// PersonText is what the person typed in this turn, and nothing else: "" for
+	// a forwarded message, a caption, a transcript, an e-mail or a turn without
+	// a speaker. adjust_task passes these words on, never the model's (GitHub #1818).
+	PersonText string
+
 	// Unattended, when set, runs a mission's turn instead of a chat turn
 	// (GitHub #1230). Nil keeps every chat surface as it is.
 	Unattended *UnattendedTurn
@@ -659,6 +664,15 @@ func (a *Agent) SetTaskTeardown(td taskcancel.Teardown) {
 		return
 	}
 	a.toolExecutor.taskTeardown = td
+}
+
+// SetTaskHints wires the store behind adjust_task. Nil leaves the tool
+// answering that it is not available.
+func (a *Agent) SetTaskHints(h TaskHints) {
+	if a == nil || a.toolExecutor == nil {
+		return
+	}
+	a.toolExecutor.taskHints = h
 }
 
 // SetChannelThreadReader wires the reader backing get_channel_thread. Late-bound

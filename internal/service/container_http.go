@@ -3771,7 +3771,7 @@ func (c *Container) modelChecker() *modelcheck.Checker {
 		// RouteOf reads the router at call time, so the order the daemon wires
 		// its parts in can never leave the checker without routes (review
 		// 20261122-62f5 F2).
-		c.modelCheckerV = &modelcheck.Checker{Provider: modelcheck.FromProvider(c.ChatClient), RouteOf: func(m string) string {
+		c.modelCheckerV = &modelcheck.Checker{Provider: modelcheck.FromProvider(c.ChatClient), Spend: c.llmSpend(persistence.TaskLLMUsageSourceModelCheck, "model_check"), RouteOf: func(m string) string {
 			if c.chatRouter == nil {
 				return ""
 			}

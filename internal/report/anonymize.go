@@ -424,6 +424,15 @@ func AnonymizeBody(in BodyInput) (string, error) {
 	return b.String(), nil
 }
 
+// AnonymizeText is the part of AnonymizeBody that the person wrote, alone.
+func AnonymizeText(text, hostname string) (string, error) {
+	det, err := newDetector()
+	if err != nil || det == nil {
+		return "", errAnonymize
+	}
+	return scrubIdentity(hostname)(newPlaceholders(hostname, Names{}).replace(redactSecrets(det, text))), nil
+}
+
 // BundleGuidance is the ONE copy of "here is the fuller evidence, here is where
 // it lands, inspect it, here is how to get it onto the issue" — used by
 // `vornikctl report`, the chat report_problem tool, and anything else that points
@@ -560,24 +569,8 @@ func upDown(up bool) string {
 // exceeds urlMaxBytes it truncates the body (safe — the body is already scrubbed)
 // and appends an attach-note.
 func IssueURL(title, body string) string {
-	base := "https://github.com/" + IssueRepo + "/issues/new"
-	enc := func(t, bd string) string {
-		q := url.Values{}
-		q.Set("title", t)
-		q.Set("body", bd)
-		q.Set("labels", defaultLabel)
-		return base + "?" + q.Encode()
-	}
-	if u := enc(title, body); len(u) <= urlMaxBytes {
-		return u
-	}
-	const note = "\n\n_(diagnostics truncated — attach the redacted bundle for the full context)_"
-	trimmed := body
-	for len(trimmed) > 0 {
-		trimmed = trimmed[:len(trimmed)*9/10]
-		if u := enc(title, trimmed+note); len(u) <= urlMaxBytes {
-			return u
-		}
-	}
-	return enc(title, strings.TrimSpace(note))
+	return fitURL(body, func(body string) string {
+		q := url.Values{"title": {title}, "body": {body}, "labels": {defaultLabel}}
+		return repoURL + "/issues/new?" + q.Encode()
+	})
 }

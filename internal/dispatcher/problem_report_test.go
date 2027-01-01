@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"vornik.io/vornik/internal/report"
 )
 
 type stubReportBuilder struct {
@@ -17,10 +19,10 @@ type stubReportBuilder struct {
 	edition string
 }
 
-func (s *stubReportBuilder) BuildProblemReport(_ context.Context, symptom string) (string, string, error) {
+func (s *stubReportBuilder) BuildReport(_ context.Context, _, text string) (report.Draft, error) {
 	s.calls++
-	s.gotSympt = symptom
-	return s.url, s.body, s.err
+	s.gotSympt = text
+	return report.Draft{IssueURL: s.url, Body: s.body}, s.err
 }
 
 func (s *stubReportBuilder) Edition() string { return s.edition }

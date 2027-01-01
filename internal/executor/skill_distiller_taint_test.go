@@ -723,6 +723,8 @@ type recordingDistillLLM struct {
 	user    *string
 }
 
+func (recordingDistillLLM) Model() string { return "distiller" }
+
 func (r recordingDistillLLM) Complete(ctx context.Context, m []chat.Message) (*chat.ChatResponse, error) {
 	for _, msg := range m {
 		if msg.Role == "user" {

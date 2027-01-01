@@ -52,7 +52,17 @@ var RotationKeeps = map[string]string{
 // MoveKeyReferences points every RotationMoves row of priorID at freshID,
 // inside the rotation's transaction. placeholder renders the driver's n-th
 // parameter.
-func MoveKeyReferences(ctx context.Context, q DBTX, freshID, priorID string, placeholder func(n int) string) error {
+//
+// Tasks from before migration 148 have no created_by_api_key_id and name their
+// key only in the payload. payloadKey is the driver's expression for that, the
+// one its SumCostByAPIKey reads. Their column is written here, so their spend
+// follows the key too (GitHub #1822); the payload stays as it was.
+func MoveKeyReferences(ctx context.Context, q DBTX, freshID, priorID string, placeholder func(n int) string, payloadKey string) error {
+	oldTasks := fmt.Sprintf("UPDATE tasks SET created_by_api_key_id = %s WHERE created_by_api_key_id IS NULL AND %s = %s", //nolint:gosec // constants only
+		placeholder(1), payloadKey, placeholder(2))
+	if _, err := q.ExecContext(ctx, oldTasks, freshID, priorID); err != nil {
+		return fmt.Errorf("move the oldest tasks to the rotated key: %w", err)
+	}
 	for _, m := range RotationMoves {
 		query := fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s = %s", m.Table, m.Column, placeholder(1), m.Column, placeholder(2)) //nolint:gosec // constants only
 		if m.Only != "" {

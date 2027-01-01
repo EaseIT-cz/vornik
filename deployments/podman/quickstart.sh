@@ -60,7 +60,7 @@ REPO_URL="${VORNIK_REPO_URL:-https://github.com/EaseIT-cz/vornik}"
 # (`make quickstart-stamp-ref REF=<tag>`), so the PUBLISHED installer pins a
 # concrete release rather than a moving branch. Keep it a real, recent tag in
 # the repo. Override at runtime with VORNIK_REF (e.g. VORNIK_REF=main).
-DEFAULT_VORNIK_REF="2027.1.0"
+DEFAULT_VORNIK_REF="2027.1.1"
 REF="${VORNIK_REF:-$DEFAULT_VORNIK_REF}"
 DIR="${VORNIK_DIR:-$HOME/vornik}"
 HTTP_PORT="${VORNIK_HTTP_PORT:-8080}"
@@ -651,6 +651,13 @@ seed_configs() {
   fi
 }
 
+# seed_config_yaml <template> <config.yaml> — only its owner may read it: the
+# setup guide and the owner put keys in it, and `vornikctl doctor` warns when
+# others can (#1825).
+seed_config_yaml() {
+  cp "$1" "$2" && chmod 600 "$2"
+}
+
 warn_auth_disabled() {
   if grep -Eq '^[[:space:]]*auth_enabled:[[:space:]]*false' "$1" 2>/dev/null; then
     warn "$1 has api.auth_enabled: false — the API and UI accept requests without a key."
@@ -971,7 +978,7 @@ done
 
 new_install=""
 if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
-  cp "$DIR/deployments/podman/config/vornik.host.yaml" "$CONFIG_DIR/config.yaml"
+  seed_config_yaml "$DIR/deployments/podman/config/vornik.host.yaml" "$CONFIG_DIR/config.yaml" || die "cannot write $CONFIG_DIR/config.yaml"
   new_install=1
   ok "Seeded $CONFIG_DIR/config.yaml"
   if [ -n "${VORNIK_PUBLIC_HOSTNAME:-}" ]; then

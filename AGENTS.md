@@ -209,4 +209,4 @@ re-reviewed and re-ingested:** all of it when it is a public page or under
 about 300 lines; otherwise the sections you touched, plus an issue (label
 `docs-style`) for the rest. The review checks that no fact was lost. Tenets §11.
 
-<!-- summary-reviewed-through: 2027.1.0 -->
+<!-- summary-reviewed-through: 2027.1.1 -->

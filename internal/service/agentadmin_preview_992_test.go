@@ -26,6 +26,7 @@ import (
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/repotest"
+	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/runtime"
 )
@@ -337,6 +338,18 @@ func TestPreview992_ShowsTheRunAndLeavesNothing(t *testing.T) {
 		got[name] = answer{code, out}
 	}
 	f.agent.run = func(a *agent992, c *runtime.ContainerConfig) {
+		// The daemon renews its leader lock every 20 s, preview or not. A slow run
+		// of 21 s met a renewal and failed (2026-12-31); here every run meets one.
+		locks := sqlite.NewLeaderLockRepository(f.c.DB)
+		held, err := locks.List(ctx)
+		if err != nil || len(held) == 0 {
+			t.Errorf("no leader lock to renew: %v", err)
+		}
+		for _, l := range held {
+			if ok, err := locks.Renew(ctx, l.WorkerID, l.HolderID, time.Now().Add(time.Second), time.Minute); err != nil || !ok {
+				t.Errorf("renew %s: %v %v", l.WorkerID, ok, err)
+			}
+		}
 		do(a, c, "model", "POST", "/api/v1/chat/completions", `{"model":"test-model","messages":[{"role":"user","content":"sum"}]}`)
 		do(a, c, "other model", "POST", "/api/v1/chat/completions", `{"model":"dear-model","messages":[{"role":"user","content":"sum"}]}`)
 		do(a, c, "read", "POST", agentAPI992+"/api/query", `{"provider":"fio","method":"GET","path":"accounts/1"}`)
@@ -392,7 +405,8 @@ func TestPreview992_ShowsTheRunAndLeavesNothing(t *testing.T) {
 		t.Errorf("proposals: %+v", v.Proposals)
 	}
 
-	lasting := map[string]bool{"agent_workflow_previews": true, "task_llm_usage": true, "api_keys": true}
+	lasting := map[string]bool{"agent_workflow_previews": true, "task_llm_usage": true, "api_keys": true,
+		"daemon_leader_locks": true} // the daemon's own renewal, not the preview's
 	after := f.tables()
 	for name, was := range before {
 		if after[name] != was && !lasting[name] {

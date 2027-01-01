@@ -231,4 +231,4 @@ project's `docs/legal/art14-notice-template.md`.
 Contact the operator of the deployment you are using. For the Vornik project:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2027.1.0 -->
+<!-- summary-reviewed-through: 2027.1.1 -->

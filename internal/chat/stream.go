@@ -425,7 +425,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 	// Same repair as the non-streaming path: a provider that emits several
 	// invocations concatenated into one arguments string would otherwise be
 	// replayed as invalid JSON and rejected upstream.
-	assembledToolCalls = splitConcatenatedToolCallArgs(assembledToolCalls)
+	assembledToolCalls = callsToRun(finishReason, splitConcatenatedToolCallArgs(assembledToolCalls))
 
 	chatResp := &ChatResponse{
 		ID:    respID,

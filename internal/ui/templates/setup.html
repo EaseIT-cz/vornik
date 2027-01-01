@@ -192,6 +192,7 @@
 
                           els.test.addEventListener('click', async function () {
                             els.test.disabled = true;
+                            pill('warn', 'Asking the model…', ['A model on your own computer may take a few minutes to load.']);
                             try {
                               var id = await ensureSession();
                               var r = await fetch('/api/v1/setup/session/' + encodeURIComponent(id) + '/validate', {
@@ -222,6 +223,7 @@
 
                           els.save.addEventListener('click', async function () {
                             els.save.disabled = true;
+                            pill('warn', 'Asking the model, then saving…', ['A model on your own computer may take a few minutes to load.']);
                             try {
                               var id = await ensureSession();
                               var r = await fetch('/api/v1/setup/session/' + encodeURIComponent(id) + '/commit', {

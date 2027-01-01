@@ -28,6 +28,7 @@ import (
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/github"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
@@ -101,9 +102,13 @@ type e2e372LLM struct {
 	reply string
 }
 
+func (*e2e372LLM) Model() string { return "distiller" }
+
 func (l *e2e372LLM) Complete(context.Context, []chat.Message) (*chat.ChatResponse, error) {
 	l.calls.Add(1)
+	cost := 0.25
 	resp := &chat.ChatResponse{}
+	resp.Usage.PromptTokens, resp.Usage.ProviderCostUSD = 1000, &cost
 	resp.Choices = append(resp.Choices, struct {
 		Index        int          `json:"index"`
 		Message      chat.Message `json:"message"`
@@ -124,6 +129,7 @@ type e2e372 struct {
 	reg     *registry.Registry
 	tasks   *sqlite.TaskRepository
 	skills  *sqlite.SkillRepository
+	usage   *sqlite.TaskLLMUsageRepository
 	llm     *e2e372LLM
 	metrics *executor.Metrics
 	sched   *scheduler.Scheduler
@@ -170,6 +176,7 @@ func newE2E372(t *testing.T) *e2e372 {
 		reg:    e2e372Registry(t),
 		tasks:  sqlite.NewTaskRepository(db.DB),
 		skills: sqlite.NewSkillRepository(db.DB),
+		usage:  sqlite.NewTaskLLMUsageRepository(db.DB),
 		llm:    &e2e372LLM{},
 	}
 	execRepo := sqlite.NewExecutionRepository(db.DB)
@@ -192,7 +199,8 @@ func newE2E372(t *testing.T) *e2e372 {
 		executor.WithToolAuditRepository(sqlite.NewToolAuditRepository(db.DB)),
 		executor.WithStepOutcomeRepository(sqlite.NewExecutionStepOutcomeRepository(db.DB)),
 		executor.WithSkillRepository(f.skills),
-		executor.WithSkillDistiller(f.llm),
+		executor.WithSkillDistiller(f.llm, llmspend.New(f.usage, nil, persistence.TaskLLMUsageSourceSkillDistiller, "skill_distiller",
+			llmspend.WithRecipients(func(string) string { return "local" }))),
 		executor.WithConversationalLifecycle(
 			sqlite.NewTaskMessageRepository(db.DB),
 			sqlite.NewTaskScratchpadRepository(db.DB),
@@ -376,4 +384,13 @@ func TestDistillE2E_UIFormGoalIsDistilled(t *testing.T) {
 	require.Equal(t, persistence.SkillMaturityDraft, rows[0].Maturity)
 	require.Equal(t, task.ID, rows[0].OriginTask)
 	require.Equal(t, int32(1), f.llm.calls.Load())
+
+	// GitHub #1795, found at review: the distiller's call left no ledger row.
+	source := persistence.TaskLLMUsageSourceSkillDistiller
+	spent, err := f.usage.List(context.Background(), persistence.TaskLLMUsageFilter{Source: &source})
+	require.NoError(t, err)
+	require.Len(t, spent, 1)
+	require.Equal(t, e2e372Project, spent[0].ProjectID)
+	require.Equal(t, task.ID, *spent[0].TaskID)
+	require.Equal(t, 0.25, spent[0].CostUSD)
 }

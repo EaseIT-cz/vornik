@@ -361,6 +361,16 @@ budget:
   call a model through Vornik's OpenAI-compatible address with a project's key. Their
   cost counts towards the cap, so it stops new tasks, but the calls go on. To stop
   such a program, revoke its key.
+- Also not stopped: what Vornik learns from a finished task, the second opinion on an
+  action in chat, a diagnosis, and a reminder written as text. Since 2027.1.1 their cost
+  is recorded and counts towards the cap. So does the call in which autonomy decides
+  what to do next, which a hard cap does stop. A project can reach its cap sooner than before.
+- A call whose answer Vornik could not use is paid too, so it is recorded and counts. A fix-it chat about
+  one project counts towards that project's cap since 2027.1.1. Some calls
+  belong to no project and count towards no cap: setting up a project, a fix-it chat about the
+  whole installation, the
+  check that a model answers, help with a connection of the whole installation, and
+  `vornikctl`'s rewrite of a shared record in an erasure. An administrator sees them on the spend page.
 - An agent that sees the cap coming in the middle of a step stops there. The step
   counts as failed, not as done.
 

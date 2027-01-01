@@ -24,10 +24,10 @@ import (
 // than exposing one that fails — the lead is told the capability is
 // unavailable, matching how channelThreads behaves.
 type ProblemReportBuilder interface {
-	// BuildProblemReport returns (issueURL, anonymisedBody, error). It must
-	// NOT submit anything: see the tool's own comment on why the human clicking
-	// the link is load-bearing rather than a convenience.
-	BuildProblemReport(ctx context.Context, symptom string) (issueURL, body string, err error)
+	// BuildReport prepares a report of a kind (report.KindBug or KindFeature).
+	// It must NOT submit anything: see the tool's own comment on why the human
+	// clicking the link is load-bearing rather than a convenience.
+	BuildReport(ctx context.Context, kind, text string) (report.Draft, error)
 
 	// Edition reports the build's edition (version.EditionCommunity /
 	// EditionEnterprise) so the bundle guidance can avoid naming an
@@ -59,6 +59,7 @@ func (a *Agent) SetProblemReportBuilder(b ProblemReportBuilder) {
 
 // reportProblemArgs is the tool's argument shape.
 type reportProblemArgs struct {
+	Kind    string `json:"kind"`
 	Summary string `json:"summary"`
 }
 
@@ -85,36 +86,53 @@ func (te *ToolExecutor) reportProblem(ctx context.Context, args string) ToolResu
 			return ToolResult{Content: fmt.Sprintf("report_problem: could not parse arguments: %v", err)}
 		}
 	}
+	channelName, _ := originatingChannelFromContext(ctx)
+	name := "bug report"
+	switch in.Kind {
+	case "", report.KindBug:
+		in.Kind = report.KindBug
+	case report.KindFeature:
+		name = "feature request"
+	case report.KindFix:
+		return ToolResult{Content: "Links for a person who wants to send a fix to Vornik; nothing was sent anywhere. Relay both exactly as written:\n" +
+			"1. How to contribute: " + conversation.Link(channelName, report.ContributingURL, "the contribution guide") + "\n" +
+			"2. When the change is on a branch of their own copy: " + conversation.Link(channelName, report.PullRequestURL, "open a pull request") + "\n"}
+	default:
+		return ToolResult{Content: "report_problem: kind is bug, feature or fix."}
+	}
 	summary := strings.TrimSpace(in.Summary)
 	if summary == "" {
-		return ToolResult{Content: "report_problem needs a `summary`: a short description of what went wrong."}
+		return ToolResult{Content: "report_problem needs a `summary`: a short description of what went wrong, or of what is missing."}
 	}
 
-	url, body, err := te.problemReports.BuildProblemReport(ctx, summary)
+	draft, err := te.problemReports.BuildReport(ctx, in.Kind, summary)
 	if err != nil {
 		// Anonymisation failing closed is the designed behaviour, not an
 		// outage: it means we could not guarantee the body was public-safe.
-		return ToolResult{Content: "I could not prepare a public-safe bug report just now, so I have " +
+		return ToolResult{Content: "I could not prepare a public-safe " + name + " just now, so I have " +
 			"not created one. Nothing was sent anywhere."}
 	}
 
-	// Render the link in the originating channel's own syntax. A prefilled GitHub issue
+	// Render the links in the originating channel's own syntax. A prefilled GitHub issue
 	// URL is over a thousand characters of percent-encoding; pasted raw it fills the
-	// screen and reads as noise (operator, 2026-07-30). The channel comes from the
-	// context withOriginatingChannel already stashes, so the tool needs no new argument.
-	channelName, _ := originatingChannelFromContext(ctx)
-	linked := conversation.Link(channelName, url, "open the report and submit it")
-
+	// screen and reads as noise (operator, 2026-07-30).
 	var sb strings.Builder
-	sb.WriteString(":memo: *Prepared an anonymised bug report — nothing has been submitted yet.*\n\n")
-	sb.WriteString(linked + "\n\n")
-	sb.WriteString("Relay that link to the user EXACTLY as written, including its formatting, so " +
+	sb.WriteString(":memo: *Prepared an anonymised " + name + " — nothing has been submitted yet.*\n\n")
+	sb.WriteString(conversation.Link(channelName, draft.IssueURL, "open the report and submit it") + "\n\n")
+	if draft.SearchURL != "" {
+		sb.WriteString("Somebody may have reported it already: " + conversation.Link(channelName, draft.SearchURL, "look for similar reports") + "\n\n")
+	}
+	sb.WriteString("Relay each link to the user EXACTLY as written, including its formatting, so " +
 		"they get a clickable link rather than a wall of URL.\n\n")
 	sb.WriteString("This is what it will say:\n\n")
-	sb.WriteString(body)
+	sb.WriteString(draft.Body)
 	sb.WriteString("\nHostnames, paths, IPs, emails and anything that looks like a credential are " +
 		"removed automatically, but the report goes to a PUBLIC repository — check your own " +
-		"wording for customer names or anything confidential before you submit.\n\n")
+		"wording for customer names or anything confidential before you submit. The form also asks for a few " +
+		"things only the user can fill in.\n\n")
+	if in.Kind == report.KindFeature {
+		return ToolResult{Content: sb.String()} // no logs belong to a wish
+	}
 	// The body carries the build identity and the reporter's words — and deliberately no
 	// collected diagnostics: running the doctor or tailing the journal from a chat-triggered
 	// path would let a chat message spawn processes on the host, which this product does not

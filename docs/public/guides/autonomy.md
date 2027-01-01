@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/autonomy/manager.go
-      sha256: 8ea5b18f8c12a132542f625a1b050ae3b83595e0e6bbfd7de3797797136e99d7
+      sha256: b0d98cde12e586868fc341c7e8332b62a15d73aa5227c3b5dcb060d9782b7566
     - path: internal/registry/project.go
       sha256: 8d3cf94d246bd86e3eca067ceafc606c56c5c589f5d1c21be03504fdaecb7fa6
 ---

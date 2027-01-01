@@ -172,7 +172,7 @@ func (s *Server) remindersForRequest(ctx context.Context, r *http.Request, base 
 	seen := make(map[string]bool)
 	for _, f := range reads {
 		rows, err := s.readReminders(ctx, f, need, keep)
-		if err != nil {
+		if err != nil && !postgresOnlyUnsupported(err) {
 			s.logger.Warn().Err(err).Str("project_id", f.ProjectID).Bool("own", f.OperatorID != "").Msg("ui: reminders could not be listed")
 			failed = true
 		}

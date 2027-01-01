@@ -152,11 +152,14 @@ func TestMissionCompact_InSteps(t *testing.T) {
 // on the cut conversation; the third parks, and the operator's words start
 // the count again.
 func TestMissionCompact_BadSummaries(t *testing.T) {
-	for name, bad := range map[string]any{
-		"no heading": say("all fine"),
-		"too long":   goodSummary(strings.Repeat("z", maxSummaryChars)),
-		"a tool":     create("plain"),
-		"an error":   errors.New("the model is away"),
+	for name, tc := range map[string]struct {
+		bad        any
+		validation bool // refused for length or heading: asked again once in the turn
+	}{
+		"no heading": {say("all fine"), true},
+		"too long":   {goodSummary(strings.Repeat("z", maxSummaryChars)), true},
+		"a tool":     {create("plain"), false},
+		"an error":   {errors.New("the model is away"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -165,7 +168,11 @@ func TestMissionCompact_BadSummaries(t *testing.T) {
 			w.talk(m, 40, 2_500, persistence.MissionMessageEvent)
 			for i := 1; i < maxSummaryFailures; i++ {
 				var turn []chat.Message
-				w.model.then(bad, capture(&turn, say("ok")))
+				if tc.validation {
+					w.model.then(tc.bad, tc.bad, capture(&turn, say("ok")))
+				} else {
+					w.model.then(tc.bad, capture(&turn, say("ok")))
+				}
 				w.scan()
 				got := w.get(m.ID)
 				require.Equal(t, i, got.SummaryFailures)
@@ -175,7 +182,11 @@ func TestMissionCompact_BadSummaries(t *testing.T) {
 				require.Contains(t, text(turn), "note 0040")
 				w.pass(7 * time.Hour)
 			}
-			w.model.then(bad)
+			if tc.validation {
+				w.model.then(tc.bad, tc.bad)
+			} else {
+				w.model.then(tc.bad)
+			}
 			w.scan()
 			require.Equal(t, persistence.MissionWaitingOperator, w.get(m.ID).Status)
 			w.scan()
@@ -186,6 +197,82 @@ func TestMissionCompact_BadSummaries(t *testing.T) {
 			require.Zero(t, w.get(m.ID).SummaryFailures)
 		})
 	}
+}
+
+// A refused summary is asked again once in the same turn, with its text,
+// reason, length and limit: too long, then right, goes on with no failure
+// counted (GitHub #1779).
+func TestMissionCompact_TooLongThenRight(t *testing.T) {
+	w := newWorld(t)
+	m := w.start(StartParams{})
+	w.window = 40_000
+	w.talk(m, 40, 2_500, persistence.MissionMessageEvent)
+	bad := goodSummary(strings.Repeat("z", maxSummaryChars))
+	var retry, turn []chat.Message
+	w.model.then(bad, capture(&retry, goodSummary("shortened")), capture(&turn, say("ok")))
+	w.scan()
+	require.Equal(t, 3, w.model.callCount())
+	got := w.get(m.ID)
+	require.Zero(t, got.SummaryFailures)
+	require.Contains(t, got.Summary, "shortened")
+	require.Equal(t, persistence.MissionActive, got.Status)
+	require.Contains(t, text(retry), strings.Repeat("z", 1000), "the refused text is given back")
+	require.Contains(t, text(retry), `source="refused_summary"`, "the refused text is wrapped as untrusted")
+	require.Contains(t, text(retry), fmt.Sprintf("%d characters, over %d", utf8.RuneCountInString(bad.Content), maxSummaryChars), "the reason, length and limit")
+	require.Contains(t, text(retry), `Under "What the operator said" keep every instruction that still holds, in the operator's words.`)
+	require.Contains(t, text(turn), "shortened")
+}
+
+// A heading missing is refused the same way, and the retry can fix it.
+func TestMissionCompact_MissingHeadingThenRight(t *testing.T) {
+	w := newWorld(t)
+	m := w.start(StartParams{})
+	w.window = 40_000
+	w.talk(m, 40, 2_500, persistence.MissionMessageEvent)
+	var retry []chat.Message
+	w.model.then(say("all fine"), capture(&retry, goodSummary("headed")), say("ok"))
+	w.scan()
+	require.Equal(t, 3, w.model.callCount())
+	got := w.get(m.ID)
+	require.Zero(t, got.SummaryFailures)
+	require.Contains(t, got.Summary, "headed")
+	require.Contains(t, text(retry), "all fine")
+	require.Contains(t, text(retry), `the summary has no heading "Done"`)
+	require.Contains(t, text(retry), fmt.Sprintf("%d characters", utf8.RuneCountInString("all fine")))
+}
+
+// Too long twice in one turn counts as one refusal, not two.
+func TestMissionCompact_TooLongTwiceCountsOnce(t *testing.T) {
+	w := newWorld(t)
+	m := w.start(StartParams{})
+	w.window = 40_000
+	w.talk(m, 40, 2_500, persistence.MissionMessageEvent)
+	bad := goodSummary(strings.Repeat("z", maxSummaryChars))
+	w.model.then(bad, bad, say("ok"))
+	w.scan()
+	require.Equal(t, 3, w.model.callCount())
+	got := w.get(m.ID)
+	require.Equal(t, 1, got.SummaryFailures)
+	require.Empty(t, got.Summary)
+	require.Equal(t, persistence.MissionActive, got.Status)
+}
+
+// Three turns each refused twice park the mission, as before the retry.
+func TestMissionCompact_ThreeRefusedTurnsPark(t *testing.T) {
+	w := newWorld(t)
+	m := w.start(StartParams{})
+	w.window = 40_000
+	w.talk(m, 40, 2_500, persistence.MissionMessageEvent)
+	bad := goodSummary(strings.Repeat("z", maxSummaryChars))
+	for i := 1; i < maxSummaryFailures; i++ {
+		w.model.then(bad, bad, say("ok"))
+		w.scan()
+		require.Equal(t, i, w.get(m.ID).SummaryFailures)
+		w.pass(7 * time.Hour)
+	}
+	w.model.then(bad, bad)
+	w.scan()
+	require.Equal(t, persistence.MissionWaitingOperator, w.get(m.ID).Status)
 }
 
 // The model says too long although the estimate fits: one compaction, one
@@ -263,7 +350,7 @@ func TestMissionCompact_OperatorsWords(t *testing.T) {
 	w.pass(7 * time.Hour)
 	w.talk(m, 980, 1_000, persistence.MissionMessageOperator)
 	turn = nil
-	w.model.then(say("no summary"), capture(&turn, say("ok")))
+	w.model.then(say("no summary"), say("no summary"), capture(&turn, say("ok")))
 	w.scan()
 	// The 4 tokens of the first message's frame are not in the turn's own count.
 	// The state names the day, so the size moves with it: 24,001 on 2026-12-26.

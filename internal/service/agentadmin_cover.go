@@ -38,6 +38,39 @@ import (
 // coverCooldown is how long a rejected cover request silences filing.
 const coverCooldown = 24 * time.Hour
 
+// maxPendingSetupRequests caps the widening_change and credential_slot
+// requests waiting in one namespace (design §18, GitHub #1616). Expired
+// requests do not count: ListPending returns only unexpired pending rows.
+// The check is not serialised across cluster nodes, so two nodes checking
+// at the same moment may go over by one or two.
+const maxPendingSetupRequests = 20
+
+// pendingSetupCapRefusal returns why a verb that would file a setup
+// request is refused because the namespace already waits on
+// maxPendingSetupRequests of them, or "" when the verb may file. It runs
+// in doVerb only, before anything is written, so a refusal leaves no
+// draft behind. The callers that share fileRequest but must never be
+// refused (reRender, the recipe follow-ups, fileCover, device connector
+// installs) do not call it. An unreadable pending set refuses too: filing
+// without knowing the count could flood the phone.
+func (s *agentAdminService) pendingSetupCapRefusal(ctx context.Context, ns string) string {
+	pending, err := s.requests.ListPending(ctx, time.Now().UTC())
+	if err != nil {
+		s.c.Logger.Warn().Err(err).Str("namespace", ns).Msg("agent admin: waiting setup requests could not be counted")
+		return "refused: the waiting setup requests could not be counted; ask again in a moment"
+	}
+	n := 0
+	for _, r := range pending {
+		if r.Namespace == ns && (r.Kind == persistence.ApprovalKindWideningChange || r.Kind == persistence.ApprovalKindCredentialSlot) {
+			n++
+		}
+	}
+	if n < maxPendingSetupRequests {
+		return ""
+	}
+	return fmt.Sprintf("refused: %d setup requests are already waiting in this namespace; the person must answer them first, so no new setup request is filed until some are decided", n)
+}
+
 // coverVerb names the cover request's change in its rendered document.
 const coverVerb = "cover_namespace_total"
 

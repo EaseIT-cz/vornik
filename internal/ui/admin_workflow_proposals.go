@@ -219,9 +219,7 @@ func (s *Server) AdminWorkflowProposalApply(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		s.logger.Warn().Err(err).Str("proposal_id", id).Msg("apply failed")
 		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = capRedirectNotice(msg)
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
 			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "apply failed: "+msg), http.StatusSeeOther)
 			return
@@ -267,9 +265,7 @@ func (s *Server) AdminWorkflowProposalRollback(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		s.logger.Warn().Err(err).Str("proposal_id", id).Msg("rollback failed")
 		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = capRedirectNotice(msg)
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
 			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "rollback failed: "+msg), http.StatusSeeOther)
 			return
@@ -328,9 +324,7 @@ func (s *Server) AdminWorkflowProposalModify(w http.ResponseWriter, r *http.Requ
 	if err := s.workflowProposalsRepo.UpdateProposalYAML(ctx, id, newYAML, editedBy); err != nil {
 		s.logger.Warn().Err(err).Str("proposal_id", id).Msg("modify failed")
 		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = capRedirectNotice(msg)
 		http.Redirect(w, r,
 			"/ui/admin/workflow-proposals/"+id+"?decide_error="+strings.ReplaceAll(msg, " ", "+"),
 			http.StatusSeeOther)
@@ -395,9 +389,7 @@ func (s *Server) AdminWorkflowProposalDecide(w http.ResponseWriter, r *http.Requ
 		// but the message is operator-facing free text — keep it
 		// simple.
 		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = capRedirectNotice(msg)
 		if cpHubReturnRequested(r) { // Part B round-trip (§5.2 #2)
 			http.Redirect(w, r, s.cpHubProposalsURLSigned("", "decide failed: "+msg), http.StatusSeeOther)
 			return

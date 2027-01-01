@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/api/companion_artifacts.go
-      sha256: f254afd5330be564288faaf184456885f6aabb389942e2b53473ba41279797c0
+      sha256: 7d718e841d6e255ad1a22d0c06d83b3995e8b49a7a23795975eb22b94d8ffe9c
     - path: internal/api/companion_mcp.go
       sha256: f61b7ca90330c7cf45e6d386d209b397e8b474afb6e4fe61a0e5f6f4c2bf3448
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json

@@ -148,6 +148,7 @@ var friendlyToolPhrases = map[string]string{
 	"list_tasks":              "checking your tasks…",
 	"get_task_status":         "checking the job status…",
 	"wait_for_task":           "waiting for the job…",
+	"adjust_task":             "passing your change to the job…",
 	"cancel_task":             "cancelling the job…",
 	"retry_task":              "retrying the job…",
 	"list_artifacts":          "looking through the results…",
@@ -163,5 +164,5 @@ var friendlyToolPhrases = map[string]string{
 	"list_apis":               "checking what services are available…",
 	"web_submit":              "submitting the form…",
 	"update_operator_profile": "updating your profile…",
-	"report_problem":          "filing the bug report…",
+	"report_problem":          "preparing the bug report or request…",
 }

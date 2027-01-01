@@ -48,7 +48,7 @@ func TestRefine_HappyPath(t *testing.T) {
 		`{"risk":"high","confidence":0.85,"recommendation":"review","reasoning":"writes to a system path"}`,
 	)}}
 	h := Verdict{Risk: RiskMedium, Recommendation: RecommendReview, Reasoning: "tool name matched"}
-	got, err := r.Refine(context.Background(), "run_shell", `{"cmd":"rm -rf /etc"}`, h)
+	got, err := r.Refine(context.Background(), "p", "run_shell", `{"cmd":"rm -rf /etc"}`, h)
 	if err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestRefine_StripsMarkdownFence(t *testing.T) {
 	r := &LLMRefiner{Provider: &stubProvider{resp: respWith(
 		"```json\n{\"risk\":\"low\",\"confidence\":0.9,\"recommendation\":\"approve\",\"reasoning\":\"ok\"}\n```",
 	)}}
-	got, err := r.Refine(context.Background(), "current_time", `{}`, Verdict{Risk: RiskLow})
+	got, err := r.Refine(context.Background(), "p", "current_time", `{}`, Verdict{Risk: RiskLow})
 	if err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRefine_RejectsInvalidRisk(t *testing.T) {
 	r := &LLMRefiner{Provider: &stubProvider{resp: respWith(
 		`{"risk":"super-dangerous","confidence":0.5,"recommendation":"review","reasoning":"x"}`,
 	)}}
-	_, err := r.Refine(context.Background(), "t", `{}`, Verdict{})
+	_, err := r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err == nil || !strings.Contains(err.Error(), "invalid risk") {
 		t.Errorf("err = %v, want invalid risk", err)
 	}
@@ -108,7 +108,7 @@ func TestRefine_RejectsInvalidRecommendation(t *testing.T) {
 	r := &LLMRefiner{Provider: &stubProvider{resp: respWith(
 		`{"risk":"low","confidence":0.5,"recommendation":"yolo","reasoning":"x"}`,
 	)}}
-	_, err := r.Refine(context.Background(), "t", `{}`, Verdict{})
+	_, err := r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err == nil || !strings.Contains(err.Error(), "invalid recommendation") {
 		t.Errorf("err = %v, want invalid recommendation", err)
 	}
@@ -118,7 +118,7 @@ func TestRefine_RejectsInvalidRecommendation(t *testing.T) {
 // errors must surface up, not silently turn into a zero verdict.
 func TestRefine_ProviderErrorPropagates(t *testing.T) {
 	r := &LLMRefiner{Provider: &stubProvider{err: errors.New("upstream 503")}}
-	_, err := r.Refine(context.Background(), "t", `{}`, Verdict{})
+	_, err := r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Errorf("err = %v, want propagated upstream error", err)
 	}
@@ -131,7 +131,7 @@ func TestRefine_ConfidenceClamped(t *testing.T) {
 	r := &LLMRefiner{Provider: &stubProvider{resp: respWith(
 		`{"risk":"low","confidence":1.5,"recommendation":"approve","reasoning":"x"}`,
 	)}}
-	got, err := r.Refine(context.Background(), "t", `{}`, Verdict{})
+	got, err := r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
@@ -145,12 +145,12 @@ func TestRefine_ConfidenceClamped(t *testing.T) {
 // without checking the refiner's wiring state.
 func TestRefine_NilProviderReturnsError(t *testing.T) {
 	var r *LLMRefiner
-	_, err := r.Refine(context.Background(), "t", `{}`, Verdict{})
+	_, err := r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err == nil {
 		t.Error("nil receiver: expected error, got nil")
 	}
 	r = &LLMRefiner{Provider: nil}
-	_, err = r.Refine(context.Background(), "t", `{}`, Verdict{})
+	_, err = r.Refine(context.Background(), "p", "t", `{}`, Verdict{})
 	if err == nil {
 		t.Error("nil provider: expected error, got nil")
 	}
@@ -229,7 +229,7 @@ func TestRefine_NilCache_NoOp(t *testing.T) {
 		resp: respWith(`{"risk":"low","confidence":0.9,"recommendation":"approve","reasoning":"ok"}`),
 	}}
 	r := &LLMRefiner{Provider: provider}
-	if _, err := r.Refine(context.Background(), "current_time", `{}`, Verdict{Risk: RiskLow}); err != nil {
+	if _, err := r.Refine(context.Background(), "p", "current_time", `{}`, Verdict{Risk: RiskLow}); err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
 	if provider.completeN != 1 {
@@ -246,7 +246,7 @@ func TestRefine_CacheMiss_PopulatesCache(t *testing.T) {
 	}}
 	cache := newFakeResponseCache()
 	r := &LLMRefiner{Provider: provider, Cache: cache}
-	if _, err := r.Refine(context.Background(), "run_shell", `{"cmd":"x"}`, Verdict{Risk: RiskMedium}); err != nil {
+	if _, err := r.Refine(context.Background(), "p", "run_shell", `{"cmd":"x"}`, Verdict{Risk: RiskMedium}); err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
 	if provider.completeN != 1 {
@@ -275,13 +275,13 @@ func TestRefine_CacheHit_SkipsLLM(t *testing.T) {
 
 	// Warm the cache.
 	tool, args, heuristic := "run_shell", `{"cmd":"x"}`, Verdict{Risk: RiskMedium}
-	if _, err := r.Refine(context.Background(), tool, args, heuristic); err != nil {
+	if _, err := r.Refine(context.Background(), "p", tool, args, heuristic); err != nil {
 		t.Fatalf("Refine 1: %v", err)
 	}
 	llmCallsAfterWarmup := provider.completeN
 
 	// Same inputs → expect a hit. LLM call count must NOT increase.
-	got, err := r.Refine(context.Background(), tool, args, heuristic)
+	got, err := r.Refine(context.Background(), "p", tool, args, heuristic)
 	if err != nil {
 		t.Fatalf("Refine 2: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestRefine_PutErrorSwallowed(t *testing.T) {
 	cache := newFakeResponseCache()
 	cache.putErr = errors.New("cache disk full")
 	r := &LLMRefiner{Provider: provider, Cache: cache}
-	if _, err := r.Refine(context.Background(), "current_time", `{}`, Verdict{Risk: RiskLow}); err != nil {
+	if _, err := r.Refine(context.Background(), "p", "current_time", `{}`, Verdict{Risk: RiskLow}); err != nil {
 		t.Errorf("cache Put error must not abort Refine: %v", err)
 	}
 }
@@ -321,7 +321,7 @@ func TestRefine_MalformedResponseNotCached(t *testing.T) {
 	}}
 	cache := newFakeResponseCache()
 	r := &LLMRefiner{Provider: provider, Cache: cache}
-	if _, err := r.Refine(context.Background(), "x", `{}`, Verdict{Risk: RiskLow}); err == nil {
+	if _, err := r.Refine(context.Background(), "p", "x", `{}`, Verdict{Risk: RiskLow}); err == nil {
 		t.Fatal("expected parse error on malformed response")
 	}
 	if cache.putN != 0 {
@@ -355,7 +355,7 @@ func TestRefine_CacheMiss_StoresProviderTokens(t *testing.T) {
 	provider := &recordingProvider{stubProvider: stubProvider{resp: resp}}
 	cache := &tokenRecordingCache{fakeResponseCache: *newFakeResponseCache()}
 	r := &LLMRefiner{Provider: provider, Cache: cache}
-	if _, err := r.Refine(context.Background(), "run_shell", `{"cmd":"x"}`, Verdict{Risk: RiskMedium}); err != nil {
+	if _, err := r.Refine(context.Background(), "p", "run_shell", `{"cmd":"x"}`, Verdict{Risk: RiskMedium}); err != nil {
 		t.Fatalf("Refine: %v", err)
 	}
 	if cache.putPrompt != 812 || cache.putCompletion != 64 {

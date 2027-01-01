@@ -1137,6 +1137,9 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request) {
 		persistence.TaskStatusFailed:    true,
 		persistence.TaskStatusCancelled: true,
 		persistence.TaskStatusCompleted: true,
+		// PENDING matches taskcancel.Retry and RequeueTerminalTask, and
+		// the console's retryOne (GitHub #1813).
+		persistence.TaskStatusPending: true,
 	}
 
 	if !terminalStatuses[task.Status] {

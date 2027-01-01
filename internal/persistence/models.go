@@ -1506,9 +1506,10 @@ type APIKey struct {
 	// AllowedWorkflows narrows the workflow IDs this key can
 	// invoke via the companion MCP server's delegate() tool.
 	// Nil means "every workflow the project permits" — the same
-	// posture as a non-companion key. An empty slice ([] after
-	// JSON decode) means "explicitly none" and is a footgun we
-	// reject at grant time. See LLD 21.
+	// posture as a non-companion key. Clearing a list stores nil.
+	// An empty slice is refused at grant; one stored before #1780
+	// still starts every workflow and reads no files. A stored list
+	// that is not readable is [UnreadableKeyList]. See LLD 21.
 	AllowedWorkflows []string `json:"allowed_workflows,omitempty"`
 
 	// BudgetCapUSD is the lifetime USD ceiling for delegated work
@@ -1639,6 +1640,11 @@ func (k *APIKey) CoversProject(project string) bool {
 	return ok && ns == k.AgentNamespace
 }
 
+// UnreadableKeyList is the one entry of a key's workflow or tool list whose
+// stored form is not a list. It names nothing that exists, so the key may use
+// nothing until an operator sets the list again (GitHub #1780).
+const UnreadableKeyList = "(unreadable list)"
+
 // RotatedCopy returns the replacement key for a rotation: a brand-new
 // identity (caller supplies id / keyHash / keyPrefix / createdBy and the
 // timestamp) that inherits EVERY scope, limit, and capability attribute
@@ -1664,7 +1670,6 @@ func (k *APIKey) RotatedCopy(id, keyHash, keyPrefix, createdBy string, now time.
 		CreatedAt:              now,
 		ExpiresAt:              k.ExpiresAt,
 		CreatedBy:              createdBy,
-		AllowedWorkflows:       append([]string(nil), k.AllowedWorkflows...),
 		ClientKind:             k.ClientKind,
 		SessionLabel:           k.SessionLabel,
 		DefaultRepoScope:       k.DefaultRepoScope,
@@ -1693,9 +1698,12 @@ func (k *APIKey) RotatedCopy(id, keyHash, keyPrefix, createdBy string, now time.
 		v := *k.BudgetCapUSD
 		fresh.BudgetCapUSD = &v
 	}
-	// #1112: the tool list survives rotation, nil-ness included: an empty
-	// non-nil list (a malformed stored list decodes to one) offers nothing,
-	// and nil would offer every tool.
+	// Both lists survive rotation, nil-ness included: an empty tool list
+	// offers nothing and nil every tool (#1112); an empty workflow list reads
+	// no files and nil reads them (#1780).
+	if k.AllowedWorkflows != nil {
+		fresh.AllowedWorkflows = append([]string{}, k.AllowedWorkflows...)
+	}
 	if k.AllowedTools != nil {
 		fresh.AllowedTools = append([]string{}, k.AllowedTools...)
 	}
@@ -2318,6 +2326,33 @@ const (
 	// the reranker (1,637 calls/day) and instinct.distiller. Attributing
 	// the gate's own spend here keeps it out of the KG worker's rollup.
 	TaskLLMUsageSourceChatRememberNED = "chat_remember_ned"
+
+	// Five callers that recorded nothing until GitHub #1795 (ledger-completeness
+	// design, amendment 2026-12-31). Only the distiller's row names a task.
+
+	// TaskLLMUsageSourceAutonomy is the decision call of an autonomy tick.
+	TaskLLMUsageSourceAutonomy = "autonomy"
+	// TaskLLMUsageSourceSkillDistiller is the call that looks for a reusable
+	// skill in a completed task.
+	TaskLLMUsageSourceSkillDistiller = "skill_distiller"
+	// TaskLLMUsageSourceIntentJudge is the second opinion on a chat tool call.
+	TaskLLMUsageSourceIntentJudge = "intent_judge"
+	// TaskLLMUsageSourceDiagnose is the control plane's diagnosis of a project.
+	TaskLLMUsageSourceDiagnose = "diagnose"
+	// TaskLLMUsageSourceReminderParser is a reminder that was written as text;
+	// project_id is empty when the request names no project.
+	TaskLLMUsageSourceReminderParser = "reminder_parser"
+
+	// Two that belong to no project (GitHub #1801, the same design): the row's
+	// project_id is empty, so it counts towards no project's limit.
+
+	// TaskLLMUsageSourceModelCheck is a short call that asks whether a model
+	// answers: before it is saved, or for the feature doctor. Its answers are a
+	// word long, so what judges a model by its answers leaves this source out.
+	TaskLLMUsageSourceModelCheck = "model_check"
+	// TaskLLMUsageSourceErasureRewrite is vornikctl's rewrite of a shared record
+	// in an erasure. The row says nothing of the record, the person or the request.
+	TaskLLMUsageSourceErasureRewrite = "erasure_rewrite"
 )
 
 // TaskLLMUsageFilter defines filtering options for LLM usage queries.

@@ -116,10 +116,15 @@ func (e *Executor) maybeDistillSkill(ctx context.Context, task *persistence.Task
 		return
 	}
 	user := "TASK GOAL:\n" + truncateForDistill(goal, 4000) + "\n\nTASK RESULT:\n" + truncateForDistill(result, 6000)
-	resp, err := e.distillerLLM.Complete(ctx, []chat.Message{
+	resp, err := e.distillerLLM.Complete(chat.WithCallSite(ctx, "skill.distiller"), []chat.Message{
 		{Role: "system", Content: skillDistillSystemPrompt},
 		{Role: "user", Content: user},
 	})
+	// Before judging the answer: most say "nothing to keep" and are paid all
+	// the same (GitHub #1795).
+	usage := chat.LedgerInput(resp, e.distillerLLM.Model())
+	usage.ProjectID, usage.TaskID = task.ProjectID, &task.ID
+	e.distillerSpend.Record(context.WithoutCancel(ctx), usage)
 	if err != nil || resp == nil || len(resp.Choices) == 0 {
 		// Logged and counted like every other skip here, so "the model is
 		// down" no longer looks like "nothing worth distilling"

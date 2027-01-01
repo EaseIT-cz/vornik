@@ -14,6 +14,8 @@ import (
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/erasure"
+	"vornik.io/vornik/internal/llmspend"
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/postgres"
 	"vornik.io/vornik/internal/textutil"
 )
@@ -89,7 +91,14 @@ func newRedactDeps(cfg *config.Config, d *erasureDeps) (deps *datasubject.Redact
 	if provider == nil {
 		return deps, false, nil
 	}
-	rw, err := erasure.NewRewriter(provider, model)
+	rw, err := erasure.NewRewriter(provider, model, llmspend.New(
+		postgres.NewTaskLLMUsageRepository(d.DB),
+		loadCLIPricing(d.ConfigPath),
+		persistence.TaskLLMUsageSourceErasureRewrite, "erasure_rewriter",
+		llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(provider, m) }),
+		// A cost that could not be written is said; it stops no erasure.
+		llmspend.WithLogger(zerolog.New(os.Stderr)),
+	))
 	if err != nil {
 		return nil, false, err
 	}

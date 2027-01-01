@@ -144,6 +144,11 @@ func (r scanHistoryRun) scanTargets() []scanTarget {
 			return scanIntentVerdictsHistory(ctx, r.env, r.detector, r.project, r.since, r.apply, r.sel, r.sampleN)
 		}},
 	}
+	for _, store := range skillScans {
+		targets = append(targets, scanTarget{store.table, func(ctx context.Context) (scanHistoryResult, error) {
+			return scanSkillsHistory(ctx, r.env, store, r.detector, r.project, r.since, r.sel)
+		}})
+	}
 	for _, store := range contentStores {
 		targets = append(targets, scanTarget{store.table, func(ctx context.Context) (scanHistoryResult, error) {
 			return scanContentStore(ctx, r.env, store, r.detector, r.since, r.apply, r.sel, r.sampleN)
@@ -277,6 +282,14 @@ func (r scanHistoryRun) report(o scanHistoryOutcome) error {
 			t.table, t.result.RowsScanned, t.result.RowsMatched, t.result.RowsRedacted, mark)
 		printColumns(r.out, t.result)
 		if t.result.RowsMatched == 0 {
+			continue
+		}
+		if t.result.ReportOnly {
+			_, _ = fmt.Fprintf(r.out, "  REPORT ONLY, --apply does not change these (see --help):\n")
+			printCounts(r.out, t.result.CountsByType, "")
+			for _, line := range t.result.Found {
+				_, _ = fmt.Fprintf(r.out, "    %s\n", line)
+			}
 			continue
 		}
 		_, _ = fmt.Fprintf(r.out, "  selected (--rules %s):\n", r.sel.spec)

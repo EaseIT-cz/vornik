@@ -60,11 +60,11 @@ window.vornikSetup = (function () {
   async function checkHealth() {
     var step = document.getElementById('hello-step'), open = document.getElementById('hello-open');
     var list = document.getElementById('hello-checks'), note = document.getElementById('hello-note'), again = document.getElementById('hello-again');
-    note.textContent = 'Checking that everything works…';
+    note.textContent = 'Checking that everything works… A model on your own computer may take a few minutes to load.';
     list.replaceChildren(); again.classList.add('hidden');
     var h = null;
     try {
-      var r = await fetch('/api/v1/setup/health', { cache: 'no-store', signal: AbortSignal.timeout(60000) });
+      var r = await fetch('/api/v1/setup/health', { cache: 'no-store', signal: AbortSignal.timeout(210000) }); // the daemon gives the model 3 minutes (#1796)
       if (r.ok) h = await r.json();
     } catch (e) { h = null; }
     var ok = !!(h && h.ready);

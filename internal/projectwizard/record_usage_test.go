@@ -78,3 +78,37 @@ func TestRecordUsageGuards(t *testing.T) {
 func (c *captureRecorder) Upsert(ctx context.Context, u *persistence.TaskLLMUsage) error {
 	return c.Record(ctx, u)
 }
+
+// GitHub #1801, found at review: the corrective re-prompt was not recorded when
+// its reply had no choices. Both calls are paid, whatever comes of them.
+func TestConverse1801_ARetryWithoutAnAnswerIsRecorded(t *testing.T) {
+	rec := &captureRecorder{}
+	w, _, _ := newWizardForTest()
+	first := &fakeChatProvider{replies: []chatReply{tier3Reply(t, "A custom build.", false, validComposedBundle())}}
+	w.Chat = &emptyRetry1801{fakeChatProvider: first}
+	w.Spend = llmspend.New(rec, nil, "project_wizard", RoleProjectWizard)
+	wireComposer(w)
+
+	if _, err := w.Converse(context.Background(), "", "op_1", "I want a daily AI news digest emailed to me"); err != nil {
+		t.Fatalf("Converse: %v", err)
+	}
+	if len(rec.rows) != 2 || rec.rows[0].PromptTokens != 200 || rec.rows[1].PromptTokens != 70 {
+		t.Fatalf("want a row for the first call and one for the retry, got %+v", rec.rows)
+	}
+	for _, r := range rec.rows {
+		if r.Role != RoleAutomationComposer {
+			t.Errorf("role = %q", r.Role)
+		}
+	}
+}
+
+// emptyRetry1801 charges 70 tokens for a second reply without choices.
+type emptyRetry1801 struct{ *fakeChatProvider }
+
+func (e *emptyRetry1801) Complete(ctx context.Context, m []chat.Message) (*chat.ChatResponse, error) {
+	resp, err := e.fakeChatProvider.Complete(ctx, m)
+	if len(resp.Choices) == 0 {
+		resp.Usage.PromptTokens = 70
+	}
+	return resp, err
+}

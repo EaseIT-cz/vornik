@@ -25,6 +25,7 @@ import (
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/erasure"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence/postgres"
 )
@@ -515,8 +516,10 @@ type erasureDeps struct {
 	Audit persistence.AdminAuditRepository
 	// Cfg is the loaded daemon config, kept so the redaction path can build its
 	// rewrite client from the same chat settings the daemon uses.
-	Cfg  *config.Config
-	Root string
+	Cfg *config.Config
+	// ConfigPath finds the price table beside the config.
+	ConfigPath string
+	Root       string
 	// Files holds the artifacts' files, on the disk or on S3 (GitHub #1423).
 	Files *artifacts.Store
 }
@@ -530,7 +533,13 @@ func openErasureDeps(ctx context.Context) (*erasureDeps, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}
-	closeFn := func() { _ = backend.Close() }
+	closeFn := func() {
+		// A cost row that waits for the database gets its last try (GitHub #1801).
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		llmspend.Drain(drainCtx)
+		_ = backend.Close()
+	}
 	db, err := requirePostgresSubjectVerb(backend, "subject erase",
 		"Art 17 erasure (the artifact cascade, chunk redaction with re-embed, the derived-graph "+
 			"repositories and the schema's ON DELETE cascades)")
@@ -558,6 +567,8 @@ func openErasureDeps(ctx context.Context) (*erasureDeps, func(), error) {
 		Audit: postgres.NewAdminAuditRepository(db),
 		Root:  root,
 		Cfg:   cfg,
+
+		ConfigPath: configPath,
 	}, closeFn, nil
 }
 

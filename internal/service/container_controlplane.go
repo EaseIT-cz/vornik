@@ -263,6 +263,7 @@ func (c *Container) newDiagnoser() *controlplane.Diagnoser {
 	}
 	return &controlplane.Diagnoser{
 		LLM:       c.ChatClient,
+		Spend:     c.llmSpend(persistence.TaskLLMUsageSourceDiagnose, "diagnose"),
 		Observe:   diagnoseObserver{c: c},
 		Proposals: c.repos.Proposals,
 		HasSecret: hasSecret,

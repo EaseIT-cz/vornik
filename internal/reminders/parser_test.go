@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/llmspend"
 )
 
 // stubProvider returns a fixed string from Complete + records
@@ -411,7 +412,7 @@ func min(a, b int) int {
 // back; the Parse caller then surfaces ErrLLMUnavailable via
 // the nil-receiver path.
 func TestNewLLMParser_NilProviderReturnsNil(t *testing.T) {
-	if got := NewLLMParser(nil); got != nil {
+	if got := NewLLMParser(nil, llmspend.Disabled()); got != nil {
 		t.Errorf("NewLLMParser(nil) = %v, want nil", got)
 	}
 }
@@ -419,7 +420,7 @@ func TestNewLLMParser_NilProviderReturnsNil(t *testing.T) {
 // TestNewLLMParser_NonNilProviderReturnsParser confirms the
 // happy-path constructor.
 func TestNewLLMParser_NonNilProviderReturnsParser(t *testing.T) {
-	p := NewLLMParser(&stubProvider{response: ""})
+	p := NewLLMParser(&stubProvider{response: ""}, llmspend.Disabled())
 	if p == nil {
 		t.Fatalf("NewLLMParser(non-nil) returned nil")
 	}

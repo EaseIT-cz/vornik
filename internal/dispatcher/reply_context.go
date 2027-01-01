@@ -44,6 +44,8 @@ func ReplyContext(msg conversation.ChannelMessage) string {
 		b.WriteString("\n\n[" + what + " is about task " + a.TaskID + " of project " + a.ProjectID + ".")
 		if a.Waiting {
 			b.WriteString(" The task waits for an answer to its question. This message was NOT recorded as that answer: to answer, the person uses the buttons of the question or the task's page in the web UI.")
+		} else {
+			b.WriteString(" When they ask to change that task, call adjust_task with this id.")
 		}
 		b.WriteString("]")
 	}

@@ -3,7 +3,7 @@ sources:
     - path: internal/observability/metrics.go
       sha256: 234ef6f7682e18b68f3c23409f7bc920b2b90fe2615860b22f1a5cb032599b9d
     - path: internal/ui/spend.go
-      sha256: 5bfff574796cb05c2409258b0a796a53327d016df80ab2590226fb8cc04be85e
+      sha256: 8e63d2466eee8aeeb8ebba5be1ec10a3686082bf00d476f6d8399874c16ff897
     - path: internal/reminders/metrics.go
       sha256: e29e3e85a10619b5038ebdf04c41e69c1362fa0fbb7010ae58a6264e2bccbd58
 ---
@@ -127,7 +127,8 @@ works the same way.
 Rows land in **Unattributed** when the spend has no reliable key behind it:
 dispatcher chat, memory background workers, the project wizard, UI authoring
 assist, and the fix-it doctor. Also, since 2026-12-24, the write judge of taint
-review mode `judge` (source **Write judge**). Those are shown as one bucket
+review mode `judge` (source **Write judge**), and since 2026-12-31 the checks
+that a model answers and the rewrites `vornikctl` makes for an erasure. Those are shown as one bucket
 rather than guessed at. Attribution starts at the migration that added it — spend recorded before
 then stays unattributed, with no backfill.
 

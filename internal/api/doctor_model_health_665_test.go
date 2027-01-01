@@ -87,7 +87,7 @@ func newModelHealth665DB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`CREATE TABLE task_llm_usage (
-		model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, recorded_at TIMESTAMP)`); err != nil {
+		model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, recorded_at TIMESTAMP, source TEXT NOT NULL DEFAULT 'workflow_step')`); err != nil {
 		t.Fatal(err)
 	}
 	return db

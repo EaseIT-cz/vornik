@@ -62,14 +62,44 @@ func TestNormalizePath(t *testing.T) {
 			out:  "/api/v1/executions/{id}",
 		},
 		{
-			name: "long unknown path truncated",
+			name: "long unknown path is other",
 			in:   "/" + strings.Repeat("a", 100),
-			out:  "/" + strings.Repeat("a", 79),
+			out:  "other",
 		},
 		{
-			name: "unknown short path unchanged",
+			name: "unknown short path is other",
 			in:   "/healthz",
-			out:  "/healthz",
+			out:  "other",
+		},
+		{
+			name: "unknown path with id-like segments is other",
+			in:   "/nope/secret-123/secret-456",
+			out:  "other",
+		},
+		{
+			name: "unhandled api path is other",
+			in:   "/api/v1/workflows",
+			out:  "other",
+		},
+		{
+			name: "execution unknown tail segment is id",
+			in:   "/api/v1/executions/exec-abc123/SECRET",
+			out:  "/api/v1/executions/{id}/{id}",
+		},
+		{
+			name: "execution known tail word stays",
+			in:   "/api/v1/executions/exec-abc123/live",
+			out:  "/api/v1/executions/{id}/live",
+		},
+		{
+			name: "project unknown tail segment is id",
+			in:   "/api/v1/projects/my-project/SECRET",
+			out:  "/api/v1/projects/{id}/{id}",
+		},
+		{
+			name: "project task unknown action is id",
+			in:   "/api/v1/projects/my-project/tasks/task-abc123/SECRET",
+			out:  "/api/v1/projects/{id}/tasks/{id}/{id}",
 		},
 	}
 
@@ -141,6 +171,43 @@ func TestAPIMetricsMiddleware(t *testing.T) {
 	})
 	require.NotNil(t, defaultStatusMetric.Counter)
 	assert.Equal(t, float64(1), defaultStatusMetric.Counter.GetValue())
+}
+
+// GitHub #1810. Without Routes set, the fallback still emitted raw ids and
+// unknown paths. Found at: review. Two ids on known routes and one unknown
+// path give three series per family, with no raw id in any label.
+func TestAPIMetricsMiddleware_PathLabelBoundedWithoutRoutes(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewAPIMetrics(reg) // Routes deliberately unset.
+	mw := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, path := range []string{
+		"/api/v1/projects/proj-secret-1/tasks/task-secret-1/cancel",
+		"/api/v1/projects/proj-secret-2/tasks/task-secret-2/cancel",
+		"/api/v1/executions/exec-secret-1/pause",
+		"/api/v1/executions/exec-secret-2/pause",
+		"/no-such-path/secret-999",
+	} {
+		mw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	requests := findMetricFamily(t, mfs, "vornik_api_requests_total")
+	require.Len(t, requests.Metric, 3)
+	duration := findMetricFamily(t, mfs, "vornik_api_request_duration_seconds")
+	require.Len(t, duration.Metric, 3)
+	for _, mf := range []*dto.MetricFamily{requests, duration} {
+		for _, metric := range mf.Metric {
+			for _, l := range metric.GetLabel() {
+				require.NotContains(t, l.GetValue(), "secret", "raw id in %s label %q", mf.GetName(), l.GetName())
+			}
+		}
+	}
+	findMetricByLabels(t, requests, map[string]string{"method": "GET", "path": "/api/v1/projects/{id}/tasks/{id}/cancel", "status": "200"})
+	findMetricByLabels(t, requests, map[string]string{"method": "GET", "path": "/api/v1/executions/{id}/pause", "status": "200"})
+	findMetricByLabels(t, requests, map[string]string{"method": "GET", "path": "other", "status": "200"})
 }
 
 func findMetricFamily(t *testing.T, mfs []*dto.MetricFamily, name string) *dto.MetricFamily {

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/textutil"
 )
 
 // A page that shows the sentence of a query parameter shows what any link
@@ -20,14 +22,24 @@ import (
 // redirectNotice answers an action with a redirect to page, a path below
 // /ui, which shows notice there.
 func (s *Server) redirectNotice(w http.ResponseWriter, r *http.Request, page, notice string) {
-	http.Redirect(w, r, s.signedNoticeURL(page, "notice", notice), http.StatusSeeOther)
+	http.Redirect(w, r, s.signedNoticeURL(page, "notice", capRedirectNotice(notice)), http.StatusSeeOther)
 }
 
 // redirectNoticeKind is redirectNotice for a page with more than one
 // banner (ok/err, action_error): the kind travels in the URL so a notice
 // signed for one banner cannot be replayed on another.
 func (s *Server) redirectNoticeKind(w http.ResponseWriter, r *http.Request, page, kind, notice string) {
-	http.Redirect(w, r, s.signedNoticeURL(page, kind, notice), http.StatusSeeOther)
+	http.Redirect(w, r, s.signedNoticeURL(page, kind, capRedirectNotice(notice)), http.StatusSeeOther)
+}
+
+// capRedirectNotice caps free-text error/notice text at 200 bytes
+// through textutil.TruncateBytes, which backs off to a rune boundary
+// so a multi-byte character is never split. Every redirect that carries
+// an error text caps through this one helper (GitHub #1807); a raw
+// [:200] slice could split a rune and the hub branch previously had no
+// cap at all. Shorter texts pass through unchanged, "" stays "".
+func capRedirectNotice(s string) string {
+	return textutil.TruncateBytes(s, 200)
 }
 
 // signedNoticeURL returns page carrying notice signed for kind, or page

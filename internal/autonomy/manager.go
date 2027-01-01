@@ -27,6 +27,7 @@ import (
 	"vornik.io/vornik/internal/ctxerr"
 	forgeapi "vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/leaderelection"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/pricing"
 	"vornik.io/vornik/internal/ratelimit"
@@ -137,6 +138,7 @@ type Manager struct {
 	execRepo       persistence.ExecutionRepository
 	auditRepo      persistence.ToolAuditRepository
 	llmUsageRepo   persistence.TaskLLMUsageRepository
+	spend          llmspend.Recorder
 	reservRepo     persistence.BudgetReservationRepository
 	steering       steeringNotifier
 	evalRepo       persistence.AutonomyEvaluationRepository
@@ -222,6 +224,12 @@ func WithToolAuditRepository(repo persistence.ToolAuditRepository) Option {
 // configured budget and skips evaluation if the hard cap is exceeded.
 func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) Option {
 	return func(m *Manager) { m.llmUsageRepo = repo }
+}
+
+// WithSpend wires the recorder that BILLS a tick's decision call;
+// WithLLMUsageRepository only reads the ledger for the budget gate.
+func WithSpend(r llmspend.Recorder) Option {
+	return func(m *Manager) { m.spend = r }
 }
 
 // WithBudgetReservationRepository wires the reservation ledger so an
@@ -1063,7 +1071,12 @@ IMPORTANT RULES:
 	if m.client == nil {
 		return fmt.Errorf("chat client not configured for autonomy")
 	}
-	resp, err := m.client.CompleteWithTools(ctx, messages, tools)
+	resp, err := m.client.CompleteWithTools(chat.WithCallSite(ctx, "autonomy.tick"), messages, tools)
+	// Before judging the answer, and also when the loop is torn down: it is
+	// paid either way (GitHub #1795).
+	usage := chat.LedgerInput(resp, m.client.Model())
+	usage.ProjectID = project.ID
+	m.spend.Record(context.WithoutCancel(ctx), usage)
 	if m.metrics != nil {
 		m.metrics.EvalDuration.WithLabelValues(project.ID).Observe(time.Since(start).Seconds())
 	}

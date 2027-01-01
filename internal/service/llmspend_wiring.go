@@ -3,6 +3,7 @@ package service
 import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
+	"vornik.io/vornik/internal/storage"
 )
 
 // llmSpend builds the billing recorder for one component.
@@ -22,8 +23,12 @@ import (
 // outcome for a deployment with no ledger: deliberately not billing, rather than
 // an enabled recorder holding nil.
 func (c *Container) llmSpend(source, role string) llmspend.Recorder {
+	repos := c.repos
+	if repos == nil {
+		repos = &storage.Repositories{} // no repositories: no ledger
+	}
 	return llmspend.New(
-		c.repos.LLMUsage,
+		repos.LLMUsage,
 		c.pricingTable,
 		source,
 		role,

@@ -3,6 +3,8 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -543,6 +545,82 @@ func TestScanClosureGrace_TransitionLostRace(t *testing.T) {
 		t.Error("audit Insert must not fire when transition didn't match")
 	}
 }
+
+func TestScanClosureGrace_PagesPastUnclosableTasks_1809(t *testing.T) {
+	// GitHub #1809: 500 newest tasks have a fresh latest closure_request
+	// and stay COMPLETED; the 501st (oldest by created_at) has an old one
+	// and must be closed in the same pass. A single PageSize:500 read
+	// never reaches it.
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	now := time.Now().UTC()
+	tasks := make([]*persistence.Task, 0, 501)
+	latest := map[string]time.Time{}
+	for i := 0; i < 501; i++ {
+		id := fmt.Sprintf("t%03d", i)
+		created := now.Add(-time.Duration(i) * time.Minute) // i=0 newest, i=500 oldest
+		tasks = append(tasks, &persistence.Task{ID: id, Status: persistence.TaskStatusCompleted, CreatedAt: created, UpdatedAt: old})
+		if i == 500 {
+			latest[id] = old // eligible: outside grace window
+		} else {
+			latest[id] = now // inside grace window: stays COMPLETED
+		}
+	}
+	transitioned := map[string]bool{}
+	repo := &mocks.MockTaskRepository{
+		ListFunc: func(_ context.Context, f persistence.TaskFilter) ([]*persistence.Task, error) {
+			sorted := make([]*persistence.Task, len(tasks))
+			copy(sorted, tasks)
+			// Real drivers: ORDER BY created_at DESC, id DESC.
+			sort.Slice(sorted, func(a, b int) bool {
+				if !sorted[a].CreatedAt.Equal(sorted[b].CreatedAt) {
+					return sorted[a].CreatedAt.After(sorted[b].CreatedAt)
+				}
+				return sorted[a].ID > sorted[b].ID
+			})
+			if f.Offset >= len(sorted) {
+				return nil, nil
+			}
+			page := sorted[f.Offset:]
+			if f.PageSize > 0 && len(page) > f.PageSize {
+				page = page[:f.PageSize]
+			}
+			return page, nil
+		},
+		TransitionConditionalFunc: func(_ context.Context, id string, _ []persistence.TaskStatus, _ persistence.TaskStatus, _ persistence.TransitionOpts) (bool, error) {
+			transitioned[id] = true
+			return true, nil
+		},
+	}
+	msgRepo := &pagingMsgRepo{latest: latest}
+	m := NewExternalWaitMonitor(repo, repo, msgRepo, nil, time.Hour, zerolog.Nop())
+	m.scanClosureGrace(context.Background())
+	if !transitioned["t500"] {
+		t.Error("the 501st task (old closure_request) was not closed in one scanClosureGrace pass")
+	}
+	if len(transitioned) != 1 {
+		t.Errorf("expected exactly the 501st task transitioned, got %d: %v", len(transitioned), transitioned)
+	}
+}
+
+type pagingMsgRepo struct{ latest map[string]time.Time }
+
+func (p *pagingMsgRepo) Insert(_ context.Context, msg *persistence.TaskMessage) error {
+	if msg != nil && msg.ID == "" {
+		msg.ID = "msg-paging"
+	}
+	return nil
+}
+func (p *pagingMsgRepo) List(_ context.Context, f persistence.TaskMessageFilter) ([]*persistence.TaskMessage, error) {
+	at, ok := p.latest[f.TaskID]
+	if !ok {
+		return nil, nil
+	}
+	return []*persistence.TaskMessage{{ID: "m-" + f.TaskID, TaskID: f.TaskID, MessageKind: persistence.TaskMessageKindClosureRequest, CreatedAt: at}}, nil
+}
+func (p *pagingMsgRepo) GetOpenCheckpoint(_ context.Context, _ string) (*persistence.TaskMessage, error) {
+	return nil, persistence.ErrNotFound
+}
+func (p *pagingMsgRepo) MarkCheckpointResolved(_ context.Context, _, _ string) error { return nil }
 
 func TestScanClosureGrace_Happy(t *testing.T) {
 	old := time.Now().Add(-30 * 24 * time.Hour)

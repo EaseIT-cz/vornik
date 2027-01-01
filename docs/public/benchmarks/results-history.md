@@ -242,6 +242,7 @@ each is stated:
 | `2026.12.6` | none | No run was taken. The memory code did not change. |
 | `2026.12.7` | none: **a gap, not a waiver** | No run was taken, and the search filter changed: a chunk whose corpus record is missing is found again. Ranking and embedding did not change, and this benchmark has no such chunk. 2027.1.0's row measures the tree that includes it. |
 | `2027.1.0` | **memory row only** | The memory open axis above, measured on `2026.12.7-1394-g842a42178` (n=3). Recall is lower than 2026.11.7's, and this release's code is not the cause (row 18). **No agent row, and this is a gap, not a waiver:** the release changes what agents are told and which tools they get, and no agent arm was run on it. |
+| `2027.1.1` | none | No run was taken. The release has fixes only and changes no ingestion, embedding, retrieval or scoring code, and neither the agent image nor the shipped prompts and workflows. Two changes can reach an agent's run: a model answer that breaks off is asked for again, and a message from the chat reaches a running task. Neither was measured here. |
 
 A missing row stated as missing is honest. An absent row is not — which is the whole
 reason this section exists.

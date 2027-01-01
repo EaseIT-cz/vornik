@@ -1015,12 +1015,15 @@ func (s *Server) IntegrationAssist(w http.ResponseWriter, r *http.Request, kindI
 		field.Label, kind.DisplayName, kind.DocURL, field.DocHint,
 	)
 	result, err := s.assistantLLM.Complete(r.Context(), s.assistantDefaultModel, system, question)
+	// A connection of the whole installation has no project: its row names none.
+	payer := ""
+	if proj != nil {
+		payer = proj.ID
+	}
+	s.recordAssistantUsage(r.Context(), payer, s.assistantDefaultModel, result)
 	if err != nil || result == nil {
 		s.render(w, "integrations_assist.html", IntegrationAssistVM{DocHint: field.DocHint})
 		return
-	}
-	if proj != nil {
-		s.recordAssistantUsage(r.Context(), proj, assistantResultModel(s.assistantDefaultModel, result), result)
 	}
 	s.render(w, "integrations_assist.html", IntegrationAssistVM{Answer: result.Text, DocHint: field.DocHint})
 }

@@ -366,10 +366,7 @@ func decodeOutlineForList(blob []byte) []extractor.OutlineEntry {
 // shaped error doesn't blow past browser URL caps. The shared
 // urlQueryEscape (artifacts.go) handles the escape itself.
 func truncateMsg(s string) string {
-	if len(s) > 200 {
-		return s[:200]
-	}
-	return s
+	return capRedirectNotice(s)
 }
 
 // humanAgo renders a duration like "2 hours ago" / "3 days ago" /

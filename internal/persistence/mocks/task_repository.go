@@ -4,6 +4,7 @@ package mocks
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
@@ -11,6 +12,9 @@ import (
 
 // MockTaskRepository is a mock implementation of TaskRepository for testing.
 type MockTaskRepository struct {
+	// mu guards CallCount/LastCall so concurrent handlers (e.g. two
+	// simultaneous retries) can use one mock under -race.
+	mu         sync.Mutex
 	PingFunc   func(ctx context.Context) error
 	CreateFunc func(ctx context.Context, task *persistence.Task) error
 
@@ -132,8 +136,10 @@ func (m *MockTaskRepository) Create(ctx context.Context, task *persistence.Task)
 
 // Get implements TaskRepository.
 func (m *MockTaskRepository) Get(ctx context.Context, id string) (*persistence.Task, error) {
+	m.mu.Lock()
 	m.CallCount.Get++
 	m.LastCall.ID = id
+	m.mu.Unlock()
 	if m.GetFunc != nil {
 		return m.GetFunc(ctx, id)
 	}
@@ -228,7 +234,9 @@ func (m *MockTaskRepository) TransitionToCancelled(ctx context.Context, id strin
 
 // RequeueTerminalTask implements TaskRepository.
 func (m *MockTaskRepository) RequeueTerminalTask(ctx context.Context, id string, attempt, maxAttempts int) (bool, error) {
+	m.mu.Lock()
 	m.LastCall.ID = id
+	m.mu.Unlock()
 	if m.RequeueTerminalTaskFunc != nil {
 		return m.RequeueTerminalTaskFunc(ctx, id, attempt, maxAttempts)
 	}

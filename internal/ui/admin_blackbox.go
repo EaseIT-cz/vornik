@@ -29,10 +29,7 @@ import (
 // handlers and the test fixtures stay in sync. A plain (unsigned)
 // action_error is not shown, so a link cannot plant its own text.
 func (s *Server) blackboxTriggerDetailURL(id, actionErr string) string {
-	if len(actionErr) > 200 {
-		actionErr = actionErr[:200]
-	}
-	return s.signedNoticeURL("/ui/admin/blackbox/triggers/"+url.PathEscape(id), "action_error", actionErr)
+	return s.signedNoticeURL("/ui/admin/blackbox/triggers/"+url.PathEscape(id), "action_error", capRedirectNotice(actionErr))
 }
 
 // BlackBoxIndexData backs /ui/admin/blackbox (the landing page).
@@ -306,7 +303,9 @@ func (s *Server) AdminBlackBoxTriggerDetail(w http.ResponseWriter, r *http.Reque
 			http.NotFound(w, r)
 			return
 		}
-		s.logger.Warn().Err(err).Str("trigger_id", id).Msg("trigger detail: get failed")
+		if !postgresOnlyUnsupported(err) {
+			s.logger.Warn().Err(err).Str("trigger_id", id).Msg("trigger detail: get failed")
+		}
 		http.Error(w, "trigger lookup failed", http.StatusInternalServerError)
 		return
 	}
@@ -332,7 +331,7 @@ func (s *Server) AdminBlackBoxTriggerDetail(w http.ResponseWriter, r *http.Reque
 		WorkflowID: t.WorkflowID,
 		PageSize:   20,
 	})
-	if herr != nil {
+	if herr != nil && !postgresOnlyUnsupported(herr) {
 		s.logger.Warn().Err(herr).Str("trigger_id", id).Msg("trigger detail: history list failed")
 	} else {
 		for _, h := range historyRows {
@@ -456,9 +455,7 @@ func (s *Server) AdminBlackBoxTriggersBulkDismiss(w http.ResponseWriter, r *http
 	if failed > 0 {
 		msg := "dismissed " + strconv.Itoa(dismissed) + " of " + strconv.Itoa(len(ids)) +
 			"; first error: " + firstErr
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = capRedirectNotice(msg)
 		q := url.Values{}
 		q.Set("action_error", msg)
 		summary = "/ui/admin/blackbox?" + q.Encode()
@@ -604,7 +601,7 @@ func (s *Server) renderGenerateCandidateError(w http.ResponseWriter, r *http.Req
 		// The proposal exists — send the operator to it rather than losing
 		// the producer's work to a bookkeeping failure.
 		q := url.Values{}
-		q.Set("decide_error", "trigger stamp failed: "+stamp.Error())
+		q.Set("decide_error", capRedirectNotice("trigger stamp failed: "+stamp.Error()))
 		http.Redirect(w, r, "/ui/admin/workflow-proposals/"+url.PathEscape(stamp.ProposalID)+"?"+q.Encode(),
 			http.StatusSeeOther)
 	case errors.Is(err, ErrUIProducerUnavailable):

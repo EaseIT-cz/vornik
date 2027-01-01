@@ -77,12 +77,17 @@ func (w *compat1472) link(revoked bool) {
 	}
 }
 
-// reaches says whether a message of the person gets to the model.
-func (w *compat1472) reaches(send func()) bool {
+// reaches says whether a message of the person gets to the model. One that
+// should get there has 20 s: with 700 ms a busy machine refused it (2027-01-01).
+func (w *compat1472) reaches(send func(), admitted bool) bool {
 	w.t.Helper()
 	before := w.asked()
 	send()
-	deadline := time.Now().Add(700 * time.Millisecond)
+	wait := 700 * time.Millisecond
+	if admitted {
+		wait = 20 * time.Second
+	}
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if w.asked() > before {
 			return true
@@ -123,8 +128,8 @@ func TestChannelCompat1472_WhoIsAdmitted(t *testing.T) {
 			if tc.linked {
 				w.link(tc.revoked)
 			}
-			require.Equal(t, tc.admitted, w.reaches(w.telegram), "Telegram")
-			require.Equal(t, tc.admitted, w.reaches(w.slack), "Slack")
+			require.Equal(t, tc.admitted, w.reaches(w.telegram, tc.admitted), "Telegram")
+			require.Equal(t, tc.admitted, w.reaches(w.slack, tc.admitted), "Slack")
 		})
 	}
 }
@@ -144,15 +149,15 @@ func TestChannelCompat1472_UnsetStaysUnsetWhenRendered(t *testing.T) {
 // A reload applies the key to the running channels, both ways.
 func TestChannelCompat1472_AReloadApplies(t *testing.T) {
 	w := newCompat1472(t, "")
-	require.True(t, w.reaches(w.telegram))
+	require.True(t, w.reaches(w.telegram, true))
 	for _, step := range []struct {
 		config   string
 		admitted bool
 	}{{"identity:\n  channel_compat: strict\n", false}, {"", true}} {
 		w.c.stagedConfig = load1472(t, step.config)
 		w.c.applyHotConfig()
-		require.Equal(t, step.admitted, w.reaches(w.telegram), step.config)
-		require.Equal(t, step.admitted, w.reaches(w.slack), step.config)
+		require.Equal(t, step.admitted, w.reaches(w.telegram, step.admitted), step.config)
+		require.Equal(t, step.admitted, w.reaches(w.slack, step.admitted), step.config)
 	}
 }
 
@@ -222,11 +227,11 @@ func TestChannelCompat1472_AnOutageDoesNotOpenStrict(t *testing.T) {
 	for config, admitted := range map[string]bool{"identity:\n  channel_compat: strict\n": false, "": true} {
 		w := newCompat1472(t, config)
 		w.link(false)
-		require.True(t, w.reaches(w.telegram), config)
+		require.True(t, w.reaches(w.telegram, true), config)
 		_, err := w.db.ExecContext(w.ctx, `DROP TABLE user_identities`)
 		require.NoError(t, err)
-		said := w.new(func() { require.Equal(t, admitted, w.reaches(w.telegram), config) })
-		require.Equal(t, admitted, w.reaches(w.slack), config)
+		said := w.new(func() { require.Equal(t, admitted, w.reaches(w.telegram, admitted), config) })
+		require.Equal(t, admitted, w.reaches(w.slack, admitted), config)
 		if !admitted {
 			require.Len(t, said, 1)
 			require.Contains(t, said[0].text, "I can't check your access right now")
@@ -240,10 +245,10 @@ func TestChannelCompat1472_StrictWithoutAnAccountStore(t *testing.T) {
 	w := newCompat1472(t, "")
 	w.c.repos.Identity, w.c.chatShim, w.c.chatShimOnce = nil, nil, sync.Once{}
 	w.bot.SetIdentityShim(w.c.chatAuthShim())
-	require.True(t, w.reaches(w.telegram))
+	require.True(t, w.reaches(w.telegram, true))
 	w.c.stagedConfig = load1472(t, "identity:\n  channel_compat: strict\n")
 	w.c.applyHotConfig()
-	require.False(t, w.reaches(w.telegram))
+	require.False(t, w.reaches(w.telegram, false))
 }
 
 // identity.link_code_ttl decides how long a code lives; it was always 10 minutes.

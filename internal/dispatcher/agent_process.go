@@ -119,6 +119,7 @@ func (a *Agent) Process(ctx context.Context, req Request) (result Result) {
 	ctx = withOriginatingChannel(ctx, req.OriginatingChannel, req.OriginatingSessionID)
 	ctx = withOperatorView(ctx, req.OperatorView)   // #480: the task tools' view of stored error text
 	ctx = withTaskPrincipal(ctx, req.TaskPrincipal) // #499: the principal create_task stamps
+	ctx = withPersonText(ctx, req.PersonText)       // #1818: the words adjust_task passes on
 	if req.OperatorID != "" {
 		ctx = WithOperatorID(ctx, req.OperatorID)
 	}
@@ -420,6 +421,7 @@ func (a *Agent) ProcessStreaming(ctx context.Context, req Request, onText chat.S
 	ctx = withOriginatingChannel(ctx, req.OriginatingChannel, req.OriginatingSessionID)
 	ctx = withOperatorView(ctx, req.OperatorView)   // #480: the task tools' view of stored error text
 	ctx = withTaskPrincipal(ctx, req.TaskPrincipal) // #499: the principal create_task stamps
+	ctx = withPersonText(ctx, req.PersonText)       // #1818: the words adjust_task passes on
 	if req.OperatorID != "" {
 		ctx = WithOperatorID(ctx, req.OperatorID)
 	}

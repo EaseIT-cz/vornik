@@ -12,6 +12,14 @@ func (e *Executor) SetMetrics(metrics *Metrics) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.metrics = metrics
+	// A freshly built Metrics has neither the pricing catalog nor the
+	// system-handler set, so re-sync both (GitHub #1784): otherwise a
+	// metrics rebuild silently loses the guard that keeps handler names
+	// out of the pricing lookup.
+	if metrics != nil {
+		metrics.SetModelCatalog(e.pricing)
+		metrics.SetSystemHandlers(e.systemHandlers)
+	}
 }
 
 // SetHallucinationMetrics updates the Phase 1 detector metrics sink

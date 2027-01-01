@@ -59,11 +59,11 @@ func TestPickModel(t *testing.T) {
 func TestRecordUsage_NilAndZeroUsageAreNoOps(t *testing.T) {
 	usage := &fakeUsageRecorder{}
 	svc := &Service{Spend: llmspend.New(usage, nil, SourceFixItDoctor, RoleFixItDoctor)}
-	svc.recordUsage(context.Background(), nil, "sess-1")
+	svc.recordUsage(context.Background(), nil, "proj-1", "sess-1")
 	if len(usage.rows) != 0 {
 		t.Fatalf("expected no usage row for a nil response")
 	}
-	svc.recordUsage(context.Background(), &chat.ChatResponse{}, "sess-1")
+	svc.recordUsage(context.Background(), &chat.ChatResponse{}, "proj-1", "sess-1")
 	if len(usage.rows) != 0 {
 		t.Fatalf("expected no usage row when prompt/completion tokens are both zero")
 	}

@@ -423,6 +423,15 @@ type Metrics struct {
 	// catalog yet, so labels pass through unbucketed (current behavior).
 	modelCatalog atomic.Pointer[pricing.Table]
 
+	// systemHandlers is the registry of deterministic system-step handlers
+	// (GitHub #1784). A registered handler name is not a model: modelLabel
+	// must not ask the pricing catalog for it, or the pricing warn hook
+	// fires for a step that costs nothing. Stored atomically because the
+	// registry is wired alongside metrics creation, in any option order.
+	// Nil → no system-handler set known, so every name goes through the
+	// catalog as before.
+	systemHandlers atomic.Pointer[SystemHandlerRegistry]
+
 	// reportedTools bounds the tool label: the names come from the agent.
 	reportedTools metriclabel.Cap
 }
@@ -438,6 +447,26 @@ func (m *Metrics) SetModelCatalog(t *pricing.Table) {
 	m.modelCatalog.Store(t)
 }
 
+// SetSystemHandlers points the metrics layer at the executor's
+// SystemHandlerRegistry. The registry is the source of truth for which
+// names are system steps, not a hand-written list (GitHub #1784).
+func (m *Metrics) SetSystemHandlers(reg *SystemHandlerRegistry) {
+	if m == nil {
+		return
+	}
+	m.systemHandlers.Store(reg)
+}
+
+// isSystemHandler reports whether name is a registered system handler.
+// Registry.Get is nil-safe, so an unset registry returns false.
+func (m *Metrics) isSystemHandler(name string) bool {
+	if m == nil {
+		return false
+	}
+	_, ok := m.systemHandlers.Load().Get(name)
+	return ok
+}
+
 // modelLabel buckets a raw model string for use as a metric label: a model
 // the catalog knows passes through; anything else collapses to
 // modelLabelOther so unbounded/typo'd model strings can't grow the series
@@ -445,6 +474,15 @@ func (m *Metrics) SetModelCatalog(t *pricing.Table) {
 // uses the raw model regardless — only the label is bucketed).
 func (m *Metrics) modelLabel(model string) string {
 	if m == nil {
+		return model
+	}
+	// A registered system handler (e.g. text.readability) is not a model
+	// and has no price: pass it through without asking the pricing
+	// catalog, or the catalog's warn hook fires for a free step
+	// (GitHub #1784). Guarding here, before the catalog check, covers
+	// every record path that buckets a label. Cost math never uses
+	// modelLabel, so this changes no cost.
+	if m.isSystemHandler(model) {
 		return model
 	}
 	t := m.modelCatalog.Load()

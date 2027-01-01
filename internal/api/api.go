@@ -1007,6 +1007,8 @@ type Server struct {
 	llmUsageRepo      persistence.TaskLLMUsageRepository
 	externalAPISpend  llmspend.Recorder
 	workflowStepSpend llmspend.Recorder
+	reminderSpend     llmspend.Recorder
+	modelProbeSpend   llmspend.Recorder
 	reservRepo        persistence.BudgetReservationRepository
 	// chatAuditRepo persists one chat_audit_log row per external
 	// chat-proxy + ollama-proxy call so the operator can answer
@@ -2233,7 +2235,7 @@ func WithDatabaseName(name string) ServerOption {
 func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) ServerOption {
 	return func(s *Server) {
 		s.llmUsageRepo = repo
-		// Both writers are wired from the same option, so a deployment cannot end
+		// Every writer is wired from the same option, so a deployment cannot end
 		// up reading the ledger while silently not writing to it.
 		// The recipient of each call, by model, through the daemon's router,
 		// read at record time so option order does not matter (GDPR §4.24).
@@ -2242,6 +2244,12 @@ func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) ServerOptio
 			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
 		s.workflowStepSpend = llmspend.New(repo, serverPricing{s},
 			persistence.TaskLLMUsageSourceWorkflowStep, "worker",
+			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
+		s.reminderSpend = llmspend.New(repo, serverPricing{s},
+			persistence.TaskLLMUsageSourceReminderParser, "reminder_parser",
+			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
+		s.modelProbeSpend = llmspend.New(repo, serverPricing{s},
+			persistence.TaskLLMUsageSourceModelCheck, "feature_doctor",
 			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
 	}
 }

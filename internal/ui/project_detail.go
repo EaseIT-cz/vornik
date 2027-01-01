@@ -645,7 +645,7 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 				}
 				data.Reminders = append(data.Reminders, row)
 			}
-		} else {
+		} else if !postgresOnlyUnsupported(err) {
 			s.logger.Warn().Err(err).Str("project_id", projectID).Msg("project detail: reminders list failed")
 		}
 	}

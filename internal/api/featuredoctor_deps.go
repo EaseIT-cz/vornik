@@ -10,6 +10,7 @@ import (
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/featuredoctor"
+	"vornik.io/vornik/internal/llmspend"
 	"vornik.io/vornik/internal/memory"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -25,7 +26,7 @@ func (s *Server) featureDeps() featuredoctor.Deps {
 
 	var mp featuredoctor.ModelPinger
 	if s.chatProvider != nil {
-		mp = modelPingerAdapter{provider: s.chatProvider}
+		mp = modelPingerAdapter{provider: s.chatProvider, spend: s.modelProbeSpend}
 	}
 
 	var tl featuredoctor.TaskLister
@@ -156,6 +157,8 @@ func (r configGateReader) GateValue(key string) (any, bool) {
 // catalog coverage, can complete successfully while returning no list rows.
 type modelPingerAdapter struct {
 	provider chat.Provider
+	// spend records the completion, which belongs to no project.
+	spend llmspend.Recorder
 }
 
 func (m modelPingerAdapter) Reachable(ctx context.Context, modelID string) bool {
@@ -190,10 +193,12 @@ func (m modelPingerAdapter) probeCompletion(ctx context.Context, modelID string)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	resp, err := provider.Complete(ctx, []chat.Message{
+	resp, err := provider.Complete(chat.WithCallSite(ctx, "feature-doctor.probe"), []chat.Message{
 		{Role: "system", Content: "You are a model reachability probe. Reply with only ok."},
 		{Role: "user", Content: "ok"},
 	})
+	// Before judging the answer: it is paid also when it is empty (GitHub #1801).
+	m.spend.Record(context.WithoutCancel(ctx), chat.LedgerInput(resp, modelID))
 	if err != nil || resp == nil {
 		return false
 	}

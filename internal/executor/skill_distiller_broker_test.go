@@ -29,6 +29,8 @@ type countingDistillLLM struct {
 	calls   *int
 }
 
+func (countingDistillLLM) Model() string { return "distiller" }
+
 func (f countingDistillLLM) Complete(ctx context.Context, m []chat.Message) (*chat.ChatResponse, error) {
 	*f.calls++
 	return fakeDistillLLM{content: f.content}.Complete(ctx, m)

@@ -39,8 +39,7 @@ import (
 //
 // Returns the envelope that should actually be processed/persisted
 // (which may be a synthesized downgrade/fail-closed envelope, or the
-// retry call's envelope) and the chat response usage should be
-// recorded against (nil unless a retry call was made).
+// retry call's envelope). The retry's cost is recorded here.
 //
 // on the corrective retry is deliberately folded into fail-closed rather than
 // bubbled — see the retryResp error-handling below); kept in the signature so
@@ -48,12 +47,12 @@ import (
 // (e.g. a config-driven anchor override lookup) needs to fail hard.
 //
 //nolint:unparam // the error result is always nil today (a transport failure
-func (w *Wizard) arbitrateTier3(schemaCtx context.Context, client chat.Provider, msgs []chat.Message, session *persistence.ProjectWizardSession, transcript []Turn, userMessage string, envelope *Envelope) (*Envelope, *chat.ChatResponse, error) {
+func (w *Wizard) arbitrateTier3(schemaCtx context.Context, client chat.Provider, msgs []chat.Message, session *persistence.ProjectWizardSession, transcript []Turn, userMessage string, envelope *Envelope) (*Envelope, error) {
 	if detectTier3Unlock(transcript, userMessage) {
 		session.Tier3Unlocked = true
 	}
 	if envelope.Tier != 3 || envelope.Bundle == nil {
-		return envelope, nil, nil
+		return envelope, nil
 	}
 
 	maxTier := w.Composer.MaxTier
@@ -65,7 +64,7 @@ func (w *Wizard) arbitrateTier3(schemaCtx context.Context, client chat.Provider,
 		maxTier = 3
 	}
 	if maxTier < 3 {
-		return downgradeTier3(envelope, fmt.Sprintf("composer.max_tier is pinned to %d on this daemon, so I'll build this as a template + customizations instead.", maxTier)), nil, nil
+		return downgradeTier3(envelope, fmt.Sprintf("composer.max_tier is pinned to %d on this daemon, so I'll build this as a template + customizations instead.", maxTier)), nil
 	}
 
 	maxTier3Turns := w.Composer.MaxTier3Turns
@@ -73,17 +72,17 @@ func (w *Wizard) arbitrateTier3(schemaCtx context.Context, client chat.Provider,
 		maxTier3Turns = config.ComposerDefaultMaxTier3Turns
 	}
 	if session.Tier3Turns >= maxTier3Turns {
-		return downgradeTier3(envelope, fmt.Sprintf("this session already used its %d allotted custom-build turns — starting a fresh session lets you try again, or I can work from the closest template instead.", maxTier3Turns)), nil, nil
+		return downgradeTier3(envelope, fmt.Sprintf("this session already used its %d allotted custom-build turns — starting a fresh session lets you try again, or I can work from the closest template instead.", maxTier3Turns)), nil
 	}
 
 	if session.Tier3Unlocked {
-		return envelope, nil, nil
+		return envelope, nil
 	}
 
 	desc := fullUserDescription(transcript)
 	slug, score := anchorScore(desc, w.Priors)
 	if slug == "" || score < anchorConfidenceThreshold {
-		return envelope, nil, nil
+		return envelope, nil
 	}
 
 	// Corrective re-prompt: exactly one retry, naming the anchored
@@ -92,20 +91,22 @@ func (w *Wizard) arbitrateTier3(schemaCtx context.Context, client chat.Provider,
 	hint := fmt.Sprintf("[server note] Your last answer proposed a full custom build (tier 3), but the request closely matches the %q template. Prefer tier 1 or 2 (select that template, with params/addons as needed) unless the operator's intent genuinely cannot be expressed that way.", slug)
 	retryMsgs := append(append([]chat.Message(nil), msgs...), chat.Message{Role: "user", Content: hint})
 	retryResp, err := client.Complete(schemaCtx, retryMsgs)
+	// Before judging the answer, as the first call (GitHub #1801).
+	w.recordUsage(schemaCtx, retryResp, session.ID, RoleAutomationComposer, nil)
 	if err != nil || retryResp == nil || len(retryResp.Choices) == 0 {
 		// A transport failure on the corrective retry is treated the
 		// same as "still tier-3" — fail closed rather than surfacing a
 		// raw transport error mid-arbitration.
-		return failClosedTier3(slug), nil, nil
+		return failClosedTier3(slug), nil
 	}
 	retryEnvelope, perr := parseEnvelope(retryResp.Choices[0].Message.Content)
 	if perr != nil {
-		return failClosedTier3(slug), retryResp, nil
+		return failClosedTier3(slug), nil
 	}
 	if retryEnvelope.Tier == 3 && retryEnvelope.Bundle != nil {
-		return failClosedTier3(slug), retryResp, nil
+		return failClosedTier3(slug), nil
 	}
-	return retryEnvelope, retryResp, nil
+	return retryEnvelope, nil
 }
 
 // downgradeTier3 synthesizes the operator-facing envelope for an

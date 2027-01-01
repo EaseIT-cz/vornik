@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -86,6 +87,17 @@ func Postgres(t testing.TB) *PostgresServer {
 	}
 	port := ports["5432/tcp"][0].HostPort
 	return &PostgresServer{port: port, DSN: "host=127.0.0.1 port=" + port + " user=" + postgresUser + " password=" + postgresPassword + " dbname=vornik sslmode=disable"}
+}
+
+// Port is the server's port on 127.0.0.1.
+func (p *PostgresServer) Port() string { return p.port }
+
+// Pool is the configuration of the daemon's own pool on this server.
+func (p *PostgresServer) Pool() postgres.Config {
+	c := postgres.DefaultConfig()
+	c.Host, c.Database, c.User, c.Password = "127.0.0.1", "vornik", postgresUser, postgresPassword
+	c.Port, _ = strconv.Atoi(p.port)
+	return c
 }
 
 // Config points a daemon's configuration (Options.Config) at this server

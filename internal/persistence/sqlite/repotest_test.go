@@ -197,7 +197,10 @@ func TestAPIKeyAttributable_Contract(t *testing.T) {
 	repotest.RunAPIKeyDeleteRetiredSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyRepoScopeSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyBudgetCapSuite(t, sqlite.NewAPIKeyRepository(db.DB))
-	repotest.RunAPIKeyAllowedWorkflowsSuite(t, sqlite.NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyAllowedWorkflowsSuite(t, sqlite.NewAPIKeyRepository(db.DB), func(id, raw string) error {
+		_, err := db.ExecContext(context.Background(), `UPDATE api_keys SET allowed_workflows = $1 WHERE id = $2`, raw, id)
+		return err
+	})
 }
 
 func TestOperatorIdentityLinkRepository_Contract(t *testing.T) {

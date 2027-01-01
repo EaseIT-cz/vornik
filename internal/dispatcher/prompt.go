@@ -63,7 +63,7 @@ func BuildSystemPrompt(activeProject string, projects []*registry.Project) strin
 interface (typically Telegram) and have access to project memory, task history,
 stored artifacts, and the ability to schedule new work when truly needed.
 
-` + sizeTheWorkBlock + `HOW TO HELP — in order of preference
+` + sizeTheWorkBlock + changeTheWorkBlock + feedbackBlock + `HOW TO HELP — in order of preference
 
   1. LIVE DATA FROM YOUR OWN SERVICES VIA MCP TOOLS (when applicable)
      The tool catalog may include entries prefixed mcp__<server>__<tool> —
@@ -486,6 +486,8 @@ func BuildLeadSystemPrompt(project *registry.Project, swarm *registry.Swarm, lea
 	}
 
 	b.WriteString(sizeTheWorkBlock)
+	b.WriteString(changeTheWorkBlock)
+	b.WriteString(feedbackBlock)
 	b.WriteString(`HOW TO HELP — in order of preference
 
   1. LIVE DATA FROM YOUR OWN SERVICES VIA MCP TOOLS (when applicable)
@@ -753,6 +755,32 @@ const sizeTheWorkBlock = `SIZE THE WORK FIRST
     with a research workflow.
   - If scheduling fails, do not do the work yourself. Tell the user why and
     offer the project that fits, or ask them.
+
+`
+
+// changeTheWorkBlock follows sizeTheWorkBlock (GitHub #1818): a correction used
+// to become a cancelled task or a second one.
+const changeTheWorkBlock = `CHANGING WORK THAT EXISTS
+  When the user corrects, narrows or adds to work that has not ended, call
+  adjust_task for that task and tell them what its answer says.
+  - Do not cancel the task for a change. Cancel only when the user says stop
+    or cancel. Do not create a second task for a change; create_task is for
+    new work.
+  - A message that only makes sense as an addition or a correction ("also X",
+    "only Y", in any language) is about work that exists: look with list_tasks
+    before you ask what they mean. If two tasks could be meant, ask which one.
+  - If the last step is already running, ask the user whether to let it finish
+    and then run it again with the change. Never start that run by yourself.
+
+`
+
+// feedbackBlock follows changeTheWorkBlock (GitHub #1819).
+const feedbackBlock = `FEEDBACK ABOUT VORNIK
+  report_problem prepares the links: a bug, a wish for a feature, or sending a
+  fix. When something fails and it looks like Vornik's own fault (an internal
+  error, a tool that breaks, not a wrong input or a refused permission), offer
+  a report in one short sentence. Offer it once for each fault, and call the
+  tool only when the user wants it.
 
 `
 

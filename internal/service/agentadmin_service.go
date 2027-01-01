@@ -415,6 +415,11 @@ func (s *agentAdminService) doVerb(ctx context.Context, key *persistence.APIKey,
 	} else if why != "" {
 		return AgentAdminResult{Effect: EffectRefused, Reason: why, Rule: agentadmin.RuleSpendingBlocked}, nil
 	}
+	if ch.Slot != nil || ch.Class == agentadmin.Widening {
+		if why := s.pendingSetupCapRefusal(ctx, ns); why != "" {
+			return AgentAdminResult{Effect: EffectRefused, Reason: why, Rule: agentadmin.RuleLimitExceeded}, nil
+		}
+	}
 	if ch.Slot != nil {
 		return s.fileRequest(ctx, persistence.ApprovalKindCredentialSlot, "",
 			approvalPayload{Change: ch.Rendered, Locks: ch.Locks, Slot: ch.Slot}, ch)

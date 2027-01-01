@@ -44,6 +44,7 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 	var (
 		textBuf       strings.Builder
 		stopReason    string
+		stopped       bool // message_stop came
 		inflightCalls []ToolCall
 	)
 
@@ -221,7 +222,7 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 			}
 
 		case "message_stop":
-			// Terminator — nothing to do; loop exits on EOF.
+			stopped = true // the loop exits on EOF
 
 		case "ping":
 			// Heartbeat — ignore.
@@ -267,11 +268,17 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		return nil, err
 	}
 
+	// A server or a proxy that closes in good order looks like the end. Without
+	// either sign of it the text is a part of an answer (as GitHub #1381).
+	if stopReason == "" && !stopped {
+		return nil, errStreamCut()
+	}
+
 	resp.Usage.TotalTokens = resp.InputTokens() + resp.Usage.CompletionTokens
 
 	// Map Anthropic's stop_reason onto our finish_reason. Known
 	// Anthropic values: "end_turn", "max_tokens", "stop_sequence",
-	// "tool_use". Anything else falls through as "stop" — the
+	// "tool_use", "refusal". Anything else falls through as "stop" — the
 	// dispatcher only reads "tool_calls" vs. everything-else.
 	finish := "stop"
 	switch stopReason {
@@ -279,7 +286,10 @@ func parseClaudeMessagesSSE(r io.Reader, onText StreamCallback) (*ChatResponse, 
 		finish = "tool_calls"
 	case "max_tokens", "model_context_window_exceeded": // both truncate the reply
 		finish = "length"
+	case "refusal":
+		finish = "content_filter"
 	}
+	inflightCalls = callsToRun(finish, inflightCalls)
 	if len(inflightCalls) > 0 && finish != "length" { // a cut-off call must not run
 		finish = "tool_calls"
 	}

@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/lib/pq" // register pq driver for the closed-DB trick
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/persistence/sqlite"
 )
 
 // closedDB returns a *sql.DB that's been opened and immediately closed.
@@ -416,7 +418,7 @@ budget:
 
 func TestCheckBudgetUtilisation_NoConfigDir(t *testing.T) {
 	h := &DoctorHandlers{}
-	got := h.checkBudgetUtilisation(t.Context())
+	got := h.checkBudgetUtilisation(t.Context(), time.Now())
 	assert.Equal(t, "SKIPPED", got.Status)
 	assert.Contains(t, got.Message, "no config dir")
 }
@@ -425,26 +427,24 @@ func TestCheckBudgetUtilisation_NoBudgetsConfigured(t *testing.T) {
 	dir := t.TempDir()
 	// Projects without budget caps are skipped — no warning expected.
 	minimalProjectConfigs(t, dir, "")
-	h := &DoctorHandlers{configDir: dir, db: closedDB(t)}
-	got := h.checkBudgetUtilisation(t.Context())
+	h := &DoctorHandlers{configDir: dir, server: &Server{llmUsageRepo: sqlite.NewTaskLLMUsageRepository(closedDB(t))}}
+	got := h.checkBudgetUtilisation(t.Context(), time.Now())
 	assert.Equal(t, "OK", got.Status)
 	assert.Contains(t, got.Message, "no projects near a budget cap")
 }
 
-func TestCheckBudgetUtilisation_DBErrorTolerated(t *testing.T) {
+func TestCheckBudgetUtilisation_UnreadableLedgerIsNotClean(t *testing.T) {
 	dir := t.TempDir()
-	// Project HAS a budget cap, so the DB query path fires. Closed DB
-	// returns an error, which the check is designed to swallow (it
-	// won't page the operator just because the budget query errored —
-	// that's a separate health check). Net effect: status OK.
+	// The check said OK here, over a spend it never read.
 	minimalProjectConfigs(t, dir, `
 budget:
   daily_hard_usd: 10.0
   monthly_hard_usd: 100.0
 `)
-	h := &DoctorHandlers{configDir: dir, db: closedDB(t)}
-	got := h.checkBudgetUtilisation(t.Context())
-	assert.Equal(t, "OK", got.Status)
+	h := &DoctorHandlers{configDir: dir, server: &Server{llmUsageRepo: sqlite.NewTaskLLMUsageRepository(closedDB(t))}}
+	got := h.checkBudgetUtilisation(t.Context(), time.Now())
+	assert.Equal(t, "WARNING", got.Status)
+	assert.Contains(t, got.Message, "1 could not be read")
 }
 
 // ---------------------------------------------------------------

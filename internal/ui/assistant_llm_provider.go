@@ -83,14 +83,19 @@ func (a *ProviderAssistant) Complete(ctx context.Context, model, system, user st
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	})
-	if err != nil {
+	return assistantResult(resp, err, "ProviderAssistant")
+}
+
+// assistantResult turns a provider's reply into the assistant's. A reply without
+// an answer gives its usage beside the error, because it is paid (GitHub #1801).
+func assistantResult(resp *chat.ChatResponse, err error, adapter string) (*AssistantResult, error) {
+	if resp == nil {
+		if err == nil {
+			err = fmt.Errorf("%s: LLM returned no choices", adapter)
+		}
 		return nil, err
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("ProviderAssistant: LLM returned no choices")
-	}
-	return &AssistantResult{
-		Text:                resp.Choices[0].Message.Content,
+	result := &AssistantResult{
 		Model:               resp.Model,
 		PromptTokens:        resp.Usage.PromptTokens,
 		CompletionTokens:    resp.Usage.CompletionTokens,
@@ -98,5 +103,13 @@ func (a *ProviderAssistant) Complete(ctx context.Context, model, system, user st
 		CacheReadTokens:     resp.Usage.CacheReadTokens,
 		ProviderCostUSD:     resp.Usage.ProviderCostUSD,
 		Recipient:           resp.Recipient,
-	}, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if len(resp.Choices) == 0 {
+		return result, fmt.Errorf("%s: LLM returned no choices", adapter)
+	}
+	result.Text = resp.Choices[0].Message.Content
+	return result, nil
 }

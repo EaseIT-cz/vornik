@@ -91,9 +91,10 @@ func (bedrockEvents1236) Err() error                                         { r
 // A streamed Bedrock reply dropped its cache counts, so what the cache served
 // was recorded nowhere and cost nothing.
 func TestPromptTokens1236_ABedrockStreamKeepsItsCacheCounts(t *testing.T) {
-	events := make(bedrockEvents1236, 2)
+	events := make(bedrockEvents1236, 3)
 	events <- &bedrocktypes.ConverseStreamOutputMemberContentBlockDelta{Value: bedrocktypes.ContentBlockDeltaEvent{
 		ContentBlockIndex: aws.Int32(0), Delta: &bedrocktypes.ContentBlockDeltaMemberText{Value: "ok"}}}
+	events <- &bedrocktypes.ConverseStreamOutputMemberMessageStop{Value: bedrocktypes.MessageStopEvent{StopReason: bedrocktypes.StopReasonEndTurn}}
 	events <- &bedrocktypes.ConverseStreamOutputMemberMetadata{Value: bedrocktypes.ConverseStreamMetadataEvent{
 		Usage: &bedrocktypes.TokenUsage{InputTokens: aws.Int32(20), OutputTokens: aws.Int32(5), TotalTokens: aws.Int32(925),
 			CacheReadInputTokens: aws.Int32(800), CacheWriteInputTokens: aws.Int32(100)}}}

@@ -455,7 +455,9 @@ func (s *Server) AdminBlackBoxCandidateDetail(w http.ResponseWriter, r *http.Req
 			http.NotFound(w, r)
 			return
 		}
-		s.logger.Warn().Err(err).Str("candidate_id", id).Msg("candidate detail: get failed")
+		if !postgresOnlyUnsupported(err) {
+			s.logger.Warn().Err(err).Str("candidate_id", id).Msg("candidate detail: get failed")
+		}
 		http.Error(w, "candidate lookup failed", http.StatusInternalServerError)
 		return
 	}
@@ -477,7 +479,7 @@ func (s *Server) AdminBlackBoxCandidateDetail(w http.ResponseWriter, r *http.Req
 	// section empty rather than failing the whole page.
 	if s.healingTrialRepo != nil {
 		trials, lerr := s.healingTrialRepo.ListByCandidate(ctx, id)
-		if lerr != nil {
+		if lerr != nil && !postgresOnlyUnsupported(lerr) {
 			s.logger.Warn().Err(lerr).Str("candidate_id", id).Msg("candidate detail: trial list failed")
 		} else {
 			for _, t := range trials {
@@ -504,10 +506,7 @@ func (s *Server) AdminBlackBoxCandidateDetail(w http.ResponseWriter, r *http.Req
 // action_error notice. A plain (unsigned) action_error is not shown, so a
 // link cannot plant its own text.
 func (s *Server) candidateDetailURL(id, actionErr string) string {
-	if len(actionErr) > 200 {
-		actionErr = actionErr[:200]
-	}
-	return s.signedNoticeURL("/ui/admin/blackbox/candidates/"+url.PathEscape(id), "action_error", actionErr)
+	return s.signedNoticeURL("/ui/admin/blackbox/candidates/"+url.PathEscape(id), "action_error", capRedirectNotice(actionErr))
 }
 
 // AdminBlackBoxCandidateRunTrial handles

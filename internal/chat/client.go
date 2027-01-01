@@ -1208,7 +1208,8 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 	// valid JSON, so the next request is rejected upstream with
 	// "400 invalid tool call arguments" and the tool never runs.
 	for i := range chatResp.Choices {
-		chatResp.Choices[i].Message.ToolCalls = splitConcatenatedToolCallArgs(chatResp.Choices[i].Message.ToolCalls)
+		chatResp.Choices[i].Message.ToolCalls = callsToRun(chatResp.Choices[i].FinishReason,
+			splitConcatenatedToolCallArgs(chatResp.Choices[i].Message.ToolCalls))
 	}
 
 	samplingLogFields(c.logger.Info(), &req).

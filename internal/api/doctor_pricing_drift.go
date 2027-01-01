@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"vornik.io/vornik/internal/pricing"
@@ -66,12 +67,18 @@ func (h *DoctorHandlers) checkPricingDriftAgainst(ctx context.Context, snap upst
 
 	var items []string
 	used, usedErr := h.usedModels(ctx)
-	inUse := 0
+	shipped := h.shippedRates()
+	inUse, asShipped := 0, 0
 	for _, d := range rep.Drifted {
 		note := "not used here"
 		if usedErr != nil || used[d.ID] {
-			inUse++
 			note = "check the provider's price page; if ours is wrong, correct it in " + h.pricingPath
+			if r, ok := shipped[d.ID]; ok && r.Input == d.OurInput && r.Output == d.OurOutput {
+				asShipped++
+				note = "the price Vornik ships, not changed here; " + note
+			} else {
+				inUse++
+			}
 		}
 		items = append(items, fmt.Sprintf(
 			"%s — ours in/out %.4f/%.4f, upstream %.4f/%.4f (%.0f%% apart): %s",
@@ -94,6 +101,18 @@ func (h *DoctorHandlers) checkPricingDriftAgainst(ctx context.Context, snap upst
 		// Enrichment alone is not a wrong price, so the check still reads OK.
 		return DoctorCheck{Name: name, Status: "OK", Message: msg, Items: items}
 	}
+	if inUse == 0 && asShipped > 0 {
+		// Vornik's own table is for Vornik to review, not a fault of this
+		// install (#1825). It is still said: the cost may be wrong.
+		msg := fmt.Sprintf("%d price(s) of models in use disagree with the pinned upstream snapshot, so their costs may be wrong; "+
+			"each is as Vornik ships it, so it is not counted as an issue of this install (%d disagree in all) — %s",
+			asShipped, len(rep.Drifted), scope)
+		if usedErr != nil {
+			msg = fmt.Sprintf("%d price(s) disagree with the pinned upstream snapshot, each as Vornik ships it, so none is counted as an issue of this install; "+
+				"which of these models are in use is unknown (%v) — %s", len(rep.Drifted), usedErr, scope)
+		}
+		return DoctorCheck{Name: name, Status: "OK", Items: items, Message: msg}
+	}
 	if inUse == 0 {
 		// A wrong price for a model nobody calls bills nothing. It is still
 		// listed, and warns with the first use or reference.
@@ -102,12 +121,23 @@ func (h *DoctorHandlers) checkPricingDriftAgainst(ctx context.Context, snap upst
 				"%d other price(s) disagree with the pinned snapshot — %s", usedModelsDays, len(rep.Drifted), scope)}
 	}
 	msg := fmt.Sprintf("%d price(s) of models in use disagree with the pinned upstream snapshot, so costs and budgets may be wrong (%d disagree in all) — %s",
-		inUse, len(rep.Drifted), scope)
+		inUse+asShipped, len(rep.Drifted), scope)
 	if usedErr != nil {
 		msg = fmt.Sprintf("%d price(s) disagree with the pinned upstream snapshot; which of these models are in use is unknown (%v) — %s",
 			len(rep.Drifted), usedErr, scope)
 	}
 	return DoctorCheck{Name: name, Status: "WARNING", Message: msg, Items: items}
+}
+
+// shippedRates are the prices of the table this release ships, from the
+// installer's baseline. Without a readable baseline it is empty, and every
+// disputed price counts: nothing shows that the operator did not write it.
+func (h *DoctorHandlers) shippedRates() map[string]upstream.Rate {
+	table, err := pricing.Load(filepath.Join(h.configDir, ".templates", "pricing.yaml"))
+	if h.configDir == "" || err != nil {
+		return nil
+	}
+	return upstream.RatesFrom(table)
 }
 
 // usedModelsDays is how far back a call makes a model "in use".

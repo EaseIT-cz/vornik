@@ -381,8 +381,11 @@ type Bot struct {
 	// openStreams holds each chat's open streamed reply, so a turn status
 	// can be shown on it (turn_status.go, GitHub #642).
 	openStreams openStreamRegistry
-	config      BotConfig
-	httpClient  *http.Client
+	// unreadChange says that an ended task holds a change no step read
+	// (GitHub #1818); nil says nothing.
+	unreadChange func(ctx context.Context, task *persistence.Task) string
+	config       BotConfig
+	httpClient   *http.Client
 
 	// receiver is the ConversationChannel-driven dispatcher entry
 	// point. Wired by the service container at boot via SetReceiver;
@@ -1564,6 +1567,14 @@ func (b *Bot) appendOutcomeBlock(ctx context.Context, sb *strings.Builder, o tas
 	if o.success && b.artifactRepo != nil {
 		b.appendArtifactListing(sb, task)
 	}
+	if b.unreadChange != nil {
+		sb.WriteString(b.unreadChange(ctx, task))
+	}
+}
+
+// SetUnreadChange wires unreadChange. Call it before the bot starts.
+func (b *Bot) SetUnreadChange(f func(ctx context.Context, task *persistence.Task) string) {
+	b.unreadChange = f
 }
 
 // appendArtifactListing renders the "Produced N artifact(s):" block

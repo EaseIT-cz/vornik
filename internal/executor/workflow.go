@@ -372,6 +372,18 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// carry models in the swarm config); leave empty so
 			// the consumer pulls from per-step usage rows.
 			e.emitStepStarted(ctx, execution.ID, currentStepID, step.Role, "", 1)
+			// Resume guard (Track-B Phase 2): detect a re-entry after this
+			// step's delegated children already ran. routeAlreadyHandled
+			// means skip the LLM + spawn and synthesise the children's
+			// outcomes; resumeChildFailed routes to on_fail instead of
+			// publishing partial work.
+			routeAlreadyHandled, resumeChildFailed, resumeChildren := e.resolveResumeGuard(ctx, task, plan, currentStepID)
+			// A step that runs no model leaves the operator's hints to the
+			// next one that does (GitHub #1818).
+			hintPrefix := ""
+			if !routeAlreadyHandled {
+				hintPrefix = e.consumeHintsForStep(ctx, task.ID, execution.ID, currentStepID)
+			}
 			// Assemble the agent input (operator hints, prompt
 			// assembly, strategist prewarm, adaptive candidates,
 			// recovery forwarding, complexity tier, role resolution).
@@ -381,7 +393,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// first visit to a forked step.
 			opts, roleConfig, prepErr := e.prepareAgentStepInput(
 				ctx, task, execution, plan, currentStepID, step,
-				stepArtifacts, lastResultMessage, &state, &forkOverrideApplied,
+				stepArtifacts, lastResultMessage, hintPrefix, &state, &forkOverrideApplied,
 			)
 			if prepErr == nil && decideSpec != nil && opts != nil {
 				opts.Decide = decideSpec
@@ -401,13 +413,6 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 					Msg("step input preparation failed")
 				return "", nil, completedSteps, prepErr
 			}
-			// Resume guard (Track-B Phase 2): detect a re-entry after this
-			// step's delegated children already ran. routeAlreadyHandled
-			// means skip the LLM + spawn and synthesise the children's
-			// outcomes; resumeChildFailed routes to on_fail instead of
-			// publishing partial work.
-			routeAlreadyHandled, resumeChildFailed, resumeChildren := e.resolveResumeGuard(ctx, task, plan, currentStepID)
-
 			// Publish-on-success guard: a delegating parent (e.g. github-router)
 			// resuming after a FAILED child must NOT advance to its OnSuccess
 			// (publish) step — that would open a change request from rejected or
@@ -2285,7 +2290,7 @@ func (e *Executor) stageResumeChildArtifacts(
 // prepareAgentStepInput builds the agentInputOpts for an agent step and
 // resolves the step's role config. Extracted from executeWorkflowAttempt's
 // agent case (Track-B decomposition, Phase 1 — input-prep); behaviour is
-// identical. It consumes operator hints, assembles the step prompt (via
+// identical. It assembles the step prompt, operator hints first (via
 // assembleStepPrompt), prewarms the strategist context, exposes the adaptive
 // candidate list, forwards any pending recovery context, carries the
 // complexity tier forward, and resolves the role's prompt/permissions/schema
@@ -2300,14 +2305,10 @@ func (e *Executor) prepareAgentStepInput(
 	step registry.WorkflowStep,
 	stepArtifacts []map[string]string,
 	lastResultMessage string,
+	hintPrefix string,
 	state *executionState,
 	forkOverrideApplied *bool,
 ) (*agentInputOpts, *registry.SwarmRole, error) {
-	// Feature #3 Phase C — consume any pending operator hints for this
-	// step. Returns the concatenated <operator-hint>...</operator-hint>
-	// blocks ready to prepend; empty string when no hints (or repo
-	// unwired). Each consumed hint publishes a `hint_applied` live event.
-	hintPrefix := e.consumeHintsForStep(ctx, task.ID, execution.ID, currentStepID)
 	stepPrompt, err := e.assembleStepPrompt(execution, currentStepID, step, hintPrefix, forkOverrideApplied, state)
 	if err != nil {
 		return nil, nil, err

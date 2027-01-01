@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/persistence/repotest"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 )
@@ -124,4 +125,21 @@ func census1193(t *testing.T, columns []string) {
 		}
 	}
 	t.Logf("examined %d columns, %d of them name a key", len(columns), named)
+}
+
+// GitHub #1822 (found at review, observed at integration). The Postgres half is
+// TestIntegrationKeyRotation1822.
+func TestKeyRotation1822_MovesTheSpendOfTheOldestTasks(t *testing.T) {
+	db := sqlitetest.Memory(t)
+	exec := func(q string, args ...any) error {
+		_, err := db.ExecContext(context.Background(), q, args...)
+		return err
+	}
+	// SQLite stores any bytes as a payload; one that is no JSON must not stop
+	// a rotation.
+	if err := sqlite.NewTaskRepository(db.DB).Create(context.Background(), &persistence.Task{ID: "task-1822-bad", ProjectID: "p1822",
+		Status: persistence.TaskStatusCompleted, Payload: []byte(`{"companion":`)}); err != nil {
+		t.Fatal(err)
+	}
+	repotest.RunKeyRotationOldTasksSuite(t, sqlite.NewAPIKeyRepository(db.DB), sqlite.NewTaskRepository(db.DB), sqlite.NewTaskLLMUsageRepository(db.DB), exec)
 }

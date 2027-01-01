@@ -115,6 +115,38 @@ var callSiteRegistry = map[string]callSiteAccounting{
 		accounted: true,
 		note:      "Dispatcher chat turn (Agent.doChatCall), billed by Agent.recordLLMUsage (ledger-completeness §13).",
 	},
+	"autonomy.tick": {
+		accounted: true,
+		note:      "autonomy.WithSpend (source autonomy), wired container_autonomy.go; the decision call of a tick in mode llm (GitHub #1795).",
+	},
+	"skill.distiller": {
+		accounted: true,
+		note:      "The recorder is an argument of executor.WithSkillDistiller (source skill_distiller), container_scheduler.go; the row names the task (GitHub #1795).",
+	},
+	"intent.judge": {
+		accounted: true,
+		note:      "intentjudge.LLMRefiner.Spend (source intent_judge), wired container_dispatcher.go; a hit in the response cache writes no row (GitHub #1795).",
+	},
+	"control-plane.diagnose": {
+		accounted: true,
+		note:      "controlplane.Diagnoser.Spend (source diagnose), wired container_controlplane.go newDiagnoser for every caller (GitHub #1795).",
+	},
+	"reminders.parser": {
+		accounted: true,
+		note:      "The recorder is an argument of reminders.NewLLMParser (source reminder_parser), made by api.WithLLMUsageRepository (GitHub #1795).",
+	},
+	"model.check": {
+		accounted: true,
+		note:      "modelcheck.Checker.Spend (source model_check), wired container_http.go modelChecker for every save path; no project (GitHub #1801).",
+	},
+	"feature-doctor.probe": {
+		accounted: true,
+		note:      "api.Server.modelProbeSpend (source model_check, role feature_doctor), made by api.WithLLMUsageRepository; no project (GitHub #1801).",
+	},
+	"erasure.rewrite": {
+		accounted: true,
+		note:      "erasure.NewRewriter's argument (source erasure_rewrite), wired by vornikctl in subject_erase_redact.go over its own database connection; no project (GitHub #1801).",
+	},
 	"config-assistant": {
 		accounted: true,
 		note: "configassist.Engine records assistant loop usage through its Usage recorder " +

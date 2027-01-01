@@ -86,7 +86,7 @@ func (s *Server) buildCPInboxRows(ctx context.Context) (rows []AdminCPRow, archi
 	byProposal := map[string]*persistence.HealingCandidate{}
 	if healingWired {
 		cands, cerr := s.healingCandidateRepo.List(ctx, persistence.HealingCandidateListFilter{PageSize: adminCPInboxLimit})
-		if cerr != nil {
+		if cerr != nil && !postgresOnlyUnsupported(cerr) {
 			s.logger.Warn().Err(cerr).Msg("cp inbox: healing candidate list failed; rows render as architect")
 		} else {
 			for _, c := range cands {
@@ -209,7 +209,7 @@ func cpHubProposalsURL(done, errMsg string) string {
 // cpHubProposalsURLSigned is cpHubProposalsURL with errMsg signed, so the
 // hub banner shows only a failure this process sent.
 func (s *Server) cpHubProposalsURLSigned(done, errMsg string) string {
-	return s.signedNoticeURL(cpHubProposalsURL(done, ""), "action_error", errMsg)
+	return s.signedNoticeURL(cpHubProposalsURL(done, ""), "action_error", capRedirectNotice(errMsg))
 }
 
 // cpHubOverviewURL builds the hub Overview-tab redirect target — where the
@@ -226,7 +226,7 @@ func cpHubOverviewURL(done, errMsg string) string {
 // cpHubOverviewURLSigned is cpHubOverviewURL with errMsg signed, so the
 // hub banner shows only a failure this process sent.
 func (s *Server) cpHubOverviewURLSigned(done, errMsg string) string {
-	return s.signedNoticeURL(cpHubOverviewURL(done, ""), "action_error", errMsg)
+	return s.signedNoticeURL(cpHubOverviewURL(done, ""), "action_error", capRedirectNotice(errMsg))
 }
 
 // cpAwareCandidateRedirect routes a healing-candidate action outcome either

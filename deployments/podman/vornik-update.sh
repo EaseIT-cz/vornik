@@ -654,9 +654,22 @@ log "New binary: $NEW_VER_LINE"
 #     Advisory when the check cannot run (an older binary without it, or no
 #     config dir): a preflight that blocks upgrades because it cannot evaluate
 #     itself is worse than the drift it looks for.
+#
+#     The same report names the roles that the new version stops from creating
+#     tasks (workflow_swarm_compat, #1797). They are shown, and the update goes
+#     on: the daemon starts with them.
 # ---------------------------------------------------------------------------
 if "$REPO_DIR/.bin/vornikctl" doctor --help 2>&1 | grep -- --offline >/dev/null; then
     CLASS_OUT="$("$REPO_DIR/.bin/vornikctl" doctor --offline --json 2>/dev/null || true)"
+    ROLES_OUT="$(python3 - "$CLASS_OUT" <<'PYEOF' 2>/dev/null || true
+import json, sys
+for check in json.loads(sys.argv[1]).get("checks", []):
+    if check.get("name") == "workflow_swarm_compat" and str(check.get("status", "")).lower() in ("warn", "warning"):
+        print("\n    ".join([check.get("message", "")] + check.get("items", [])))
+PYEOF
+)"
+    [[ -z "$ROLES_OUT" ]] || warn "The new version's doctor warns about roles that create tasks (the update goes on):
+    $ROLES_OUT"
     if grep -q '"config_class_compat"' <<<"$CLASS_OUT" 2>/dev/null; then
         if python3 - "$CLASS_OUT" <<'PYEOF' 2>/dev/null; then
 import json, sys

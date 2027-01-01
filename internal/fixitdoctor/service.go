@@ -308,7 +308,7 @@ func (s *Service) Converse(ctx context.Context, sessionID, operatorID string, re
 	}
 	transcript = append(transcript, Turn{Role: "user", Content: userMessage, CreatedAt: time.Now().UTC()})
 
-	envelope, resp, newSignal, err := s.runTurn(callCtx, ref, session, transcript)
+	envelope, newSignal, err := s.runTurn(callCtx, ref, session, transcript)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +325,6 @@ func (s *Service) Converse(ctx context.Context, sessionID, operatorID string, re
 		return result, err
 	}
 
-	s.recordUsage(ctx, resp, session.ID)
 	return result, nil
 }
 
@@ -334,11 +333,11 @@ func (s *Service) Converse(ctx context.Context, sessionID, operatorID string, re
 // guardrail-validates its proposed actions. Split out of Converse to
 // keep the top-level orchestration function's cognitive complexity
 // bounded — this is the "one LLM round-trip" unit.
-func (s *Service) runTurn(ctx context.Context, ref FailureRef, session *persistence.FixItSession, transcript []Turn) (*FixItEnvelope, *chat.ChatResponse, string, error) {
+func (s *Service) runTurn(ctx context.Context, ref FailureRef, session *persistence.FixItSession, transcript []Turn) (*FixItEnvelope, string, error) {
 	// RE-GROUND every turn (fix-it-doctor-design.md §5.2).
 	bundle, err := s.Assembler.Assemble(ctx, ref)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("fixitdoctor: assemble grounding: %w", err)
+		return nil, "", fmt.Errorf("fixitdoctor: assemble grounding: %w", err)
 	}
 
 	newSignal := s.Assembler.statusSignal(ctx, ref)
@@ -348,18 +347,21 @@ func (s *Service) runTurn(ctx context.Context, ref FailureRef, session *persiste
 	schemaCtx := chat.WithRequestResponseFormatStruct(ctx, EnvelopeResponseFormat(s.Edition))
 	client := pickModel(s.Chat, s.Model)
 	resp, err := client.Complete(schemaCtx, msgs)
+	// Before judging the answer: it is paid also when it cannot be used
+	// (GitHub #1801).
+	s.recordUsage(ctx, resp, ref.ProjectID, session.ID)
 	if err != nil {
-		return nil, nil, newSignal, fmt.Errorf("fixitdoctor: chat: %w", err)
+		return nil, newSignal, fmt.Errorf("fixitdoctor: chat: %w", err)
 	}
 	if resp == nil || len(resp.Choices) == 0 {
-		return nil, nil, newSignal, errors.New("fixitdoctor: empty chat response")
+		return nil, newSignal, errors.New("fixitdoctor: empty chat response")
 	}
 	envelope, err := ParseEnvelope(resp.Choices[0].Message.Content)
 	if err != nil {
-		return nil, nil, newSignal, fmt.Errorf("fixitdoctor: parse envelope: %w", err)
+		return nil, newSignal, fmt.Errorf("fixitdoctor: parse envelope: %w", err)
 	}
 	s.keepPossibleActions(ctx, ref, envelope)
-	return envelope, resp, newSignal, nil
+	return envelope, newSignal, nil
 }
 
 // keepPossibleActions leaves the actions the server can carry out, and says in
@@ -634,7 +636,7 @@ func (s *Service) buildChatMessages(bundle GroundingBundle, stateChangedNotice s
 	return msgs
 }
 
-func (s *Service) recordUsage(ctx context.Context, resp *chat.ChatResponse, sessionID string) {
+func (s *Service) recordUsage(ctx context.Context, resp *chat.ChatResponse, projectID, sessionID string) {
 	if s == nil || resp == nil {
 		return
 	}
@@ -643,8 +645,10 @@ func (s *Service) recordUsage(ctx context.Context, resp *chat.ChatResponse, sess
 	if prompt == 0 && completion == 0 {
 		return
 	}
-	// ProjectID empty: the doctor is a daemon-level diagnostic, not project work.
-	s.Spend.Record(ctx, llmspend.Input{
+	s.Spend.Record(context.WithoutCancel(ctx), llmspend.Input{
+		// The project whose limit budgetBlocked reads, so the chat counts towards
+		// it (GitHub #1803). Empty for a chat about the installation.
+		ProjectID:           projectID,
 		Model:               firstNonEmpty(resp.Model, s.Model),
 		PromptTokens:        prompt,
 		CompletionTokens:    completion,
